@@ -1,0 +1,113 @@
+import { useEffect, useRef, type KeyboardEvent } from 'react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import type { ChatMessage } from '../types';
+
+export interface Activity {
+  name: string;
+  summary: string;
+}
+
+const toolLabel: Record<string, string> = {
+  show_topology: 'Opened topology',
+  edit_topology: 'Changed topology',
+  highlight: 'Highlighted',
+  trace_packet: 'Packet walk',
+  show_diagram: 'Diagram',
+  ask_question: 'Question pinned',
+  set_plan: 'Plan',
+  record_understanding: 'Noted progress',
+};
+
+export function Chat(props: {
+  messages: ChatMessage[];
+  streaming: string;
+  activity: Activity[];
+  running: boolean;
+  error?: string;
+  draft: string;
+  setDraft: (s: string) => void;
+  onSend: () => void;
+  onStop: () => void;
+}) {
+  const { messages, streaming, activity, running, error, draft, setDraft, onSend, onStop } = props;
+  const end = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    end.current?.scrollIntoView({ block: "end" });
+  }, [messages.length, streaming, activity.length]);
+  useEffect(() => {
+    const el = input.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = Math.min(el.scrollHeight, 220) + 'px';
+  }, [draft]);
+  useEffect(() => {
+    if (draft.endsWith('My reasoning: ')) input.current?.focus();
+  }, [draft]);
+
+  const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      if (!running && draft.trim()) onSend();
+    }
+  };
+
+  return (
+    <div className="chat">
+      <div className="messages">
+        {messages.length === 0 && !running && (
+          <div className="welcome">
+            <h2>What do you want to understand today?</h2>
+            <p className="muted">The tutor probes what you know, plans a short lesson, then teaches with the pane on the right. Try:</p>
+            {[
+              'Walk me through PC1 pinging PC3 with empty MAC tables and ARP caches. I want to predict every frame.',
+              'Teach me how R1 routes a packet to 192.168.20.50 and what changes in the headers at each hop.',
+              'Give me a broken scenario on the reference lab. I find the fault by walking the packet.',
+            ].map((s) => (
+              <button key={s} className="starter" onClick={() => setDraft(s)}>{s}</button>
+            ))}
+          </div>
+        )}
+        {messages.map((m) => (
+          <div key={m.id} className={`msg ${m.role}`}>
+            <div className="md"><ReactMarkdown remarkPlugins={[remarkGfm]}>{m.text}</ReactMarkdown></div>
+          </div>
+        ))}
+        {running && (
+          <div className="msg assistant live">
+            {activity.length > 0 && (
+              <div className="activity">
+                {activity.map((a, i) => (
+                  <span key={i} className="act" title={a.summary}>{toolLabel[a.name] ?? a.name}: {a.summary}</span>
+                ))}
+              </div>
+            )}
+            {streaming ? (
+              <div className="md"><ReactMarkdown remarkPlugins={[remarkGfm]}>{streaming}</ReactMarkdown></div>
+            ) : (
+              <div className="typing"><span /><span /><span /></div>
+            )}
+          </div>
+        )}
+        {error && <div className="msg error">{error}</div>}
+        <div ref={end} />
+      </div>
+      <div className="composer">
+        <textarea
+          ref={input}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={onKey}
+          placeholder="Think out loud. Enter to send, Shift+Enter for a new line"
+          rows={2}
+        />
+        {running ? (
+          <button className="btn" onClick={onStop}>Stop</button>
+        ) : (
+          <button className="btn primary" onClick={onSend} disabled={!draft.trim()}>Send</button>
+        )}
+      </div>
+    </div>
+  );
+}
