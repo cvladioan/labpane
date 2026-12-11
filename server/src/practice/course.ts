@@ -5,6 +5,7 @@ import { parse } from 'yaml';
 import type { PracticeItem } from './types.js';
 import { generators } from './generators.js';
 import { rng } from './rng.js';
+import { builtinTopologies } from '../topologies.js';
 
 /** Content files put the right option first; shuffle per item (stable, seeded by its id). */
 function shuffleMcq(it: PracticeItem): PracticeItem {
@@ -90,11 +91,13 @@ export function validate(c: Course) {
       if (!m.id || ids.has(m.id)) throw new Error(`Duplicate or missing module id ${m.id}`);
       ids.add(m.id);
       for (const g of m.generators) if (!generators[g.type]) throw new Error(`${m.id}: unknown generator ${g.type}`);
+      if (m.topology && !builtinTopologies[m.topology]) throw new Error(`${m.id}: unknown topology ${m.topology}`);
       const itemIds = new Set<string>();
       for (const it of m.items) {
         if (itemIds.has(it.id)) throw new Error(`${m.id}: duplicate item ${it.id}`);
         itemIds.add(it.id);
         if (!it.prompt) throw new Error(`${it.id}: no prompt`);
+        if (it.topology && !builtinTopologies[it.topology]) throw new Error(`${it.id}: unknown topology ${it.topology}`);
         if (it.type === 'mcq' && (!it.options?.length || typeof it.answer !== 'number' || it.answer >= it.options.length)) throw new Error(`${it.id}: bad mcq answer`);
         if (it.type === 'short' && (it.answer === undefined || it.answer === '')) throw new Error(`${it.id}: short item needs answer`);
         if (it.type === 'lab' && (!it.checks?.length || !(it.lab ?? m.lab))) throw new Error(`${it.id}: lab item needs lab and checks`);

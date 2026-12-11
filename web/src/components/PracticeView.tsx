@@ -3,6 +3,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { api } from '../api';
 import type { PaneState, PracticeItemView, PracticeResult } from '../types';
+import { MiniMap } from './TopologyView';
 
 const TYPE_LABEL: Record<PracticeItemView['type'], string> = {
   mcq: 'Question',
@@ -109,6 +110,13 @@ export function PracticeView(props: { sessionId: string; pane: PaneState; busy: 
           New items from the tutor
         </button>
       </div>
+
+      {p.topology && item && (
+        <details className="practice-map" open={localStorage.getItem('labpane.practiceMap') !== '0'} onToggle={(e) => localStorage.setItem('labpane.practiceMap', (e.target as HTMLDetailsElement).open ? '1' : '0')}>
+          <summary>Map</summary>
+          <MiniMap key={p.topology.id} topo={p.topology} onOpen={() => run(() => api.practiceShowTopology(sessionId))} />
+        </details>
+      )}
 
       {p.needsTutor && (
         <div className="practice-note">

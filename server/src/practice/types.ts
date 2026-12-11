@@ -22,4 +22,5 @@ export interface PracticeItem {
   checks?: LabCheck[]; // lab: auto-checks
   hints?: string[];
   tags?: string[];
+  topology?: string; // built-in topology id shown with the item (default: the module's)
 }

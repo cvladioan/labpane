@@ -574,7 +574,7 @@ export function moduleContext(sessionId: string) {
 Chapter: ${chapter.title}. Module: ${m.title} [${m.id}]${m.exam?.length ? `, exam topics ${m.exam.join(', ')}` : ''}.
 Objectives:
 ${m.objectives.map((o) => `- ${o}`).join('\n')}
-${m.lesson ? `Lesson script: get_lesson step ${m.lesson} (teach the parts that serve these objectives).` : ''}${m.lab ? `\nHands-on lab for this module: ${m.lab}.` : ''}
+${m.lesson ? `Lesson script: get_lesson step ${m.lesson} (teach the parts that serve these objectives).` : ''}${m.topology ? `\nModule topology: ${m.topology} (load it with show_topology id "${m.topology}"; practice items show it next to the question, so build your examples on it).` : ''}${m.lab ? `\nHands-on lab for this module: ${m.lab}.` : ''}
 Practice bank: ${allItems(m).length} written items${m.generators.length ? ` plus endless generated drills (${m.generators.map((g) => g.type).join(', ')})` : ', no generators'}. Progress: ${st.done}/${st.target} done, ${st.attempts} attempts, recent accuracy ${st.recent === null ? 'n/a' : Math.round(st.recent * 100) + '%'}${st.mastered ? ', MASTERED' : ''}. Mastery = target reached and >= ${MASTERY.accuracy * 100}% over the last ${MASTERY.window}.
 ${misses ? `Recent misses:\n${misses}` : 'No misses yet.'}
 ${cur?.item ? `On the Practice tab now: [${cur.item.id}] ${cur.item.type}${cur.result?.itemId === cur.item.id ? (cur.result.correct === null ? ' (answer waiting for your grade)' : cur.result.correct ? ' (answered right)' : ' (answered wrong)') : ' (not answered yet)'}.` : ''}

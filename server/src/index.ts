@@ -8,11 +8,11 @@ import * as auth from './auth.js';
 import type { WebSocket } from 'ws';
 import * as store from './db.js';
 import { runTurn, stopTurn, isRunning } from './tutor.js';
-import type { PaneState, ServerEvent } from './types.js';
+import { emptyPane, type PaneState, type ServerEvent } from './types.js';
 import { publicPane, checkPrediction, predictionMessage } from './pane.js';
 import { loadCourse, findModule } from './practice/course.js';
 import { moduleStats, allItems } from './practice/engine.js';
-import { PracticeError, practiceNext, practiceAnswer, checkLabItem, refreshStats } from './practice/service.js';
+import { PracticeError, practiceNext, practiceAnswer, checkLabItem, refreshStats, showPracticeTopology, topologyFor } from './practice/service.js';
 import { labsAvailable, listLabs, getLab, deployLab, destroyLab, openShell } from './labs.js';
 
 const app = Fastify({ logger: { level: process.env.LOG_LEVEL ?? 'info' } });
@@ -94,7 +94,13 @@ app.post<{ Body: { track?: string; title?: string; module?: string } }>('/api/se
   if (req.body?.module) {
     const found = findModule(track, req.body.module);
     if (!found) return reply.code(404).send({ error: 'Unknown module' });
-    s = store.createSession(randomUUID(), found.module.title, track, found.module.id);
+    const pane0 = emptyPane();
+    const t = topologyFor(found.module);
+    if (t) {
+      pane0.topology = structuredClone(t);
+      if (t.view) pane0.view = t.view;
+    }
+    s = store.createSession(randomUUID(), found.module.title, track, found.module.id, pane0);
     // Open on the first practice item, so there is something to do before the tutor says anything.
     practiceNext(s.id);
     s = store.getSession(s.id)!;
@@ -155,6 +161,7 @@ app.post<{ Params: { id: string } }>('/api/sessions/:id/practice/answer', practi
   if (r.forward) startTurn(id, r.forward);
   return r;
 }));
+app.post<{ Params: { id: string } }>('/api/sessions/:id/practice/show-topology', practiceRoute((id) => showPracticeTopology(id)));
 app.post<{ Params: { id: string } }>('/api/sessions/:id/practice/check-lab', practiceRoute((id, body) => checkLabItem(id, body.itemId)));
 app.post<{ Params: { id: string } }>('/api/sessions/:id/practice/refresh', practiceRoute((id) => {
   const pane = refreshStats(id);

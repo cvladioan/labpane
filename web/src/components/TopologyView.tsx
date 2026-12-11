@@ -19,8 +19,8 @@ import { DeviceIcon } from './DeviceIcon';
 import { HopInspector } from './HopInspector';
 import { tablesAt, updatesAt } from '../trace';
 
-const NODE_W = 120;
-const ICON = 44;
+const NODE_W = 110;
+const ICON = 34;
 
 const VLAN_COLORS: Record<string, string> = { '10': '#38bdf8', '20': '#a78bfa', '30': '#f472b6', '99': '#94a3b8' };
 const PALETTE = ['#22d3ee', '#fb923c', '#4ade80', '#facc15', '#f87171', '#c084fc'];
@@ -31,7 +31,7 @@ const OSPF_KINDS = new Set(['router', 'l3switch']);
 
 type DeviceData = { node: TopoNode; hl: boolean; current: boolean; learned: boolean; dim: boolean; view: TopoView; hasShow: boolean };
 type AreaData = { label: string; color: string; w: number; h: number };
-type LinkData = { link: TopoLink; hl: boolean; offset: number; view: TopoView; dim: boolean; packet?: { key: string; reverse: boolean } };
+type LinkData = { link: TopoLink; hl: boolean; offset: number; view: TopoView; dim: boolean; secondary: boolean; packet?: { key: string; reverse: boolean } };
 
 function DeviceNode({ data }: NodeProps<Node<DeviceData>>) {
   const { node, hl, current, learned, dim, view, hasShow } = data;
@@ -73,6 +73,10 @@ const STATE_LABEL: Record<PortState, string> = {
 };
 const stateClass = (s: PortState) => (s === 'blocking' || s === 'alternate' ? 'blk' : s === 'down' || s === 'err-disabled' ? 'down' : 'fwd');
 
+const TRIM = 27; // links stop short of the icon so they don't run under it
+const IF_DIST = 44; // interface names sit this far from the node centre
+const STATE_DIST = 33; // STP port-state marks sit just outside the icon
+
 function LinkEdge({ id, sourceX, sourceY, targetX, targetY, data }: EdgeProps<Edge<LinkData>>) {
   const d = data!;
   const l = d.link;
@@ -80,50 +84,67 @@ function LinkEdge({ id, sourceX, sourceY, targetX, targetY, data }: EdgeProps<Ed
   const dx = targetX - sourceX;
   const dy = targetY - sourceY;
   const len = Math.hypot(dx, dy) || 1;
-  const ox = (-dy / len) * d.offset;
-  const oy = (dx / len) * d.offset;
-  const sx = sourceX + ox, sy = sourceY + oy, tx = targetX + ox, ty = targetY + oy;
+  const ux = dx / len, uy = dy / len;
+  const ox = -uy * d.offset;
+  const oy = ux * d.offset;
+  const trim = Math.min(TRIM, len / 3);
+  const sx = sourceX + ox + ux * trim, sy = sourceY + oy + uy * trim;
+  const tx = targetX + ox - ux * trim, ty = targetY + oy - uy * trim;
   const path = `M ${sx},${sy} L ${tx},${ty}`;
-  const at = (f: number) => ({ x: sx + (tx - sx) * f, y: sy + (ty - sy) * f });
-  const mid = at(0.5);
-  // Keep end labels clear of the 56px icons on short links.
-  const endF = Math.min(0.3, Math.max(0.16, 48 / len));
-  const aPos = at(endF);
-  const bPos = at(1 - endF);
-  const aMark = at(Math.min(0.42, endF + 26 / len));
-  const bMark = at(Math.max(0.58, 1 - endF - 26 / len));
+  const fromA = (dist: number) => ({ x: sourceX + ox + ux * dist, y: sourceY + oy + uy * dist });
+  const fromB = (dist: number) => ({ x: targetX + ox - ux * dist, y: targetY + oy - uy * dist });
+  const mid = fromA(len / 2);
+  // On short links the end labels would collide: tuck them in and drop the middle label.
+  const ifDist = Math.min(IF_DIST, len * 0.3);
+  const aPos = fromA(ifDist);
+  const bPos = fromB(ifDist);
+  const aMark = fromA(Math.min(STATE_DIST, len * 0.22));
+  const bMark = fromB(Math.min(STATE_DIST, len * 0.22));
+  // Interface names sit beside the line, not on it.
+  const sgn = d.offset < 0 ? -1 : 1; // parallel links put their labels on opposite sides
+  const side = { x: -uy * 9 * sgn, y: ux * 9 * sgn };
 
   let stroke: string | undefined;
   let label = l.label;
+  const trunk = d.view === 'l2' && l.kind === 'trunk';
   if (d.view === 'l2') {
     if (l.kind === 'access' && l.vlans?.length) stroke = vlanColor(l.vlans[0]);
-    if (l.kind === 'trunk') label = `trunk ${(l.vlans ?? []).join(',')}`;
+    if (trunk) label = `trunk ${(l.vlans ?? []).join(',')}`;
   } else if (d.view === 'l3') {
     label = l.subnet ?? (l.kind === 'trunk' ? undefined : l.label);
+  } else if (d.view === 'physical' && (l.kind === 'access' || l.kind === 'trunk')) {
+    label = undefined; // physical view: cabling only; VLANs live in the L2 view
   }
+  const showMid = !!label && !d.dim && !d.secondary && len > 150;
   const down = l.aState === 'down' || l.bState === 'down' || l.aState === 'err-disabled' || l.bState === 'err-disabled';
   const showStates = d.view === 'l2';
+  const cls = `link ${d.hl ? 'hl' : ''} ${d.packet ? 'active' : ''} ${d.dim ? 'dim' : ''} ${down ? 'down' : ''} ${trunk ? 'trunk' : ''} ${l.kind === 'wan' ? 'wan' : ''}`;
 
   return (
     <>
-      {d.view === 'l2' && l.kind === 'trunk' && <path d={path} className="link-trunk-under" />}
+      <path d={path} className="link-hit" />
       <path
         id={id}
         d={path}
-        className={`link ${d.hl ? 'hl' : ''} ${d.packet ? 'active' : ''} ${d.dim ? 'dim' : ''} ${down ? 'down' : ''} ${d.view === 'l2' && l.kind === 'trunk' ? 'trunk' : ''}`}
+        className={cls}
         style={stroke && !d.hl && !d.packet ? { stroke } : undefined}
-        strokeDasharray={l.style === 'dashed' || l.kind === 'wireless' ? '6 5' : undefined}
-      />
+        strokeDasharray={l.style === 'dashed' || l.kind === 'wireless' ? '5 5' : undefined}
+      >
+        <title>{[l.label, l.subnet, l.aIf && `${l.a} ${l.aIf}`, l.bIf && `${l.b} ${l.bIf}`].filter(Boolean).join(' · ')}</title>
+      </path>
+      {trunk && !d.hl && !d.packet && <path d={path} className="link-trunk-core" />}
       {d.packet && (
         <g key={d.packet.key}>
-          <circle r="7" className="packet">
+          <circle r="5" className="packet">
             <animateMotion dur="1.1s" fill="freeze" path={path} keyPoints={d.packet.reverse ? '1;0' : '0;1'} keyTimes="0;1" calcMode="linear" />
           </circle>
         </g>
       )}
+      {showStates && l.aState && <circle cx={aMark.x} cy={aMark.y} r={4} className={`port-dot ${stateClass(l.aState)}`}><title>{`${l.a} ${l.aIf ?? ''}: ${l.aState}`}</title></circle>}
+      {showStates && l.bState && <circle cx={bMark.x} cy={bMark.y} r={4} className={`port-dot ${stateClass(l.bState)}`}><title>{`${l.b} ${l.bIf ?? ''}: ${l.bState}`}</title></circle>}
       <EdgeLabelRenderer>
-        {label && !d.dim && (
-          <div className="link-label" style={{ transform: `translate(-50%,-50%) translate(${mid.x}px,${mid.y}px)` }}>
+        {showMid && (
+          <div className={`link-label ${d.hl ? 'hl' : ''}`} style={{ transform: `translate(-50%,-50%) translate(${mid.x}px,${mid.y}px)` }}>
             {d.view === 'l2' && l.vlans?.length
               ? l.vlans.map((v) => <span key={v} className="vlan-dot" style={{ background: vlanColor(v) }} title={`VLAN ${v}`} />)
               : null}
@@ -131,24 +152,37 @@ function LinkEdge({ id, sourceX, sourceY, targetX, targetY, data }: EdgeProps<Ed
           </div>
         )}
         {l.aIf && !d.dim && d.view !== 'l3' && (
-          <div className="if-label" style={{ transform: `translate(-50%,-50%) translate(${aPos.x}px,${aPos.y}px)` }}>{l.aIf}</div>
+          <div className="if-label" style={{ transform: `translate(-50%,-50%) translate(${aPos.x + side.x}px,${aPos.y + side.y}px)` }}>{l.aIf}</div>
         )}
         {l.bIf && !d.dim && d.view !== 'l3' && (
-          <div className="if-label" style={{ transform: `translate(-50%,-50%) translate(${bPos.x}px,${bPos.y}px)` }}>{l.bIf}</div>
+          <div className="if-label" style={{ transform: `translate(-50%,-50%) translate(${bPos.x + side.x}px,${bPos.y + side.y}px)` }}>{l.bIf}</div>
         )}
-        {showStates && l.aState && (
-          <div className={`port-state ${stateClass(l.aState)}`} style={{ transform: `translate(-50%,-50%) translate(${aMark.x}px,${aMark.y}px)` }} title={l.aState}>
-            {STATE_LABEL[l.aState]}
-          </div>
+        {showStates && l.aState && stateClass(l.aState) !== 'fwd' && (
+          <div className={`port-state ${stateClass(l.aState)}`} style={{ transform: `translate(-50%,-50%) translate(${aMark.x - side.x * 1.6}px,${aMark.y - side.y * 1.6}px)` }}>{STATE_LABEL[l.aState]}</div>
         )}
-        {showStates && l.bState && (
-          <div className={`port-state ${stateClass(l.bState)}`} style={{ transform: `translate(-50%,-50%) translate(${bMark.x}px,${bMark.y}px)` }} title={l.bState}>
-            {STATE_LABEL[l.bState]}
-          </div>
+        {showStates && l.bState && stateClass(l.bState) !== 'fwd' && (
+          <div className={`port-state ${stateClass(l.bState)}`} style={{ transform: `translate(-50%,-50%) translate(${bMark.x - side.x * 1.6}px,${bMark.y - side.y * 1.6}px)` }}>{STATE_LABEL[l.bState]}</div>
         )}
       </EdgeLabelRenderer>
     </>
   );
+}
+
+function areaNodes(topo: import('../types').Topology, view: TopoView): Node[] {
+  return (topo.areas ?? [])
+    .filter((a) => view === 'physical' || !a.view || a.view === 'all' || a.view === view)
+    .map((a) => {
+      const ns = topo.nodes.filter((n) => a.nodes.includes(n.id));
+      const pad = 22;
+      const x0 = Math.min(...ns.map((n) => n.x)) - pad;
+      const y0 = Math.min(...ns.map((n) => n.y)) - pad - 10;
+      const x1 = Math.max(...ns.map((n) => n.x + NODE_W)) + pad;
+      const y1 = Math.max(...ns.map((n) => n.y + 100)) + pad;
+      return {
+        id: `area:${a.id}`, type: 'area', position: { x: x0, y: y0 }, draggable: false, selectable: false, zIndex: -1,
+        data: { label: a.label, color: a.color ?? '#64748b', w: x1 - x0, h: y1 - y0 },
+      };
+    });
 }
 
 const nodeTypes = { device: DeviceNode, area: AreaNode };
@@ -215,22 +249,8 @@ export function TopologyView(props: {
 
   const baseNodes = useMemo<Node[]>(() => {
     if (!topo) return [];
-    const areas: Node[] = (topo.areas ?? [])
-      .filter((a) => view === 'physical' || !a.view || a.view === 'all' || a.view === view)
-      .map((a) => {
-        const ns = topo.nodes.filter((n) => a.nodes.includes(n.id));
-        const pad = 22;
-        const x0 = Math.min(...ns.map((n) => n.x)) - pad;
-        const y0 = Math.min(...ns.map((n) => n.y)) - pad - 10;
-        const x1 = Math.max(...ns.map((n) => n.x + NODE_W)) + pad;
-        const y1 = Math.max(...ns.map((n) => n.y + 100)) + pad;
-        return {
-          id: `area:${a.id}`, type: 'area', position: { x: x0, y: y0 }, draggable: false, selectable: false, zIndex: -1,
-          data: { label: a.label, color: a.color ?? '#64748b', w: x1 - x0, h: y1 - y0 },
-        };
-      });
     const devices: Node[] = topo.nodes.map((n) => ({ id: n.id, type: 'device', position: { x: n.x, y: n.y }, data: { node: n } }));
-    return [...areas, ...devices];
+    return [...areaNodes(topo, view), ...devices];
   }, [topo, view]);
 
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>(baseNodes);
@@ -268,10 +288,10 @@ export function TopologyView(props: {
       const total = pairCount.get(k)!;
       const i = pairSeen.get(k) ?? 0;
       pairSeen.set(k, i + 1);
-      const offset = total > 1 ? (i - (total - 1) / 2) * 16 : 0;
+      const offset = total > 1 ? (i - (total - 1) / 2) * 12 : 0;
       const packet = !hopLocked && hop?.link === l.id ? { key: `${trace?.id}:${safeHop}`, reverse: l.a !== hop.at } : undefined;
       const dim = view === 'ospf' ? !(OSPF_KINDS.has(byId.get(l.a)!.kind) && OSPF_KINDS.has(byId.get(l.b)!.kind)) : false;
-      return { id: l.id, source: l.a, target: l.b, type: 'link', data: { link: l, hl: hlLinks.has(l.id), offset, packet, view, dim } };
+      return { id: l.id, source: l.a, target: l.b, type: 'link', data: { link: l, hl: hlLinks.has(l.id), offset, packet, view, dim, secondary: i > 0 } };
     });
   }, [topo, hop, safeHop, hopLocked, trace?.id, pane.highlight, view]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -414,6 +434,82 @@ export function TopologyView(props: {
       {trace && (
         <HopInspector trace={trace} index={safeHop} onIndex={onHop} predictions={pane.predictions ?? []} onPredict={onPredict} busy={busy} />
       )}
+    </div>
+  );
+}
+
+/** Read-only map for the Practice tab: the topology that goes with the current item. */
+export function MiniMap({ topo, onOpen }: { topo: import('../types').Topology; onOpen?: () => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [view, setView] = useState<TopoView>(topo.view ?? 'physical');
+  const hasL2 = topo.links.some((l) => l.vlans?.length);
+  const hasOspf = (topo.areas ?? []).some((a) => a.view === 'ospf');
+  const views = VIEWS.filter((v) => (v.id !== 'l2' || hasL2) && (v.id !== 'ospf' || hasOspf));
+  const nodes = useMemo<Node[]>(
+    () => [
+      ...areaNodes(topo, view),
+      ...topo.nodes.map((n) => ({
+        id: n.id,
+        type: 'device',
+        position: { x: n.x, y: n.y },
+        draggable: false,
+        data: { node: n, view, hl: false, current: false, learned: false, dim: view === 'l3' ? !L3_KINDS.has(n.kind) : view === 'ospf' ? !OSPF_KINDS.has(n.kind) : false, hasShow: false },
+      })),
+    ],
+    [topo, view],
+  );
+  const edges = useMemo<Edge[]>(() => {
+    const count = new Map<string, number>();
+    const seen = new Map<string, number>();
+    const key = (l: TopoLink) => [l.a, l.b].sort().join('|');
+    topo.links.forEach((l) => count.set(key(l), (count.get(key(l)) ?? 0) + 1));
+    const kind = new Map(topo.nodes.map((n) => [n.id, n.kind]));
+    return topo.links.map((l) => {
+      const k = key(l);
+      const i = seen.get(k) ?? 0;
+      seen.set(k, i + 1);
+      const total = count.get(k)!;
+      const dim = view === 'ospf' ? !(OSPF_KINDS.has(kind.get(l.a)!) && OSPF_KINDS.has(kind.get(l.b)!)) : false;
+      return { id: l.id, source: l.a, target: l.b, type: 'link', data: { link: l, hl: false, offset: total > 1 ? (i - (total - 1) / 2) * 12 : 0, view, dim, secondary: i > 0 } };
+    });
+  }, [topo, view]);
+  return (
+    <div className="minimap-wrap">
+      <div className="minimap-head">
+        <span className="topo-title">{topo.title}</span>
+        <div className="seg">
+          {views.map((v) => (
+            <button key={v.id} className={view === v.id ? 'on' : ''} onClick={() => setView(v.id)}>{v.label}</button>
+          ))}
+        </div>
+        {onOpen && (
+          <button className="link-btn" onClick={onOpen} title="Open this map in the Topology tab (device details, packet walks)">
+            Open in Topology ↗
+          </button>
+        )}
+      </div>
+    <div className="minimap" ref={ref}>
+      <ReactFlow
+        nodes={nodes}
+        edges={edges}
+        nodeTypes={nodeTypes}
+        edgeTypes={edgeTypes}
+        fitView
+        fitViewOptions={{ padding: 0.1 }}
+        minZoom={0.2}
+        maxZoom={1.3}
+        proOptions={{ hideAttribution: true }}
+        nodesConnectable={false}
+        nodesDraggable={false}
+        elementsSelectable={false}
+        panOnScroll={false}
+        zoomOnScroll={false}
+        preventScrolling={false}
+        forceColorMode="dark"
+      >
+        <AutoFit target={ref} keys={[topo.id, view]} />
+      </ReactFlow>
+      </div>
     </div>
   );
 }

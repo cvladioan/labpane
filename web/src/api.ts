@@ -50,6 +50,7 @@ export const api = {
   practiceNext: (id: string, skip = false) => fetch(`/api/sessions/${id}/practice/next`, { method: 'POST', ...json({ skip }) }).then(j<{ pane: PaneState }>),
   practiceAnswer: (id: string, itemId: string, answer: string | number) =>
     fetch(`/api/sessions/${id}/practice/answer`, { method: 'POST', ...json({ itemId, answer }) }).then(j<{ pane: PaneState }>),
+  practiceShowTopology: (id: string) => fetch(`/api/sessions/${id}/practice/show-topology`, { method: 'POST', ...json({}) }).then(j<{ pane: PaneState }>),
   practiceCheckLab: (id: string, itemId: string) =>
     fetch(`/api/sessions/${id}/practice/check-lab`, { method: 'POST', ...json({ itemId }) }).then(j<{ pane: PaneState; passed: boolean }>),
   get: (id: string) =>

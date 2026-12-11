@@ -6,6 +6,17 @@ import { nextItem, itemById, publicItem, recordAttempt, moduleStats, checkAnswer
 import { db } from '../db.js';
 import type { PaneState, PracticeItemView, PracticeResult } from '../types.js';
 import type { PracticeItem } from './types.js';
+import { builtinTopologies } from '../topologies.js';
+import type { ModuleDef } from './course.js';
+
+/** Lab templates and the built-in map that mirrors each one. */
+const LAB_TOPOLOGY: Record<string, string> = { 'ccna-routing': 'ccna-routing-triangle' };
+
+export function topologyFor(m: ModuleDef, it?: PracticeItem) {
+  const lab = it?.type === 'lab' ? it.lab ?? m.lab : undefined;
+  const id = it?.topology ?? (lab ? LAB_TOPOLOGY[lab] : undefined) ?? m.topology;
+  return id ? builtinTopologies[id] : undefined;
+}
 
 export class PracticeError extends Error {
   constructor(msg: string, public status = 400) {
@@ -61,7 +72,7 @@ export function practiceNext(sessionId: string, seed = Date.now(), skipCurrent =
 export function showItem(sessionId: string, it: PracticeItem) {
   const { module: m } = moduleOf(sessionId);
   const pane = store.getPane(sessionId);
-  pane.practice = { module: m.id, moduleTitle: m.title, item: viewOf(it, m.lab) };
+  pane.practice = { module: m.id, moduleTitle: m.title, item: viewOf(it, m.lab), topology: topologyFor(m, it) };
   refreshStats(sessionId, pane);
   pane.activeTab = 'practice';
   return { pane: save(sessionId, pane), item: it };
@@ -76,6 +87,21 @@ function current(sessionId: string, itemId?: string) {
   const it = itemById(session.track, m.id, cur.id);
   if (!it) throw new PracticeError('The current item no longer exists.', 410);
   return { session, module: m, pane, item: it };
+}
+
+/** Load the current item's map into the Topology tab (for tracing on it, or for the tutor to build on). */
+export function showPracticeTopology(sessionId: string) {
+  const pane = store.getPane(sessionId);
+  const t = pane.practice?.topology;
+  if (!t) throw new PracticeError('This item has no map.');
+  pane.topology = structuredClone(t);
+  if (t.view) pane.view = t.view;
+  pane.trace = undefined;
+  pane.highlight = undefined;
+  pane.predictions = undefined;
+  pane.hop = 0;
+  pane.activeTab = 'topology';
+  return { pane: save(sessionId, pane) };
 }
 
 /** Learner answers the current item. mcq/short are checked here; free answers go to the tutor. */

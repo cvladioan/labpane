@@ -55,6 +55,7 @@ export interface Topology {
   links: TopoLink[];
   areas?: TopoArea[];
   notes?: string;
+  view?: TopoView; // the view this map is best read in
 }
 
 export interface HeaderFields {
@@ -188,6 +189,7 @@ export interface PracticePane {
   result?: PracticeResult;
   stats?: ModuleProgress;
   needsTutor?: boolean; // every written item was answered today and there are no generators
+  topology?: Topology; // the map that goes with the current item (module default, item or lab override)
 }
 
 export interface PaneState {
