@@ -120,7 +120,9 @@ export function Chat(props: {
 const k = (n?: number) => (n == null ? '' : n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n));
 function metaText(m: NonNullable<ChatMessage['meta']>) {
   const parts = [`${m.seconds}s`];
-  if (m.inputTokens != null) parts.push(`${k(m.inputTokens)} in / ${k(m.outputTokens)} out tokens`);
-  if (m.costUsd != null) parts.push(`~$${m.costUsd.toFixed(3)} API-equivalent`);
+  if (m.inputTokens != null) {
+    const cached = m.cacheReadTokens && m.inputTokens ? Math.round((m.cacheReadTokens / m.inputTokens) * 100) : 0;
+    parts.push(`${k(m.inputTokens)} in${cached ? ` (${cached}% cached)` : ''} / ${k(m.outputTokens)} out tokens`);
+  }
   return parts.join(' · ');
 }

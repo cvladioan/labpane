@@ -259,7 +259,7 @@ export function tutorTools(sessionId: string, track: string, emit: Emit) {
     ),
     tool(
       'start_fault',
-      'Start a find-the-fault exercise. Only the symptom is shown; the answer stays secret on the server. Break exactly one thing, consistent with the topology.',
+      'Start a find-the-fault exercise. Only the symptom is shown (in a box at the bottom-right of the map); the answer stays secret on the server. Break exactly one thing, consistent with the topology.',
       {
         symptom: z.string().describe('What the user/learner observes, e.g. "PC2 cannot ping SRV1; PC1 can ping PC3."'),
         answer: z.object({
