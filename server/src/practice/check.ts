@@ -30,6 +30,45 @@ export function normalize(kind: AnswerKind | undefined, v: string): string {
   }
 }
 
+// IOS-style commands: accept unique-prefix abbreviations ("sh ip int br") and
+// interface name variants ("gi0/1", "g 0/1", "GigabitEthernet0/1").
+const IOS_VERBS = new Set([
+  'show', 'interface', 'switchport', 'ip', 'ipv6', 'router', 'no', 'network', 'spanning-tree', 'channel-group',
+  'vlan', 'access-list', 'line', 'enable', 'username', 'service', 'logging', 'ntp', 'snmp-server', 'crypto',
+  'transport', 'login', 'hostname', 'banner', 'description', 'shutdown', 'standby', 'vrrp', 'errdisable', 'debug',
+  'copy', 'clock', 'cdp', 'lldp', 'passive-interface', 'default-information', 'auto-cost', 'redistribute', 'ping',
+  'traceroute', 'speed', 'duplex', 'encapsulation', 'wlan', 'aaa', 'radius', 'tacacs', 'exec-timeout', 'password',
+  'clear', 'write', 'reload', 'terminal', 'storm-control', 'monitor', 'port-security', 'maximum-paths', 'distance',
+]);
+const IF_TYPES: [string, string][] = [
+  ['tengigabitethernet', 'te'], ['gigabitethernet', 'g'], ['fastethernet', 'f'], ['ethernet', 'e'],
+  ['serial', 's'], ['loopback', 'l'], ['port-channel', 'po'], ['tunnel', 'tu'], ['vlan', 'v'],
+];
+function canonIf(name: string): string | null {
+  for (const [full, min] of IF_TYPES) if (name.startsWith(min) && full.startsWith(name)) return full;
+  return null;
+}
+function cmdTokens(s: string): string[] {
+  const merged = s.trim().toLowerCase().replace(/\s+/g, ' ')
+    // "gi 0/1", "gi0/1", "vlan 10" -> canonical full interface name + number
+    .replace(/\b([a-z-]+) ?(\d+(?:\/\d+)*(?:\.\d+)?)(?![\d.\/])/g, (m, t, n) => {
+      const full = canonIf(t);
+      return full ? full + n : m;
+    });
+  return merged.split(' ').filter(Boolean);
+}
+export function commandMatch(expected: string, got: string): boolean {
+  const e = cmdTokens(expected);
+  const g = cmdTokens(got);
+  if (!e.length || !IOS_VERBS.has(e[0]) || e.length !== g.length) return false;
+  return e.every((et, i) => {
+    const gt = g[i];
+    if (gt === et) return true;
+    // abbreviation: at least 2 letters, letters only, a prefix of the keyword
+    return /^[a-z][a-z-]+$/.test(et) && gt.length >= 2 && /^[a-z-]+$/.test(gt) && et.startsWith(gt);
+  });
+}
+
 export interface CheckResult {
   correct: boolean;
   expected: string; // human-readable right answer
@@ -44,7 +83,11 @@ export function checkAnswer(item: PracticeItem, answer: string | number): CheckR
   if (item.type === 'short') {
     const accepted = (Array.isArray(item.answer) ? item.answer : [String(item.answer)]).map(String);
     const got = normalize(item.kind, String(answer));
-    return { correct: accepted.some((a) => normalize(item.kind, a) === got), expected: accepted[0] };
+    const text = !item.kind || item.kind === 'text';
+    const correct = accepted.some(
+      (a) => normalize(item.kind, a) === got || (text && commandMatch(String(a), String(answer))),
+    );
+    return { correct, expected: accepted[0] };
   }
   return null; // free and lab items are graded elsewhere
 }

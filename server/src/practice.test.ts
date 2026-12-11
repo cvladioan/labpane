@@ -120,3 +120,15 @@ test('ladder: a module starts at its lowest level and moves up once that level i
   }
   assert.ok(atCur >= 10, `current-level items: ${atCur}/20`);
 });
+
+test('typed IOS commands accept abbreviations and interface variants', () => {
+  const item = (answer: string) => ({ id: 'x', type: 'short', prompt: '', answer: [answer] }) as never;
+  const ok = (a: string, g: string) => checkAnswer(item(a), g)!.correct;
+  assert.ok(ok('show ip interface brief', 'sh ip int br'));
+  assert.ok(ok('switchport voice vlan 150', 'sw voice vlan 150'));
+  assert.ok(ok('interface g0/1', 'int GigabitEthernet0/1'));
+  assert.ok(ok('show ip nat statistics', 'show ip nat stat'));
+  assert.ok(!ok('switchport voice vlan 150', 'sw voice vlan 151'));
+  assert.ok(!ok('interface fa0/1', 'int gi0/1'));
+  assert.ok(!ok('store-and-forward', 'store'));
+});
