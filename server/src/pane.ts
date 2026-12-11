@@ -57,5 +57,5 @@ export function predictionMessage(p: PaneState, r: PredictionResult, reasoning: 
   const h = p.trace!.hops[r.hop];
   const right = r.fields.filter((f) => f.ok).length;
   const lines = r.fields.map((f) => `- ${LABEL[f.path] ?? f.path}: guessed "${f.guess || 'none'}" ${f.ok ? 'correct' : `wrong (actual "${f.actual || 'none'}")`}`);
-  return `[prediction] Hop ${r.hop + 1} (${h.at}) of "${p.trace!.title}": ${right}/${r.fields.length} right.\n${lines.join('\n')}${reasoning ? `\nMy reasoning: ${reasoning}` : ''}`;
+  return `[prediction] Hop ${r.hop + 1} (${h.at}) of "${p.trace!.title}": ${right}/${r.fields.length} right.\n${lines.join('\n')}${reasoning ? `\nMy reasoning: ${reasoning}` : ''}\n(Grade the concept this hop tests now: ${right === r.fields.length ? 'all right' : 'any wrong field = again'}. The inspector now shows the real values, so don't quiz me on them.)`;
 }

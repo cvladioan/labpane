@@ -9,7 +9,7 @@ import { systemPrompt } from './prompt.js';
 import { runMockTurn } from './mock.js';
 import { publicPane } from './pane.js';
 import { labsAvailable, listLabs, getLab, deployLab, execLab } from './labs.js';
-import type { PaneState, ServerEvent, Topology, TopoNode, TopoLink } from './types.js';
+import type { PaneState, ServerEvent, Topology, TopoNode, TopoLink, TurnMeta } from './types.js';
 
 const contentDir = process.env.LABPANE_CONTENT ?? path.resolve('content');
 
@@ -157,7 +157,7 @@ export function tutorTools(sessionId: string, track: string, emit: Emit) {
         }
         update((p) => {
           p.topology = t;
-          p.activeTab = 'topology';
+          if (p.activeTab !== 'lab') p.activeTab = 'topology'; // don't pull the learner out of a live terminal
         });
         note('edit_topology', 'Topology updated');
         return ok(`Topology now has nodes: ${t.nodes.map((n) => n.id).join(', ')}; links: ${t.links.map((l) => l.id).join(', ')}`);
@@ -170,7 +170,7 @@ export function tutorTools(sessionId: string, track: string, emit: Emit) {
       async ({ view }) => {
         update((p) => {
           p.view = view;
-          p.activeTab = 'topology';
+          if (p.activeTab !== 'lab') p.activeTab = 'topology'; // don't pull the learner out of a live terminal
         });
         note('set_view', `${view} view`);
         return ok(`View: ${view}.`);
@@ -185,7 +185,7 @@ export function tutorTools(sessionId: string, track: string, emit: Emit) {
         if (err) return fail(err);
         update((p) => {
           p.highlight = { nodes, links, note: caption };
-          p.activeTab = 'topology';
+          if (p.activeTab !== 'lab') p.activeTab = 'topology'; // don't pull the learner out of a live terminal
         });
         note('highlight', caption ?? [...nodes, ...links].join(', '));
         return ok('Highlighted.');
@@ -328,11 +328,12 @@ export function tutorTools(sessionId: string, track: string, emit: Emit) {
         prompt: z.string().describe('The question, markdown allowed (show output in code blocks)'),
         kind: z.enum(['mcq', 'free', 'cli']).describe('mcq = pick one option, free = explain, cli = type IOS/shell commands'),
         options: z.array(z.string()).optional(),
-        hints: z.array(z.string()).max(4).optional().describe('Up to 4 graded hints, vaguest first. The learner opens them one at a time; their answer says how many they used, so grade a hinted answer as hard, not good.'),
+        hints: z.array(z.string()).max(4).optional().describe('Up to 4 graded hints, vaguest first. They must point at where to look, never name the answer. The learner opens them one at a time; their answer says how many they used.'),
+        tests: z.array(z.string()).optional().describe('Concept ids this question checks. Grade them with grade_recall right after the FIRST answer.'),
       },
-      async ({ prompt, kind, options, hints }) => {
+      async ({ prompt, kind, options, hints, tests }) => {
         update((p) => {
-          p.question = { id: randomUUID(), prompt, kind, options, hints };
+          p.question = { id: randomUUID(), prompt, kind, options, hints, tests, graded: [] };
         });
         note('ask_question', prompt.slice(0, 80));
         return ok("Question pinned. Wait for the learner's answer.");
@@ -388,14 +389,36 @@ export function tutorTools(sessionId: string, track: string, emit: Emit) {
     ),
     tool(
       'grade_recall',
-      'Grade one answer that tested a concept, and schedule its next spaced review (FSRS). again = wrong or needed the answer; hard = right with hints or slow; good = right; easy = instant and well reasoned. Record the concept first if it is new.',
-      { grades: z.array(z.object({ conceptId: z.string(), grade: z.enum(['again', 'hard', 'good', 'easy']) })) },
+      'Grade the learner\'s FIRST answer to a question (or a [prediction]) for each concept it tested, and schedule the next spaced review (FSRS). Call it right after that first answer, before any hint or follow-up. again = first answer wrong or partly wrong (even if they get there later); hard = right but only after opening hints, or slow; good = right; easy = instant and well reasoned. Only the first grade per concept per pinned question counts. Unknown concepts are created as shaky.',
+      {
+        grades: z.array(
+          z.object({
+            conceptId: z.string(),
+            grade: z.enum(['again', 'hard', 'good', 'easy']),
+            name: z.string().optional().describe('Display name, used if the concept is new'),
+            kind: z.enum(['fact', 'procedure', 'model']).optional(),
+          }),
+        ),
+      },
       async ({ grades }) => {
         const out: string[] = [];
+        const q = store.getPane(sessionId).question;
+        const graded = new Set(q?.graded ?? []);
         for (const g of grades) {
-          const c = store.gradeRecall(g.conceptId, g.grade);
-          out.push(c ? `${c.name}: next review ${c.due?.slice(0, 10)} (${c.correct}/${c.attempts} right)` : `${g.conceptId}: unknown concept, call record_understanding first`);
+          if (q && graded.has(g.conceptId)) {
+            out.push(`${g.conceptId}: already graded for this question (first attempt counts), ignored`);
+            continue;
+          }
+          if (!store.getConcept(g.conceptId)) {
+            store.upsertConcept({ id: g.conceptId, track, name: g.name ?? g.conceptId, status: 'shaky', prereqs: [], kind: g.kind });
+          }
+          let grade = g.grade;
+          if (q?.hintsOpened && (grade === 'good' || grade === 'easy')) grade = 'hard'; // hinted answers are not "good"
+          const c = store.gradeRecall(g.conceptId, grade);
+          graded.add(g.conceptId);
+          out.push(c ? `${c.name}: ${grade}${grade !== g.grade ? ` (capped: ${q?.hintsOpened} hint(s) used)` : ''}, next review ${c.due?.slice(0, 10)} (${c.correct}/${c.attempts} right)` : `${g.conceptId}: could not grade`);
         }
+        if (q) update((p) => { if (p.question?.id === q.id) p.question.graded = [...graded]; });
         pushConcepts();
         note('grade_recall', out.join('; '));
         return ok(out.join('\n'));
@@ -447,23 +470,36 @@ export function tutorTools(sessionId: string, track: string, emit: Emit) {
     tool(
       'deploy_lab',
       'Start a real lab (stops any other running lab) and open the Lab tab with its map and terminals. Takes up to a minute, longer the first time. Give a short task the learner should achieve, e.g. "Make PC1 ping SRV1 using static routes".',
-      { lab: z.string(), task: z.string().optional(), node: z.string().optional().describe('Terminal to open first') },
-      async ({ lab, task, node }) => {
+      {
+        lab: z.string(),
+        task: z.string().optional(),
+        node: z.string().optional().describe('Terminal to open first'),
+        reset: z.boolean().optional().describe('Wipe and restart the lab even if it is running. Only when the learner asks for a clean lab: it erases their configuration.'),
+      },
+      async ({ lab, task, node, reset }) => {
         if (!labsAvailable()) return fail('Real labs are not installed on this server.');
         const info = await getLab(lab);
         if (!info) return fail(`No lab ${lab}. Call list_labs.`);
-        note('deploy_lab', `starting ${lab}`);
-        const res = await deployLab(lab);
-        if (!res.ok) return fail(`Deploy failed: ${res.error ?? ''}\n${res.output ?? ''}`.slice(0, 3000));
+        const states = Object.values(info.nodes);
+        const isUp = states.length > 0 && states.every((s) => s === 'running');
+        let res: { ok: boolean; nodes?: Record<string, string>; error?: string; output?: string } = { ok: true, nodes: info.nodes };
+        if (!isUp || reset) {
+          note('deploy_lab', `starting ${lab}`);
+          res = await deployLab(lab);
+          if (!res.ok) return fail(`Deploy failed: ${res.error ?? ''}\n${res.output ?? ''}`.slice(0, 3000));
+        } else {
+          note('deploy_lab', `reusing running ${lab}`);
+        }
         update((p) => {
-          p.lab = { id: lab, title: info.meta.title, node: node ?? Object.keys(info.meta.nodes)[0], task, deployedAt: Date.now() };
+          p.lab = { id: lab, title: info.meta.title, node: node ?? Object.keys(info.meta.nodes)[0], task, deployedAt: isUp && !reset ? p.lab?.deployedAt ?? Date.now() : Date.now() };
           if (info.meta.topology) p.topology = info.meta.topology;
           p.trace = undefined;
           p.highlight = undefined;
           p.activeTab = 'lab';
         });
         const nodes = Object.entries(res.nodes ?? {}).map(([n, s]) => `${n}:${s}`).join(' ');
-        return ok(`Lab ${lab} is up (${nodes}). The learner sees its terminals in the Lab tab. CLI notes: ${info.meta.cli ?? ''}`);
+        const kept = isUp && !reset ? ' It was already running, so any configuration on it is kept: check with lab_run (e.g. show running-config) before setting the task, and remove or build on what is there.' : ' It was freshly started with only interface addresses configured.';
+        return ok(`Lab ${lab} is up (${nodes}).${kept} The learner sees its terminals in the Lab tab. CLI notes: ${info.meta.cli ?? ''}`);
       },
     ),
     tool(
@@ -538,6 +574,14 @@ export async function runTurn(sessionId: string, userText: string, emit: Emit) {
   running.set(sessionId, abort);
   store.addMessage(sessionId, 'user', userText);
   emit({ type: 'user_message', text: userText });
+  const hintNote = /\(I opened (\d+) hints?\.\)/.exec(userText);
+  if (hintNote) {
+    const p0 = store.getPane(sessionId);
+    if (p0.question) {
+      p0.question.hintsOpened = Math.max(p0.question.hintsOpened ?? 0, Number(hintNote[1]));
+      store.savePane(sessionId, p0);
+    }
+  }
   emit({ type: 'turn_start' });
 
   const pane = store.getPane(sessionId);
@@ -552,6 +596,8 @@ export async function runTurn(sessionId: string, userText: string, emit: Emit) {
 
   let text = '';
   let error: string | undefined;
+  const started = Date.now();
+  let meta: TurnMeta | undefined;
   try {
     if (process.env.LABPANE_MOCK) {
       await runMockTurn(tools as any, userText, (t) => {
@@ -593,6 +639,14 @@ export async function runTurn(sessionId: string, userText: string, emit: Emit) {
           emit({ type: 'text_delta', text: '\n\n' });
         }
       } else if (msg.type === 'result') {
+        const u: any = (msg as any).usage ?? {};
+        meta = {
+          seconds: Math.round((Date.now() - started) / 1000),
+          inputTokens: (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0),
+          outputTokens: u.output_tokens,
+          cacheReadTokens: u.cache_read_input_tokens,
+          costUsd: (msg as any).total_cost_usd,
+        };
         if (msg.subtype !== 'success') error = `Claude stopped: ${msg.subtype}`;
         else if (msg.is_error) error = String((msg as any).result ?? 'Claude returned an error');
       }
@@ -605,9 +659,10 @@ export async function runTurn(sessionId: string, userText: string, emit: Emit) {
       error += ' (Labpane uses your Claude subscription through Claude Code. Sign in once with: docker exec -it labpane claude, then type /login.)';
     }
     text = text.trim();
-    if (text) store.addMessage(sessionId, 'assistant', text);
+    meta ??= { seconds: Math.round((Date.now() - started) / 1000) };
+    if (text) store.addMessage(sessionId, 'assistant', text, meta);
     if (error) store.addMessage(sessionId, 'error', error);
-    emit({ type: 'assistant_done', text });
+    emit({ type: 'assistant_done', text, meta });
     emit({ type: 'turn_end', error });
   }
 }

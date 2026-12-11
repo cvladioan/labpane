@@ -170,7 +170,14 @@ export function LabView({ sessionId, pane, onNode, onMap }: { sessionId: string;
           <button className="ghost" onClick={onMap}>
             Map
           </button>
-          <button className="ghost" disabled={!!busy} onClick={() => run('deploy', () => api.labDeploy(sessionId, current.id))}>
+          <button
+            className="ghost"
+            disabled={!!busy}
+            onClick={() => {
+              if (running && !confirm('Reset the lab? This erases all configuration on every device.')) return;
+              run('deploy', () => api.labDeploy(sessionId, current.id, running));
+            }}
+          >
             {busy === 'deploy' ? 'Starting…' : running ? 'Reset lab' : 'Start lab'}
           </button>
           {running && (

@@ -38,6 +38,9 @@ db.exec(`
   );
 `);
 
+const messageCols = new Set((db.prepare('PRAGMA table_info(messages)').all() as any[]).map((c) => c.name));
+if (!messageCols.has('meta')) db.exec('ALTER TABLE messages ADD COLUMN meta TEXT');
+
 // Columns added after v1. SQLite has no ADD COLUMN IF NOT EXISTS, so check first.
 const conceptCols = new Set((db.prepare('PRAGMA table_info(concepts)').all() as any[]).map((c) => c.name));
 for (const [name, def] of [
@@ -96,17 +99,18 @@ export function savePane(id: string, pane: PaneState) {
   db.prepare("UPDATE sessions SET pane = ?, updated_at = datetime('now') WHERE id = ?").run(JSON.stringify(pane), id);
 }
 
-export function addMessage(sessionId: string, role: ChatMessage['role'], text: string) {
-  db.prepare('INSERT INTO messages (session_id, role, text) VALUES (?, ?, ?)').run(sessionId, role, text);
+export function addMessage(sessionId: string, role: ChatMessage['role'], text: string, meta?: unknown) {
+  db.prepare('INSERT INTO messages (session_id, role, text, meta) VALUES (?, ?, ?, ?)').run(sessionId, role, text, meta ? JSON.stringify(meta) : null);
   db.prepare("UPDATE sessions SET updated_at = datetime('now') WHERE id = ?").run(sessionId);
 }
 
 export function getMessages(sessionId: string): ChatMessage[] {
-  return (db.prepare('SELECT id, role, text, created_at FROM messages WHERE session_id = ? ORDER BY id').all(sessionId) as any[]).map((r) => ({
+  return (db.prepare('SELECT id, role, text, created_at, meta FROM messages WHERE session_id = ? ORDER BY id').all(sessionId) as any[]).map((r) => ({
     id: r.id,
     role: r.role,
     text: r.text,
     createdAt: r.created_at,
+    ...(r.meta ? { meta: JSON.parse(r.meta) } : {}),
   }));
 }
 

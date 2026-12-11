@@ -143,15 +143,22 @@ app.get('/api/labs', async () => {
   }
 });
 
-app.post<{ Params: { id: string }; Body: { lab: string } }>('/api/sessions/:id/lab/deploy', async (req, reply) => {
+app.post<{ Params: { id: string }; Body: { lab: string; reset?: boolean } }>('/api/sessions/:id/lab/deploy', async (req, reply) => {
   const { id } = req.params;
   if (!store.getSession(id)) return reply.code(404).send({ error: 'Not found' });
   const info = await getLab(req.body.lab).catch(() => undefined);
   if (!info) return reply.code(404).send({ error: 'No such lab' });
-  const res = await deployLab(info.id);
-  if (!res.ok) return reply.code(500).send({ error: res.error ?? 'Deploy failed', output: res.output });
+  // A running lab is reused (the learner's config is kept) unless a reset is asked for.
+  const states = Object.values(info.nodes);
+  const isUp = states.length > 0 && states.every((s) => s === 'running');
+  let res: { ok: boolean; nodes?: Record<string, string>; error?: string; output?: string } = { ok: true, nodes: info.nodes };
+  if (!isUp || req.body.reset) {
+    res = await deployLab(info.id);
+    if (!res.ok) return reply.code(500).send({ error: res.error ?? 'Deploy failed', output: res.output });
+  }
   const pane = store.getPane(id);
-  pane.lab = { id: info.id, title: info.meta.title, node: pane.lab?.id === info.id ? pane.lab.node : Object.keys(info.meta.nodes)[0], task: pane.lab?.id === info.id ? pane.lab.task : undefined, deployedAt: Date.now() };
+  const same = pane.lab?.id === info.id;
+  pane.lab = { id: info.id, title: info.meta.title, node: same ? pane.lab!.node : Object.keys(info.meta.nodes)[0], task: same ? pane.lab!.task : undefined, deployedAt: isUp && !req.body.reset && same ? pane.lab!.deployedAt ?? Date.now() : Date.now() };
   if (info.meta.topology) pane.topology = info.meta.topology;
   pane.trace = undefined;
   pane.activeTab = 'lab';

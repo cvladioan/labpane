@@ -196,8 +196,12 @@ export function TopologyView(props: {
   onAsk: (text: string) => void;
   busy: boolean;
 }) {
-  const canvasRef = useRef<HTMLDivElement>(null);
   const { pane, hop: hopIdx, onHop, onView, onPredict, onGuessFault, onAsk, busy } = props;
+  const canvasRef = useRef<HTMLDivElement>(null);
+  const [bannerMin, setBannerMin] = useState(false);
+  const [noteHidden, setNoteHidden] = useState(false);
+  useEffect(() => setNoteHidden(false), [pane.highlight?.note]);
+  useEffect(() => setBannerMin(false), [pane.fault?.id, pane.fault?.status]);
   const [cmd, setCmd] = useState('');
   const topo = pane.topology;
   const trace = pane.trace;
@@ -324,17 +328,25 @@ export function TopologyView(props: {
           )}
         </div>
         {fault && (
-          <div className={`fault-banner ${fault.status}`}>
+          <div className={`fault-banner ${fault.status} ${bannerMin ? 'min' : ''}`} onClick={() => setBannerMin(!bannerMin)} title={bannerMin ? 'Show' : 'Minimise'}>
             <span className="fault-tag">{fault.status === 'open' ? 'Find the fault' : fault.status === 'solved' ? 'Fault found' : 'Fault revealed'}</span>
-            <span>{fault.symptom}</span>
-            {fault.status === 'open' ? (
-              <span className="muted small">Click a device for its show output and "Report", or click a link, to name your suspect.</span>
-            ) : (
-              fault.answer && <span className="fault-answer">{fault.answer.explanation}</span>
-            )}
+            {!bannerMin && <span>{fault.symptom}</span>}
+            {!bannerMin &&
+              (fault.status === 'open' ? (
+                <span className="muted small">
+                  The map shows the documented design; the devices may not match it. Trust show output. Click a device for output and "Report", or click a link, to name your suspect.
+                </span>
+              ) : (
+                fault.answer && <span className="fault-answer">{fault.answer.explanation}</span>
+              ))}
+            <span className="banner-toggle">{bannerMin ? '▴' : '▾'}</span>
           </div>
         )}
-        {!fault && pane.highlight?.note && <div className="topo-note">{pane.highlight.note}</div>}
+        {!fault && pane.highlight?.note && !noteHidden && (
+          <div className="topo-note" onClick={() => setNoteHidden(true)} title="Click to hide">
+            {pane.highlight.note}
+          </div>
+        )}
         {selNode && (
           <div className="device-card">
             <div className="device-card-head">

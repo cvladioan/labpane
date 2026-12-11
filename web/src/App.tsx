@@ -82,7 +82,7 @@ export default function App() {
           refreshDue();
           break;
         case 'assistant_done':
-          if (ev.text) setMessages((m) => [...m, { id: Date.now(), role: 'assistant', text: ev.text, createdAt: new Date().toISOString() }]);
+          if (ev.text) setMessages((m) => [...m, { id: Date.now(), role: 'assistant', text: ev.text, createdAt: new Date().toISOString(), meta: ev.meta }]);
           setStreaming('');
           break;
         case 'turn_end':

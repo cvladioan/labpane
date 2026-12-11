@@ -31,7 +31,7 @@ export const api = {
   send: (id: string, text: string) => fetch(`/api/sessions/${id}/messages`, { method: 'POST', ...json({ text }) }).then(j),
   stop: (id: string) => fetch(`/api/sessions/${id}/stop`, { method: 'POST' }).then(j),
   labs: () => fetch('/api/labs').then(j<{ available: boolean; labs: LabInfo[]; error?: string }>),
-  labDeploy: (id: string, lab: string) => fetch(`/api/sessions/${id}/lab/deploy`, { method: 'POST', ...json({ lab }) }).then(j),
+  labDeploy: (id: string, lab: string, reset = false) => fetch(`/api/sessions/${id}/lab/deploy`, { method: 'POST', ...json({ lab, reset }) }).then(j),
   labDestroy: (id: string) => fetch(`/api/sessions/${id}/lab/destroy`, { method: 'POST', ...json({}) }).then(j),
   setPane: (id: string, patch: Partial<Pick<PaneState, 'activeTab' | 'activeDiagram' | 'hop' | 'view'>> & { labNode?: string }) =>
     fetch(`/api/sessions/${id}/pane`, { method: 'POST', ...json(patch) }).then(j),

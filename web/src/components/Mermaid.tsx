@@ -6,7 +6,8 @@ mermaid.initialize({
   theme: 'dark',
   securityLevel: 'strict',
   fontFamily: 'Inter, system-ui, sans-serif',
-  themeVariables: { background: 'transparent', primaryColor: '#1e293b', primaryBorderColor: '#38bdf8', lineColor: '#94a3b8' },
+  themeVariables: { background: 'transparent', primaryColor: '#1e293b', primaryBorderColor: '#38bdf8', lineColor: '#94a3b8', fontSize: '15px' },
+  sequence: { messageFontSize: 15, actorFontSize: 15, noteFontSize: 14, useMaxWidth: false, wrap: true },
 });
 
 /** Renders mermaid. For sequence diagrams, `messageHops[i]` (1-based, 0 = none) makes arrow i clickable. */

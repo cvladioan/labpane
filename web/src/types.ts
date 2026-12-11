@@ -118,6 +118,9 @@ export interface Question {
   options?: string[];
   hints?: string[]; // opened one at a time; the tutor is told how many were used
   hint?: string; // v1 panes
+  tests?: string[]; // concept ids this question checks
+  hintsOpened?: number; // most hints the learner opened before answering
+  graded?: string[]; // concepts already graded for this question (first attempt counts)
 }
 
 export interface PlanStep {
@@ -169,7 +172,7 @@ export const emptyPane = (): PaneState => ({ activeTab: 'topology', diagrams: []
 // Events streamed to the browser over the websocket.
 export type ServerEvent =
   | { type: 'text_delta'; text: string }
-  | { type: 'assistant_done'; text: string }
+  | { type: 'assistant_done'; text: string; meta?: TurnMeta }
   | { type: 'tool'; name: string; summary: string }
   | { type: 'pane'; pane: PaneState }
   | { type: 'turn_start' }
@@ -197,4 +200,13 @@ export interface ChatMessage {
   role: 'user' | 'assistant' | 'tool' | 'error';
   text: string;
   createdAt: string;
+  meta?: TurnMeta;
+}
+
+export interface TurnMeta {
+  seconds: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  costUsd?: number; // API-equivalent cost; on a subscription this is not billed
 }
