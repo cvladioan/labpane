@@ -32,6 +32,22 @@ export function ModuleProgressBar({ pane }: { pane: PaneState }) {
       <div className="pp-bar" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
         <span style={{ width: `${pct}%` }} />
       </div>
+      {st.levels && (
+        <ol className="ladder" aria-label="Difficulty ladder">
+          {st.levels
+            .filter((l) => l.items || l.drills)
+            .map((l) => (
+              <li
+                key={l.level}
+                className={`rung ${l.passed ? 'passed' : ''} ${l.level === st.level ? 'cur' : ''} ${!l.passed && l.level > (st.level ?? 1) ? 'locked' : ''}`}
+                title={`${l.about}${l.attempts ? ` · ${l.attempts} answered${l.recent !== null ? `, ${Math.round(l.recent * 100)}% of the last 10` : ''}` : ''}${l.passed ? ' · passed' : l.level === st.level ? ' · reach 80% here to unlock the next level' : ''}`}
+              >
+                <span className="rung-n">{l.passed ? '✓' : l.level}</span>
+                {l.name}
+              </li>
+            ))}
+        </ol>
+      )}
     </div>
   );
 }
@@ -135,7 +151,8 @@ export function PracticeView(props: { sessionId: string; pane: PaneState; busy: 
           <div className="pc-head">
             <span className={`type-tag t-${item.type}`}>{TYPE_LABEL[item.type]}</span>
             {item.byTutor && <span className="muted small">written by your tutor</span>}
-            {item.id.startsWith('gen:') && <span className="muted small">drill</span>}
+            {item.level && <span className="level-tag">Level {item.level}</span>}
+            {item.id.startsWith('gen:') && <span className="muted small">{item.type === 'lab' ? 'generated lab' : 'drill'}</span>}
           </div>
           <div className="pc-prompt">{md(item.prompt)}</div>
 

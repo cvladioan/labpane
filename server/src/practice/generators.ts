@@ -5,6 +5,8 @@ import type { PracticeItem } from './types.js';
 import { intToIp, ipToInt, maskOf, wildcardOf, networkOf, broadcastOf, usableHosts, inSubnet } from './ipv4.js';
 import { expand6, compress6, eui64 } from './ipv6.js';
 import { generators2 } from './generators2.js';
+import { labGenerators } from './generators-lab.js';
+import { GEN_LEVEL } from './levels.js';
 
 type Gen = (r: Rng) => Omit<PracticeItem, 'id'>;
 
@@ -363,6 +365,10 @@ export const generators: Record<string, { title: string; gen: Gen }> = {
 };
 
 Object.assign(generators, generators2);
+for (const [k, g] of Object.entries(labGenerators)) {
+  generators[k] = g;
+  GEN_LEVEL[k] = g.level;
+}
 
 export function generate(type: string, seed: number): PracticeItem {
   const g = generators[type];

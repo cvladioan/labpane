@@ -75,3 +75,48 @@ test('public items never carry answers, rubrics or regexes', () => {
       assert.ok(!p.includes('"answer"') && !p.includes('"rubric"') && !p.includes('"expect"') && !p.includes('"explain"'));
     }
 });
+
+test('lab generators make valid tasks with checks for real lab nodes', () => {
+  const nodes = ['R1', 'R2', 'R3', 'PC1', 'SRV1'];
+  for (const type of Object.keys(generators).filter((t) => t.startsWith('lab-'))) {
+    for (let seed = 1; seed <= 100; seed++) {
+      const it = generate(type, seed);
+      assert.equal(it.type, 'lab');
+      assert.equal(it.lab, 'ccna-routing');
+      assert.ok(it.checks!.length >= 1);
+      for (const c of it.checks!) {
+        new RegExp(c.expect, 'm');
+        assert.ok(nodes.includes(c.node), `${type} node ${c.node}`);
+        assert.match(c.command, /^(show [a-z0-9 ._:/-]+|ping [0-9.]+)$/, `${type} command ${c.command}`);
+      }
+    }
+  }
+});
+
+test('every module with generators has drills, and every generator in the course exists', () => {
+  for (const m of loadCourse('ccna')!.chapters.flatMap((c) => c.modules))
+    for (const g of m.generators) assert.ok(generators[g.type], `${m.id}: unknown generator ${g.type}`);
+});
+
+test('ladder: a module starts at its lowest level and moves up once that level is passed', () => {
+  const m = loadCourse('ccna')!.chapters.flatMap((c) => c.modules).find((x) => x.id === 'ch08-fhrp')!;
+  const s0 = engine.moduleStats(m);
+  assert.equal(s0.level, 1);
+  // Answer level-1 items right until the level passes.
+  for (let i = 0; i < 30 && engine.moduleStats(m).level === 1; i++) {
+    const it = engine.nextItem('ccna', m, 5000 + i * 7)!;
+    engine.recordAttempt('ccna', m.id, it.id, 'ok', true);
+  }
+  const s1 = engine.moduleStats(m);
+  assert.ok(s1.levels[0].passed, 'level 1 passed');
+  assert.ok(s1.level > 1, `moved up to ${s1.level}`);
+  // Mostly current-level work from now on.
+  const { levelOf } = { levelOf: (id: string) => engine.publicItem(engine.itemById('ccna', m.id, id)!).level };
+  let atCur = 0;
+  for (let i = 0; i < 20; i++) {
+    const it = engine.nextItem('ccna', m, 9000 + i * 1013)!;
+    if (levelOf(it.id) === s1.level) atCur++;
+    engine.recordAttempt('ccna', m.id, it.id, 'ok', true);
+  }
+  assert.ok(atCur >= 10, `current-level items: ${atCur}/20`);
+});

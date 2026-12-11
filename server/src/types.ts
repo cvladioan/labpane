@@ -162,6 +162,7 @@ export interface PracticeItemView {
   hints?: string[];
   lab?: string;
   checks?: { node: string; label: string }[];
+  level?: number;
   byTutor?: boolean;
 }
 export interface PracticeResult {
@@ -181,6 +182,8 @@ export interface ModuleProgress {
   target: number;
   recent: number | null;
   mastered: boolean;
+  level?: number; // current rung of the easy-to-hard ladder
+  levels?: { level: number; name: string; about: string; items: number; drills: boolean; attempts: number; recent: number | null; passed: boolean }[];
 }
 export interface PracticePane {
   module: string;

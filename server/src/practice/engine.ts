@@ -4,6 +4,7 @@ import { findModule, type ModuleDef } from './course.js';
 import { generate } from './generators.js';
 import { checkAnswer } from './check.js';
 import type { PracticeItem } from './types.js';
+import { LEVELS, LEVEL_PASS, GEN_LEVEL, levelOf, levelOfId } from './levels.js';
 
 db.exec(`CREATE TABLE IF NOT EXISTS practice_attempts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -45,6 +46,39 @@ export interface ModuleStats {
   target: number;
   recent: number | null; // accuracy over the last MASTERY.window attempts
   mastered: boolean;
+  level: number; // current rung of the ladder (the lowest available level not yet passed)
+  levels: LevelStats[];
+}
+export interface LevelStats {
+  level: number;
+  name: string;
+  about: string;
+  items: number; // hand-written items at this level (generators add endless more)
+  drills: boolean; // generators feed this level
+  attempts: number;
+  recent: number | null; // accuracy over the last LEVEL_PASS.window attempts at this level
+  passed: boolean;
+}
+
+/** Ladder state for a module from its attempt rows. */
+export function ladder(m: ModuleDef, rows: { item_id: string; correct: number }[]) {
+  const items = allItems(m);
+  const byId = new Map(items.map((i) => [i.id, i]));
+  const genLevels = new Set(m.generators.map((g) => GEN_LEVEL[g.type] ?? 2));
+  const levels: LevelStats[] = LEVELS.map((L) => {
+    const at = rows.filter((r) => levelOfId(r.item_id, byId) === L.level);
+    const last = at.slice(-LEVEL_PASS.window);
+    const recent = last.length ? last.filter((r) => r.correct).length / last.length : null;
+    const nItems = items.filter((i) => levelOf(i) === L.level).length;
+    const drills = genLevels.has(L.level);
+    // A level with only a few written items and no drills passes once each was answered right.
+    const need = drills ? LEVEL_PASS.minAttempts : Math.min(LEVEL_PASS.minAttempts, nItems);
+    const passed = at.length >= need && (recent ?? 0) >= LEVEL_PASS.accuracy;
+    return { level: L.level, name: L.name, about: L.about, items: nItems, drills, attempts: at.length, recent, passed };
+  });
+  const avail = levels.filter((l) => l.items || l.drills);
+  const level = (avail.find((l) => !l.passed) ?? avail[avail.length - 1] ?? levels[0]).level;
+  return { level, levels };
 }
 
 export function moduleStats(m: ModuleDef): ModuleStats {
@@ -62,6 +96,7 @@ export function moduleStats(m: ModuleDef): ModuleStats {
     target: m.target,
     recent,
     mastered: done >= m.target && (recent ?? 0) >= MASTERY.accuracy,
+    ...ladder(m, rows),
   };
 }
 
@@ -89,6 +124,7 @@ export function publicItem(it: PracticeItem) {
     kind: it.kind,
     hints: it.hints,
     lab: it.lab,
+    level: levelOf(it),
     checks: it.checks?.map((c) => ({ node: c.node, label: c.label })),
   };
 }
@@ -132,25 +168,43 @@ export function nextItem(track: string, m: ModuleDef, seed = Date.now(), exclude
     const it = items.find((x) => x.id === id);
     if (it) return it;
   }
-  // 2. Unseen hand-written items. Lab items wait until a few others were done, then come every ~5th.
-  const unseen = items.filter((x) => !lastIdx.has(x.id) && x.id !== exclude);
-  const unseenLab = unseen.filter((x) => x.type === 'lab');
-  const unseenOther = unseen.filter((x) => x.type !== 'lab');
-  if (unseenLab.length && (n % 5 === 4 || !unseenOther.length)) return unseenLab[0];
-  if (unseenOther.length) return unseenOther[0];
-  // 3. Generated variants, weighted.
-  if (m.generators.length) {
-    const total = m.generators.reduce((a, g) => a + (g.weight ?? 1), 0);
-    let x = (seed % 1000) / 1000 * total;
-    for (const g of m.generators) {
+  // 2-4 follow the ladder: work at the current level, with lower levels as occasional review.
+  const { level: cur } = ladder(m, rows);
+  const lv = (it: PracticeItem) => levelOf(it);
+  const gens = (pred: (l: number) => boolean) => m.generators.filter((g) => pred(GEN_LEVEL[g.type] ?? 2));
+  const pickGen = (pool: ModuleDef['generators']) => {
+    const total = pool.reduce((a, g) => a + (g.weight ?? 1), 0);
+    let x = ((seed % 1000) / 1000) * total;
+    for (const g of pool) {
       x -= g.weight ?? 1;
       if (x < 0) return generate(g.type, seed);
     }
-    return generate(m.generators[0].type, seed);
+    return generate(pool[0].type, seed);
+  };
+  const review = cur > 1 && Math.floor(seed / 1000) % 5 === 0; // about 1 in 5
+  if (review) {
+    const low = gens((l) => l < cur);
+    if (low.length) return pickGen(low);
+    const seenLow = items.filter((x) => lv(x) < cur && x.id !== justAsked && x.id !== exclude);
+    if (seenLow.length) return seenLow.sort((a, b) => (lastIdx.get(a.id) ?? -1) - (lastIdx.get(b.id) ?? -1))[0];
   }
-  // 4. Only hand-written items: least recently answered correctly, not the one just asked.
-  const pool = items.filter((x) => x.id !== justAsked && x.id !== exclude);
-  return pool.sort((a, b) => (lastIdx.get(a.id) ?? -1) - (lastIdx.get(b.id) ?? -1))[0] ?? items[0];
+  // 2. Unseen hand-written items up to the current level, easiest first. Lab tasks come every ~5th.
+  const unseen = items.filter((x) => !lastIdx.has(x.id) && x.id !== exclude && lv(x) <= cur).sort((a, b) => lv(a) - lv(b));
+  const unseenLab = unseen.filter((x) => x.type === 'lab');
+  const unseenOther = unseen.filter((x) => x.type !== 'lab');
+  const atCur = gens((l) => l === cur);
+  if (unseenLab.length && (n % 5 === 4 || !unseenOther.length)) return unseenLab[0];
+  if (unseenOther.length && (lv(unseenOther[0]) < cur || !atCur.length || n % 2 === 0)) return unseenOther[0];
+  // 3. Generated variants at the current level, else at any unlocked level.
+  if (atCur.length) return pickGen(atCur);
+  const upTo = gens((l) => l <= cur);
+  if (upTo.length) return pickGen(upTo);
+  if (unseenOther.length) return unseenOther[0];
+  // 4. Written items up to the current level: least recently answered, not the one just asked.
+  const pool = items.filter((x) => x.id !== justAsked && x.id !== exclude && lv(x) <= cur);
+  const any = pool.length ? pool : items.filter((x) => x.id !== justAsked && x.id !== exclude);
+  if (!any.length && m.generators.length) return pickGen(m.generators);
+  return any.sort((a, b) => (lastIdx.get(a.id) ?? -1) - (lastIdx.get(b.id) ?? -1))[0] ?? items[0];
 }
 
 export function recordAttempt(track: string, moduleId: string, itemId: string, answer: string, correct: boolean) {
