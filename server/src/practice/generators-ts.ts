@@ -303,33 +303,6 @@ Default Gateway . . : ${fault === 'gw-global' ? `${pfx}::99` : 'fe80::1'}`;
       return mcq(r, `${block(c.log)}\nWhat caused this?`, c.right, ['Port security saw too many or unknown MACs (violation mode shutdown)', 'BPDU guard: a switch was plugged into a PortFast edge port', 'The link went up and down too often (bad cable/NIC)', 'Too many DHCP packets: DHCP snooping rate limit exceeded (possible starvation attack)', 'DAI rate limit exceeded: too many ARP packets on an untrusted port'], `${c.right}. Fix the cause first, then shut/no shut (or errdisable recovery).`, ['l2-security']);
     },
   },
-  'ts-wireless': {
-    title: 'Troubleshoot: wireless clients',
-    level: 4,
-    gen: (r) => {
-      const c = r.pick([
-        ['Clients see the SSID and the password is right, but the WLAN uses WPA3-only and the old laptops cannot join.', 'Older clients do not support WPA3: use WPA2/WPA3 transition mode or update them'],
-        ['Users on the 2nd floor get slow Wi-Fi; three neighbouring APs are on channels 1, 3 and 6.', 'Overlapping 2.4 GHz channels (1 and 3): use 1, 6 and 11 only'],
-        ['A new lightweight AP powers up but never shows on the WLC. It is in a different subnet from the WLC and there is no DHCP option 43 or DNS entry.', 'The AP cannot discover the WLC: add DHCP option 43 or a CISCO-CAPWAP-CONTROLLER DNS record'],
-        ['802.1X clients fail; the WLC logs "RADIUS server not responding".', 'The WLC cannot reach the RADIUS server (IP, shared secret or UDP 1812 blocked)'],
-        ['Clients connect to the SSID but get no IP; other SSIDs on the same AP work.', 'The WLAN maps to a VLAN/interface with no DHCP (wrong interface or VLAN not on the trunk to the AP/WLC)'],
-      ]);
-      return mcq(r, c[0], c[1], ['Older clients do not support WPA3: use WPA2/WPA3 transition mode or update them', 'Overlapping 2.4 GHz channels (1 and 3): use 1, 6 and 11 only', 'The AP cannot discover the WLC: add DHCP option 43 or a CISCO-CAPWAP-CONTROLLER DNS record', 'The WLC cannot reach the RADIUS server (IP, shared secret or UDP 1812 blocked)', 'The WLAN maps to a VLAN/interface with no DHCP (wrong interface or VLAN not on the trunk to the AP/WLC)'], `${c[1]}.`, ['wireless']);
-    },
-  },
-  'ts-etherchannel': {
-    title: 'Troubleshoot: EtherChannel',
-    level: 4,
-    gen: (r) => {
-      const c = r.pick([
-        { a: 'speed 1000, duplex full, switchport mode trunk, allowed vlan 10,20', b: 'speed 1000, duplex full, switchport mode trunk, allowed vlan 10,20,30', right: 'The allowed VLAN lists differ between the member ports' },
-        { a: 'speed 1000, duplex full, switchport mode trunk', b: 'speed 100, duplex full, switchport mode trunk', right: 'The member ports have different speeds' },
-        { a: 'switchport mode trunk, native vlan 99', b: 'switchport mode access, access vlan 10', right: 'One member is an access port and the other a trunk' },
-        { a: 'channel-group 1 mode active', b: 'channel-group 1 mode desirable', right: 'The two members use different protocols (LACP vs PAgP)' },
-      ]);
-      return mcq(r, `SW1 Po1 has Gi0/1 and Gi0/2. \`show etherchannel summary\` shows Gi0/1(P) and Gi0/2(s).\n\nGi0/1: \`${c.a}\`\nGi0/2: \`${c.b}\`\n\nWhy is Gi0/2 suspended?`, c.right, ['The allowed VLAN lists differ between the member ports', 'The member ports have different speeds', 'One member is an access port and the other a trunk', 'The two members use different protocols (LACP vs PAgP)', 'EtherChannel supports only one active link'], `${c.right}. Members must match speed, duplex, mode (access/trunk), VLANs (access VLAN or allowed/native) and protocol.`, ['etherchannel']);
-    },
-  },
   'fhrp-standby': {
     title: 'Read show standby brief',
     level: 3,
@@ -347,18 +320,67 @@ Vl${grp * 10}       ${grp}    ${myP} ${r.next() < 0.5 ? 'P' : ' '} ${active ? 'A
       return mcq(r, `\`show standby brief\` on R1:\n\n${block(out)}\n\nWhat does the "P" column mean?`, 'Preemption is configured', ['The port is a priority port', 'The router is passive', 'Priority was learned from the peer'], 'P = preempt: this router takes over when its priority is higher than the active one.', ['fhrp']);
     },
   },
-  'ts-fhrp': {
-    title: 'Troubleshoot: HSRP',
+  'ts-wireless': {
+    title: 'Troubleshoot: wireless clients',
     level: 4,
     gen: (r) => {
+      const ssid = r.pick(['CORP', 'STAFF', 'GUEST', 'LAB-WIFI', 'OPS']);
+      const vlan = r.pick([20, 30, 40, 110, 120]);
+      const [c1, c2, c3] = r.pick([[1, 3, 6], [1, 6, 8], [6, 9, 11], [1, 4, 11], [2, 6, 11]]);
+      const radius = `10.${r.int(1, 30)}.${r.int(1, 30)}.${r.int(5, 50)}`;
+      const sc = r.pick([
+        [`Clients see SSID ${ssid} and type the right password, but older laptops cannot join. The WLAN is set to WPA3-Personal only.`, 'Older clients do not support WPA3: use WPA2/WPA3 transition mode or update them'],
+        [`Users complain of slow Wi-Fi; three neighbouring 2.4 GHz APs are on channels ${c1}, ${c2} and ${c3}.`, 'Overlapping 2.4 GHz channels: use only 1, 6 and 11'],
+        [`A new lightweight AP in VLAN ${vlan} powers up but never joins the WLC in another subnet. There is no DHCP option 43 and no DNS entry for the controller.`, 'The AP cannot discover the WLC: add DHCP option 43 or a CISCO-CAPWAP-CONTROLLER DNS record'],
+        [`802.1X clients on ${ssid} fail; the WLC logs "RADIUS server ${radius} not responding".`, 'The WLC cannot reach the RADIUS server (IP, shared secret or UDP 1812 blocked)'],
+        [`Clients join ${ssid} but get no IP; other SSIDs on the same AP work. ${ssid} maps to VLAN ${vlan}.`, `VLAN ${vlan} has no working DHCP or is missing on the trunk to the WLC`],
+        [`An AP in FlexConnect mode at a branch loses its WAN link to the WLC and ${ssid} users there lose access to the local printer.`, 'The WLAN is centrally switched: enable FlexConnect local switching for it'],
+        [`${ssid} works next to the AP but drops 15 m away, behind a concrete wall, on 5 GHz.`, '5 GHz has shorter range and is attenuated more by walls: add an AP or allow 2.4 GHz'],
+        [`Clients on ${ssid} connect, but every 10-20 minutes they must log in again on a web page.`, 'Web-auth session timeout is short: raise the session/idle timeout on the guest WLAN'],
+        [`A rogue AP named ${ssid} appears in the lobby and users connect to it.`, 'An evil-twin rogue AP: locate and contain it (WLC rogue detection) and use 802.1X so clients verify the network'],
+      ] as [string, string][]);
+      const all = ['Older clients do not support WPA3: use WPA2/WPA3 transition mode or update them', 'Overlapping 2.4 GHz channels: use only 1, 6 and 11', 'The AP cannot discover the WLC: add DHCP option 43 or a CISCO-CAPWAP-CONTROLLER DNS record', 'The WLC cannot reach the RADIUS server (IP, shared secret or UDP 1812 blocked)', `VLAN ${vlan} has no working DHCP or is missing on the trunk to the WLC`, 'The WLAN is centrally switched: enable FlexConnect local switching for it', '5 GHz has shorter range and is attenuated more by walls: add an AP or allow 2.4 GHz', 'Web-auth session timeout is short: raise the session/idle timeout on the guest WLAN', 'An evil-twin rogue AP: locate and contain it (WLC rogue detection) and use 802.1X so clients verify the network'];
+      return mcq(r, sc[0], sc[1], all, `${sc[1]}.`, ['wireless']);
+    },
+  },
+  'ts-etherchannel': {
+    title: 'Troubleshoot: EtherChannel',
+    level: 4,
+    gen: (r) => {
+      const [p1, p2] = [r.int(1, 12), r.int(13, 24)].map((n) => `Gi0/${n}`);
+      const po = r.int(1, 8);
+      const v = r.shuffle([10, 20, 30, 40, 50]).slice(0, 3).sort((a, b) => a - b);
+      const nat = r.pick([1, 99, 999]);
       const c = r.pick([
-        ['Both R1 and R2 show themselves as Active for group 10.', 'They cannot hear each other\'s hellos (VLAN/link between them broken, or ACL blocking 224.0.0.2 / 224.0.0.102)'],
-        ['R1 has priority 150 but R2 (priority 100) stays Active after R1 reboots.', 'Preempt is not configured on R1'],
-        ['R1 and R2 never form a group; R1 uses group 10, R2 uses group 1.', 'The group numbers do not match'],
-        ['R1 uses HSRP version 2, R2 version 1; both claim Active.', 'The HSRP versions differ, so they do not see each other'],
-        ['R1 is Active but its uplink to the core went down; it stays Active and traffic is black-holed.', 'Interface tracking (track + decrement) is missing, so R1 does not lower its priority'],
+        { a: `switchport mode trunk\nswitchport trunk allowed vlan ${v.slice(0, 2).join(',')}`, b: `switchport mode trunk\nswitchport trunk allowed vlan ${v.join(',')}`, right: 'The allowed VLAN lists differ between the member ports' },
+        { a: 'speed 1000\nswitchport mode trunk', b: 'speed 100\nswitchport mode trunk', right: 'The member ports have different speeds' },
+        { a: `switchport mode trunk\nswitchport trunk native vlan ${nat}`, b: `switchport mode access\nswitchport access vlan ${v[0]}`, right: 'One member is an access port and the other a trunk' },
+        { a: `switchport mode trunk\nswitchport trunk native vlan ${nat}`, b: `switchport mode trunk\nswitchport trunk native vlan ${nat === 1 ? 99 : 1}`, right: 'The native VLAN differs between the member ports' },
+        { a: `switchport mode access\nswitchport access vlan ${v[0]}`, b: `switchport mode access\nswitchport access vlan ${v[1]}`, right: 'The member ports are in different access VLANs' },
+        { a: 'duplex full\nswitchport mode trunk', b: 'duplex half\nswitchport mode trunk', right: 'The member ports have different duplex settings' },
       ]);
-      return mcq(r, c[0], c[1], ['They cannot hear each other\'s hellos (VLAN/link between them broken, or ACL blocking 224.0.0.2 / 224.0.0.102)', 'Preempt is not configured on R1', 'The group numbers do not match', 'The HSRP versions differ, so they do not see each other', 'Interface tracking (track + decrement) is missing, so R1 does not lower its priority'], `${c[1]}.`, ['fhrp']);
+      const all = ['The allowed VLAN lists differ between the member ports', 'The member ports have different speeds', 'One member is an access port and the other a trunk', 'The native VLAN differs between the member ports', 'The member ports are in different access VLANs', 'The member ports have different duplex settings', 'EtherChannel supports only one active link'];
+      return mcq(r, `SW1 Po${po} has ${p1} and ${p2} (channel-group ${po} mode active on both). \`show etherchannel summary\` shows ${p1}(P) and ${p2}(s).\n\n${block(`interface ${p1}\n ${c.a.split('\n').join('\n ')}\ninterface ${p2}\n ${c.b.split('\n').join('\n ')}`)}\nWhy is ${p2} suspended?`, c.right, all, `${c.right}. Members must match speed, duplex, mode (access/trunk), access VLAN or allowed/native VLANs.`, ['etherchannel']);
+    },
+  },
+  'ts-fhrp': {
+    title: 'Troubleshoot: HSRP/VRRP',
+    level: 4,
+    gen: (r) => {
+      const g = r.int(1, 99);
+      const hp = r.pick([110, 120, 150, 200]);
+      const v = r.pick([10, 20, 30, 100]);
+      const sc = r.pick([
+        [`Both R1 and R2 show themselves as Active for HSRP group ${g} on VLAN ${v}.`, 'They cannot hear each other\'s hellos (VLAN/link between them broken, or ACL blocking 224.0.0.2 / 224.0.0.102)'],
+        [`R1 has priority ${hp} but R2 (priority 100) stays Active after R1 reboots.`, 'Preempt is not configured on R1'],
+        [`R1 uses \`standby ${g} ip ...\`, R2 uses \`standby ${g + 1} ip ...\`; both are Active.`, 'The group numbers do not match'],
+        [`R1 runs HSRP version 2 for group ${g}, R2 version 1; both claim Active.`, 'The HSRP versions differ, so they do not see each other'],
+        [`R1 (priority ${hp}) is Active but its uplink to the core went down; it stays Active and VLAN ${v} traffic is black-holed.`, 'Interface tracking (track + decrement) is missing, so R1 does not lower its priority'],
+        [`R1's virtual IP for group ${g} is 10.${v}.0.254 and R2's is 10.${v}.0.253.`, 'The virtual IPs differ: both routers must use the same virtual IP'],
+        [`PCs in VLAN ${v} use 10.${v}.0.1 (R1's real IP) as gateway; when R1 fails they lose access although R2 takes over HSRP.`, 'Hosts must use the virtual IP as their default gateway, not a router\'s real IP'],
+      ] as [string, string][]);
+      const all = ['They cannot hear each other\'s hellos (VLAN/link between them broken, or ACL blocking 224.0.0.2 / 224.0.0.102)', 'Preempt is not configured on R1', 'The group numbers do not match', 'The HSRP versions differ, so they do not see each other', 'Interface tracking (track + decrement) is missing, so R1 does not lower its priority', 'The virtual IPs differ: both routers must use the same virtual IP', 'Hosts must use the virtual IP as their default gateway, not a router\'s real IP'];
+      return mcq(r, sc[0], sc[1], all, `${sc[1]}.`, ['fhrp']);
     },
   },
   'ts-ops': {
@@ -366,42 +388,65 @@ Vl${grp * 10}       ${grp}    ${myP} ${r.next() < 0.5 ? 'P' : ' '} ${active ? 'A
     level: 4,
     gen: (r) => {
       const lvl = r.int(2, 4);
-      const c = r.pick([
-        [`The syslog server receives nothing when interfaces go up/down (severity 5). R1 has \`logging host 10.1.1.50\` and \`logging trap ${lvl}\`.`, `logging trap ${lvl} only sends severity 0-${lvl}; link up/down is 5 (notifications)`],
-        ['The NMS polls R1 with community "netops" and times out. R1 has `snmp-server community NetOps RO 10`, and ACL 10 permits the NMS.', 'The community string does not match (it is case-sensitive)'],
-        ['The NMS (10.1.1.20) times out polling R1. R1: `snmp-server community netops RO 10`, `access-list 10 permit 10.1.2.0 0.0.0.255`.', 'ACL 10 does not permit the NMS address'],
+      const nms = `10.${r.int(1, 50)}.${r.int(1, 50)}.${r.int(10, 99)}`;
+      const otherNet = nms.replace(/\.\d+\.\d+$/, `.${r.int(51, 99)}.0`);
+      const comm = r.pick(['netops', 'monitor', 'noc-ro', 'labRO']);
+      const wrongCase = comm.charAt(0).toUpperCase() + comm.slice(1);
+      const acl = r.int(10, 99);
+      const sc = r.pick([
+        [`The syslog server ${nms} receives nothing when interfaces go up/down (severity 5). R1 has \`logging host ${nms}\` and \`logging trap ${lvl}\`.`, `logging trap ${lvl} only sends severity 0-${lvl}; link up/down is 5 (notifications)`],
+        [`The NMS ${nms} polls R1 with community "${comm}" and times out. R1 has \`snmp-server community ${wrongCase} RO ${acl}\`, and ACL ${acl} permits the NMS.`, 'The community string does not match (it is case-sensitive)'],
+        [`The NMS ${nms} times out polling R1. R1: \`snmp-server community ${comm} RO ${acl}\`, \`access-list ${acl} permit ${otherNet} 0.0.0.255\`.`, `ACL ${acl} does not permit the NMS address`],
         ['`copy scp:` to R1 fails with "Permission denied". The admin can SSH in fine.', 'SCP server is not enabled or AAA authorization is missing (ip scp server enable + aaa authorization exec)'],
         ['Syslog messages arrive, but timestamps are wrong and differ between routers.', 'No NTP: the clocks are not synchronised (and service timestamps should use datetime)'],
-      ]);
-      return mcq(r, c[0], c[1], [`logging trap ${lvl} only sends severity 0-${lvl}; link up/down is 5 (notifications)`, 'The community string does not match (it is case-sensitive)', 'ACL 10 does not permit the NMS address', 'SCP server is not enabled or AAA authorization is missing (ip scp server enable + aaa authorization exec)', 'No NTP: the clocks are not synchronised (and service timestamps should use datetime)'], `${c[1]}.`, ['ops']);
+        [`The NMS tries \`snmpset\` with community "${comm}" to change an interface description and gets an error; reads work. R1: \`snmp-server community ${comm} RO\`.`, 'The community is read-only (RO); writes need an RW community or SNMPv3 with write access'],
+        [`Traps never reach ${nms}. R1 has \`snmp-server host ${nms} version 2c ${comm}\` but no \`snmp-server enable traps\`.`, 'Traps are not enabled (snmp-server enable traps)'],
+        [`A firewall between R1 and the syslog server ${nms} only allows TCP 514.`, 'Syslog uses UDP 514 by default, so it is blocked'],
+      ] as [string, string][]);
+      const all = [`logging trap ${lvl} only sends severity 0-${lvl}; link up/down is 5 (notifications)`, 'The community string does not match (it is case-sensitive)', `ACL ${acl} does not permit the NMS address`, 'SCP server is not enabled or AAA authorization is missing (ip scp server enable + aaa authorization exec)', 'No NTP: the clocks are not synchronised (and service timestamps should use datetime)', 'The community is read-only (RO); writes need an RW community or SNMPv3 with write access', 'Traps are not enabled (snmp-server enable traps)', 'Syslog uses UDP 514 by default, so it is blocked'];
+      return mcq(r, sc[0], sc[1], all, `${sc[1]}.`, ['ops']);
     },
   },
   'ts-device-access': {
     title: 'Troubleshoot: SSH and device access',
     level: 4,
     gen: (r) => {
-      const c = r.pick([
-        ['SSH to R1 is refused. `show ip ssh` says "SSH Disabled - version 1.99". There is a hostname and `ip domain-name lab.local`.', 'No RSA key: run crypto key generate rsa modulus 2048'],
-        ['SSH connects, then closes at once. VTY lines have `login local`, but `show running-config | include username` is empty.', 'No local user exists, so login local cannot authenticate anyone'],
-        ['Telnet works but SSH is refused. VTY lines: `transport input telnet`.', 'The VTY lines only allow Telnet: use transport input ssh'],
-        ['Admins can no longer log in after the TACACS+ server went down. `aaa authentication login default group tacacs+`.', 'No local fallback: add local to the method list (group tacacs+ local)'],
-        ['SSH to R1 times out from the admin VLAN but works from the server VLAN. VTY lines have `access-class 5 in`.', 'ACL 5 on the VTY lines does not permit the admin subnet'],
-      ]);
-      return mcq(r, c[0], c[1], ['No RSA key: run crypto key generate rsa modulus 2048', 'No local user exists, so login local cannot authenticate anyone', 'The VTY lines only allow Telnet: use transport input ssh', 'No local fallback: add local to the method list (group tacacs+ local)', 'ACL 5 on the VTY lines does not permit the admin subnet'], `${c[1]}.`, ['device-access']);
+      const acl = r.int(1, 99);
+      const adm = `10.${r.int(1, 99)}.${r.int(1, 99)}.0`;
+      const host = r.pick(['R1', 'SW1', 'CORE1', 'EDGE1']);
+      const sc = r.pick([
+        [`SSH to ${host} is refused. \`show ip ssh\` says "SSH Disabled - version 1.99". It has a hostname and \`ip domain-name lab.local\`.`, 'No RSA key: run crypto key generate rsa modulus 2048 (or larger)'],
+        [`SSH to ${host} connects, then closes. VTY lines have \`login local\`, but there is no \`username\` in the config.`, 'No local user exists, so login local cannot authenticate anyone'],
+        [`Telnet to ${host} works but SSH is refused. VTY lines: \`transport input telnet\`.`, 'The VTY lines only allow Telnet: use transport input ssh'],
+        [`Admins cannot log in to ${host} since the TACACS+ server went down. \`aaa authentication login default group tacacs+\`.`, 'No local fallback: add local to the method list (group tacacs+ local)'],
+        [`SSH to ${host} times out from the admin subnet ${adm}/24. VTY lines have \`access-class ${acl} in\` and ACL ${acl} permits only the server VLAN.`, `ACL ${acl} on the VTY lines does not permit the admin subnet`],
+        [`\`crypto key generate rsa\` on ${host} fails with "Please define a domain-name first".`, 'Configure ip domain-name (and a hostname other than the default) before generating keys'],
+        [`A new admin logs in to ${host} but lands in user EXEC (>) and \`enable\` asks for a password nobody knows.`, 'Give the user privilege 15 (username ... privilege 15) or set an enable secret'],
+        [`\`show running-config\` on ${host} shows \`enable password Cisco123\` in clear text.`, 'Use enable secret (hashed) instead, and service password-encryption for other passwords'],
+      ] as [string, string][]);
+      const all = ['No RSA key: run crypto key generate rsa modulus 2048 (or larger)', 'No local user exists, so login local cannot authenticate anyone', 'The VTY lines only allow Telnet: use transport input ssh', 'No local fallback: add local to the method list (group tacacs+ local)', `ACL ${acl} on the VTY lines does not permit the admin subnet`, 'Configure ip domain-name (and a hostname other than the default) before generating keys', 'Give the user privilege 15 (username ... privilege 15) or set an enable secret', 'Use enable secret (hashed) instead, and service password-encryption for other passwords'];
+      return mcq(r, sc[0], sc[1], all, `${sc[1]}.`, ['device-access']);
     },
   },
   'ts-api': {
     title: 'Troubleshoot: REST API calls',
     level: 4,
     gen: (r) => {
-      const c = r.pick([
-        ['GET https://catc.lab/dna/intent/api/v1/network-device returns 401.', 'The auth token is missing or expired: get a new token and send it in the header'],
-        ['POST to create a site returns 400 with "Invalid JSON".', 'The request body is not valid JSON (quotes, commas, brackets)'],
-        ['GET .../network-device/abc123 returns 404.', 'The device ID or URL path does not exist'],
-        ['A script with a valid token gets 403 when it tries to DELETE a device.', 'The account is authenticated but not authorised for that action'],
-        ['The script sends `{"hostname": "SW1"}` with a GET request and nothing is created.', 'GET only reads: creating needs POST'],
-      ]);
-      return mcq(r, c[0], c[1], ['The auth token is missing or expired: get a new token and send it in the header', 'The request body is not valid JSON (quotes, commas, brackets)', 'The device ID or URL path does not exist', 'The account is authenticated but not authorised for that action', 'GET only reads: creating needs POST'], `${c[1]}.`, ['rest']);
+      const id = Array.from({ length: 8 }, () => r.int(0, 15).toString(16)).join('');
+      const path = r.pick(['network-device', 'site', 'interface', 'client-health']);
+      const host = r.pick(['catc.lab', 'controller.corp', '10.10.20.85']);
+      const sc = r.pick([
+        [`GET https://${host}/dna/intent/api/v1/${path} returns 401.`, 'The auth token is missing or expired: get a new token and send it in the header'],
+        [`POST https://${host}/dna/intent/api/v1/${path} returns 400 with "Invalid JSON".`, 'The request body is not valid JSON (quotes, commas, brackets)'],
+        [`GET https://${host}/dna/intent/api/v1/${path}/${id} returns 404.`, 'The ID or URL path does not exist'],
+        [`A script with a valid token gets 403 on DELETE https://${host}/dna/intent/api/v1/${path}/${id}.`, 'The account is authenticated but not authorised for that action'],
+        [`The script sends \`{"hostname": "SW1"}\` with GET to /${path} and nothing is created.`, 'GET only reads: creating needs POST'],
+        [`POST to /${path} returns 415 Unsupported Media Type.`, 'The Content-Type header is missing or wrong: send application/json'],
+        [`Calls to https://${host} return 500 for every request, from every client.`, 'A server-side error: the controller itself has a problem, not the request'],
+        [`The script gets 429 Too Many Requests after a loop of calls to /${path}.`, 'Rate limit hit: slow down / add back-off and retry later'],
+      ] as [string, string][]);
+      const all = ['The auth token is missing or expired: get a new token and send it in the header', 'The request body is not valid JSON (quotes, commas, brackets)', 'The ID or URL path does not exist', 'The account is authenticated but not authorised for that action', 'GET only reads: creating needs POST', 'The Content-Type header is missing or wrong: send application/json', 'A server-side error: the controller itself has a problem, not the request', 'Rate limit hit: slow down / add back-off and retry later'];
+      return mcq(r, sc[0], sc[1], all, `${sc[1]}.`, ['rest']);
     },
   },
 };
