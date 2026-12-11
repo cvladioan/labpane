@@ -7,8 +7,11 @@ v1 covers CCNA. Linux and Kubernetes tracks, and SSH terminals into lab VMs, com
 ## How it works
 
 - **Tutor**: Claude Code, run through the Claude Agent SDK, so it uses your Claude subscription. It has no shell or file access, only the tutor tools in `server/src/tutor.ts`.
-- **Teaching loop**: probe, plan, teach, practice, record (see `server/src/prompt.ts`).
-- **Pane tools**: `show_topology`, `edit_topology`, `highlight`, `trace_packet`, `show_diagram`, `ask_question`, `clear_question`, `set_plan`, `record_understanding`, `get_reference`, `focus_tab`.
+- **Teaching loop**: review, probe, plan, teach, practice, record (see `server/src/prompt.ts`). One question per message, a three-rung hint ladder before any answer, faded worked examples for procedures, quick retrieval for facts, difficulty aimed at 70-85% right.
+- **Spaced review**: every graded answer schedules the concept 1, 3, 7, 21 or 60 days out (wrong resets to 1 day, `server/src/review.ts`). The tutor opens sessions with what is due; the Progress tab shows accuracy, next review and a Start review button.
+- **Break-fix scenarios**: the tutor plants a fault (kept server-side, never sent to the browser), sets matching show output on the devices and pins a ticket; you troubleshoot until you name the fault or give up.
+- **Map**: Physical / L2 / L3 views (VLAN and trunk colouring, STP blocked ports and root bridges, IPs, OSPF adjacencies, HSRP and DR badges), per-device CLI output on click, and each device's MAC/ARP/NAT tables filling up as you step a trace. Built-in variants of the reference lab: `ccna-hsrp`, `ccna-etherchannel`, `ccna-ipv6`, `ccna-ospf-multiarea`, `ccna-wireless`.
+- **Pane tools**: `show_topology`, `edit_topology`, `highlight`, `trace_packet`, `show_diagram`, `ask_question`, `clear_question`, `set_plan`, `record_understanding`, `get_reference`, `focus_tab`, `set_view`, `set_device_output`, `start_scenario`, `end_scenario`.
 - **Storage**: SQLite in the data volume (sessions, chat, pane state, concept map). Claude Code's login and session history also live there (`/data/claude`).
 - **Stack**: Fastify + WebSocket (server), React + React Flow + Mermaid (web), one Docker image.
 
@@ -36,7 +39,10 @@ Settings (environment in `compose.yaml`):
 ```sh
 cd server && npm i && LABPANE_MOCK=1 npm run dev   # API on :3100
 cd web && npm i && npm run dev                      # UI on :5173, proxies /api
+cd server && npm test                               # review scheduling + topology integrity
 ```
+
+In mock mode, a message containing "fault" starts a scripted break-fix scenario and "give up" ends it.
 
 ## Study content
 

@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { emptyPane, type ChatMessage, type Concept, type PaneState } from './types.js';
+import type { ReviewState } from './review.js';
 
 const dataDir = process.env.LABPANE_DATA ?? path.resolve('data');
 mkdirSync(dataDir, { recursive: true });
@@ -36,6 +37,17 @@ db.exec(`
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
 `);
+
+// Columns added after v1: add them to existing databases.
+const addColumn = (table: string, col: string, def: string) => {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+  if (!cols.some((c) => c.name === col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+};
+addColumn('concepts', 'recent', "TEXT NOT NULL DEFAULT '[]'");
+addColumn('concepts', 'attempts', 'INTEGER NOT NULL DEFAULT 0');
+addColumn('concepts', 'interval_days', 'REAL NOT NULL DEFAULT 0');
+addColumn('concepts', 'due_at', 'TEXT');
+addColumn('sessions', 'secret', 'TEXT'); // the active break-fix fault, never sent to the browser
 
 export interface SessionRow {
   id: string;
@@ -108,10 +120,37 @@ export function listConcepts(track?: string): Concept[] {
     evidence: r.evidence ?? undefined,
     prereqs: JSON.parse(r.prereqs),
     updatedAt: r.updated_at,
+    recent: JSON.parse(r.recent),
+    attempts: r.attempts,
+    intervalDays: r.interval_days,
+    dueAt: r.due_at ?? undefined,
   }));
 }
 
-export function upsertConcept(c: Omit<Concept, 'updatedAt'>) {
+export function getConcept(id: string) {
+  return listConcepts().find((c) => c.id === id);
+}
+
+export function saveReview(id: string, r: ReviewState) {
+  db.prepare('UPDATE concepts SET recent = ?, attempts = ?, interval_days = ?, due_at = ? WHERE id = ?').run(
+    JSON.stringify(r.recent),
+    r.attempts,
+    r.intervalDays,
+    r.dueAt ?? null,
+    id,
+  );
+}
+
+export function getSecret(sessionId: string): any {
+  const row = db.prepare('SELECT secret FROM sessions WHERE id = ?').get(sessionId) as { secret: string | null } | undefined;
+  return row?.secret ? JSON.parse(row.secret) : undefined;
+}
+
+export function setSecret(sessionId: string, secret: unknown) {
+  db.prepare('UPDATE sessions SET secret = ? WHERE id = ?').run(secret === undefined ? null : JSON.stringify(secret), sessionId);
+}
+
+export function upsertConcept(c: Pick<Concept, 'id' | 'track' | 'name' | 'status' | 'evidence' | 'prereqs'>) {
   db.prepare(
     `INSERT INTO concepts (id, track, name, status, evidence, prereqs) VALUES (?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET name = excluded.name, status = excluded.status,

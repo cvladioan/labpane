@@ -7,7 +7,20 @@ export interface TopoInterface {
   ip?: string; // "192.168.10.1/24"
   mac?: string;
   vlan?: string; // "10" (access) or "trunk 10,20,99"
+  ipv6?: string; // "2001:db8:10::1/64"
   note?: string;
+}
+
+/** A state marker drawn on the map. layer picks the view it shows in: l2 (VLAN/STP view) or l3 (IP/routing view). */
+export interface Badge {
+  text: string;
+  layer: 'l2' | 'l3';
+}
+
+/** Simulated CLI output, shown when the learner clicks a device. */
+export interface ShowOutput {
+  command: string; // "show ip route"
+  output: string;
 }
 
 export interface TopoNode {
@@ -18,6 +31,8 @@ export interface TopoNode {
   y: number;
   interfaces?: TopoInterface[];
   note?: string;
+  badges?: Badge[]; // "STP root VLAN 10", "DR", "HSRP active"
+  show?: ShowOutput[];
 }
 
 export interface TopoLink {
@@ -28,6 +43,8 @@ export interface TopoLink {
   bIf?: string;
   label?: string; // "trunk 10,20,99" or "10.0.12.0/30"
   style?: 'solid' | 'dashed';
+  badges?: Badge[]; // "OSPF FULL", "Po1"
+  blocked?: { end: 'a' | 'b'; note?: string }[]; // STP blocking port at that end of the link
 }
 
 export interface TopoArea {
@@ -62,6 +79,7 @@ export interface Hop {
   decidedBy?: { table: string; entry: string }; // { table: "MAC table", entry: "0000.0c00.1100 -> Gi0/2" }
   headers: HeaderFields;
   changed?: string[]; // field paths changed at this hop, e.g. ["l2.srcMac","l3.ttl"]
+  learned?: { table: string; entry: string }[]; // entries the device at `at` adds or updates at this hop
   note?: string;
 }
 
@@ -82,8 +100,20 @@ export interface Question {
   prompt: string;
   kind: 'mcq' | 'free' | 'cli';
   options?: string[];
-  hint?: string;
+  hints?: string[]; // revealed one at a time, smallest nudge first
 }
+
+/** A break-fix exercise. The fault itself stays on the server until the scenario ends. */
+export interface Scenario {
+  id: string;
+  title: string;
+  symptom: string; // what the user/helpdesk reports
+  status: 'open' | 'solved' | 'revealed';
+  fault?: string; // filled in when the scenario ends
+  fix?: string;
+}
+
+export type TopoView = 'physical' | 'l2' | 'l3';
 
 export interface PlanStep {
   title: string;
@@ -104,6 +134,8 @@ export interface PaneState {
   activeDiagram?: string;
   question?: Question;
   plan?: LessonPlan;
+  view?: TopoView;
+  scenario?: Scenario;
 }
 
 export const emptyPane = (): PaneState => ({ activeTab: 'topology', diagrams: [] });
@@ -126,7 +158,14 @@ export interface Concept {
   evidence?: string;
   prereqs: string[];
   updatedAt: string;
+  // Spaced review: outcomes of recent answers (newest last), the current interval and when it is next due.
+  recent: Outcome[];
+  attempts: number;
+  intervalDays: number;
+  dueAt?: string; // ISO time
 }
+
+export type Outcome = 'correct' | 'partial' | 'wrong';
 
 export interface ChatMessage {
   id: number;

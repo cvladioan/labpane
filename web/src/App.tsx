@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, subscribe, type SessionInfo } from './api';
-import type { ChatMessage, Concept, PaneState, ServerEvent } from './types';
+import type { ChatMessage, Concept, PaneState, ServerEvent, TopoView } from './types';
 import { Chat, type Activity } from './components/Chat';
 import { Pane } from './components/Pane';
 
@@ -19,6 +19,8 @@ export default function App() {
   const [draft, setDraft] = useState('');
   const [split, setSplit] = useState(() => Number(localStorage.getItem('labpane.split')) || 38);
   const [menu, setMenu] = useState(false);
+  // Hints the learner opened on the pinned question, sent with their answer so the tutor can grade fairly.
+  const [hints, setHints] = useState<{ q?: string; n: number }>({ n: 0 });
   const track = sessions.find((s) => s.id === current)?.track ?? 'ccna';
 
   const refreshSessions = useCallback(() => api.sessions().then(setSessions), []);
@@ -100,8 +102,9 @@ export default function App() {
     setDraft('');
     setMessages((m) => [...m, { id: Date.now(), role: 'user', text, createdAt: new Date().toISOString() }]);
     setRunning(true);
+    const hintsUsed = hints.q && hints.q === pane.question?.id ? hints.n : 0;
     try {
-      await api.send(current, text);
+      await api.send(current, text, hintsUsed);
     } catch (e: any) {
       setRunning(false);
       setError(e.message);
@@ -126,6 +129,10 @@ export default function App() {
   const setTab = (t: PaneState['activeTab']) => {
     setPane((p) => ({ ...p, activeTab: t }));
     if (current) api.setPane(current, { activeTab: t });
+  };
+  const setView = (v: TopoView) => {
+    setPane((p) => ({ ...p, view: v }));
+    if (current) api.setPane(current, { view: v });
   };
   const setDiagram = (id: string) => {
     setPane((p) => ({ ...p, activeDiagram: id }));
@@ -200,7 +207,15 @@ export default function App() {
             document.body.classList.add('resizing');
           }}
         />
-        <Pane pane={pane} concepts={concepts} onTab={setTab} onDiagram={setDiagram} onPick={(t) => setDraft(t)} />
+        <Pane
+          pane={pane}
+          concepts={concepts}
+          onTab={setTab}
+          onDiagram={setDiagram}
+          onView={setView}
+          onPick={(t) => setDraft(t)}
+          onHint={(q, n) => setHints({ q, n })}
+        />
       </main>
     </div>
   );

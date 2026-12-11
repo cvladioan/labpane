@@ -3,7 +3,18 @@ import { Mermaid } from './Mermaid';
 
 const label = { solid: 'Solid', shaky: 'Shaky', unknown: 'Not yet' } as const;
 
-export function ProgressView({ concepts }: { concepts: Concept[] }) {
+const isDue = (c: Concept, now: number) => !!c.dueAt && Date.parse(c.dueAt) <= now;
+const acc = (c: Concept) =>
+  c.recent.length ? Math.round((100 * c.recent.reduce((s, o) => s + (o === 'correct' ? 1 : o === 'partial' ? 0.5 : 0), 0)) / c.recent.length) : undefined;
+
+function nextReview(c: Concept, now: number) {
+  if (!c.dueAt) return '';
+  const days = Math.round((Date.parse(c.dueAt) - now) / 86_400_000);
+  if (days <= 0) return 'due now';
+  return days === 1 ? 'tomorrow' : `in ${days} days`;
+}
+
+export function ProgressView({ concepts, onPick }: { concepts: Concept[]; onPick: (text: string) => void }) {
   if (!concepts.length)
     return (
       <div className="empty">
@@ -23,12 +34,22 @@ export function ProgressView({ concepts }: { concepts: Concept[] }) {
   ].join('\n');
   const counts = { solid: 0, shaky: 0, unknown: 0 };
   concepts.forEach((c) => counts[c.status]++);
+  const now = Date.now();
+  const due = concepts.filter((c) => isDue(c, now));
   return (
     <div className="progress">
       <div className="progress-counts">
         {(['solid', 'shaky', 'unknown'] as const).map((s) => (
           <span key={s} className={`badge ${s}`}>{label[s]}: {counts[s]}</span>
         ))}
+        <span className="spacer" />
+        {due.length > 0 ? (
+          <button className="btn small primary" onClick={() => onPick(`Let's do my spaced review first (${due.length} due).`)}>
+            Start review ({due.length} due)
+          </button>
+        ) : (
+          <span className="muted small">Nothing due for review</span>
+        )}
       </div>
       <div className="diagram-stage"><Mermaid source={graph} /></div>
       <table className="kv concepts">
@@ -37,6 +58,10 @@ export function ProgressView({ concepts }: { concepts: Concept[] }) {
             <tr key={c.id}>
               <td><span className={`badge ${c.status}`}>{label[c.status]}</span></td>
               <td>{c.name}</td>
+              <td className="small nowrap">
+                {acc(c) !== undefined && <span title={`${c.recent.length} recent answers`}>{acc(c)}% </span>}
+                <span className={isDue(c, now) ? 'due' : 'muted'}>{nextReview(c, now)}</span>
+              </td>
               <td className="muted small">{c.evidence}</td>
             </tr>
           ))}

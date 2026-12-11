@@ -67,7 +67,7 @@ app.delete<{ Params: { id: string } }>('/api/sessions/:id', async (req) => {
   return { ok: true };
 });
 
-app.post<{ Params: { id: string }; Body: { text: string } }>('/api/sessions/:id/messages', async (req, reply) => {
+app.post<{ Params: { id: string }; Body: { text: string; hintsUsed?: number } }>('/api/sessions/:id/messages', async (req, reply) => {
   const { id } = req.params;
   const text = req.body?.text?.trim();
   if (!text) return reply.code(400).send({ error: 'Empty message' });
@@ -75,7 +75,8 @@ app.post<{ Params: { id: string }; Body: { text: string } }>('/api/sessions/:id/
   if (isRunning(id)) return reply.code(409).send({ error: 'A reply is already in progress' });
   // Title new sessions from their first message.
   if (store.getMessages(id).length === 0) store.renameSession(id, text.slice(0, 60));
-  runTurn(id, text, broadcast(id)).catch((e) => {
+  const hintsUsed = Math.max(0, Math.min(10, Number(req.body.hintsUsed) || 0));
+  runTurn(id, text, broadcast(id), hintsUsed).catch((e) => {
     app.log.error(e);
     broadcast(id)({ type: 'turn_end', error: String(e?.message ?? e) });
   });
@@ -88,10 +89,11 @@ app.post<{ Params: { id: string } }>('/api/sessions/:id/stop', async (req) => {
 });
 
 // UI-side pane changes (tab switches) so a reload comes back to the same view.
-app.post<{ Params: { id: string }; Body: Partial<Pick<PaneState, 'activeTab' | 'activeDiagram'>> }>('/api/sessions/:id/pane', async (req) => {
+app.post<{ Params: { id: string }; Body: Partial<Pick<PaneState, 'activeTab' | 'activeDiagram' | 'view'>> }>('/api/sessions/:id/pane', async (req) => {
   const pane = store.getPane(req.params.id);
   if (req.body.activeTab) pane.activeTab = req.body.activeTab;
   if (req.body.activeDiagram) pane.activeDiagram = req.body.activeDiagram;
+  if (req.body.view && ['physical', 'l2', 'l3'].includes(req.body.view)) pane.view = req.body.view;
   store.savePane(req.params.id, pane);
   return { ok: true };
 });

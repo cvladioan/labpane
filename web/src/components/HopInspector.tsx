@@ -55,6 +55,16 @@ export function HopInspector({ trace, index, onIndex }: { trace: PacketTrace; in
   if (prev) for (const f of FIELDS) if (get(prev.headers, f.path) !== get(hop.headers, f.path)) changed.add(f.path);
   const rows = FIELDS.filter((f) => get(hop.headers, f.path) !== undefined || (prev && get(prev.headers, f.path) !== undefined));
 
+  // Every table entry learned up to this hop, grouped per device and table; this hop's entries are marked new.
+  const tables = new Map<string, { entry: string; fresh: boolean }[]>();
+  trace.hops.slice(0, i + 1).forEach((h, k) => {
+    for (const l of h.learned ?? []) {
+      const key = `${h.at} · ${l.table}`;
+      const list = (tables.get(key) ?? []).filter((e) => e.entry !== l.entry);
+      tables.set(key, [...list, { entry: l.entry, fresh: k === i }]);
+    }
+  });
+
   return (
     <div className="inspector">
       <div className="inspector-bar">
@@ -87,6 +97,21 @@ export function HopInspector({ trace, index, onIndex }: { trace: PacketTrace; in
             </div>
           )}
           {hop.note && <p className="muted small">{hop.note}</p>}
+          {tables.size > 0 && (
+            <div className="tables">
+              {[...tables].map(([key, entries]) => (
+                <div key={key} className="table-block">
+                  <div className="table-name">{key}</div>
+                  {entries.map((e) => (
+                    <div key={e.entry} className={`table-entry mono ${e.fresh ? 'fresh' : ''}`}>
+                      {e.fresh && <span className="new-tag">new</span>}
+                      {e.entry}
+                    </div>
+                  ))}
+                </div>
+              ))}
+            </div>
+          )}
         </div>
         <table className="headers">
           <tbody>

@@ -22,9 +22,9 @@ export const api = {
     fetch(`/api/sessions/${id}`).then(j<{ session: SessionInfo; messages: ChatMessage[]; pane: PaneState; running: boolean }>),
   rename: (id: string, title: string) => fetch(`/api/sessions/${id}`, { method: 'PATCH', ...json({ title }) }).then(j),
   remove: (id: string) => fetch(`/api/sessions/${id}`, { method: 'DELETE' }).then(j),
-  send: (id: string, text: string) => fetch(`/api/sessions/${id}/messages`, { method: 'POST', ...json({ text }) }).then(j),
+  send: (id: string, text: string, hintsUsed = 0) => fetch(`/api/sessions/${id}/messages`, { method: 'POST', ...json({ text, hintsUsed }) }).then(j),
   stop: (id: string) => fetch(`/api/sessions/${id}/stop`, { method: 'POST' }).then(j),
-  setPane: (id: string, patch: Partial<Pick<PaneState, 'activeTab' | 'activeDiagram'>>) =>
+  setPane: (id: string, patch: Partial<Pick<PaneState, 'activeTab' | 'activeDiagram' | 'view'>>) =>
     fetch(`/api/sessions/${id}/pane`, { method: 'POST', ...json(patch) }).then(j),
   concepts: (track: string) => fetch(`/api/concepts?track=${track}`).then(j<Concept[]>),
 };
