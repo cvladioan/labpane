@@ -20,7 +20,7 @@ import { HopInspector } from './HopInspector';
 import { tablesAt, updatesAt } from '../trace';
 
 const NODE_W = 120;
-const ICON = 44;
+const ICON = 36;
 
 const VLAN_COLORS: Record<string, string> = { '10': '#38bdf8', '20': '#a78bfa', '30': '#f472b6', '99': '#94a3b8' };
 const PALETTE = ['#22d3ee', '#fb923c', '#4ade80', '#facc15', '#f87171', '#c084fc'];
@@ -86,18 +86,19 @@ function LinkEdge({ id, sourceX, sourceY, targetX, targetY, data }: EdgeProps<Ed
   const path = `M ${sx},${sy} L ${tx},${ty}`;
   const at = (f: number) => ({ x: sx + (tx - sx) * f, y: sy + (ty - sy) * f });
   const mid = at(0.5);
-  // Keep end labels clear of the 56px icons on short links.
-  const endF = Math.min(0.3, Math.max(0.16, 48 / len));
+  // Keep end labels clear of the 44px icons on short links.
+  const endF = Math.min(0.3, Math.max(0.14, 38 / len));
   const aPos = at(endF);
   const bPos = at(1 - endF);
-  const aMark = at(Math.min(0.42, endF + 26 / len));
-  const bMark = at(Math.max(0.58, 1 - endF - 26 / len));
+  const aMark = at(Math.min(0.42, endF + 22 / len));
+  const bMark = at(Math.max(0.58, 1 - endF - 22 / len));
 
   let stroke: string | undefined;
-  let label = l.label;
+  // One short label per link at most: VLAN colour and the legend already say what access links carry.
+  let label = l.kind === 'access' || l.kind === 'trunk' ? undefined : l.label;
   if (d.view === 'l2') {
     if (l.kind === 'access' && l.vlans?.length) stroke = vlanColor(l.vlans[0]);
-    if (l.kind === 'trunk') label = `trunk ${(l.vlans ?? []).join(',')}`;
+    if (l.kind === 'trunk') label = 'trunk';
   } else if (d.view === 'l3') {
     label = l.subnet ?? (l.kind === 'trunk' ? undefined : l.label);
   }
@@ -106,7 +107,6 @@ function LinkEdge({ id, sourceX, sourceY, targetX, targetY, data }: EdgeProps<Ed
 
   return (
     <>
-      {d.view === 'l2' && l.kind === 'trunk' && <path d={path} className="link-trunk-under" />}
       <path
         id={id}
         d={path}
@@ -116,15 +116,15 @@ function LinkEdge({ id, sourceX, sourceY, targetX, targetY, data }: EdgeProps<Ed
       />
       {d.packet && (
         <g key={d.packet.key}>
-          <circle r="7" className="packet">
+          <circle r="5" className="packet">
             <animateMotion dur="1.1s" fill="freeze" path={path} keyPoints={d.packet.reverse ? '1;0' : '0;1'} keyTimes="0;1" calcMode="linear" />
           </circle>
         </g>
       )}
       <EdgeLabelRenderer>
-        {label && !d.dim && (
+        {label && !d.dim && d.offset <= 0 && (
           <div className="link-label" style={{ transform: `translate(-50%,-50%) translate(${mid.x}px,${mid.y}px)` }}>
-            {d.view === 'l2' && l.vlans?.length
+            {d.view === 'l2' && l.kind === 'trunk' && l.vlans?.length
               ? l.vlans.map((v) => <span key={v} className="vlan-dot" style={{ background: vlanColor(v) }} title={`VLAN ${v}`} />)
               : null}
             {label}
@@ -268,7 +268,7 @@ export function TopologyView(props: {
       const total = pairCount.get(k)!;
       const i = pairSeen.get(k) ?? 0;
       pairSeen.set(k, i + 1);
-      const offset = total > 1 ? (i - (total - 1) / 2) * 16 : 0;
+      const offset = total > 1 ? (i - (total - 1) / 2) * 10 : 0;
       const packet = !hopLocked && hop?.link === l.id ? { key: `${trace?.id}:${safeHop}`, reverse: l.a !== hop.at } : undefined;
       const dim = view === 'ospf' ? !(OSPF_KINDS.has(byId.get(l.a)!.kind) && OSPF_KINDS.has(byId.get(l.b)!.kind)) : false;
       return { id: l.id, source: l.a, target: l.b, type: 'link', data: { link: l, hl: hlLinks.has(l.id), offset, packet, view, dim } };
