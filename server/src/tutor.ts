@@ -1,12 +1,13 @@
 import { query, tool, createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
-import { readFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, readdirSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import * as store from './db.js';
 import { builtinTopologies, ccnaReference } from './topologies.js';
 import { systemPrompt } from './prompt.js';
 import { runMockTurn } from './mock.js';
+import { publicPane } from './pane.js';
 import type { PaneState, ServerEvent, Topology, TopoNode, TopoLink } from './types.js';
 
 const contentDir = process.env.LABPANE_CONTENT ?? path.resolve('content');
@@ -15,15 +16,17 @@ const contentDir = process.env.LABPANE_CONTENT ?? path.resolve('content');
 const workDir = process.env.LABPANE_WORKDIR ?? path.join(process.env.LABPANE_DATA ?? path.resolve('data'), 'work');
 mkdirSync(workDir, { recursive: true });
 
-type Emit = (ev: ServerEvent) => void;
+export type Emit = (ev: ServerEvent) => void;
 
 const ok = (text: string) => ({ content: [{ type: 'text' as const, text }] });
 const fail = (text: string) => ({ content: [{ type: 'text' as const, text }], isError: true });
 
 const nodeKind = z.enum(['router', 'switch', 'l3switch', 'pc', 'server', 'cloud', 'firewall', 'ap', 'phone']);
+const portState = z.enum(['forwarding', 'blocking', 'down', 'root', 'designated', 'alternate', 'err-disabled']);
 const ifaceSchema = z.object({
   name: z.string(),
   ip: z.string().optional(),
+  ipv6: z.string().optional(),
   mac: z.string().optional(),
   vlan: z.string().optional(),
   note: z.string().optional(),
@@ -36,6 +39,7 @@ const nodeSchema = z.object({
   y: z.number().describe('Canvas y (reference lab spans roughly 0-450)'),
   interfaces: z.array(ifaceSchema).optional(),
   note: z.string().optional(),
+  badges: z.array(z.string()).optional().describe('Short role labels: "STP root VLAN 10", "DR", "HSRP active", "ABR"'),
 });
 const linkSchema = z.object({
   id: z.string(),
@@ -45,24 +49,40 @@ const linkSchema = z.object({
   bIf: z.string().optional(),
   label: z.string().optional(),
   style: z.enum(['solid', 'dashed']).optional(),
+  kind: z.enum(['access', 'trunk', 'routed', 'wan', 'wireless']).optional(),
+  vlans: z.array(z.string()).optional(),
+  subnet: z.string().optional(),
+  aState: portState.optional().describe('Port state on the `a` side (STP role/state or down)'),
+  bState: portState.optional(),
 });
 const headersSchema = z.object({
-  l2: z.object({ srcMac: z.string().optional(), dstMac: z.string().optional(), vlan: z.string().optional(), etherType: z.string().optional() }).optional(),
+  l2: z.object({ srcMac: z.string().optional(), dstMac: z.string().optional(), vlan: z.string().optional().describe('802.1Q VID only where the frame is tagged on this link'), etherType: z.string().optional() }).optional(),
   l3: z.object({ srcIp: z.string().optional(), dstIp: z.string().optional(), ttl: z.number().optional(), proto: z.string().optional(), dscp: z.string().optional() }).optional(),
   l4: z.object({ srcPort: z.union([z.string(), z.number()]).optional(), dstPort: z.union([z.string(), z.number()]).optional(), flags: z.string().optional() }).optional(),
   payload: z.string().optional(),
 });
+const fieldPath = z.enum(['l2.srcMac', 'l2.dstMac', 'l2.vlan', 'l2.etherType', 'l3.srcIp', 'l3.dstIp', 'l3.ttl', 'l3.proto', 'l4.srcPort', 'l4.dstPort', 'l4.flags']);
+const tableName = z.string().describe('"MAC table", "ARP cache", "Routing table", "NAT table", "CAM", ...');
+
+const lessonFiles = (track: string) => {
+  try {
+    return readdirSync(path.join(contentDir, track, 'lessons')).filter((f) => f.endsWith('.md')).sort();
+  } catch {
+    return [];
+  }
+};
 
 /** Builds the tutor's tools, bound to one session. Every pane change is saved and pushed to the browser. */
-function tutorTools(sessionId: string, track: string, emit: Emit) {
+export function tutorTools(sessionId: string, track: string, emit: Emit) {
   const update = (fn: (p: PaneState) => void) => {
     const pane = store.getPane(sessionId);
     fn(pane);
     store.savePane(sessionId, pane);
-    emit({ type: 'pane', pane });
+    emit({ type: 'pane', pane: publicPane(pane) });
     return pane;
   };
   const note = (name: string, summary: string) => emit({ type: 'tool', name, summary });
+  const pushConcepts = () => emit({ type: 'concepts', concepts: store.listConcepts(track) });
 
   const checkIds = (topo: Topology | undefined, nodes: string[], links: string[]) => {
     if (!topo) return 'No topology is loaded. Call show_topology first.';
@@ -77,18 +97,20 @@ function tutorTools(sessionId: string, track: string, emit: Emit) {
   return [
     tool(
       'show_topology',
-      'Show a topology in the Topology tab. Omit everything to load the CCNA reference lab. Pass `id` for a built-in topology or `topology` for a custom one. Returns the topology (node ids, interfaces, link ids) so you can reference it.',
+      `Show a topology in the Topology tab. Omit everything to load the CCNA reference lab. Built-in labs: ${Object.values(builtinTopologies).map((t) => `${t.id} (${t.title})`).join('; ')}. Pass \`topology\` for a custom one. Returns the topology (node ids, interfaces, link ids) so you can reference it. Clears the trace, highlights, predictions and device output.`,
       {
-        id: z.string().optional().describe(`Built-in topology id. Available: ${Object.keys(builtinTopologies).join(', ')}`),
+        id: z.string().optional().describe('Built-in topology id'),
         topology: z.object({ id: z.string(), title: z.string(), nodes: z.array(nodeSchema), links: z.array(linkSchema), notes: z.string().optional() }).optional(),
       },
       async ({ id, topology }) => {
         const topo: Topology | undefined = topology ?? (id ? builtinTopologies[id] : ccnaReference);
-        if (!topo) return fail(`Unknown topology id "${id}".`);
+        if (!topo) return fail(`Unknown topology id "${id}". Built-in: ${Object.keys(builtinTopologies).join(', ')}`);
         update((p) => {
           p.topology = structuredClone(topo);
           p.trace = undefined;
           p.highlight = undefined;
+          p.predictions = undefined;
+          p.hop = 0;
           p.activeTab = 'topology';
         });
         note('show_topology', topo.title);
@@ -97,12 +119,13 @@ function tutorTools(sessionId: string, track: string, emit: Emit) {
     ),
     tool(
       'edit_topology',
-      'Change the current topology: add, update or remove devices and links. Keep existing names and addresses stable.',
+      'Change the current topology: add, update or remove devices and links, set port states (STP roles, down, err-disabled) and badges. Keep existing names and addresses stable.',
       {
         addNodes: z.array(nodeSchema).optional(),
-        updateNodes: z.array(nodeSchema.partial().extend({ id: z.string() })).optional().describe('Merge fields into existing nodes (interfaces replaces the list)'),
+        updateNodes: z.array(nodeSchema.partial().extend({ id: z.string() })).optional().describe('Merge fields into existing nodes (interfaces/badges replace the list)'),
         removeNodes: z.array(z.string()).optional(),
         addLinks: z.array(linkSchema).optional(),
+        updateLinks: z.array(linkSchema.partial().extend({ id: z.string() })).optional().describe('Merge fields into existing links, e.g. {id:"SW1-SW2-b", bState:"alternate"}'),
         removeLinks: z.array(z.string()).optional(),
       },
       async (args) => {
@@ -126,12 +149,29 @@ function tutorTools(sessionId: string, track: string, emit: Emit) {
           t.links = t.links.filter((x) => x.id !== l.id);
           t.links.push(l as TopoLink);
         }
+        for (const u of args.updateLinks ?? []) {
+          const l = t.links.find((x) => x.id === u.id);
+          if (l) Object.assign(l, u);
+        }
         update((p) => {
           p.topology = t;
           p.activeTab = 'topology';
         });
         note('edit_topology', 'Topology updated');
         return ok(`Topology now has nodes: ${t.nodes.map((n) => n.id).join(', ')}; links: ${t.links.map((l) => l.id).join(', ')}`);
+      },
+    ),
+    tool(
+      'set_view',
+      'Switch the topology view: physical (plain), l2 (VLAN colours, trunks, port states, switch badges), l3 (subnets and gateways; switches fade), ospf (OSPF areas and roles; non-routers fade).',
+      { view: z.enum(['physical', 'l2', 'l3', 'ospf']) },
+      async ({ view }) => {
+        update((p) => {
+          p.view = view;
+          p.activeTab = 'topology';
+        });
+        note('set_view', `${view} view`);
+        return ok(`View: ${view}.`);
       },
     ),
     tool(
@@ -151,9 +191,13 @@ function tutorTools(sessionId: string, track: string, emit: Emit) {
     ),
     tool(
       'trace_packet',
-      'Animate a packet/frame hop by hop on the current topology with a header inspector. Each hop is one decision point. Give the headers as they are AT that hop (as the frame leaves on `link`). The learner steps through it.',
+      'Animate a packet/frame hop by hop on the current topology with a header inspector. Each hop is one decision point. Give the headers as they are AT that hop (as the frame leaves on `link`). Add tableUpdates for what devices learn/use, and `predict` on hops the learner must fill in themselves (faded practice).',
       {
         title: z.string().describe('e.g. "PC1 pings PC3: ARP request"'),
+        initialTables: z
+          .array(z.object({ device: z.string(), table: tableName, rows: z.array(z.string()) }))
+          .optional()
+          .describe('Table contents before the walk (omit or empty rows for "empty tables")'),
         hops: z
           .array(
             z.object({
@@ -165,33 +209,106 @@ function tutorTools(sessionId: string, track: string, emit: Emit) {
               decidedBy: z.object({ table: z.string(), entry: z.string() }).optional().describe('Table + entry that drove the decision'),
               headers: headersSchema,
               changed: z.array(z.string()).optional().describe('Changed field paths vs previous hop, e.g. ["l2.srcMac","l3.ttl"]'),
+              tableUpdates: z
+                .array(z.object({ device: z.string(), table: tableName, entry: z.string(), op: z.enum(['add', 'remove', 'hit']) }))
+                .optional(),
+              predict: z.array(fieldPath).optional().describe('Fields the learner must predict before this hop is revealed'),
               note: z.string().optional(),
             }),
           )
           .min(1),
       },
-      async ({ title, hops }) => {
+      async ({ title, hops, initialTables }) => {
         const pane = store.getPane(sessionId);
-        const err = checkIds(pane.topology, hops.map((h) => h.at), hops.flatMap((h) => (h.link ? [h.link] : [])));
+        const devices = [...hops.map((h) => h.at), ...hops.flatMap((h) => (h.tableUpdates ?? []).map((u) => u.device)), ...(initialTables ?? []).map((t) => t.device)];
+        const err = checkIds(pane.topology, devices, hops.flatMap((h) => (h.link ? [h.link] : [])));
         if (err) return fail(err);
         update((p) => {
-          p.trace = { id: randomUUID(), title, hops };
+          p.trace = { id: randomUUID(), title, hops, initialTables };
+          p.predictions = [];
+          p.hop = 0;
           p.activeTab = 'topology';
         });
-        note('trace_packet', `${title} (${hops.length} hops)`);
-        return ok(`Trace shown with ${hops.length} hops. The learner can step through it.`);
+        const predicted = hops.filter((h) => h.predict?.length).length;
+        note('trace_packet', `${title} (${hops.length} hops${predicted ? `, ${predicted} to predict` : ''})`);
+        return ok(`Trace shown with ${hops.length} hops${predicted ? `; the learner predicts ${predicted} of them and results arrive as "[prediction]" messages` : ''}.`);
+      },
+    ),
+    tool(
+      'set_device_output',
+      'Attach simulated CLI output to devices (shown when the learner clicks the device). Realistic IOS formatting, consistent with the topology and any open fault. Empty output removes a command.',
+      {
+        outputs: z.array(z.object({ device: z.string(), command: z.string().describe('e.g. "show ip route"'), output: z.string() })),
+      },
+      async ({ outputs }) => {
+        const err = checkIds(store.getPane(sessionId).topology, outputs.map((o) => o.device), []);
+        if (err) return fail(err);
+        update((p) => {
+          for (const o of outputs) {
+            const n = p.topology!.nodes.find((x) => x.id === o.device)!;
+            n.show = { ...(n.show ?? {}) };
+            if (o.output.trim()) n.show[o.command] = o.output;
+            else delete n.show[o.command];
+          }
+        });
+        note('set_device_output', outputs.map((o) => `${o.device}: ${o.command}`).join(', '));
+        return ok('Output attached. The learner opens it by clicking the device.');
+      },
+    ),
+    tool(
+      'start_fault',
+      'Start a find-the-fault exercise. Only the symptom is shown; the answer stays secret on the server. Break exactly one thing, consistent with the topology.',
+      {
+        symptom: z.string().describe('What the user/learner observes, e.g. "PC2 cannot ping SRV1; PC1 can ping PC3."'),
+        answer: z.object({
+          nodes: z.array(z.string()).describe('Device(s) where the fault is'),
+          links: z.array(z.string()),
+          explanation: z.string().describe('The exact misconfiguration and why it causes the symptom'),
+        }),
+      },
+      async ({ symptom, answer }) => {
+        const err = checkIds(store.getPane(sessionId).topology, answer.nodes, answer.links);
+        if (err) return fail(err);
+        update((p) => {
+          p.fault = { id: randomUUID(), symptom, status: 'open', answer, guesses: [] };
+          p.trace = undefined;
+          p.highlight = undefined;
+          p.activeTab = 'topology';
+        });
+        note('start_fault', symptom);
+        return ok('Fault started. Give show output on request with set_device_output; never reveal the answer until resolve_fault.');
+      },
+    ),
+    tool(
+      'resolve_fault',
+      'Close the open fault: solved (the learner localised it) or revealed (they gave up). Highlights the fault on the map and shows the explanation.',
+      { outcome: z.enum(['solved', 'revealed']) },
+      async ({ outcome }) => {
+        const pane = store.getPane(sessionId);
+        if (!pane.fault || pane.fault.status !== 'open') return fail('No open fault.');
+        const a = pane.fault.answer!;
+        update((p) => {
+          p.fault!.status = outcome;
+          p.highlight = { nodes: a.nodes, links: a.links, note: outcome === 'solved' ? 'Fault found' : 'The fault' };
+        });
+        note('resolve_fault', outcome);
+        return ok(`Fault ${outcome}. Answer: ${a.explanation}`);
       },
     ),
     tool(
       'show_diagram',
       'Show a mermaid diagram in the Diagrams tab (sequenceDiagram, stateDiagram-v2, flowchart, etc.). Replaces a diagram with the same title.',
-      { title: z.string(), mermaid: z.string().describe('Mermaid source, no code fences') },
-      async ({ title, mermaid }) => {
+      {
+        title: z.string(),
+        mermaid: z.string().describe('Mermaid source, no code fences'),
+        messageHops: z.array(z.number()).optional().describe('Sequence diagrams only: for each arrow in order, the 1-based hop of the current trace it matches (0 = none). Clicking the arrow jumps there.'),
+      },
+      async ({ title, mermaid, messageHops }) => {
         const src = mermaid.replace(/^```(?:mermaid)?\s*|```\s*$/g, '').trim();
         update((p) => {
           const existing = p.diagrams.find((d) => d.title === title);
           const id = existing?.id ?? randomUUID();
-          p.diagrams = [...p.diagrams.filter((d) => d.title !== title), { id, title, mermaid: src }].slice(-12);
+          p.diagrams = [...p.diagrams.filter((d) => d.title !== title), { id, title, mermaid: src, messageHops }].slice(-12);
           p.activeDiagram = id;
           p.activeTab = 'diagrams';
         });
@@ -201,19 +318,19 @@ function tutorTools(sessionId: string, track: string, emit: Emit) {
     ),
     tool(
       'ask_question',
-      'Pin a question in a card at the bottom of the pane, visible on every tab, so the learner can look at the topology or diagram while answering. The answer arrives as the learner\'s next chat message. Use for probes and practice.',
+      "Pin a question in a card at the bottom of the pane, visible on every tab, so the learner can look at the topology or diagram while answering. The answer arrives as the learner's next chat message. One question at a time.",
       {
         prompt: z.string().describe('The question, markdown allowed (show output in code blocks)'),
         kind: z.enum(['mcq', 'free', 'cli']).describe('mcq = pick one option, free = explain, cli = type IOS/shell commands'),
         options: z.array(z.string()).optional(),
-        hint: z.string().optional(),
+        hints: z.array(z.string()).max(4).optional().describe('Up to 4 graded hints, vaguest first. The learner opens them one at a time; their answer says how many they used, so grade a hinted answer as hard, not good.'),
       },
-      async ({ prompt, kind, options, hint }) => {
+      async ({ prompt, kind, options, hints }) => {
         update((p) => {
-          p.question = { id: randomUUID(), prompt, kind, options, hint };
+          p.question = { id: randomUUID(), prompt, kind, options, hints };
         });
         note('ask_question', prompt.slice(0, 80));
-        return ok('Question pinned. Wait for the learner\'s answer.');
+        return ok("Question pinned. Wait for the learner's answer.");
       },
     ),
     tool(
@@ -244,13 +361,14 @@ function tutorTools(sessionId: string, track: string, emit: Emit) {
     ),
     tool(
       'record_understanding',
-      'Record what the learner understands, across sessions. Use stable kebab-case ids (e.g. "arp-resolution", "8021q-tagging"). Prereqs are other concept ids.',
+      'Record what the learner understands, across sessions. Use stable kebab-case ids (e.g. "arp-resolution", "8021q-tagging"; lesson scripts list ids). Prereqs are other concept ids. To also schedule spaced review for a concept a question just tested, call grade_recall.',
       {
         concepts: z.array(
           z.object({
             id: z.string(),
             name: z.string(),
             status: z.enum(['unknown', 'shaky', 'solid']),
+            kind: z.enum(['fact', 'procedure', 'model']).describe('fact = drill by spaced quizzing; procedure = worked/faded examples; model = prediction and faults'),
             evidence: z.string().describe('What the learner said or did that shows this, one sentence'),
             prereqs: z.array(z.string()).optional(),
           }),
@@ -258,9 +376,24 @@ function tutorTools(sessionId: string, track: string, emit: Emit) {
       },
       async ({ concepts }) => {
         for (const c of concepts) store.upsertConcept({ ...c, track, prereqs: c.prereqs ?? [] });
-        emit({ type: 'concepts', concepts: store.listConcepts(track) });
+        pushConcepts();
         note('record_understanding', concepts.map((c) => `${c.name}: ${c.status}`).join(', '));
         return ok('Recorded.');
+      },
+    ),
+    tool(
+      'grade_recall',
+      'Grade one answer that tested a concept, and schedule its next spaced review (FSRS). again = wrong or needed the answer; hard = right with hints or slow; good = right; easy = instant and well reasoned. Record the concept first if it is new.',
+      { grades: z.array(z.object({ conceptId: z.string(), grade: z.enum(['again', 'hard', 'good', 'easy']) })) },
+      async ({ grades }) => {
+        const out: string[] = [];
+        for (const g of grades) {
+          const c = store.gradeRecall(g.conceptId, g.grade);
+          out.push(c ? `${c.name}: next review ${c.due?.slice(0, 10)} (${c.correct}/${c.attempts} right)` : `${g.conceptId}: unknown concept, call record_understanding first`);
+        }
+        pushConcepts();
+        note('grade_recall', out.join('; '));
+        return ok(out.join('\n'));
       },
     ),
     tool(
@@ -277,8 +410,20 @@ function tutorTools(sessionId: string, track: string, emit: Emit) {
       },
     ),
     tool(
+      'get_lesson',
+      'Read the lesson script for a study-plan step: topology, probe questions, worked example, predict checkpoints, misconceptions, faded practice, fault ideas, facts to drill. Follow it when teaching that step.',
+      { step: z.number().int().min(1) },
+      async ({ step }) => {
+        const files = lessonFiles(track);
+        const f = files.find((x) => parseInt(x, 10) === step);
+        if (!f) return fail(`No lesson ${step}. Available: ${files.join(', ')}`);
+        note('get_lesson', f.replace(/\.md$/, ''));
+        return ok(readFileSync(path.join(contentDir, track, 'lessons', f), 'utf8'));
+      },
+    ),
+    tool(
       'focus_tab',
-      'Switch the pane to a tab. progress shows the learner\'s concept map.',
+      "Switch the pane to a tab. progress shows the learner's concept map.",
       { tab: z.enum(['topology', 'diagrams', 'progress']) },
       async ({ tab }) => {
         update((p) => {
@@ -290,11 +435,15 @@ function tutorTools(sessionId: string, track: string, emit: Emit) {
   ];
 }
 
-const TOOL_NAMES = ['show_topology', 'edit_topology', 'highlight', 'trace_packet', 'show_diagram', 'ask_question', 'clear_question', 'set_plan', 'record_understanding', 'get_reference', 'focus_tab'];
-
 function describeLearner(track: string) {
-  const cs = store.listConcepts(track);
-  return cs.map((c) => `- ${c.name} [${c.id}]: ${c.status}${c.evidence ? ` (${c.evidence})` : ''}`).join('\n');
+  return store
+    .listConcepts(track)
+    .map((c) => {
+      const acc = c.attempts ? ` ${c.correct}/${c.attempts} right` : '';
+      const due = c.due ? ` next review ${c.due.slice(0, 10)}` : '';
+      return `- ${c.name} [${c.id}, ${c.kind}]: ${c.status}${acc}${due}${c.evidence ? ` (${c.evidence})` : ''}`;
+    })
+    .join('\n');
 }
 
 const running = new Map<string, AbortController>();
@@ -320,6 +469,11 @@ export async function runTurn(sessionId: string, userText: string, emit: Emit) {
 
   const pane = store.getPane(sessionId);
   const plan = pane.plan ? `${pane.plan.goal}\n${pane.plan.steps.map((s) => `- [${s.status}] ${s.title}`).join('\n')}` : '';
+  const due = store
+    .dueConcepts(session.track)
+    .map((c) => `- ${c.name} [${c.id}, ${c.kind}]`)
+    .join('\n');
+  const fault = pane.fault?.status === 'open' ? `Symptom: ${pane.fault.symptom}\nAnswer: ${JSON.stringify(pane.fault.answer)}` : '';
   const tools = tutorTools(sessionId, session.track, emit);
   const server = createSdkMcpServer({ name: 'tutor', version: '1.0.0', tools });
 
@@ -336,10 +490,10 @@ export async function runTurn(sessionId: string, userText: string, emit: Emit) {
     const q = query({
       prompt: userText,
       options: {
-        systemPrompt: systemPrompt(session.track, describeLearner(session.track), plan),
+        systemPrompt: systemPrompt(session.track, describeLearner(session.track), due, plan, fault),
         mcpServers: { tutor: server },
         tools: [], // no built-in Claude Code tools (no shell, no file access): only the tutor tools
-        allowedTools: TOOL_NAMES.map((n) => `mcp__tutor__${n}`),
+        allowedTools: tools.map((t) => `mcp__tutor__${t.name}`),
         permissionMode: 'dontAsk',
         settingSources: [],
         includePartialMessages: true,

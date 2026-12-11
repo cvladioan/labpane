@@ -5,6 +5,7 @@ export type DeviceKind = 'router' | 'switch' | 'l3switch' | 'pc' | 'server' | 'c
 export interface TopoInterface {
   name: string; // e.g. "G0/0.10", "Fa0/1", "eth0"
   ip?: string; // "192.168.10.1/24"
+  ipv6?: string; // "2001:db8:10::1/64"
   mac?: string;
   vlan?: string; // "10" (access) or "trunk 10,20,99"
   note?: string;
@@ -18,7 +19,11 @@ export interface TopoNode {
   y: number;
   interfaces?: TopoInterface[];
   note?: string;
+  badges?: string[]; // e.g. "STP root VLAN 10", "OSPF DR", "HSRP active"
+  show?: Record<string, string>; // simulated CLI output keyed by command, e.g. "show ip route"
 }
+
+export type PortState = 'forwarding' | 'blocking' | 'down' | 'root' | 'designated' | 'alternate' | 'err-disabled';
 
 export interface TopoLink {
   id: string; // "SW1-SW2"
@@ -28,6 +33,11 @@ export interface TopoLink {
   bIf?: string;
   label?: string; // "trunk 10,20,99" or "10.0.12.0/30"
   style?: 'solid' | 'dashed';
+  kind?: 'access' | 'trunk' | 'routed' | 'wan' | 'wireless';
+  vlans?: string[]; // VLANs carried (access: one)
+  subnet?: string; // L3 subnet on this link, for the L3 view
+  aState?: PortState;
+  bState?: PortState;
 }
 
 export interface TopoArea {
@@ -35,6 +45,7 @@ export interface TopoArea {
   label: string;
   nodes: string[]; // node ids the area surrounds
   color?: string;
+  view?: 'all' | 'l2' | 'l3' | 'ospf'; // which view shows it (default all)
 }
 
 export interface Topology {
@@ -63,18 +74,41 @@ export interface Hop {
   headers: HeaderFields;
   changed?: string[]; // field paths changed at this hop, e.g. ["l2.srcMac","l3.ttl"]
   note?: string;
+  tableUpdates?: TableUpdate[]; // what the devices learn/use at this hop
+  predict?: string[]; // header field paths the learner must fill in before this hop is revealed
+}
+
+export interface TableUpdate {
+  device: string;
+  table: string; // "MAC table", "ARP cache", "Routing table", "NAT table"
+  entry: string;
+  op: 'add' | 'remove' | 'hit';
+}
+
+export interface DeviceTable {
+  device: string;
+  table: string;
+  rows: string[];
 }
 
 export interface PacketTrace {
   id: string;
   title: string;
   hops: Hop[];
+  initialTables?: DeviceTable[];
+}
+
+/** The learner's predictions for a trace, kept so a reload shows them. */
+export interface PredictionResult {
+  hop: number;
+  fields: { path: string; guess: string; actual: string; ok: boolean }[];
 }
 
 export interface Diagram {
   id: string;
   title: string;
   mermaid: string;
+  messageHops?: number[]; // sequence diagrams: for each message arrow in order, the 1-based trace hop it matches (0 = none)
 }
 
 export interface Question {
@@ -82,7 +116,8 @@ export interface Question {
   prompt: string;
   kind: 'mcq' | 'free' | 'cli';
   options?: string[];
-  hint?: string;
+  hints?: string[]; // opened one at a time; the tutor is told how many were used
+  hint?: string; // v1 panes
 }
 
 export interface PlanStep {
@@ -95,8 +130,22 @@ export interface LessonPlan {
   steps: PlanStep[];
 }
 
+export type TopoView = 'physical' | 'l2' | 'l3' | 'ospf';
+
+export interface Fault {
+  id: string;
+  symptom: string;
+  status: 'open' | 'solved' | 'revealed';
+  answer?: { nodes: string[]; links: string[]; explanation: string }; // server-only until solved/revealed
+  guesses: string[];
+}
+
 export interface PaneState {
   activeTab: 'topology' | 'diagrams' | 'progress';
+  view?: TopoView;
+  hop?: number; // current hop index (shared so diagrams can jump to a hop)
+  predictions?: PredictionResult[];
+  fault?: Fault;
   topology?: Topology;
   highlight?: { nodes: string[]; links: string[]; note?: string };
   trace?: PacketTrace;
@@ -126,6 +175,11 @@ export interface Concept {
   evidence?: string;
   prereqs: string[];
   updatedAt: string;
+  kind: 'fact' | 'procedure' | 'model';
+  attempts: number;
+  correct: number;
+  due?: string; // ISO date of the next spaced review
+  reps: number;
 }
 
 export interface ChatMessage {

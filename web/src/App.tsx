@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, subscribe, type SessionInfo } from './api';
-import type { ChatMessage, Concept, PaneState, ServerEvent } from './types';
+import type { ChatMessage, Concept, PaneState, ServerEvent, TopoView } from './types';
 import { Chat, type Activity } from './components/Chat';
 import { Pane } from './components/Pane';
 
@@ -12,16 +12,19 @@ export default function App() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [pane, setPane] = useState<PaneState>(emptyPane);
   const [concepts, setConcepts] = useState<Concept[]>([]);
+  const [due, setDue] = useState(0);
   const [streaming, setStreaming] = useState('');
   const [activity, setActivity] = useState<Activity[]>([]);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string>();
   const [draft, setDraft] = useState('');
+  const [hintsUsed, setHintsUsed] = useState<{ q: string; n: number } | null>(null);
   const [split, setSplit] = useState(() => Number(localStorage.getItem('labpane.split')) || 38);
   const [menu, setMenu] = useState(false);
   const track = sessions.find((s) => s.id === current)?.track ?? 'ccna';
 
   const refreshSessions = useCallback(() => api.sessions().then(setSessions), []);
+  const refreshDue = useCallback(() => api.review(track).then((d) => setDue(d.length)), [track]);
 
   // Pick or create a session on first load.
   useEffect(() => {
@@ -70,6 +73,7 @@ export default function App() {
           break;
         case 'concepts':
           setConcepts(ev.concepts);
+          refreshDue();
           break;
         case 'assistant_done':
           if (ev.text) setMessages((m) => [...m, { id: Date.now(), role: 'assistant', text: ev.text, createdAt: new Date().toISOString() }]);
@@ -80,6 +84,7 @@ export default function App() {
           setActivity([]);
           if (ev.error) setError(ev.error);
           refreshSessions();
+          refreshDue();
           break;
       }
     };
@@ -88,16 +93,23 @@ export default function App() {
       cancelled = true;
       unsub();
     };
-  }, [current, refreshSessions]);
+  }, [current, refreshSessions, refreshDue]);
 
   useEffect(() => {
     api.concepts(track).then(setConcepts);
-  }, [track]);
+    refreshDue();
+    const t = setInterval(refreshDue, 5 * 60_000);
+    return () => clearInterval(t);
+  }, [track, refreshDue]);
 
-  const send = async () => {
-    const text = draft.trim();
+  const sendText = async (raw: string) => {
+    let text = raw.trim();
     if (!text || !current) return;
-    setDraft('');
+    // Tell the tutor how much help this answer needed.
+    if (hintsUsed && hintsUsed.q === pane.question?.id && hintsUsed.n > 0) {
+      text += `\n\n(I opened ${hintsUsed.n} hint${hintsUsed.n > 1 ? 's' : ''}.)`;
+      setHintsUsed(null);
+    }
     setMessages((m) => [...m, { id: Date.now(), role: 'user', text, createdAt: new Date().toISOString() }]);
     setRunning(true);
     try {
@@ -106,6 +118,11 @@ export default function App() {
       setRunning(false);
       setError(e.message);
     }
+  };
+  const send = () => {
+    const text = draft;
+    setDraft('');
+    return sendText(text);
   };
 
   const newSession = async () => {
@@ -130,6 +147,27 @@ export default function App() {
   const setDiagram = (id: string) => {
     setPane((p) => ({ ...p, activeDiagram: id }));
     if (current) api.setPane(current, { activeDiagram: id });
+  };
+  const setHop = useCallback(
+    (hop: number, jump?: boolean) => {
+      setPane((p) => ({ ...p, hop, ...(jump ? { activeTab: 'topology' as const } : {}) }));
+      if (current) api.setPane(current, { hop, ...(jump ? { activeTab: 'topology' as const } : {}) });
+    },
+    [current],
+  );
+  const setView = (view: TopoView) => {
+    setPane((p) => ({ ...p, view }));
+    if (current) api.setPane(current, { view });
+  };
+  const predict = async (hop: number, guesses: Record<string, string>, reasoning: string) => {
+    if (!current) return;
+    try {
+      await api.predict(current, hop, guesses, reasoning);
+      const r = await api.get(current);
+      setMessages(r.messages);
+    } catch (e: any) {
+      setError(e.message);
+    }
   };
 
   // Draggable divider between chat and pane.
@@ -179,6 +217,11 @@ export default function App() {
             </div>
           )}
         </div>
+        {due > 0 && (
+          <button className="btn small review-btn" disabled={running} onClick={() => sendText('Start my spaced review: quiz me on what is due, mixed together.')}>
+            Review · {due} due
+          </button>
+        )}
         <button className="btn small" onClick={newSession}>New session</button>
       </header>
       <main className="split" style={{ gridTemplateColumns: `${split}% 6px 1fr` }}>
@@ -200,7 +243,21 @@ export default function App() {
             document.body.classList.add('resizing');
           }}
         />
-        <Pane pane={pane} concepts={concepts} onTab={setTab} onDiagram={setDiagram} onPick={(t) => setDraft(t)} />
+        <Pane
+          pane={pane}
+          concepts={concepts}
+          due={due}
+          busy={running}
+          onTab={setTab}
+          onDiagram={setDiagram}
+          onHop={setHop}
+          onView={setView}
+          onPick={(t) => setDraft(t)}
+          onPredict={predict}
+          onReview={() => sendText('Start my spaced review: quiz me on what is due, mixed together.')}
+          onHint={(n) => pane.question && setHintsUsed({ q: pane.question.id, n })}
+          onAsk={(t) => sendText(t)}
+        />
       </main>
     </div>
   );

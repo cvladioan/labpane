@@ -1,4 +1,4 @@
-import type { ChatMessage, Concept, PaneState, ServerEvent } from './types';
+import type { ChatMessage, Concept, PaneState, PredictionResult, ServerEvent } from './types';
 
 export interface SessionInfo {
   id: string;
@@ -24,9 +24,12 @@ export const api = {
   remove: (id: string) => fetch(`/api/sessions/${id}`, { method: 'DELETE' }).then(j),
   send: (id: string, text: string) => fetch(`/api/sessions/${id}/messages`, { method: 'POST', ...json({ text }) }).then(j),
   stop: (id: string) => fetch(`/api/sessions/${id}/stop`, { method: 'POST' }).then(j),
-  setPane: (id: string, patch: Partial<Pick<PaneState, 'activeTab' | 'activeDiagram'>>) =>
+  setPane: (id: string, patch: Partial<Pick<PaneState, 'activeTab' | 'activeDiagram' | 'hop' | 'view'>>) =>
     fetch(`/api/sessions/${id}/pane`, { method: 'POST', ...json(patch) }).then(j),
   concepts: (track: string) => fetch(`/api/concepts?track=${track}`).then(j<Concept[]>),
+  review: (track: string) => fetch(`/api/review?track=${track}`).then(j<Concept[]>),
+  predict: (id: string, hop: number, guesses: Record<string, string>, reasoning: string) =>
+    fetch(`/api/sessions/${id}/predict`, { method: 'POST', ...json({ hop, guesses, reasoning }) }).then(j<{ result: PredictionResult }>),
 };
 
 /** Subscribes to a session's live events, reconnecting if the socket drops. */

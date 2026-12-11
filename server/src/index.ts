@@ -8,6 +8,7 @@ import type { WebSocket } from 'ws';
 import * as store from './db.js';
 import { runTurn, stopTurn, isRunning } from './tutor.js';
 import type { PaneState, ServerEvent } from './types.js';
+import { publicPane, checkPrediction, predictionMessage } from './pane.js';
 
 const app = Fastify({ logger: { level: process.env.LOG_LEVEL ?? 'info' } });
 await app.register(websocket);
@@ -51,7 +52,7 @@ app.get<{ Params: { id: string } }>('/api/sessions/:id', async (req, reply) => {
   return {
     session: { id: s.id, title: s.title, track: s.track, created_at: s.created_at, updated_at: s.updated_at },
     messages: store.getMessages(s.id),
-    pane: JSON.parse(s.pane) as PaneState,
+    pane: publicPane(JSON.parse(s.pane) as PaneState),
     running: isRunning(s.id),
   };
 });
@@ -67,20 +68,42 @@ app.delete<{ Params: { id: string } }>('/api/sessions/:id', async (req) => {
   return { ok: true };
 });
 
-app.post<{ Params: { id: string }; Body: { text: string } }>('/api/sessions/:id/messages', async (req, reply) => {
-  const { id } = req.params;
-  const text = req.body?.text?.trim();
-  if (!text) return reply.code(400).send({ error: 'Empty message' });
-  if (!store.getSession(id)) return reply.code(404).send({ error: 'Not found' });
-  if (isRunning(id)) return reply.code(409).send({ error: 'A reply is already in progress' });
+function startTurn(id: string, text: string) {
   // Title new sessions from their first message.
   if (store.getMessages(id).length === 0) store.renameSession(id, text.slice(0, 60));
   runTurn(id, text, broadcast(id)).catch((e) => {
     app.log.error(e);
     broadcast(id)({ type: 'turn_end', error: String(e?.message ?? e) });
   });
+}
+
+app.post<{ Params: { id: string }; Body: { text: string } }>('/api/sessions/:id/messages', async (req, reply) => {
+  const { id } = req.params;
+  const text = req.body?.text?.trim();
+  if (!text) return reply.code(400).send({ error: 'Empty message' });
+  if (!store.getSession(id)) return reply.code(404).send({ error: 'Not found' });
+  if (isRunning(id)) return reply.code(409).send({ error: 'A reply is already in progress' });
+  startTurn(id, text);
   return reply.code(202).send({ ok: true });
 });
+
+// The learner's header predictions for one hop: checked here, then sent to the tutor as a message.
+app.post<{ Params: { id: string }; Body: { hop: number; guesses: Record<string, string>; reasoning?: string } }>(
+  '/api/sessions/:id/predict',
+  async (req, reply) => {
+    const { id } = req.params;
+    if (!store.getSession(id)) return reply.code(404).send({ error: 'Not found' });
+    if (isRunning(id)) return reply.code(409).send({ error: 'A reply is already in progress' });
+    const pane = store.getPane(id);
+    const result = checkPrediction(pane, req.body.hop, req.body.guesses ?? {});
+    if (typeof result === 'string') return reply.code(400).send({ error: result });
+    pane.predictions = [...(pane.predictions ?? []).filter((p) => p.hop !== result.hop), result];
+    store.savePane(id, pane);
+    broadcast(id)({ type: 'pane', pane: publicPane(pane) });
+    startTurn(id, predictionMessage(pane, result, req.body.reasoning?.trim() ?? ''));
+    return { result };
+  },
+);
 
 app.post<{ Params: { id: string } }>('/api/sessions/:id/stop', async (req) => {
   stopTurn(req.params.id);
@@ -88,15 +111,18 @@ app.post<{ Params: { id: string } }>('/api/sessions/:id/stop', async (req) => {
 });
 
 // UI-side pane changes (tab switches) so a reload comes back to the same view.
-app.post<{ Params: { id: string }; Body: Partial<Pick<PaneState, 'activeTab' | 'activeDiagram'>> }>('/api/sessions/:id/pane', async (req) => {
+app.post<{ Params: { id: string }; Body: Partial<Pick<PaneState, 'activeTab' | 'activeDiagram' | 'hop' | 'view'>> }>('/api/sessions/:id/pane', async (req) => {
   const pane = store.getPane(req.params.id);
   if (req.body.activeTab) pane.activeTab = req.body.activeTab;
   if (req.body.activeDiagram) pane.activeDiagram = req.body.activeDiagram;
+  if (typeof req.body.hop === 'number') pane.hop = req.body.hop;
+  if (req.body.view) pane.view = req.body.view;
   store.savePane(req.params.id, pane);
   return { ok: true };
 });
 
 app.get<{ Querystring: { track?: string } }>('/api/concepts', async (req) => store.listConcepts(req.query.track));
+app.get<{ Querystring: { track?: string } }>('/api/review', async (req) => store.dueConcepts(req.query.track ?? 'ccna'));
 
 app.get<{ Params: { id: string } }>('/api/sessions/:id/events', { websocket: true }, (socket, req) => {
   const { id } = req.params;

@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
+import { fsrs, createEmptyCard, Rating, type Card, type Grade } from 'ts-fsrs';
 import { emptyPane, type ChatMessage, type Concept, type PaneState } from './types.js';
 
 const dataDir = process.env.LABPANE_DATA ?? path.resolve('data');
@@ -36,6 +37,19 @@ db.exec(`
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
 `);
+
+// Columns added after v1. SQLite has no ADD COLUMN IF NOT EXISTS, so check first.
+const conceptCols = new Set((db.prepare('PRAGMA table_info(concepts)').all() as any[]).map((c) => c.name));
+for (const [name, def] of [
+  ['kind', "TEXT NOT NULL DEFAULT 'model'"],
+  ['attempts', 'INTEGER NOT NULL DEFAULT 0'],
+  ['correct', 'INTEGER NOT NULL DEFAULT 0'],
+  ['card', 'TEXT'], // FSRS card state (JSON)
+  ['due', 'TEXT'],
+  ['reps', 'INTEGER NOT NULL DEFAULT 0'],
+] as const) {
+  if (!conceptCols.has(name)) db.exec(`ALTER TABLE concepts ADD COLUMN ${name} ${def}`);
+}
 
 export interface SessionRow {
   id: string;
@@ -108,14 +122,46 @@ export function listConcepts(track?: string): Concept[] {
     evidence: r.evidence ?? undefined,
     prereqs: JSON.parse(r.prereqs),
     updatedAt: r.updated_at,
+    kind: r.kind,
+    attempts: r.attempts,
+    correct: r.correct,
+    due: r.due ?? undefined,
+    reps: r.reps,
   }));
 }
 
-export function upsertConcept(c: Omit<Concept, 'updatedAt'>) {
+export function getConcept(id: string) {
+  return listConcepts().find((c) => c.id === id);
+}
+
+export function upsertConcept(c: { id: string; track: string; name: string; status: Concept['status']; evidence?: string; prereqs: string[]; kind?: Concept['kind'] }) {
   db.prepare(
-    `INSERT INTO concepts (id, track, name, status, evidence, prereqs) VALUES (?, ?, ?, ?, ?, ?)
+    `INSERT INTO concepts (id, track, name, status, evidence, prereqs, kind) VALUES (?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET name = excluded.name, status = excluded.status,
        evidence = COALESCE(excluded.evidence, concepts.evidence),
-       prereqs = excluded.prereqs, updated_at = datetime('now')`,
-  ).run(c.id, c.track, c.name, c.status, c.evidence ?? null, JSON.stringify(c.prereqs));
+       prereqs = excluded.prereqs, kind = COALESCE(?, concepts.kind), updated_at = datetime('now')`,
+  ).run(c.id, c.track, c.name, c.status, c.evidence ?? null, JSON.stringify(c.prereqs), c.kind ?? 'model', c.kind ?? null);
+}
+
+// Spaced review with FSRS (the scheduler modern Anki uses).
+// Day-level intervals only: a tutor session is not a flashcard app, so no 1-minute or 10-minute learning steps.
+const scheduler = fsrs({ enable_fuzz: true, enable_short_term: false });
+const ratings = { again: Rating.Again, hard: Rating.Hard, good: Rating.Good, easy: Rating.Easy } as const;
+export type RecallGrade = keyof typeof ratings;
+
+/** Records one graded recall of a concept and schedules its next review. */
+export function gradeRecall(id: string, grade: RecallGrade, now = new Date()) {
+  const row = db.prepare('SELECT card FROM concepts WHERE id = ?').get(id) as { card: string | null } | undefined;
+  if (!row) return undefined;
+  const card: Card = row.card ? (JSON.parse(row.card) as Card) : createEmptyCard(now);
+  const next = scheduler.next(card, now, ratings[grade] as Grade).card;
+  const ok = grade !== 'again';
+  db.prepare(
+    `UPDATE concepts SET card = ?, due = ?, reps = reps + 1, attempts = attempts + 1, correct = correct + ?, updated_at = datetime('now') WHERE id = ?`,
+  ).run(JSON.stringify(next), new Date(next.due).toISOString(), ok ? 1 : 0, id);
+  return getConcept(id);
+}
+
+export function dueConcepts(track: string, now = new Date()) {
+  return listConcepts(track).filter((c) => c.due && new Date(c.due) <= now);
 }

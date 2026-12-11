@@ -1,7 +1,7 @@
 import type { PaneState } from '../types';
 import { Mermaid } from './Mermaid';
 
-export function DiagramsView({ pane, onSelect }: { pane: PaneState; onSelect: (id: string) => void }) {
+export function DiagramsView({ pane, onSelect, onHop }: { pane: PaneState; onSelect: (id: string) => void; onHop: (hop: number) => void }) {
   if (!pane.diagrams.length)
     return (
       <div className="empty">
@@ -10,6 +10,7 @@ export function DiagramsView({ pane, onSelect }: { pane: PaneState; onSelect: (i
       </div>
     );
   const active = pane.diagrams.find((d) => d.id === pane.activeDiagram) ?? pane.diagrams[pane.diagrams.length - 1];
+  const linked = !!active.messageHops?.some((h) => h > 0) && !!pane.trace;
   return (
     <div className="diagrams">
       {pane.diagrams.length > 1 && (
@@ -23,7 +24,8 @@ export function DiagramsView({ pane, onSelect }: { pane: PaneState; onSelect: (i
       )}
       <div className="diagram-stage">
         <h3>{active.title}</h3>
-        <Mermaid source={active.mermaid} />
+        {linked && <p className="muted small">Click an arrow to see that hop on the map.</p>}
+        <Mermaid source={active.mermaid} messageHops={linked ? active.messageHops : undefined} onMessage={onHop} />
       </div>
     </div>
   );

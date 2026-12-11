@@ -2,13 +2,25 @@ import type { Concept } from '../types';
 import { Mermaid } from './Mermaid';
 
 const label = { solid: 'Solid', shaky: 'Shaky', unknown: 'Not yet' } as const;
+const kindLabel = { fact: 'fact', procedure: 'procedure', model: 'model' } as const;
 
-export function ProgressView({ concepts }: { concepts: Concept[] }) {
+function when(due?: string) {
+  if (!due) return 'not scheduled';
+  const d = new Date(due);
+  const ms = d.getTime() - Date.now();
+  if (ms <= 0) return 'due now';
+  const days = Math.round(ms / 86400000);
+  if (days === 0) return 'later today';
+  if (days === 1) return 'tomorrow';
+  return `in ${days} days`;
+}
+
+export function ProgressView({ concepts, due, onReview, busy }: { concepts: Concept[]; due: number; onReview: () => void; busy: boolean }) {
   if (!concepts.length)
     return (
       <div className="empty">
         <p>No concepts recorded yet.</p>
-        <p className="muted">As you answer, the tutor records what you understand. It carries over to every session.</p>
+        <p className="muted">As you answer, the tutor records what you understand and schedules reviews. It carries over to every session.</p>
       </div>
     );
   const ids = new Set(concepts.map((c) => c.id));
@@ -23,20 +35,36 @@ export function ProgressView({ concepts }: { concepts: Concept[] }) {
   ].join('\n');
   const counts = { solid: 0, shaky: 0, unknown: 0 };
   concepts.forEach((c) => counts[c.status]++);
+  const attempts = concepts.reduce((a, c) => a + c.attempts, 0);
+  const correct = concepts.reduce((a, c) => a + c.correct, 0);
+  const acc = attempts ? Math.round((correct / attempts) * 100) : null;
   return (
     <div className="progress">
-      <div className="progress-counts">
-        {(['solid', 'shaky', 'unknown'] as const).map((s) => (
-          <span key={s} className={`badge ${s}`}>{label[s]}: {counts[s]}</span>
-        ))}
+      <div className="progress-top">
+        <div className="progress-counts">
+          {(['solid', 'shaky', 'unknown'] as const).map((s) => (
+            <span key={s} className={`badge ${s}`}>{label[s]}: {counts[s]}</span>
+          ))}
+          {acc !== null && (
+            <span className={`badge ${acc >= 70 && acc <= 85 ? 'solid' : 'shaky'}`} title="The tutor aims for 70-85%">
+              Accuracy {acc}% (target 70-85%)
+            </span>
+          )}
+        </div>
+        <button className="btn small primary" disabled={!due || busy} onClick={onReview}>
+          {due ? `Start review (${due} due)` : 'Nothing due for review'}
+        </button>
       </div>
       <div className="diagram-stage"><Mermaid source={graph} /></div>
       <table className="kv concepts">
+        <thead><tr><th>Status</th><th>Concept</th><th>Right</th><th>Next review</th><th>Evidence</th></tr></thead>
         <tbody>
           {concepts.map((c) => (
             <tr key={c.id}>
               <td><span className={`badge ${c.status}`}>{label[c.status]}</span></td>
-              <td>{c.name}</td>
+              <td>{c.name} <span className="muted small">{kindLabel[c.kind] ?? ''}</span></td>
+              <td className="muted small">{c.attempts ? `${c.correct}/${c.attempts}` : ''}</td>
+              <td className={`small ${when(c.due) === 'due now' ? 'due' : 'muted'}`}>{when(c.due)}</td>
               <td className="muted small">{c.evidence}</td>
             </tr>
           ))}

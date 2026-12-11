@@ -43,7 +43,7 @@ export function Chat(props: {
     el.style.height = Math.min(el.scrollHeight, 220) + 'px';
   }, [draft]);
   useEffect(() => {
-    if (draft.endsWith('My reasoning: ')) input.current?.focus();
+    if (/(My reasoning: |because )$/.test(draft)) input.current?.focus();
   }, [draft]);
 
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -70,9 +70,13 @@ export function Chat(props: {
           </div>
         )}
         {messages.map((m) => (
-          <div key={m.id} className={`msg ${m.role}`}>
-            <div className="md"><ReactMarkdown remarkPlugins={[remarkGfm]}>{m.text}</ReactMarkdown></div>
-          </div>
+          m.role === 'user' ? (
+            <div key={m.id} className="msg user plain">{m.text}</div>
+          ) : (
+            <div key={m.id} className={`msg ${m.role}`}>
+              <div className="md"><ReactMarkdown remarkPlugins={[remarkGfm]}>{m.text}</ReactMarkdown></div>
+            </div>
+          )
         ))}
         {running && (
           <div className="msg assistant live">
