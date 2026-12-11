@@ -15,6 +15,7 @@ export interface SessionInfo {
 }
 
 async function j<T>(res: Response): Promise<T> {
+  if (res.status === 401) window.dispatchEvent(new Event('labpane:unauthorized'));
   if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error ?? res.statusText);
   return res.json();
 }
@@ -22,6 +23,7 @@ async function j<T>(res: Response): Promise<T> {
 const json = (body: unknown) => ({ headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 
 export const api = {
+  logout: () => fetch('/api/auth/logout', { method: 'POST' }).then(() => window.dispatchEvent(new Event('labpane:unauthorized'))),
   sessions: () => fetch('/api/sessions').then(j<SessionInfo[]>),
   create: (track = 'ccna') => fetch('/api/sessions', { method: 'POST', ...json({ track }) }).then(j<SessionInfo>),
   get: (id: string) =>

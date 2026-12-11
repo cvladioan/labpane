@@ -235,6 +235,7 @@ export default function App() {
           </button>
         )}
         <button className="btn small" onClick={newSession}>New session</button>
+        <button className="btn small ghost" onClick={() => api.logout()} title="Sign out">Sign out</button>
       </header>
       <main className="split" style={{ gridTemplateColumns: `${split}% 6px 1fr` }}>
         <Chat

@@ -26,6 +26,8 @@ COPY --from=build /src/web/dist web
 COPY server/content content
 # `claude` on PATH for the one-time /login (uses CLAUDE_CONFIG_DIR, kept in the data volume).
 RUN ln -s /app/node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude /usr/local/bin/claude \
+ && printf '#!/bin/sh\nexec node --disable-warning=ExperimentalWarning /app/dist/passwd.js\n' > /usr/local/bin/labpane-passwd \
+ && chmod 755 /usr/local/bin/labpane-passwd \
  && mkdir -p /data && chown node:node /data
 USER node
 VOLUME /data

@@ -28,7 +28,9 @@ Settings (environment in `compose.yaml`):
 |---|---|---|
 | `LABPANE_MODEL` | Claude Code's default | e.g. `claude-opus-5-5` |
 | `LABPANE_EFFORT` | Claude Code's default | `low` to `max` |
-| `LABPANE_PASSWORD` | unset | enables HTTP basic auth, user `labpane` |
+| `LABPANE_PASSWORD` | unset | one-time bootstrap of the login password if none is set (prefer `labpane-passwd`) |
+| `LABPANE_AUTH` | on | `off` disables login (local development only) |
+| `LABPANE_BIND` | `127.0.0.1` | compose: address the port is published on |
 | `LABPANE_MOCK` | unset | `1` replays a scripted lesson without calling Claude (for UI work) |
 
 ## Develop
@@ -58,3 +60,15 @@ cd ~/labpane && docker compose up -d
 Without the helper, the Lab tab just says labs are not set up and everything else works as before.
 
 Add a lab: create `labs/<id>/` with `lab.clab.yml` (its `name:` must be `lp-<id>`), `meta.json` (title, nodes with kind and shell, optional pane topology) and any config files, then re-run the install script. Helper tests: `python3 -m unittest discover -s helper`.
+
+## Login and LAN access
+
+Labpane always asks for a password (single user). Set or change it inside the container; changing it signs out every browser:
+
+```sh
+docker exec -it labpane labpane-passwd
+```
+
+The password is stored as a scrypt hash in the data volume (`/data/auth.json`). Signing in sets an HttpOnly, SameSite=Strict session cookie valid for 30 days; "Sign out" ends it on the server. Five wrong passwords from one address lock that address out for 15 minutes. All API routes, the live-update socket and the lab terminals require the session; cross-site requests are refused.
+
+By default the port is bound to 127.0.0.1 (SSH tunnel only). To open it on your LAN, create `.env` next to `compose.yaml` with `LABPANE_BIND=<server LAN IP>` and run `docker compose up -d`. It is plain HTTP, so use it only on a network you trust; put a TLS reverse proxy in front for anything wider.

@@ -3,7 +3,8 @@ import websocket from '@fastify/websocket';
 import fastifyStatic from '@fastify/static';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
-import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
+import * as auth from './auth.js';
 import type { WebSocket } from 'ws';
 import * as store from './db.js';
 import { runTurn, stopTurn, isRunning } from './tutor.js';
@@ -14,17 +15,61 @@ import { labsAvailable, listLabs, getLab, deployLab, destroyLab, openShell } fro
 const app = Fastify({ logger: { level: process.env.LOG_LEVEL ?? 'info' } });
 await app.register(websocket);
 
-// Optional HTTP basic auth (user "labpane"), for when the port is reachable beyond localhost.
-const password = process.env.LABPANE_PASSWORD;
-if (password) {
-  const expected = Buffer.from('Basic ' + Buffer.from(`labpane:${password}`).toString('base64'));
-  app.addHook('onRequest', async (req, reply) => {
-    const got = Buffer.from(req.headers.authorization ?? '');
-    if (got.length !== expected.length || !timingSafeEqual(got, expected)) {
-      reply.header('WWW-Authenticate', 'Basic realm="labpane"').code(401).send('Login required');
-    }
-  });
+// ---- Login (single user, password hashed in the data volume, session cookies) ----
+if (!auth.authDisabled() && process.env.LABPANE_PASSWORD && !auth.hasPassword()) {
+  // One-time bootstrap from the environment; after that the variable can be removed.
+  auth.setPassword(process.env.LABPANE_PASSWORD);
+  app.log.warn('Password set from LABPANE_PASSWORD. Remove the variable; change it later with: docker exec -it labpane labpane-passwd');
 }
+const PUBLIC_API = new Set(['GET /api/health', 'GET /api/auth/status', 'POST /api/auth/login', 'POST /api/auth/logout']);
+
+app.addHook('onRequest', async (req, reply) => {
+  if (auth.authDisabled()) return;
+  const url = req.url.split('?')[0];
+  // Reject cross-site requests that change state or open sockets (defence in depth on top of SameSite=Strict).
+  const origin = req.headers.origin;
+  const isWs = (req.headers.upgrade ?? '').toLowerCase() === 'websocket';
+  if (origin && (req.method !== 'GET' || isWs)) {
+    let ok = false;
+    try {
+      ok = new URL(origin).host === req.headers.host;
+    } catch {}
+    if (!ok) return reply.code(403).send({ error: 'Cross-site request refused' });
+  }
+  if (!url.startsWith('/api/')) return; // the app shell and assets load, then show the login screen
+  if (PUBLIC_API.has(`${req.method} ${url}`)) return;
+  if (!auth.validSession(auth.readCookie(req.headers.cookie))) return reply.code(401).send({ error: 'Login required' });
+});
+
+app.get('/api/auth/status', async (req) => ({
+  required: !auth.authDisabled(),
+  configured: auth.hasPassword(),
+  authenticated: auth.authDisabled() || auth.validSession(auth.readCookie(req.headers.cookie)),
+}));
+
+app.post<{ Body: { password?: string } }>('/api/auth/login', async (req, reply) => {
+  if (auth.authDisabled()) return { ok: true };
+  if (!auth.hasPassword()) return reply.code(409).send({ error: 'No password set yet. On the server run: docker exec -it labpane labpane-passwd' });
+  const wait = auth.loginBlockedFor(req.ip);
+  if (wait) return reply.code(429).header('Retry-After', String(wait)).send({ error: `Too many attempts. Try again in ${Math.ceil(wait / 60)} min.` });
+  const pw = typeof req.body?.password === 'string' ? req.body.password.slice(0, 1024) : '';
+  if (!pw || !auth.verifyPassword(pw)) {
+    auth.recordFailure(req.ip);
+    app.log.warn({ ip: req.ip }, 'failed login');
+    await new Promise((r) => setTimeout(r, 400));
+    return reply.code(401).send({ error: 'Wrong password' });
+  }
+  auth.clearFailures(req.ip);
+  const token = auth.createSession(req.headers['user-agent']);
+  reply.header('Set-Cookie', auth.sessionCookie(token, req.protocol === 'https'));
+  return { ok: true };
+});
+
+app.post('/api/auth/logout', async (req, reply) => {
+  auth.endSession(auth.readCookie(req.headers.cookie));
+  reply.header('Set-Cookie', auth.clearCookie());
+  return { ok: true };
+});
 
 // Browser subscribers per session.
 const subs = new Map<string, Set<WebSocket>>();
