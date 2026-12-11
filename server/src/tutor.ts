@@ -9,6 +9,11 @@ import { systemPrompt } from './prompt.js';
 import { runMockTurn } from './mock.js';
 import { publicPane } from './pane.js';
 import { labsAvailable, listLabs, getLab, deployLab, execLab } from './labs.js';
+import { findModule } from './practice/course.js';
+import { moduleStats, recentMisses, itemById, allItems, addCustomItem, MASTERY } from './practice/engine.js';
+import { PracticeError, practiceNext, gradePractice, checkLabItem, showItem } from './practice/service.js';
+import { checkAnswer } from './practice/check.js';
+import type { PracticeItem } from './practice/types.js';
 import type { PaneState, ServerEvent, Topology, TopoNode, TopoLink, TurnMeta } from './types.js';
 
 const contentDir = process.env.LABPANE_CONTENT ?? path.resolve('content');
@@ -532,13 +537,148 @@ export function tutorTools(sessionId: string, track: string, emit: Emit) {
     tool(
       'focus_tab',
       "Switch the pane to a tab. progress shows the learner's concept map.",
-      { tab: z.enum(['topology', 'diagrams', 'progress', 'lab']) },
+      { tab: z.enum(['topology', 'diagrams', 'progress', 'lab', 'practice']) },
       async ({ tab }) => {
         update((p) => {
           p.activeTab = tab;
         });
         return ok(`Showing ${tab}.`);
       },
+    ),
+    ...practiceTools(sessionId, track, emit),
+  ];
+}
+
+const itemForTutor = (it: PracticeItem) => {
+  const ans = it.type === 'mcq' ? `right option: ${it.options![it.answer as number]}` : it.type === 'short' ? `accepted: ${JSON.stringify(it.answer)}` : it.type === 'free' ? `rubric: ${it.rubric}` : `checks: ${(it.checks ?? []).map((c) => `${c.node} "${c.command}" -> ${c.label}`).join('; ')}`;
+  return `[${it.id}] (${it.type}) ${it.prompt}${it.options ? `\nOptions: ${it.options.join(' | ')}` : ''}\n${ans}${it.explain ? `\nExplanation: ${it.explain}` : ''}`;
+};
+
+/** Module context for the system prompt of a course-module session. */
+export function moduleContext(sessionId: string) {
+  const s = store.getSession(sessionId);
+  if (!s?.module) return '';
+  const found = findModule(s.track, s.module);
+  if (!found) return '';
+  const { chapter, module: m } = found;
+  const st = moduleStats(m);
+  const misses = recentMisses(m.id, 5)
+    .map((r) => {
+      const it = itemById(s.track, m.id, r.item_id);
+      return it ? `- ${it.prompt.slice(0, 140)} (answered: ${r.answer.slice(0, 80) || '-'})` : '';
+    })
+    .filter(Boolean)
+    .join('\n');
+  const cur = store.getPane(sessionId).practice;
+  return `# This session's course module
+Chapter: ${chapter.title}. Module: ${m.title} [${m.id}]${m.exam?.length ? `, exam topics ${m.exam.join(', ')}` : ''}.
+Objectives:
+${m.objectives.map((o) => `- ${o}`).join('\n')}
+${m.lesson ? `Lesson script: get_lesson step ${m.lesson} (teach the parts that serve these objectives).` : ''}${m.lab ? `\nHands-on lab for this module: ${m.lab}.` : ''}
+Practice bank: ${allItems(m).length} written items${m.generators.length ? ` plus endless generated drills (${m.generators.map((g) => g.type).join(', ')})` : ', no generators'}. Progress: ${st.done}/${st.target} done, ${st.attempts} attempts, recent accuracy ${st.recent === null ? 'n/a' : Math.round(st.recent * 100) + '%'}${st.mastered ? ', MASTERED' : ''}. Mastery = target reached and >= ${MASTERY.accuracy * 100}% over the last ${MASTERY.window}.
+${misses ? `Recent misses:\n${misses}` : 'No misses yet.'}
+${cur?.item ? `On the Practice tab now: [${cur.item.id}] ${cur.item.type}${cur.result?.itemId === cur.item.id ? (cur.result.correct === null ? ' (answer waiting for your grade)' : cur.result.correct ? ' (answered right)' : ' (answered wrong)') : ' (not answered yet)'}.` : ''}
+
+## Teaching a module
+- This module is the scope. Teach its objectives from the lesson script, in short bursts (one idea, one check), and keep the learner DOING: most of the session is practice items, labs and predictions, not explanation.
+- The Practice tab is the module's item bank with a progress bar to the target. The learner works through it on their own; answers to mcq/short items are checked instantly and recorded without you. Use practice_next to put the next item up when you want them to practise, and get_module to see progress and misses.
+- A message starting with "[practice <item id>]" is the learner's answer to a free-text item. Call grade_practice FIRST (honestly: right only if it covers the rubric's key points), then reply with short feedback; use the hint ladder in chat if it was wrong, then practice_next.
+- A message starting with "[practice-help <item id>]" means the learner wants to discuss an item they just answered: explain using the pane (topology, trace, diagram), then send them back to practice.
+- Lab items: the learner configures the lab in the Lab tab and presses "Check my work" (or you call check_lab_task). Coach with lab_run output and the hint ladder; never configure for them.
+- When the Practice tab says the written items are used up for today, or the learner keeps getting a pattern wrong, write fresh items with add_practice_item (varied, prefer auto-checked mcq/short; keep each to one idea; make wrong options plausible misconceptions). They are saved to the module's bank for later repetition.
+- Celebrate milestones briefly (25/50/75/100%, mastery) and suggest the next module when this one is mastered.`;
+}
+
+function practiceTools(sessionId: string, track: string, emit: Emit) {
+  const push = (pane: PaneState) => emit({ type: 'pane', pane: publicPane(pane) });
+  const guard = async (fn: () => Promise<ReturnType<typeof ok>> | ReturnType<typeof ok>) => {
+    try {
+      return await fn();
+    } catch (e: any) {
+      if (e instanceof PracticeError) return fail(e.message);
+      throw e;
+    }
+  };
+  const note = (name: string, summary: string) => emit({ type: 'tool', name, summary });
+  return [
+    tool(
+      'get_module',
+      "The current course module: objectives, progress towards the target, recent misses, and the item on the Practice tab (with its answer, for you only).",
+      {},
+      async () =>
+        guard(() => {
+          const s = store.getSession(sessionId)!;
+          if (!s.module) throw new PracticeError('This session has no course module (it is a free session).');
+          const ctx = moduleContext(sessionId);
+          const cur = store.getPane(sessionId).practice?.item;
+          const it = cur ? itemById(track, s.module, cur.id) : undefined;
+          return ok(`${ctx}${it ? `\n\nCurrent item (answer is for you only):\n${itemForTutor(it)}` : ''}`);
+        }),
+    ),
+    tool(
+      'practice_next',
+      'Put the next practice item of this module on the Practice tab (the engine picks: retries of misses, unseen items, labs every few items, then generated drills). Returns the item with its answer, for you only.',
+      {},
+      async () =>
+        guard(() => {
+          const { pane, item } = practiceNext(sessionId);
+          push(pane);
+          note('practice_next', item.prompt.slice(0, 60));
+          return ok(`On the Practice tab:\n${itemForTutor(item)}`);
+        }),
+    ),
+    tool(
+      'grade_practice',
+      'Grade the learner\'s answer to the current practice item (free-text items arrive as "[practice <id>] ..."). The first grade counts. feedback is shown under the item: one or two sentences.',
+      { itemId: z.string(), correct: z.boolean(), feedback: z.string() },
+      async ({ itemId, correct, feedback }) =>
+        guard(() => {
+          const { pane } = gradePractice(sessionId, itemId, correct, feedback);
+          push(pane);
+          note('grade_practice', `${correct ? 'right' : 'not yet'}: ${itemId}`);
+          const st = pane.practice?.stats;
+          return ok(`Recorded as ${correct ? 'right' : 'wrong'}. Progress ${st?.done}/${st?.target}.`);
+        }),
+    ),
+    tool(
+      'check_lab_task',
+      'Run the auto-checks of the current lab practice item against the running lab and record the result. The learner sees each check pass or fail.',
+      {},
+      async () =>
+        guard(async () => {
+          const { pane, passed, results } = await checkLabItem(sessionId);
+          push(pane);
+          note('check_lab_task', passed ? 'all checks pass' : 'some checks fail');
+          return ok(results.map((r) => `${r.ok ? 'PASS' : 'FAIL'} ${r.label}${r.output ? `\n${r.output}` : ''}`).join('\n'));
+        }),
+    ),
+    tool(
+      'add_practice_item',
+      'Write a new practice item into this module\'s bank (kept for later repetition). mcq: 4 options, answer = index of the right one. short: answer = accepted answers, kind tells how to compare (ip, prefix, number, mac, ipv6, list, text). free: give a rubric. show=true puts it on the Practice tab now.',
+      {
+        type: z.enum(['mcq', 'short', 'free']),
+        prompt: z.string(),
+        options: z.array(z.string()).optional(),
+        answer: z.union([z.number().int(), z.array(z.string())]).optional(),
+        kind: z.enum(['text', 'ip', 'prefix', 'number', 'mac', 'ipv6', 'list']).optional(),
+        explain: z.string().optional(),
+        rubric: z.string().optional(),
+        show: z.boolean().optional(),
+      },
+      async (a) =>
+        guard(() => {
+          const s = store.getSession(sessionId)!;
+          if (!s.module) throw new PracticeError('This session has no course module.');
+          if (a.type === 'mcq' && (!a.options || a.options.length < 2 || typeof a.answer !== 'number' || a.answer < 0 || a.answer >= a.options.length)) throw new PracticeError('mcq needs 2-6 options and answer = index of the right one.');
+          if (a.type === 'short' && (!Array.isArray(a.answer) || !a.answer.length)) throw new PracticeError('short needs answer = list of accepted answers.');
+          if (a.type === 'free' && !a.rubric) throw new PracticeError('free needs a rubric.');
+          const draft = { type: a.type, prompt: a.prompt, options: a.options, answer: a.answer as any, kind: a.kind, explain: a.explain, rubric: a.rubric };
+          if (a.type !== 'free' && !checkAnswer({ ...draft, id: 'draft' }, a.type === 'mcq' ? (a.answer as number) : (a.answer as string[])[0])?.correct) throw new PracticeError('The item does not accept its own answer; check kind/answer.');
+          const item = addCustomItem(track, s.module, draft);
+          note('add_practice_item', item.prompt.slice(0, 60));
+          if (a.show) push(showItem(sessionId, item).pane);
+          return ok(`Saved as ${item.id}${a.show ? ' and shown on the Practice tab' : ''}.`);
+        }),
     ),
   ];
 }
@@ -609,7 +749,7 @@ export async function runTurn(sessionId: string, userText: string, emit: Emit) {
     const q = query({
       prompt: userText,
       options: {
-        systemPrompt: systemPrompt(session.track, describeLearner(session.track), due, plan, fault),
+        systemPrompt: systemPrompt(session.track, describeLearner(session.track), due, plan, fault, moduleContext(sessionId)),
         mcpServers: { tutor: server },
         tools: [], // no built-in Claude Code tools (no shell, no file access): only the tutor tools
         allowedTools: tools.map((t) => `mcp__tutor__${t.name}`),

@@ -40,6 +40,8 @@ db.exec(`
 
 const messageCols = new Set((db.prepare('PRAGMA table_info(messages)').all() as any[]).map((c) => c.name));
 if (!messageCols.has('meta')) db.exec('ALTER TABLE messages ADD COLUMN meta TEXT');
+const sessionCols = new Set((db.prepare('PRAGMA table_info(sessions)').all() as any[]).map((c) => c.name));
+if (!sessionCols.has('module')) db.exec('ALTER TABLE sessions ADD COLUMN module TEXT');
 
 // Columns added after v1. SQLite has no ADD COLUMN IF NOT EXISTS, so check first.
 const conceptCols = new Set((db.prepare('PRAGMA table_info(concepts)').all() as any[]).map((c) => c.name));
@@ -59,21 +61,22 @@ export interface SessionRow {
   title: string;
   track: string;
   claude_session_id: string | null;
+  module: string | null;
   pane: string;
   created_at: string;
   updated_at: string;
 }
 
 export function listSessions() {
-  return db.prepare('SELECT id, title, track, created_at, updated_at FROM sessions ORDER BY updated_at DESC').all() as unknown as Omit<SessionRow, 'pane' | 'claude_session_id'>[];
+  return db.prepare('SELECT id, title, track, module, created_at, updated_at FROM sessions ORDER BY updated_at DESC').all() as unknown as Omit<SessionRow, 'pane' | 'claude_session_id'>[];
 }
 
 export function getSession(id: string) {
   return db.prepare('SELECT * FROM sessions WHERE id = ?').get(id) as unknown as SessionRow | undefined;
 }
 
-export function createSession(id: string, title: string, track: string) {
-  db.prepare('INSERT INTO sessions (id, title, track, pane) VALUES (?, ?, ?, ?)').run(id, title, track, JSON.stringify(emptyPane()));
+export function createSession(id: string, title: string, track: string, module?: string, pane: PaneState = emptyPane()) {
+  db.prepare('INSERT INTO sessions (id, title, track, pane, module) VALUES (?, ?, ?, ?, ?)').run(id, title, track, JSON.stringify(pane), module ?? null);
   return getSession(id)!;
 }
 

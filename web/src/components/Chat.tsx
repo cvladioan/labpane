@@ -29,8 +29,9 @@ export function Chat(props: {
   setDraft: (s: string) => void;
   onSend: () => void;
   onStop: () => void;
+  welcome?: { title: string; text: string; objectives?: string[]; starters: string[] };
 }) {
-  const { messages, streaming, activity, running, error, draft, setDraft, onSend, onStop } = props;
+  const { messages, streaming, activity, running, error, draft, setDraft, onSend, onStop, welcome } = props;
   const end = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
@@ -58,20 +59,36 @@ export function Chat(props: {
       <div className="messages">
         {messages.length === 0 && !running && (
           <div className="welcome">
-            <h2>What do you want to understand today?</h2>
-            <p className="muted">The tutor probes what you know, plans a short lesson, then teaches with the pane on the right. Try:</p>
-            {[
+            <h2>{welcome?.title ?? 'What do you want to understand today?'}</h2>
+            <p className="muted">{welcome?.text ?? 'The tutor probes what you know, plans a short lesson, then teaches with the pane on the right. Try:'}</p>
+            {welcome?.objectives && (
+              <ul className="objectives">
+                {welcome.objectives.map((o) => (
+                  <li key={o}>{o}</li>
+                ))}
+              </ul>
+            )}
+            {(welcome?.starters ?? [
               'Walk me through PC1 pinging PC3 with empty MAC tables and ARP caches. I want to predict every frame.',
               'Teach me how R1 routes a packet to 192.168.20.50 and what changes in the headers at each hop.',
               'Give me a broken scenario on the reference lab. I find the fault by walking the packet.',
-            ].map((s) => (
+            ]).map((s) => (
               <button key={s} className="starter" onClick={() => setDraft(s)}>{s}</button>
             ))}
           </div>
         )}
         {messages.map((m) => (
           m.role === 'user' ? (
-            <div key={m.id} className="msg user plain">{m.text}</div>
+            <div key={m.id} className="msg user plain">
+              {/^\[practice(-help)? [^\]]+\] /.test(m.text) ? (
+                <>
+                  <span className="msg-tag">{m.text.startsWith('[practice-help') ? 'About a practice item' : 'Practice answer'}</span>
+                  {m.text.replace(/^\[practice(-help)? [^\]]+\] /, '')}
+                </>
+              ) : (
+                m.text
+              )}
+            </div>
           ) : (
             <div key={m.id} className={`msg ${m.role}`}>
               <div className="md"><ReactMarkdown remarkPlugins={[remarkGfm]}>{m.text}</ReactMarkdown></div>

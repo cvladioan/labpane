@@ -151,9 +151,49 @@ export interface LabPane {
   deployedAt?: number; // set on each (re)deploy so open browsers refresh and reconnect
 }
 
+// Course practice (chapters > modules > items). Items reach the browser without answers.
+export interface PracticeItemView {
+  id: string;
+  type: 'mcq' | 'short' | 'free' | 'lab';
+  prompt: string;
+  options?: string[];
+  kind?: string;
+  hints?: string[];
+  lab?: string;
+  checks?: { node: string; label: string }[];
+  byTutor?: boolean;
+}
+export interface PracticeResult {
+  itemId: string;
+  correct: boolean | null; // null: waiting for the tutor (free answers)
+  answer?: string;
+  expected?: string;
+  explain?: string;
+  feedback?: string; // tutor's words on a free answer
+  checks?: { label: string; ok: boolean; output?: string }[];
+}
+export interface ModuleProgress {
+  module: string;
+  attempts: number;
+  correct: number;
+  done: number;
+  target: number;
+  recent: number | null;
+  mastered: boolean;
+}
+export interface PracticePane {
+  module: string;
+  moduleTitle: string;
+  item?: PracticeItemView;
+  result?: PracticeResult;
+  stats?: ModuleProgress;
+  needsTutor?: boolean; // every written item was answered today and there are no generators
+}
+
 export interface PaneState {
-  activeTab: 'topology' | 'diagrams' | 'progress' | 'lab';
+  activeTab: 'topology' | 'diagrams' | 'progress' | 'lab' | 'practice';
   lab?: LabPane;
+  practice?: PracticePane;
   view?: TopoView;
   hop?: number; // current hop index (shared so diagrams can jump to a hop)
   predictions?: PredictionResult[];

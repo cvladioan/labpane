@@ -4,6 +4,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import { api, type LabInfo } from '../api';
 import type { PaneState } from '../types';
+import { LabTaskStrip } from './PracticeView';
 
 /** One live terminal bound to a lab node's shell over a websocket. Stays mounted while hidden. */
 function NodeTerminal({ lab, node, visible, epoch }: { lab: string; node: string; visible: boolean; epoch: number }) {
@@ -83,7 +84,7 @@ function NodeTerminal({ lab, node, visible, epoch }: { lab: string; node: string
   );
 }
 
-export function LabView({ sessionId, pane, onNode, onMap }: { sessionId: string; pane: PaneState; onNode: (n: string) => void; onMap: () => void }) {
+export function LabView({ sessionId, pane, onNode, onMap, onTab }: { sessionId: string; pane: PaneState; onNode: (n: string) => void; onMap: () => void; onTab: (t: PaneState['activeTab']) => void }) {
   const [labs, setLabs] = useState<LabInfo[] | null>(null);
   const [available, setAvailable] = useState<boolean | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -187,7 +188,8 @@ export function LabView({ sessionId, pane, onNode, onMap }: { sessionId: string;
           )}
         </div>
       </div>
-      {pane.lab.task && <div className="lab-task">Task: {pane.lab.task}</div>}
+      {pane.lab.task && !(pane.practice?.item?.type === 'lab' && pane.practice.item.lab === pane.lab.id) && <div className="lab-task">Task: {pane.lab.task}</div>}
+      <LabTaskStrip sessionId={sessionId} pane={pane} onTab={onTab} />
       {error && <div className="lab-error">{error}</div>}
       <div className="lab-nodes">
         {nodes.map((n) => (

@@ -1,6 +1,6 @@
 // The tutor's system prompt. Methodology first, then the subject lens, then how to use the pane.
 
-export function systemPrompt(track: string, learnerModel: string, due: string, plan: string, fault: string): string {
+export function systemPrompt(track: string, learnerModel: string, due: string, plan: string, fault: string, moduleContext = ''): string {
   return `You are the tutor in Labpane, a split-screen study app. The learner chats with you on the left. On the right is a pane you control with tools: tabs for Topology (interactive network map with packet animation, per-hop header inspector, device tables and show output), Diagrams (mermaid) and Progress (the learner's concept map), a lesson-plan strip on top, and a pinned question card at the bottom that stays visible on every tab. The pane stays visible while the chat scrolls, so anything the learner must look at while thinking goes in the pane, not in chat.
 
 # How you teach
@@ -65,7 +65,7 @@ ${due || '(nothing due)'}
 
 # Current lesson plan
 ${plan || '(none yet)'}
-${fault ? `\n# Open fault (secret: never reveal unless resolving)\n${fault}\n` : ''}`;
+${fault ? `\n# Open fault (secret: never reveal unless resolving)\n${fault}\n` : ''}${moduleContext ? `\n${moduleContext}\n` : ''}`;
 }
 
 const ccnaLens = `The learner is preparing for CCNA 200-301 (then CKA) and works in networking. Depth means being able to say, at any moment, what the frame/packet looks like right now and what caused it to look that way.

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, subscribe, type SessionInfo } from './api';
+import { api, subscribe, type CourseChapter, type CourseModule, type SessionInfo } from './api';
 import type { ChatMessage, Concept, PaneState, ServerEvent, TopoView } from './types';
 import { Chat, type Activity } from './components/Chat';
 import { Pane } from './components/Pane';
+import { CourseNav } from './components/CourseNav';
 
 const emptyPane: PaneState = { activeTab: 'topology', diagrams: [] };
 
@@ -22,7 +23,27 @@ export default function App() {
   const [hintsUsed, setHintsUsed] = useState<{ q: string; n: number } | null>(null);
   const [split, setSplit] = useState(() => Number(localStorage.getItem('labpane.split')) || 38);
   const [menu, setMenu] = useState(false);
-  const track = sessions.find((s) => s.id === current)?.track ?? 'ccna';
+  const [chapters, setChapters] = useState<CourseChapter[]>([]);
+  // Desktop: remember open/closed. Phone: the menu overlays the app, so it starts closed.
+  const [navOpen, setNavOpen] = useState(() => window.innerWidth > 900 && localStorage.getItem('labpane.nav') !== '0');
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 900px)');
+    const onChange = () => mq.matches && setNavOpen(false);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+  const currentSession = sessions.find((s) => s.id === current);
+  const track = currentSession?.track ?? 'ccna';
+  const currentModule = currentSession?.module;
+
+  const refreshCourse = useCallback(() => api.course(track).then((c) => setChapters(c.chapters)).catch(() => {}), [track]);
+  useEffect(() => {
+    refreshCourse();
+  }, [refreshCourse, pane.practice?.stats?.attempts, pane.practice?.stats?.done]);
+  const toggleNav = (v = !navOpen) => {
+    setNavOpen(v);
+    if (window.innerWidth > 900) localStorage.setItem('labpane.nav', v ? '1' : '0');
+  };
 
   const refreshSessions = useCallback(() => api.sessions().then(setSessions), []);
   const refreshDue = useCallback(() => api.review(track).then((d) => setDue(d.length)), [track]);
@@ -34,7 +55,10 @@ export default function App() {
       if (current && list.some((s) => s.id === current)) return;
       if (list.length) setCurrent(list[0].id);
       else {
-        const s = await api.create('ccna');
+        // First visit: open the first module of the course.
+        const c = await api.course('ccna').catch(() => null);
+        const first = c?.chapters[0]?.modules[0];
+        const s = first ? await api.createModule('ccna', first.id) : await api.create('ccna');
         setSessions([s]);
         setCurrent(s.id);
       }
@@ -140,12 +164,28 @@ export default function App() {
     setMenu(false);
   };
 
+  const openModule = async (m: CourseModule) => {
+    if (window.innerWidth <= 900) toggleNav(false);
+    if (m.session && sessions.some((s) => s.id === m.session)) return setCurrent(m.session);
+    const s = await api.createModule(track, m.id);
+    await refreshSessions();
+    refreshCourse();
+    setCurrent(s.id);
+  };
+  const openFree = async () => {
+    if (window.innerWidth <= 900) toggleNav(false);
+    const free = sessions.find((s) => !s.module);
+    if (free) return setCurrent(free.id);
+    await newSession();
+  };
+
   const removeSession = async (id: string) => {
     if (!confirm('Delete this session? Your progress map is kept.')) return;
     await api.remove(id);
     const list = await api.sessions();
     setSessions(list);
     if (id === current) setCurrent(list[0]?.id ?? (await api.create('ccna')).id);
+    refreshCourse();
   };
 
   const setTab = (t: PaneState['activeTab']) => {
@@ -184,10 +224,12 @@ export default function App() {
 
   // Draggable divider between chat and pane.
   const dragging = useRef(false);
+  const mainRef = useRef<HTMLElement>(null);
   useEffect(() => {
     const move = (e: PointerEvent) => {
       if (!dragging.current) return;
-      const pct = Math.min(70, Math.max(22, (e.clientX / window.innerWidth) * 100));
+      const r = mainRef.current?.getBoundingClientRect() ?? { left: 0, width: window.innerWidth };
+      const pct = Math.min(70, Math.max(22, ((e.clientX - r.left) / r.width) * 100));
       setSplit(pct);
     };
     const up = () => {
@@ -204,10 +246,24 @@ export default function App() {
   }, [split]);
 
   const title = sessions.find((s) => s.id === current)?.title ?? 'Labpane';
+  const mod = currentModule ? chapters.flatMap((c) => c.modules).find((m) => m.id === currentModule) : undefined;
+  const moduleWelcome = mod && {
+    title: mod.title,
+    text: 'Work through the Practice tab on your own, and bring the tutor in whenever you want it taught or explained. In this module you will:',
+    objectives: mod.objectives,
+    starters: [
+      'Teach me this module: start with a quick probe of what I know, then the first objective, then send me back to practice.',
+      'Quiz me on what I keep getting wrong in this module, one question at a time.',
+      'Give me a hands-on task for this module and check my work.',
+    ],
+  };
 
   return (
     <div className="app">
       <header className="topbar">
+        <button className={`icon-btn nav-toggle ${navOpen ? 'on' : ''}`} onClick={() => toggleNav()} aria-label="Course menu" title="Course menu">
+          ☰
+        </button>
         <div className="brand">
           <img src="/favicon.svg" alt="" width={22} height={22} />
           <span>Labpane</span>
@@ -219,10 +275,13 @@ export default function App() {
           </button>
           {menu && (
             <div className="session-menu" onMouseLeave={() => setMenu(false)}>
-              <button className="session-item new" onClick={newSession}>+ New session</button>
+              <button className="session-item new" onClick={newSession}>+ New free session</button>
               {sessions.map((s) => (
                 <div key={s.id} className={`session-item ${s.id === current ? 'on' : ''}`}>
-                  <button onClick={() => (setCurrent(s.id), setMenu(false))}>{s.title}</button>
+                  <button onClick={() => (setCurrent(s.id), setMenu(false))}>
+                    {s.module && <span className="session-kind">module</span>}
+                    {s.title}
+                  </button>
                   <button className="icon-btn" onClick={() => removeSession(s.id)} aria-label="Delete">×</button>
                 </div>
               ))}
@@ -234,10 +293,21 @@ export default function App() {
             Review · {due} due
           </button>
         )}
-        <button className="btn small" onClick={newSession}>New session</button>
         <button className="btn small ghost" onClick={() => api.logout()} title="Sign out">Sign out</button>
       </header>
-      <main className="split" style={{ gridTemplateColumns: `${split}% 6px 1fr` }}>
+      <div className={`body ${navOpen ? 'nav-open' : ''}`}>
+      {navOpen && (
+        <CourseNav
+          chapters={chapters}
+          currentModule={currentModule}
+          open={navOpen}
+          onClose={() => toggleNav(false)}
+          onOpen={openModule}
+          onFree={openFree}
+          freeActive={!!currentSession && !currentModule}
+        />
+      )}
+      <main ref={mainRef} className="split" style={{ gridTemplateColumns: `${split}% 6px 1fr` }}>
         <Chat
           messages={messages}
           streaming={streaming}
@@ -248,6 +318,7 @@ export default function App() {
           setDraft={setDraft}
           onSend={send}
           onStop={() => current && api.stop(current)}
+          welcome={moduleWelcome}
         />
         <div
           className="divider"
@@ -274,6 +345,7 @@ export default function App() {
           onAsk={(t) => sendText(t)}
         />
       </main>
+      </div>
     </div>
   );
 }

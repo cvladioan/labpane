@@ -1,0 +1,104 @@
+// Course structure (chapters > modules) loaded from content/<track>/course/*.yaml.
+import { readFileSync, readdirSync, existsSync } from 'node:fs';
+import path from 'node:path';
+import { parse } from 'yaml';
+import type { PracticeItem } from './types.js';
+import { generators } from './generators.js';
+import { rng } from './rng.js';
+
+/** Content files put the right option first; shuffle per item (stable, seeded by its id). */
+function shuffleMcq(it: PracticeItem): PracticeItem {
+  if (it.type !== 'mcq' || !it.options || typeof it.answer !== 'number') return it;
+  let h = 2166136261;
+  for (const c of it.id) h = Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0;
+  const right = it.options[it.answer];
+  const options = rng(h).shuffle([...it.options]);
+  return { ...it, options, answer: options.indexOf(right) };
+}
+
+export interface ModuleDef {
+  id: string;
+  title: string;
+  summary?: string;
+  objectives: string[];
+  exam?: string[]; // exam topic refs, e.g. ["1.3"]
+  lesson?: number; // lesson script step to teach from
+  topology?: string; // built-in topology to show
+  lab?: string; // lab template for hands-on items
+  target: number; // practice items to complete
+  generators: { type: string; weight?: number }[];
+  items: PracticeItem[];
+}
+export interface ChapterDef {
+  id: string;
+  title: string;
+  summary?: string;
+  modules: ModuleDef[];
+}
+export interface Course {
+  track: string;
+  title: string;
+  chapters: ChapterDef[];
+}
+
+const contentDir = () => process.env.LABPANE_CONTENT ?? path.resolve('content');
+const cache = new Map<string, Course>();
+
+export function loadCourse(track: string): Course | undefined {
+  if (cache.has(track)) return cache.get(track);
+  const dir = path.join(contentDir(), track, 'course');
+  if (!existsSync(dir)) return undefined;
+  const files = readdirSync(dir).filter((f) => f.endsWith('.yaml')).sort();
+  const chapters: ChapterDef[] = files.map((f) => {
+    const raw = parse(readFileSync(path.join(dir, f), 'utf8'));
+    return {
+      id: raw.id,
+      title: raw.title,
+      summary: raw.summary,
+      modules: (raw.modules ?? []).map((m: any) => ({
+        id: m.id,
+        title: m.title,
+        summary: m.summary,
+        objectives: m.objectives ?? [],
+        exam: m.exam,
+        lesson: m.lesson,
+        topology: m.topology,
+        lab: m.lab,
+        target: m.target ?? 100,
+        generators: (m.generators ?? []).map((g: any) => (typeof g === 'string' ? { type: g } : g)),
+        items: (m.items ?? []).map((it: any) => shuffleMcq({ ...it, id: `${m.id}/${it.id}` })),
+      })),
+    };
+  });
+  const course = { track, title: track.toUpperCase(), chapters };
+  validate(course);
+  cache.set(track, course);
+  return course;
+}
+
+export function findModule(track: string, moduleId: string) {
+  const c = loadCourse(track);
+  for (const ch of c?.chapters ?? []) for (const m of ch.modules) if (m.id === moduleId) return { chapter: ch, module: m };
+  return undefined;
+}
+
+/** Throws on content mistakes so they are caught by tests, not by a learner. */
+export function validate(c: Course) {
+  const ids = new Set<string>();
+  for (const ch of c.chapters)
+    for (const m of ch.modules) {
+      if (!m.id || ids.has(m.id)) throw new Error(`Duplicate or missing module id ${m.id}`);
+      ids.add(m.id);
+      for (const g of m.generators) if (!generators[g.type]) throw new Error(`${m.id}: unknown generator ${g.type}`);
+      const itemIds = new Set<string>();
+      for (const it of m.items) {
+        if (itemIds.has(it.id)) throw new Error(`${m.id}: duplicate item ${it.id}`);
+        itemIds.add(it.id);
+        if (!it.prompt) throw new Error(`${it.id}: no prompt`);
+        if (it.type === 'mcq' && (!it.options?.length || typeof it.answer !== 'number' || it.answer >= it.options.length)) throw new Error(`${it.id}: bad mcq answer`);
+        if (it.type === 'short' && (it.answer === undefined || it.answer === '')) throw new Error(`${it.id}: short item needs answer`);
+        if (it.type === 'lab' && (!it.checks?.length || !(it.lab ?? m.lab))) throw new Error(`${it.id}: lab item needs lab and checks`);
+        if (it.type === 'free' && !it.rubric) throw new Error(`${it.id}: free item needs a rubric`);
+      }
+    }
+}

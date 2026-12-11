@@ -1,0 +1,135 @@
+// Practice flow for module sessions: shared by the HTTP routes and the tutor's tools.
+import * as store from '../db.js';
+import { execLab, getLab } from '../labs.js';
+import { findModule } from './course.js';
+import { nextItem, itemById, publicItem, recordAttempt, moduleStats, checkAnswer, allItems } from './engine.js';
+import { db } from '../db.js';
+import type { PaneState, PracticeItemView, PracticeResult } from '../types.js';
+import type { PracticeItem } from './types.js';
+
+export class PracticeError extends Error {
+  constructor(msg: string, public status = 400) {
+    super(msg);
+  }
+}
+
+export function moduleOf(sessionId: string) {
+  const s = store.getSession(sessionId);
+  if (!s) throw new PracticeError('Not found', 404);
+  if (!s.module) throw new PracticeError('This session is not tied to a course module. Open a module from the sidebar.');
+  const found = findModule(s.track, s.module);
+  if (!found) throw new PracticeError(`Unknown module ${s.module}`, 404);
+  return { session: s, ...found };
+}
+
+export const viewOf = (it: PracticeItem, moduleLab?: string): PracticeItemView => ({
+  ...publicItem(it),
+  lab: it.type === 'lab' ? it.lab ?? moduleLab : undefined,
+  byTutor: it.id.includes('/tutor-') || undefined,
+});
+
+/** True when a module without generators has had every item answered right today: time for the tutor to write new ones. */
+function needsTutor(moduleId: string, items: PracticeItem[], hasGenerators: boolean) {
+  if (hasGenerators) return false;
+  const today = new Date().toISOString().slice(0, 10);
+  const rightToday = new Set((db.prepare("SELECT DISTINCT item_id FROM practice_attempts WHERE module = ? AND correct = 1 AND substr(created_at,1,10) = ?").all(moduleId, today) as { item_id: string }[]).map((r) => r.item_id));
+  return items.every((i) => rightToday.has(i.id));
+}
+
+function save(sessionId: string, pane: PaneState) {
+  store.savePane(sessionId, pane);
+  return pane;
+}
+
+export function refreshStats(sessionId: string, pane = store.getPane(sessionId)) {
+  const { module: m } = moduleOf(sessionId);
+  if (!pane.practice) pane.practice = { module: m.id, moduleTitle: m.title };
+  pane.practice.stats = moduleStats(m);
+  pane.practice.needsTutor = needsTutor(m.id, allItems(m), m.generators.length > 0);
+  return pane;
+}
+
+/** Put the next item for the session's module on the Practice tab. */
+export function practiceNext(sessionId: string, seed = Date.now(), skipCurrent = false) {
+  const { session, module: m } = moduleOf(sessionId);
+  const exclude = skipCurrent ? store.getPane(sessionId).practice?.item?.id : undefined;
+  const it = nextItem(session.track, m, seed, exclude);
+  if (!it) throw new PracticeError('This module has no practice items yet.');
+  return showItem(sessionId, it);
+}
+
+export function showItem(sessionId: string, it: PracticeItem) {
+  const { module: m } = moduleOf(sessionId);
+  const pane = store.getPane(sessionId);
+  pane.practice = { module: m.id, moduleTitle: m.title, item: viewOf(it, m.lab) };
+  refreshStats(sessionId, pane);
+  pane.activeTab = 'practice';
+  return { pane: save(sessionId, pane), item: it };
+}
+
+function current(sessionId: string, itemId?: string) {
+  const { session, module: m } = moduleOf(sessionId);
+  const pane = store.getPane(sessionId);
+  const cur = pane.practice?.item;
+  if (!cur) throw new PracticeError('No practice item is open.');
+  if (itemId && itemId !== cur.id) throw new PracticeError('That item is no longer the current one. Refresh.', 409);
+  const it = itemById(session.track, m.id, cur.id);
+  if (!it) throw new PracticeError('The current item no longer exists.', 410);
+  return { session, module: m, pane, item: it };
+}
+
+/** Learner answers the current item. mcq/short are checked here; free answers go to the tutor. */
+export function practiceAnswer(sessionId: string, itemId: string, answer: string | number) {
+  const { session, module: m, pane, item } = current(sessionId, itemId);
+  if (pane.practice!.result?.itemId === item.id && pane.practice!.result.correct !== null) throw new PracticeError('Already answered. Press Next.', 409);
+  const text = String(answer).slice(0, 2000);
+  if (item.type === 'lab') throw new PracticeError('Lab tasks are checked with "Check my work".');
+  if (item.type === 'free') {
+    if (!text.trim()) throw new PracticeError('Write an answer first.');
+    pane.practice!.result = { itemId: item.id, correct: null, answer: text };
+    save(sessionId, pane);
+    return { pane, forward: `[practice ${item.id}] ${item.prompt}\n\nMy answer: ${text}` };
+  }
+  const res = checkAnswer(item, typeof answer === 'number' ? answer : text)!;
+  recordAttempt(session.track, m.id, item.id, text, res.correct);
+  pane.practice!.result = { itemId: item.id, correct: res.correct, answer: item.type === 'mcq' ? item.options![Number(answer)] : text, expected: res.expected, explain: item.explain };
+  refreshStats(sessionId, pane);
+  return { pane: save(sessionId, pane) };
+}
+
+/** Tutor grades a free answer (or overrides any item after discussing it). */
+export function gradePractice(sessionId: string, itemId: string, correct: boolean, feedback: string) {
+  const { session, module: m, pane, item } = current(sessionId, itemId);
+  const prev = pane.practice!.result;
+  if (prev?.itemId === item.id && prev.correct !== null) throw new PracticeError('This item is already graded; the first grade stands.', 409);
+  recordAttempt(session.track, m.id, item.id, prev?.answer ?? '', correct);
+  pane.practice!.result = { itemId: item.id, correct, answer: prev?.answer, feedback, explain: item.explain ?? item.rubric };
+  refreshStats(sessionId, pane);
+  return { pane: save(sessionId, pane) };
+}
+
+/** Run the current lab item's checks against the running lab. */
+export async function checkLabItem(sessionId: string, itemId?: string) {
+  const { session, module: m, pane, item } = current(sessionId, itemId);
+  if (item.type !== 'lab') throw new PracticeError('The current item is not a lab task.');
+  const labId = item.lab ?? m.lab!;
+  if (pane.lab?.id !== labId || !pane.lab.deployedAt) throw new PracticeError(`Start the lab first (${labId}).`, 409);
+  const info = await getLab(labId).catch(() => undefined);
+  if (!info || !Object.values(info.nodes).length || !Object.values(info.nodes).every((s) => s === 'running')) throw new PracticeError('The lab is not running. Start it from the Lab tab.', 409);
+  const results: NonNullable<PracticeResult['checks']> = [];
+  for (const c of item.checks ?? []) {
+    const r = await execLab(labId, c.node, c.command).catch((e) => ({ ok: false, error: String(e?.message ?? e), output: '' }));
+    const out = (r as any).output ?? '';
+    const hit = new RegExp(c.expect, 'm').test(out);
+    const ok = !(r as any).error && (c.absent ? !hit : hit);
+    results.push({ label: c.label, ok, output: ok ? undefined : `${c.node}# ${c.command}\n${((r as any).error ?? out).slice(-600)}` });
+  }
+  const passed = results.every((r) => r.ok);
+  const prev = pane.practice!.result;
+  const already = prev?.itemId === item.id ? prev.correct : undefined;
+  // First check counts as the attempt; a later pass after a failed first check is recorded as the fix.
+  if (already === undefined || (already === false && passed)) recordAttempt(session.track, m.id, item.id, passed ? 'checks passed' : 'checks failed', passed);
+  pane.practice!.result = { itemId: item.id, correct: passed ? true : already === true ? true : false, checks: results, explain: item.explain };
+  refreshStats(sessionId, pane);
+  return { pane: save(sessionId, pane), passed, results };
+}

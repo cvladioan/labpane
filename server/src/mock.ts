@@ -25,6 +25,18 @@ export async function runMockTurn(tools: ToolDef[], userText: string, say: (t: s
     }
   };
 
+  const prac = /^\[practice(-help)? ([^\]]+)\]/.exec(userText);
+  if (prac && !prac[1]) {
+    const right = userText.length > 60;
+    await call('grade_practice', { itemId: prac[2], correct: right, feedback: right ? 'Covers the key points.' : 'Too short: say what changes and why.' });
+    await stream(right ? '(Mock tutor.) Good, that covers it. Press **Next** for the next item.' : '(Mock tutor.) Not yet. Which header does the switch actually look at?');
+    return;
+  }
+  if (prac) {
+    await stream(`(Mock tutor.) Let's look at ${prac[2]} together. Which part of the explanation surprised you?`);
+    return;
+  }
+
   if (userText.startsWith('[prediction]')) {
     await stream('(Mock tutor.) Look at the field you missed. What did SW2 learn about 0000.0a00.0011 when the request came in on Gi0/1?');
     return;

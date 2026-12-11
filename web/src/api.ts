@@ -1,4 +1,4 @@
-import type { ChatMessage, Concept, PaneState, PredictionResult, ServerEvent } from './types';
+import type { ChatMessage, Concept, ModuleProgress, PaneState, PredictionResult, ServerEvent } from './types';
 
 export interface LabInfo {
   id: string;
@@ -10,8 +10,27 @@ export interface SessionInfo {
   id: string;
   title: string;
   track: string;
+  module?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface CourseModule {
+  id: string;
+  title: string;
+  objectives: string[];
+  exam?: string[];
+  items: number;
+  labs: number;
+  drills: number;
+  stats: ModuleProgress;
+  session?: string;
+}
+export interface CourseChapter {
+  id: string;
+  title: string;
+  summary?: string;
+  modules: CourseModule[];
 }
 
 async function j<T>(res: Response): Promise<T> {
@@ -26,6 +45,13 @@ export const api = {
   logout: () => fetch('/api/auth/logout', { method: 'POST' }).then(() => window.dispatchEvent(new Event('labpane:unauthorized'))),
   sessions: () => fetch('/api/sessions').then(j<SessionInfo[]>),
   create: (track = 'ccna') => fetch('/api/sessions', { method: 'POST', ...json({ track }) }).then(j<SessionInfo>),
+  createModule: (track: string, module: string) => fetch('/api/sessions', { method: 'POST', ...json({ track, module }) }).then(j<SessionInfo>),
+  course: (track: string) => fetch(`/api/course?track=${track}`).then(j<{ track: string; chapters: CourseChapter[] }>),
+  practiceNext: (id: string, skip = false) => fetch(`/api/sessions/${id}/practice/next`, { method: 'POST', ...json({ skip }) }).then(j<{ pane: PaneState }>),
+  practiceAnswer: (id: string, itemId: string, answer: string | number) =>
+    fetch(`/api/sessions/${id}/practice/answer`, { method: 'POST', ...json({ itemId, answer }) }).then(j<{ pane: PaneState }>),
+  practiceCheckLab: (id: string, itemId: string) =>
+    fetch(`/api/sessions/${id}/practice/check-lab`, { method: 'POST', ...json({ itemId }) }).then(j<{ pane: PaneState; passed: boolean }>),
   get: (id: string) =>
     fetch(`/api/sessions/${id}`).then(j<{ session: SessionInfo; messages: ChatMessage[]; pane: PaneState; running: boolean }>),
   rename: (id: string, title: string) => fetch(`/api/sessions/${id}`, { method: 'PATCH', ...json({ title }) }).then(j),

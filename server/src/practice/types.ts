@@ -1,0 +1,25 @@
+// Practice items: hand-written in the course YAML, or produced by generators.
+export type AnswerKind = 'text' | 'ip' | 'prefix' | 'number' | 'mac' | 'ipv6' | 'list';
+
+export interface LabCheck {
+  node: string;
+  command: string; // read-only command run through the lab helper
+  expect: string; // regex that must match the output
+  absent?: boolean; // true: the regex must NOT match
+  label: string; // what this check proves, shown to the learner
+}
+
+export interface PracticeItem {
+  id: string; // stable id; generated items: gen:<type>:<seed>
+  type: 'mcq' | 'short' | 'free' | 'lab';
+  prompt: string; // markdown
+  options?: string[]; // mcq
+  answer?: number | string | string[]; // mcq: index; short: accepted answers
+  kind?: AnswerKind; // short: how to compare
+  explain?: string; // shown after answering
+  rubric?: string; // free: what a good answer contains (tutor grades)
+  lab?: string; // lab: lab template id
+  checks?: LabCheck[]; // lab: auto-checks
+  hints?: string[];
+  tags?: string[];
+}

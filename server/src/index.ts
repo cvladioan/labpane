@@ -10,6 +10,9 @@ import * as store from './db.js';
 import { runTurn, stopTurn, isRunning } from './tutor.js';
 import type { PaneState, ServerEvent } from './types.js';
 import { publicPane, checkPrediction, predictionMessage } from './pane.js';
+import { loadCourse, findModule } from './practice/course.js';
+import { moduleStats, allItems } from './practice/engine.js';
+import { PracticeError, practiceNext, practiceAnswer, checkLabItem, refreshStats } from './practice/service.js';
 import { labsAvailable, listLabs, getLab, deployLab, destroyLab, openShell } from './labs.js';
 
 const app = Fastify({ logger: { level: process.env.LOG_LEVEL ?? 'info' } });
@@ -84,19 +87,86 @@ app.get('/api/health', async () => ({ ok: true }));
 
 app.get('/api/sessions', async () => store.listSessions());
 
-app.post<{ Body: { track?: string; title?: string } }>('/api/sessions', async (req, reply) => {
+app.post<{ Body: { track?: string; title?: string; module?: string } }>('/api/sessions', async (req, reply) => {
   const track = req.body?.track ?? 'ccna';
   if (!TRACKS.includes(track)) return reply.code(400).send({ error: `Unknown track ${track}` });
-  const title = req.body?.title?.trim() || `New ${track.toUpperCase()} session`;
-  const s = store.createSession(randomUUID(), title, track);
-  return { id: s.id, title: s.title, track: s.track, created_at: s.created_at, updated_at: s.updated_at };
+  let s;
+  if (req.body?.module) {
+    const found = findModule(track, req.body.module);
+    if (!found) return reply.code(404).send({ error: 'Unknown module' });
+    s = store.createSession(randomUUID(), found.module.title, track, found.module.id);
+    // Open on the first practice item, so there is something to do before the tutor says anything.
+    practiceNext(s.id);
+    s = store.getSession(s.id)!;
+  } else {
+    const title = req.body?.title?.trim() || `New ${track.toUpperCase()} session`;
+    s = store.createSession(randomUUID(), title, track);
+  }
+  return { id: s.id, title: s.title, track: s.track, module: s.module, created_at: s.created_at, updated_at: s.updated_at };
 });
+
+// Course outline with progress, and the latest session for each module.
+app.get<{ Querystring: { track?: string } }>('/api/course', async (req, reply) => {
+  const track = req.query.track ?? 'ccna';
+  const c = loadCourse(track);
+  if (!c) return reply.code(404).send({ error: 'No course for this track' });
+  const latest = new Map<string, string>();
+  for (const s of store.listSessions() as any[]) if (s.module && !latest.has(s.module)) latest.set(s.module, s.id);
+  return {
+    track,
+    chapters: c.chapters.map((ch) => ({
+      id: ch.id,
+      title: ch.title,
+      summary: ch.summary,
+      modules: ch.modules.map((m) => ({
+        id: m.id,
+        title: m.title,
+        objectives: m.objectives,
+        exam: m.exam,
+        items: allItems(m).length,
+        labs: m.items.filter((i) => i.type === 'lab').length,
+        drills: m.generators.length,
+        stats: moduleStats(m),
+        session: latest.get(m.id),
+      })),
+    })),
+  };
+});
+
+const practiceRoute = (fn: (id: string, body: any) => Promise<any> | any) => async (req: any, reply: any) => {
+  const { id } = req.params;
+  try {
+    const r = await fn(id, req.body ?? {});
+    // Read back from the store: a tutor turn started by this request may already have changed it.
+    const pane = publicPane(store.getPane(id));
+    broadcast(id)({ type: 'pane', pane });
+    return { ok: true, pane, ...(r.passed !== undefined ? { passed: r.passed } : {}) };
+  } catch (e: any) {
+    if (e instanceof PracticeError) return reply.code(e.status).send({ error: e.message });
+    throw e;
+  }
+};
+app.post<{ Params: { id: string } }>('/api/sessions/:id/practice/next', practiceRoute((id, body) => practiceNext(id, Date.now(), !!body.skip)));
+app.post<{ Params: { id: string } }>('/api/sessions/:id/practice/answer', practiceRoute((id, body) => {
+  if (typeof body.itemId !== 'string' || (typeof body.answer !== 'string' && typeof body.answer !== 'number')) throw new PracticeError('itemId and answer are required');
+  const pending = store.getPane(id).practice?.item;
+  if (pending?.type === 'free' && isRunning(id)) throw new PracticeError('The tutor is still replying. Send your answer when it is done.', 409);
+  const r = practiceAnswer(id, body.itemId, body.answer);
+  if (r.forward) startTurn(id, r.forward);
+  return r;
+}));
+app.post<{ Params: { id: string } }>('/api/sessions/:id/practice/check-lab', practiceRoute((id, body) => checkLabItem(id, body.itemId)));
+app.post<{ Params: { id: string } }>('/api/sessions/:id/practice/refresh', practiceRoute((id) => {
+  const pane = refreshStats(id);
+  store.savePane(id, pane);
+  return { pane };
+}));
 
 app.get<{ Params: { id: string } }>('/api/sessions/:id', async (req, reply) => {
   const s = store.getSession(req.params.id);
   if (!s) return reply.code(404).send({ error: 'Not found' });
   return {
-    session: { id: s.id, title: s.title, track: s.track, created_at: s.created_at, updated_at: s.updated_at },
+    session: { id: s.id, title: s.title, track: s.track, module: s.module, created_at: s.created_at, updated_at: s.updated_at },
     messages: store.getMessages(s.id),
     pane: publicPane(JSON.parse(s.pane) as PaneState),
     running: isRunning(s.id),
@@ -119,7 +189,7 @@ app.delete<{ Params: { id: string } }>('/api/sessions/:id', async (req) => {
 
 function startTurn(id: string, text: string) {
   // Title new sessions from their first message.
-  if (store.getMessages(id).length === 0) store.renameSession(id, text.slice(0, 60));
+  if (store.getMessages(id).length === 0 && !store.getSession(id)?.module) store.renameSession(id, text.slice(0, 60));
   runTurn(id, text, broadcast(id)).catch((e) => {
     app.log.error(e);
     broadcast(id)({ type: 'turn_end', error: String(e?.message ?? e) });
@@ -163,7 +233,7 @@ app.post<{ Params: { id: string } }>('/api/sessions/:id/stop', async (req) => {
 app.post<{ Params: { id: string }; Body: Partial<Pick<PaneState, 'activeTab' | 'activeDiagram' | 'hop' | 'view'>> & { labNode?: string } }>('/api/sessions/:id/pane', async (req, reply) => {
   if (!store.getSession(req.params.id)) return reply.code(404).send({ error: 'Not found' });
   const b = req.body ?? {};
-  const tabs = ['topology', 'diagrams', 'progress', 'lab'];
+  const tabs = ['topology', 'diagrams', 'progress', 'lab', 'practice'];
   const views = ['physical', 'l2', 'l3', 'ospf'];
   if (b.activeTab !== undefined && !tabs.includes(b.activeTab)) return reply.code(400).send({ error: 'bad tab' });
   if (b.view !== undefined && !views.includes(b.view)) return reply.code(400).send({ error: 'bad view' });

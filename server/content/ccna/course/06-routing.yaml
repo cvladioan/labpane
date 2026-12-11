@@ -1,0 +1,146 @@
+id: ch06
+title: IP routing
+summary: How a router picks a route, how to build static routes by hand, and what happens to the packet at each hop.
+modules:
+  - id: ch06-table
+    title: The routing table and longest match
+    exam: ["3.1", "3.2"]
+    lesson: 6
+    topology: ccna-reference
+    objectives:
+      - Read every part of a routing table entry
+      - Pick the route a packet uses (longest prefix first)
+      - Know the default administrative distances
+    generators: [{ type: longest-match, weight: 4 }, { type: admin-distance, weight: 2 }]
+    items:
+      - id: t1
+        type: mcq
+        prompt: "In 'O 10.1.3.0/24 [110/20] via 10.0.12.2, 00:01:02, GigabitEthernet0/1', what is 20?"
+        options: [The metric (OSPF cost), The administrative distance, The age in seconds, The hop count]
+        answer: 0
+        explain: "[AD/metric]. 110 is OSPF's AD."
+      - id: t2
+        type: mcq
+        prompt: Which decides between two routes to the SAME prefix from different protocols?
+        options: [Administrative distance, Prefix length, Metric, The order they were learned]
+        answer: 0
+        explain: Longest match decides between different prefixes; AD between sources of the same prefix; metric within one protocol.
+      - id: t3
+        type: mcq
+        prompt: "What do the codes C and L mean in a Cisco routing table?"
+        options: ["Connected network, and the router's own address as a /32 local route", "Cisco and Linux", "Configured and learned", "Core and leaf"]
+        answer: 0
+        explain: Both appear automatically when an interface with an IP is up/up.
+      - id: t4
+        type: mcq
+        prompt: A router has no matching route and no default route. What does it do with the packet?
+        options: [Drops it and sends ICMP destination unreachable to the source, Floods it, Sends it back, Broadcasts it]
+        answer: 0
+        explain: Routers never flood unknown destinations; that is a switch behaviour.
+      - id: t5
+        type: free
+        prompt: "R1 forwards a packet from PC1 to SRV1. What changes in the L2 and L3 headers, and what stays?"
+        rubric: "L2: new source MAC (R1 egress) and destination MAC (next hop, found by ARP); new FCS. L3: TTL -1 and header checksum recomputed; source/destination IP unchanged (without NAT)."
+      - id: t6
+        type: lab
+        lab: ccna-routing
+        prompt: "Start the lab and look at R1's routing table (`show ip route`). Which networks are connected? Press Check once you have seen it; the check confirms R1 has its three connected routes."
+        checks:
+          - { node: R1, command: "show ip route", expect: "C>\\* 10\\.0\\.12\\.0/30", label: "R1 sees 10.0.12.0/30 as connected" }
+          - { node: R1, command: "show ip route", expect: "C>\\* 10\\.0\\.13\\.0/30", label: "R1 sees 10.0.13.0/30 as connected" }
+          - { node: R1, command: "show ip route", expect: "C>\\* 192\\.168\\.10\\.0/24", label: "R1 sees PC1's LAN as connected" }
+
+  - id: ch06-static
+    title: Static, default and floating routes
+    exam: ["3.3"]
+    lesson: 6
+    lab: ccna-routing
+    objectives:
+      - Configure static routes with next hop or exit interface
+      - Configure a default route and a host route
+      - Build a floating static backup and prove failover
+    generators: [{ type: admin-distance, weight: 1 }, { type: longest-match, weight: 1 }]
+    items:
+      - id: s1
+        type: mcq
+        prompt: Which is a correct IPv4 default route on IOS?
+        options: [ip route 0.0.0.0 0.0.0.0 203.0.113.1, ip route default 203.0.113.1, ip default-gateway 0.0.0.0, ip route 0.0.0.0 255.255.255.255 203.0.113.1]
+        answer: 0
+        explain: "ip default-gateway is for switches/hosts with routing off."
+      - id: s2
+        type: mcq
+        prompt: How do you make a static route 'float' behind OSPF?
+        options: [Give it an AD higher than 110, Give it a lower metric, Make it a /32, Use the exit interface]
+        answer: 0
+        explain: "ip route 192.168.30.0 255.255.255.0 10.0.12.2 200 - installed only if OSPF's route disappears."
+      - id: s3
+        type: mcq
+        prompt: What is a host route?
+        options: [A /32 route to a single address, A route to a host's default gateway, A connected route, A route with AD 0]
+        answer: 0
+        explain: "Useful to steer one destination differently, e.g. ip route 192.168.30.50 255.255.255.255 10.0.12.2."
+      - id: s4
+        type: lab
+        prompt: "In the lab, make PC1 reach SRV1 with static routes over the DIRECT link R1-R3 (10.0.13.0/30). You need a route on R1 to 192.168.30.0/24 and on R3 back to 192.168.10.0/24. Then ping SRV1 from PC1."
+        hints:
+          - "On R1: configure terminal, then ip route 192.168.30.0/24 10.0.13.2"
+          - "On R3, the return route: ip route 192.168.10.0/24 10.0.13.1"
+        checks:
+          - { node: R1, command: "show ip route", expect: "S>\\* 192\\.168\\.30\\.0/24 \\[1/0\\] via 10\\.0\\.13\\.2", label: "R1 routes 192.168.30.0/24 via R3 (10.0.13.2)" }
+          - { node: R3, command: "show ip route", expect: "S>\\* 192\\.168\\.10\\.0/24 \\[1/0\\] via 10\\.0\\.13\\.1", label: "R3 routes 192.168.10.0/24 back via R1" }
+          - { node: PC1, command: "ping 192.168.30.50", expect: "[1-9] packets received", label: PC1 reaches SRV1 }
+      - id: s5
+        type: lab
+        prompt: "Add a floating static backup on R1: 192.168.30.0/24 via R2 (10.0.12.2) with distance 200, and on R2 a route to 192.168.30.0/24 via R3 (10.0.23.2). The primary route must stay active."
+        hints:
+          - "R1: ip route 192.168.30.0/24 10.0.12.2 200"
+          - "R2 needs both directions for a real backup path: ip route 192.168.30.0/24 10.0.23.2 and ip route 192.168.10.0/24 10.0.12.1"
+        checks:
+          - { node: R1, command: "show running-config", expect: "ip route 192\\.168\\.30\\.0/24 10\\.0\\.12\\.2 200", label: The floating route is configured with AD 200 }
+          - { node: R1, command: "show ip route", expect: "S>\\* 192\\.168\\.30\\.0/24 \\[1/0\\] via 10\\.0\\.13\\.2", label: The primary route via R3 is still the one in use }
+          - { node: R2, command: "show ip route", expect: "S>\\* 192\\.168\\.30\\.0/24 .*via 10\\.0\\.23\\.2", label: R2 can forward to SRV1's LAN }
+      - id: s6
+        type: lab
+        prompt: "Add a host route on R1 so that traffic to R2's loopback 2.2.2.2 goes via 10.0.12.2, and prove it with a ping from R1."
+        checks:
+          - { node: R1, command: "show ip route", expect: "S>\\* 2\\.2\\.2\\.2/32 \\[1/0\\] via 10\\.0\\.12\\.2", label: R1 has a /32 to 2.2.2.2 via R2 }
+          - { node: R1, command: "ping 2.2.2.2", expect: "[1-9] (packets )?received|Success rate is [1-9]", label: R1 reaches 2.2.2.2 }
+      - id: s7
+        type: free
+        prompt: "Why is 'ip route 0.0.0.0 0.0.0.0 GigabitEthernet0/1' (exit interface only, no next hop) a bad idea on an Ethernet link?"
+        rubric: The router treats every destination as directly connected and ARPs for each one; it relies on proxy ARP from the next router, filling the ARP cache. Use a next hop (or both interface and next hop).
+
+  - id: ch06-path
+    title: Packet walk across routers
+    exam: ["3.1", "1.10"]
+    lesson: 6
+    lab: ccna-routing
+    objectives:
+      - Trace a packet hop by hop and predict where it is dropped
+      - Use ping and traceroute to locate a fault
+    generators: [{ type: longest-match, weight: 2 }, { type: local-or-remote, weight: 1 }]
+    target: 60
+    items:
+      - id: p1
+        type: mcq
+        prompt: "A ping fails. traceroute stops after hop 2 (10.0.12.2). Where do you look first?"
+        options: [R2's route to the destination (or the next hop's return route), PC1's gateway, The switch VLANs, DNS]
+        answer: 0
+        explain: Traceroute shows how far the packet got. Remember replies need a return route too.
+      - id: p2
+        type: mcq
+        prompt: "R1 can ping SRV1 but PC1 cannot. R1 has a route to 192.168.30.0/24. What is most likely missing?"
+        options: [R3's route back to 192.168.10.0/24, R1's route to 192.168.30.0/24, PC1's IP address, SRV1's MAC]
+        answer: 0
+        explain: R1's own pings come from 10.0.13.1, which R3 knows as connected; PC1's replies need a route to 192.168.10.0/24.
+      - id: p3
+        type: lab
+        prompt: "Run traceroute from PC1 to SRV1 (`traceroute 192.168.30.50`) and make sure the path is PC1 -> R1 -> R3 -> SRV1 (two router hops). Press Check when it is."
+        checks:
+          - { node: PC1, command: "traceroute 192.168.30.50", expect: "192\\.168\\.10\\.1", label: "Hop 1 is R1 (192.168.10.1)" }
+          - { node: PC1, command: "traceroute 192.168.30.50", expect: "10\\.0\\.13\\.2", label: "Hop 2 is R3 via the direct link (10.0.13.2)" }
+          - { node: PC1, command: "traceroute 192.168.30.50", expect: "192\\.168\\.30\\.50", label: Traceroute reaches SRV1 }
+      - id: p4
+        type: free
+        prompt: "When R1 forwards PC1's packet to R3, how does R1 learn R3's MAC address, and which address does it ARP for: SRV1's IP or 10.0.13.2?"
+        rubric: R1 ARPs for the next hop 10.0.13.2 (from the route), never for the final destination, because SRV1 is not on R1's link. The destination IP stays SRV1's.

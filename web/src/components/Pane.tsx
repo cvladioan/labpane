@@ -5,8 +5,10 @@ import { ProgressView } from './ProgressView';
 import { PlanStrip } from './PlanStrip';
 import { QuestionCard } from './QuestionCard';
 import { LabView } from './LabView';
+import { PracticeView } from './PracticeView';
 
 const TABS: { id: PaneState['activeTab']; label: string }[] = [
+  { id: 'practice', label: 'Practice' },
   { id: 'topology', label: 'Topology' },
   { id: 'diagrams', label: 'Diagrams' },
   { id: 'lab', label: 'Lab' },
@@ -31,21 +33,28 @@ export function Pane(props: {
   onAsk: (text: string) => void;
 }) {
   const { sessionId, onLabNode, pane, concepts, due, busy, onTab, onDiagram, onHop, onView, onPick, onPredict, onReview, onHint, onAsk } = props;
-  const tab = TABS.some((t) => t.id === pane.activeTab) ? pane.activeTab : 'topology';
+  const tabs = TABS.filter((t) => t.id !== 'practice' || pane.practice);
+  const tab = tabs.some((t) => t.id === pane.activeTab) ? pane.activeTab : tabs[0].id;
   return (
     <div className="pane">
       <PlanStrip plan={pane.plan} />
       <div className="tabs">
-        {TABS.map((t) => (
+        {tabs.map((t) => (
           <button key={t.id} className={`tab ${tab === t.id ? 'on' : ''}`} onClick={() => onTab(t.id)}>
             {t.label}
             {t.id === 'diagrams' && pane.diagrams.length > 0 && <span className="count">{pane.diagrams.length}</span>}
             {t.id === 'lab' && pane.lab && <span className="count live">live</span>}
+            {t.id === 'practice' && pane.practice?.stats && (
+              <span className="count">
+                {Math.min(pane.practice.stats.done, pane.practice.stats.target)}/{pane.practice.stats.target}
+              </span>
+            )}
             {t.id === 'progress' && due > 0 && <span className="count due">{due} due</span>}
           </button>
         ))}
       </div>
       <div className="pane-body">
+        {tab === 'practice' && <PracticeView sessionId={sessionId} pane={pane} busy={busy} onAsk={onAsk} onTab={onTab} />}
         {tab === 'topology' && (
           <TopologyView
             pane={pane}
@@ -59,7 +68,7 @@ export function Pane(props: {
           />
         )}
         {tab === 'diagrams' && <DiagramsView pane={pane} onSelect={onDiagram} onHop={(h) => onHop(h, true)} />}
-        {tab === 'lab' && <LabView sessionId={sessionId} pane={pane} onNode={onLabNode} onMap={() => onTab('topology')} />}
+        {tab === 'lab' && <LabView sessionId={sessionId} pane={pane} onNode={onLabNode} onMap={() => onTab('topology')} onTab={onTab} />}
         {tab === 'progress' && <ProgressView concepts={concepts} due={due} onReview={onReview} busy={busy} />}
       </div>
       {pane.question && <QuestionCard key={pane.question.id} q={pane.question} onPick={onPick} onHint={onHint} />}

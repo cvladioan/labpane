@@ -1,0 +1,77 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+process.env.LABPANE_DATA = mkdtempSync(path.join(tmpdir(), 'labpane-practice-'));
+const { loadCourse } = await import('./practice/course.js');
+const { generators, generate } = await import('./practice/generators.js');
+const { checkAnswer } = await import('./practice/check.js');
+const engine = await import('./practice/engine.js');
+
+test('the CCNA course loads, validates and has 12 chapters', () => {
+  const c = loadCourse('ccna')!;
+  assert.equal(c.chapters.length, 12);
+  const modules = c.chapters.flatMap((ch) => ch.modules);
+  assert.ok(modules.length >= 35, `modules: ${modules.length}`);
+  const items = modules.flatMap((m) => m.items);
+  assert.ok(items.length >= 200, `items: ${items.length}`);
+  // Shuffling must spread right answers, and lab checks must be valid regexes.
+  const positions = new Set(items.filter((i) => i.type === 'mcq').map((i) => i.answer));
+  assert.ok(positions.size >= 4);
+  for (const it of items.filter((i) => i.type === 'lab')) for (const ck of it.checks!) new RegExp(ck.expect, 'm');
+});
+
+test('every generator is deterministic and accepts its own answer', () => {
+  for (const type of Object.keys(generators)) {
+    for (let seed = 1; seed <= 300; seed++) {
+      const a = generate(type, seed);
+      assert.deepEqual(generate(type, seed), a, `${type} seed ${seed} not deterministic`);
+      assert.ok(a.prompt, `${type} has prompt`);
+      if (a.type === 'mcq') {
+        assert.ok(a.options!.length >= 2 && new Set(a.options).size === a.options!.length, `${type}:${seed} options ${a.options}`);
+        assert.equal(checkAnswer(a, a.answer as number)!.correct, true);
+        assert.equal(checkAnswer(a, ((a.answer as number) + 1) % a.options!.length)!.correct, false);
+      } else if (a.type === 'short') {
+        const ans = Array.isArray(a.answer) ? a.answer[0] : String(a.answer);
+        assert.equal(checkAnswer(a, String(ans))!.correct, true, `${type}:${seed} own answer ${ans}`);
+      }
+    }
+  }
+});
+
+test('engine: unseen items first, a miss comes back after 3 others, progress counts', () => {
+  const m = loadCourse('ccna')!.chapters[0].modules[0];
+  const first = engine.nextItem('ccna', m, 1)!;
+  assert.equal(first.id, m.items[0].id);
+  engine.recordAttempt('ccna', m.id, first.id, 'x', false);
+  const seen = [first.id];
+  for (let i = 0; i < 3; i++) {
+    const it = engine.nextItem('ccna', m, 10 + i)!;
+    assert.ok(!seen.includes(it.id));
+    seen.push(it.id);
+    engine.recordAttempt('ccna', m.id, it.id, 'ok', true);
+  }
+  assert.equal(engine.nextItem('ccna', m, 99)!.id, first.id, 'the miss is retried');
+  const s = engine.moduleStats(m);
+  assert.equal(s.attempts, 4);
+  assert.equal(s.done, 3);
+  assert.equal(s.mastered, false);
+});
+
+test('engine: tutor-written items join the module and can be rebuilt by id', () => {
+  const m = loadCourse('ccna')!.chapters[0].modules.find((x) => x.id === 'ch01-virtualization')!;
+  const it = engine.addCustomItem('ccna', m.id, { type: 'short', kind: 'text', prompt: 'Name a type 2 hypervisor', answer: ['virtualbox'] });
+  assert.equal(it.id, `${m.id}/tutor-1`);
+  assert.equal(engine.itemById('ccna', m.id, it.id)!.prompt, 'Name a type 2 hypervisor');
+  assert.ok(engine.allItems(m).some((x) => x.id === it.id));
+});
+
+test('public items never carry answers, rubrics or regexes', () => {
+  for (const m of loadCourse('ccna')!.chapters.flatMap((c) => c.modules))
+    for (const it of m.items) {
+      const p = JSON.stringify(engine.publicItem(it));
+      assert.ok(!p.includes('"answer"') && !p.includes('"rubric"') && !p.includes('"expect"') && !p.includes('"explain"'));
+    }
+});
