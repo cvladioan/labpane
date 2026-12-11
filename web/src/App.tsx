@@ -155,6 +155,10 @@ export default function App() {
     },
     [current],
   );
+  const setLabNode = (node: string) => {
+    setPane((p) => (p.lab ? { ...p, lab: { ...p.lab, node } } : p));
+    if (current) api.setPane(current, { labNode: node });
+  };
   const setView = (view: TopoView) => {
     setPane((p) => ({ ...p, view }));
     if (current) api.setPane(current, { view });
@@ -244,6 +248,8 @@ export default function App() {
           }}
         />
         <Pane
+          sessionId={current ?? ''}
+          onLabNode={setLabNode}
           pane={pane}
           concepts={concepts}
           due={due}

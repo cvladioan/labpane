@@ -26,6 +26,13 @@ export async function runMockTurn(tools: ToolDef[], userText: string, say: (t: s
     return;
   }
 
+  if (/\blab\b/i.test(userText)) {
+    await stream('(Mock tutor.) Time to do it for real. ');
+    await call('deploy_lab', { lab: 'ccna-routing', node: 'R1', task: 'Make PC1 ping SRV1 (192.168.30.50) using static routes on R1 and R3.' });
+    await stream('Your lab is up in the **Lab** tab. Start on R1: which route is missing for 192.168.30.0/24? Check with `show ip route` first.');
+    return;
+  }
+
   if (/fault/i.test(userText)) {
     await call('show_topology', {});
     await call('set_view', { view: 'l2' });

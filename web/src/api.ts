@@ -1,5 +1,11 @@
 import type { ChatMessage, Concept, PaneState, PredictionResult, ServerEvent } from './types';
 
+export interface LabInfo {
+  id: string;
+  meta: { id: string; track: string; title: string; description: string; cli?: string; nodes: Record<string, { kind: string; shell: string[] }> };
+  nodes: Record<string, string>;
+}
+
 export interface SessionInfo {
   id: string;
   title: string;
@@ -24,7 +30,10 @@ export const api = {
   remove: (id: string) => fetch(`/api/sessions/${id}`, { method: 'DELETE' }).then(j),
   send: (id: string, text: string) => fetch(`/api/sessions/${id}/messages`, { method: 'POST', ...json({ text }) }).then(j),
   stop: (id: string) => fetch(`/api/sessions/${id}/stop`, { method: 'POST' }).then(j),
-  setPane: (id: string, patch: Partial<Pick<PaneState, 'activeTab' | 'activeDiagram' | 'hop' | 'view'>>) =>
+  labs: () => fetch('/api/labs').then(j<{ available: boolean; labs: LabInfo[]; error?: string }>),
+  labDeploy: (id: string, lab: string) => fetch(`/api/sessions/${id}/lab/deploy`, { method: 'POST', ...json({ lab }) }).then(j),
+  labDestroy: (id: string) => fetch(`/api/sessions/${id}/lab/destroy`, { method: 'POST', ...json({}) }).then(j),
+  setPane: (id: string, patch: Partial<Pick<PaneState, 'activeTab' | 'activeDiagram' | 'hop' | 'view'>> & { labNode?: string }) =>
     fetch(`/api/sessions/${id}/pane`, { method: 'POST', ...json(patch) }).then(j),
   concepts: (track: string) => fetch(`/api/concepts?track=${track}`).then(j<Concept[]>),
   review: (track: string) => fetch(`/api/review?track=${track}`).then(j<Concept[]>),

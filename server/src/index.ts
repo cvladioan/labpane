@@ -9,6 +9,7 @@ import * as store from './db.js';
 import { runTurn, stopTurn, isRunning } from './tutor.js';
 import type { PaneState, ServerEvent } from './types.js';
 import { publicPane, checkPrediction, predictionMessage } from './pane.js';
+import { labsAvailable, listLabs, getLab, deployLab, destroyLab, openShell } from './labs.js';
 
 const app = Fastify({ logger: { level: process.env.LOG_LEVEL ?? 'info' } });
 await app.register(websocket);
@@ -111,8 +112,9 @@ app.post<{ Params: { id: string } }>('/api/sessions/:id/stop', async (req) => {
 });
 
 // UI-side pane changes (tab switches) so a reload comes back to the same view.
-app.post<{ Params: { id: string }; Body: Partial<Pick<PaneState, 'activeTab' | 'activeDiagram' | 'hop' | 'view'>> }>('/api/sessions/:id/pane', async (req) => {
+app.post<{ Params: { id: string }; Body: Partial<Pick<PaneState, 'activeTab' | 'activeDiagram' | 'hop' | 'view'>> & { labNode?: string } }>('/api/sessions/:id/pane', async (req) => {
   const pane = store.getPane(req.params.id);
+  if (req.body.labNode && pane.lab) pane.lab.node = req.body.labNode;
   if (req.body.activeTab) pane.activeTab = req.body.activeTab;
   if (req.body.activeDiagram) pane.activeDiagram = req.body.activeDiagram;
   if (typeof req.body.hop === 'number') pane.hop = req.body.hop;
@@ -120,6 +122,74 @@ app.post<{ Params: { id: string }; Body: Partial<Pick<PaneState, 'activeTab' | '
   store.savePane(req.params.id, pane);
   return { ok: true };
 });
+
+// Real labs (containerlab via the host helper). All of these report "unavailable" without the helper.
+app.get('/api/labs', async () => {
+  if (!labsAvailable()) return { available: false, labs: [] };
+  try {
+    return { available: true, labs: await listLabs() };
+  } catch (e: any) {
+    return { available: false, error: String(e?.message ?? e), labs: [] };
+  }
+});
+
+app.post<{ Params: { id: string }; Body: { lab: string } }>('/api/sessions/:id/lab/deploy', async (req, reply) => {
+  const { id } = req.params;
+  if (!store.getSession(id)) return reply.code(404).send({ error: 'Not found' });
+  const info = await getLab(req.body.lab).catch(() => undefined);
+  if (!info) return reply.code(404).send({ error: 'No such lab' });
+  const res = await deployLab(info.id);
+  if (!res.ok) return reply.code(500).send({ error: res.error ?? 'Deploy failed', output: res.output });
+  const pane = store.getPane(id);
+  pane.lab = { id: info.id, title: info.meta.title, node: pane.lab?.id === info.id ? pane.lab.node : Object.keys(info.meta.nodes)[0], task: pane.lab?.id === info.id ? pane.lab.task : undefined };
+  if (info.meta.topology) pane.topology = info.meta.topology;
+  pane.trace = undefined;
+  pane.activeTab = 'lab';
+  store.savePane(id, pane);
+  broadcast(id)({ type: 'pane', pane: publicPane(pane) });
+  return { ok: true, nodes: res.nodes };
+});
+
+app.post<{ Params: { id: string } }>('/api/sessions/:id/lab/destroy', async (req, reply) => {
+  const pane = store.getPane(req.params.id);
+  if (!pane.lab) return reply.code(400).send({ error: 'No lab open' });
+  const res = await destroyLab(pane.lab.id);
+  if (!res.ok) return reply.code(500).send({ error: res.error ?? 'Destroy failed', output: res.output });
+  return { ok: true };
+});
+
+// Browser terminal <-> node shell. Text frames are keystrokes; JSON {"resize":[cols,rows]} resizes.
+app.get<{ Params: { lab: string; node: string }; Querystring: { cols?: string; rows?: string } }>(
+  '/api/labs/:lab/nodes/:node/shell',
+  { websocket: true },
+  (socket, req) => {
+    const { lab, node } = req.params;
+    const size = { cols: Number(req.query.cols) || 100, rows: Number(req.query.rows) || 30 };
+    const shell = openShell(lab, node, size, {
+      data: (b) => socket.readyState === socket.OPEN && socket.send(b),
+      exit: (info) => {
+        if (socket.readyState === socket.OPEN) {
+          socket.send(JSON.stringify({ exit: info }));
+          socket.close();
+        }
+      },
+    });
+    socket.on('message', (m: Buffer, isBinary: boolean) => {
+      if (!isBinary) {
+        const s = m.toString('utf8');
+        if (s.startsWith('{"resize"')) {
+          try {
+            const [c, r] = JSON.parse(s).resize;
+            shell.resize(c, r);
+          } catch {}
+          return;
+        }
+      }
+      shell.write(m);
+    });
+    socket.on('close', () => shell.close());
+  },
+);
 
 app.get<{ Querystring: { track?: string } }>('/api/concepts', async (req) => store.listConcepts(req.query.track));
 app.get<{ Querystring: { track?: string } }>('/api/review', async (req) => store.dueConcepts(req.query.track ?? 'ccna'));

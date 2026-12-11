@@ -41,3 +41,20 @@ cd web && npm i && npm run dev                      # UI on :5173, proxies /api
 ## Study content
 
 Track material lives in `server/content/<track>/` (study plan, exam topics, reference lab). The reference topology as data is in `server/src/topologies.ts`.
+
+## Real labs (containerlab)
+
+The **Lab** tab gives you live terminals on real lab devices: FRRouting routers (vtysh, close to the IOS CLI) and Alpine Linux hosts, wired up by [containerlab](https://containerlab.dev) on the host. The tutor can start a lab, set a task and check your work with read-only `show`/`ping` commands; you do the configuring.
+
+Labpane never gets the Docker socket. A small host service, `helper/labpane_helper.py`, listens on `/run/labpane/helper.sock` (group `labpane-lab`, gid 3100) and can only: list the templates in `/opt/labpane/labs`, deploy or destroy them (one lab at a time), run allow-listed read-only commands, and open each node's fixed shell. Lab nodes run unprivileged with only the network capabilities they need.
+
+Install or update (also after changing anything under `labs/`):
+
+```sh
+sudo ~/labpane/helper/install.sh   # containerlab (apt), the helper service, lab templates, images
+cd ~/labpane && docker compose up -d
+```
+
+Without the helper, the Lab tab just says labs are not set up and everything else works as before.
+
+Add a lab: create `labs/<id>/` with `lab.clab.yml` (its `name:` must be `lp-<id>`), `meta.json` (title, nodes with kind and shell, optional pane topology) and any config files, then re-run the install script. Helper tests: `python3 -m unittest discover -s helper`.

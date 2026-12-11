@@ -1,0 +1,202 @@
+import { useEffect, useRef, useState } from 'react';
+import { Terminal } from '@xterm/xterm';
+import { FitAddon } from '@xterm/addon-fit';
+import '@xterm/xterm/css/xterm.css';
+import { api, type LabInfo } from '../api';
+import type { PaneState } from '../types';
+
+/** One live terminal bound to a lab node's shell over a websocket. Stays mounted while hidden. */
+function NodeTerminal({ lab, node, visible, epoch }: { lab: string; node: string; visible: boolean; epoch: number }) {
+  const el = useRef<HTMLDivElement>(null);
+  const fitRef = useRef<FitAddon | null>(null);
+  const [state, setState] = useState<'connecting' | 'open' | 'closed'>('connecting');
+  const [gen, setGen] = useState(0);
+
+  useEffect(() => {
+    const term = new Terminal({
+      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+      fontSize: 13,
+      cursorBlink: true,
+      theme: { background: '#0b1020', foreground: '#d6deeb' },
+      scrollback: 5000,
+    });
+    const fit = new FitAddon();
+    fitRef.current = fit;
+    term.loadAddon(fit);
+    term.open(el.current!);
+    try {
+      fit.fit();
+    } catch {}
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    const ws = new WebSocket(
+      `${proto}://${location.host}/api/labs/${encodeURIComponent(lab)}/nodes/${encodeURIComponent(node)}/shell?cols=${term.cols}&rows=${term.rows}`,
+    );
+    ws.binaryType = 'arraybuffer';
+    setState('connecting');
+    ws.onopen = () => setState('open');
+    ws.onmessage = (m) => {
+      if (typeof m.data === 'string') {
+        try {
+          const msg = JSON.parse(m.data);
+          if (msg.exit) term.write(`\r\n\x1b[90m[session ended${msg.exit.error ? `: ${msg.exit.error}` : ''}]\x1b[0m\r\n`);
+        } catch {}
+        return;
+      }
+      term.write(new Uint8Array(m.data));
+    };
+    ws.onclose = () => setState('closed');
+    const sub = term.onData((d) => ws.readyState === ws.OPEN && ws.send(new TextEncoder().encode(d)));
+    const resize = term.onResize(({ cols, rows }) => ws.readyState === ws.OPEN && ws.send(JSON.stringify({ resize: [cols, rows] })));
+    const ro = new ResizeObserver(() => {
+      try {
+        fit.fit();
+      } catch {}
+    });
+    ro.observe(el.current!);
+    return () => {
+      ro.disconnect();
+      sub.dispose();
+      resize.dispose();
+      ws.close();
+      term.dispose();
+    };
+  }, [lab, node, gen, epoch]);
+
+  useEffect(() => {
+    if (visible)
+      requestAnimationFrame(() => {
+        try {
+          fitRef.current?.fit();
+        } catch {}
+      });
+  }, [visible]);
+
+  return (
+    <div className="term-wrap" style={{ display: visible ? 'flex' : 'none' }}>
+      <div className="term" ref={el} />
+      {state === 'closed' && (
+        <button className="term-reconnect" onClick={() => setGen((g) => g + 1)}>
+          Reconnect
+        </button>
+      )}
+    </div>
+  );
+}
+
+export function LabView({ sessionId, pane, onNode, onMap }: { sessionId: string; pane: PaneState; onNode: (n: string) => void; onMap: () => void }) {
+  const [labs, setLabs] = useState<LabInfo[] | null>(null);
+  const [available, setAvailable] = useState(true);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [epoch, setEpoch] = useState(0); // bump to reconnect every terminal after a redeploy
+
+  const refresh = () =>
+    api
+      .labs()
+      .then((r) => {
+        setAvailable(r.available);
+        setLabs(r.labs);
+        if (r.error) setError(r.error);
+      })
+      .catch((e) => setError(String(e.message ?? e)));
+
+  useEffect(() => {
+    refresh();
+  }, [pane.lab?.id]);
+
+  const run = async (what: string, fn: () => Promise<unknown>) => {
+    setBusy(what);
+    setError(null);
+    try {
+      await fn();
+      setEpoch((e) => e + 1);
+    } catch (e: any) {
+      setError(String(e.message ?? e));
+    } finally {
+      setBusy(null);
+      refresh();
+    }
+  };
+
+  if (!available) {
+    return (
+      <div className="lab-empty">
+        <h3>Real labs are not set up on this server yet</h3>
+        <p>
+          On the server run <code>sudo ~/labpane/helper/install.sh</code>, then <code>docker compose up -d</code> in <code>~/labpane</code>.
+        </p>
+        {error && <p className="lab-error">{error}</p>}
+      </div>
+    );
+  }
+
+  const current = pane.lab ? labs?.find((l) => l.id === pane.lab!.id) : undefined;
+  const running = current && Object.values(current.nodes).some((s) => s === 'running');
+
+  if (!pane.lab || !current) {
+    return (
+      <div className="lab-empty">
+        <h3>Pick a lab</h3>
+        <p>Each lab is a set of real routers and hosts running on your server. Ask the tutor for one, or start it here.</p>
+        {labs === null && <p>Loading…</p>}
+        <div className="lab-list">
+          {labs?.map((l) => (
+            <div key={l.id} className="lab-card">
+              <div className="lab-card-title">{l.meta.title}</div>
+              <div className="lab-card-desc">{l.meta.description}</div>
+              <button disabled={!!busy} onClick={() => run('deploy', () => api.labDeploy(sessionId, l.id))}>
+                {busy === 'deploy' ? 'Starting… (up to a minute)' : Object.keys(l.nodes).length ? 'Open (running)' : 'Start lab'}
+              </button>
+            </div>
+          ))}
+        </div>
+        {error && <p className="lab-error">{error}</p>}
+      </div>
+    );
+  }
+
+  const nodes = Object.keys(current.meta.nodes);
+  const active = pane.lab.node && nodes.includes(pane.lab.node) ? pane.lab.node : nodes[0];
+  return (
+    <div className="lab">
+      <div className="lab-head">
+        <div className="lab-title">
+          <span className={`dot ${running ? 'up' : 'down'}`} />
+          {current.meta.title}
+        </div>
+        <div className="lab-actions">
+          <button className="ghost" onClick={onMap}>
+            Map
+          </button>
+          <button className="ghost" disabled={!!busy} onClick={() => run('deploy', () => api.labDeploy(sessionId, current.id))}>
+            {busy === 'deploy' ? 'Starting…' : running ? 'Reset lab' : 'Start lab'}
+          </button>
+          {running && (
+            <button className="ghost" disabled={!!busy} onClick={() => run('destroy', () => api.labDestroy(sessionId))}>
+              {busy === 'destroy' ? 'Stopping…' : 'Stop'}
+            </button>
+          )}
+        </div>
+      </div>
+      {pane.lab.task && <div className="lab-task">Task: {pane.lab.task}</div>}
+      {error && <div className="lab-error">{error}</div>}
+      <div className="lab-nodes">
+        {nodes.map((n) => (
+          <button key={n} className={`lab-node ${n === active ? 'on' : ''}`} onClick={() => onNode(n)}>
+            <span className={`dot ${current.nodes[n] === 'running' ? 'up' : 'down'}`} />
+            {n}
+            <span className="lab-node-kind">{current.meta.nodes[n].kind}</span>
+          </button>
+        ))}
+      </div>
+      {running ? (
+        nodes.map((n) => <NodeTerminal key={n} lab={current.id} node={n} visible={n === active} epoch={epoch} />)
+      ) : (
+        <div className="lab-empty">
+          <p>The lab is stopped. Start it to get terminals.</p>
+        </div>
+      )}
+      {current.meta.cli && <div className="lab-cli">{current.meta.cli}</div>}
+    </div>
+  );
+}

@@ -140,8 +140,16 @@ export interface Fault {
   guesses: string[];
 }
 
+export interface LabPane {
+  id: string; // lab template id, e.g. "ccna-routing"
+  title?: string;
+  node?: string; // node whose terminal is in front
+  task?: string; // what the learner should configure, shown above the terminal
+}
+
 export interface PaneState {
-  activeTab: 'topology' | 'diagrams' | 'progress';
+  activeTab: 'topology' | 'diagrams' | 'progress' | 'lab';
+  lab?: LabPane;
   view?: TopoView;
   hop?: number; // current hop index (shared so diagrams can jump to a hop)
   predictions?: PredictionResult[];

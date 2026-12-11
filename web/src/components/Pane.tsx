@@ -4,14 +4,18 @@ import { DiagramsView } from './DiagramsView';
 import { ProgressView } from './ProgressView';
 import { PlanStrip } from './PlanStrip';
 import { QuestionCard } from './QuestionCard';
+import { LabView } from './LabView';
 
 const TABS: { id: PaneState['activeTab']; label: string }[] = [
   { id: 'topology', label: 'Topology' },
   { id: 'diagrams', label: 'Diagrams' },
+  { id: 'lab', label: 'Lab' },
   { id: 'progress', label: 'Progress' },
 ];
 
 export function Pane(props: {
+  sessionId: string;
+  onLabNode: (node: string) => void;
   pane: PaneState;
   concepts: Concept[];
   due: number;
@@ -26,7 +30,7 @@ export function Pane(props: {
   onHint: (opened: number) => void;
   onAsk: (text: string) => void;
 }) {
-  const { pane, concepts, due, busy, onTab, onDiagram, onHop, onView, onPick, onPredict, onReview, onHint, onAsk } = props;
+  const { sessionId, onLabNode, pane, concepts, due, busy, onTab, onDiagram, onHop, onView, onPick, onPredict, onReview, onHint, onAsk } = props;
   const tab = TABS.some((t) => t.id === pane.activeTab) ? pane.activeTab : 'topology';
   return (
     <div className="pane">
@@ -36,6 +40,7 @@ export function Pane(props: {
           <button key={t.id} className={`tab ${tab === t.id ? 'on' : ''}`} onClick={() => onTab(t.id)}>
             {t.label}
             {t.id === 'diagrams' && pane.diagrams.length > 0 && <span className="count">{pane.diagrams.length}</span>}
+            {t.id === 'lab' && pane.lab && <span className="count live">live</span>}
             {t.id === 'progress' && due > 0 && <span className="count due">{due} due</span>}
           </button>
         ))}
@@ -54,6 +59,7 @@ export function Pane(props: {
           />
         )}
         {tab === 'diagrams' && <DiagramsView pane={pane} onSelect={onDiagram} onHop={(h) => onHop(h, true)} />}
+        {tab === 'lab' && <LabView sessionId={sessionId} pane={pane} onNode={onLabNode} onMap={() => onTab('topology')} />}
         {tab === 'progress' && <ProgressView concepts={concepts} due={due} onReview={onReview} busy={busy} />}
       </div>
       {pane.question && <QuestionCard key={pane.question.id} q={pane.question} onPick={onPick} onHint={onHint} />}

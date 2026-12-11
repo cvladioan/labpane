@@ -8,6 +8,7 @@ import { builtinTopologies, ccnaReference } from './topologies.js';
 import { systemPrompt } from './prompt.js';
 import { runMockTurn } from './mock.js';
 import { publicPane } from './pane.js';
+import { labsAvailable, listLabs, getLab, deployLab, execLab } from './labs.js';
 import type { PaneState, ServerEvent, Topology, TopoNode, TopoLink } from './types.js';
 
 const contentDir = process.env.LABPANE_CONTENT ?? path.resolve('content');
@@ -422,9 +423,76 @@ export function tutorTools(sessionId: string, track: string, emit: Emit) {
       },
     ),
     tool(
+      'list_labs',
+      'List the real lab templates (containerlab on the server) and whether one is running. Real labs give the learner a live terminal on FRRouting routers (Cisco-like vtysh CLI) and Linux hosts.',
+      {},
+      async () => {
+        if (!labsAvailable()) return fail('Real labs are not installed on this server. Teach with the simulated pane instead.');
+        const labs = await listLabs();
+        return ok(
+          labs
+            .map((l) => {
+              const nodes = Object.entries(l.nodes);
+              const state = nodes.length ? nodes.map(([n, s]) => `${n}:${s}`).join(' ') : 'not deployed';
+              return `- ${l.id} (${l.meta.track}): ${l.meta.title}. ${l.meta.description}\n  CLI: ${l.meta.cli ?? ''}\n  State: ${state}`;
+            })
+            .join('\n') || 'No lab templates.',
+        );
+      },
+    ),
+    tool(
+      'deploy_lab',
+      'Start a real lab (stops any other running lab) and open the Lab tab with its map and terminals. Takes up to a minute, longer the first time. Give a short task the learner should achieve, e.g. "Make PC1 ping SRV1 using static routes".',
+      { lab: z.string(), task: z.string().optional(), node: z.string().optional().describe('Terminal to open first') },
+      async ({ lab, task, node }) => {
+        if (!labsAvailable()) return fail('Real labs are not installed on this server.');
+        const info = await getLab(lab);
+        if (!info) return fail(`No lab ${lab}. Call list_labs.`);
+        note('deploy_lab', `starting ${lab}`);
+        const res = await deployLab(lab);
+        if (!res.ok) return fail(`Deploy failed: ${res.error ?? ''}\n${res.output ?? ''}`.slice(0, 3000));
+        update((p) => {
+          p.lab = { id: lab, title: info.meta.title, node: node ?? Object.keys(info.meta.nodes)[0], task };
+          if (info.meta.topology) p.topology = info.meta.topology;
+          p.trace = undefined;
+          p.highlight = undefined;
+          p.activeTab = 'lab';
+        });
+        const nodes = Object.entries(res.nodes ?? {}).map(([n, s]) => `${n}:${s}`).join(' ');
+        return ok(`Lab ${lab} is up (${nodes}). The learner sees its terminals in the Lab tab. CLI notes: ${info.meta.cli ?? ''}`);
+      },
+    ),
+    tool(
+      'lab_run',
+      'Run one read-only command on a node of the running lab and get its output, to check the learner\'s work. Routers: vtysh "show ..." (e.g. "show ip route", "show ip ospf neighbor", "show running-config"), "ping <ip>", "traceroute <ip>". Hosts: "ping <ip>", "traceroute <ip>", "ip addr", "ip route", "ip neigh". You cannot change config: the learner does that.',
+      { node: z.string(), command: z.string() },
+      async ({ node, command }) => {
+        const lab = store.getPane(sessionId).lab;
+        if (!lab) return fail('No lab is open. Call deploy_lab first.');
+        note('lab_run', `${node}: ${command}`);
+        const res = await execLab(lab.id, node, command);
+        if (res.error) return fail(res.error);
+        return ok(`${node}# ${command}\n${res.output ?? ''}`);
+      },
+    ),
+    tool(
+      'open_terminal',
+      'Bring a node\'s terminal to the front in the Lab tab, optionally with an updated task line.',
+      { node: z.string(), task: z.string().optional() },
+      async ({ node, task }) => {
+        const pane = store.getPane(sessionId);
+        if (!pane.lab) return fail('No lab is open. Call deploy_lab first.');
+        update((p) => {
+          p.lab = { ...p.lab!, node, ...(task ? { task } : {}) };
+          p.activeTab = 'lab';
+        });
+        return ok(`Terminal for ${node} is in front.`);
+      },
+    ),
+    tool(
       'focus_tab',
       "Switch the pane to a tab. progress shows the learner's concept map.",
-      { tab: z.enum(['topology', 'diagrams', 'progress']) },
+      { tab: z.enum(['topology', 'diagrams', 'progress', 'lab']) },
       async ({ tab }) => {
         update((p) => {
           p.activeTab = tab;

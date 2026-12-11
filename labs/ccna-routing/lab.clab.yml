@@ -1,0 +1,56 @@
+# Labpane lab: three FRR routers (Cisco-like CLI via vtysh) and two Linux hosts.
+# Interfaces and IPs are preconfigured; routing (static, then OSPF) is the learner's job.
+name: lp-ccna-routing
+mgmt:
+  network: labpane-labs
+  ipv4-subnet: 172.31.255.0/24
+topology:
+  defaults:
+    privileged: false
+    memory: 256mb
+  kinds:
+    linux:
+      cap-add: [NET_ADMIN, NET_RAW]
+  nodes:
+    R1: &router
+      kind: linux
+      image: quay.io/frrouting/frr:10.4.4
+      cap-add: [NET_ADMIN, NET_RAW, SYS_ADMIN]
+      sysctls:
+        net.ipv4.ip_forward: 1
+        net.ipv6.conf.all.forwarding: 1
+      # Copy the read-only template in, so "write memory" works and the repo files stay clean.
+      cmd: sh -c "cp /lab/common/* /lab/node/* /etc/frr/ && chown -R frr:frr /etc/frr; exec /usr/lib/frr/docker-start"
+      binds:
+        - configs/common:/lab/common:ro
+        - configs/R1:/lab/node:ro
+    R2:
+      <<: *router
+      binds:
+        - configs/common:/lab/common:ro
+        - configs/R2:/lab/node:ro
+    R3:
+      <<: *router
+      binds:
+        - configs/common:/lab/common:ro
+        - configs/R3:/lab/node:ro
+    PC1:
+      kind: linux
+      image: alpine:3.21
+      cmd: sleep infinity
+      exec:
+        - ip addr add 192.168.10.10/24 dev eth1
+        - ip route replace default via 192.168.10.1 dev eth1
+    SRV1:
+      kind: linux
+      image: alpine:3.21
+      cmd: sleep infinity
+      exec:
+        - ip addr add 192.168.30.50/24 dev eth1
+        - ip route replace default via 192.168.30.1 dev eth1
+  links:
+    - endpoints: ["R1:eth1", "R2:eth1"]
+    - endpoints: ["R2:eth2", "R3:eth1"]
+    - endpoints: ["R1:eth2", "R3:eth2"]
+    - endpoints: ["R1:eth3", "PC1:eth1"]
+    - endpoints: ["R3:eth3", "SRV1:eth1"]
