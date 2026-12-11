@@ -191,12 +191,13 @@ export interface PracticePane {
   item?: PracticeItemView;
   result?: PracticeResult;
   stats?: ModuleProgress;
+  reading?: string; // the module's short lesson, shown on the Read tab
   needsTutor?: boolean; // every written item was answered today and there are no generators
   topology?: Topology; // the map that goes with the current item (module default, item or lab override)
 }
 
 export interface PaneState {
-  activeTab: 'topology' | 'diagrams' | 'progress' | 'lab' | 'practice';
+  activeTab: 'read' | 'topology' | 'diagrams' | 'progress' | 'lab' | 'practice';
   lab?: LabPane;
   practice?: PracticePane;
   view?: TopoView;

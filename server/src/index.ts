@@ -103,6 +103,12 @@ app.post<{ Body: { track?: string; title?: string; module?: string } }>('/api/se
     s = store.createSession(randomUUID(), found.module.title, track, found.module.id, pane0);
     // Open on the first practice item, so there is something to do before the tutor says anything.
     practiceNext(s.id);
+    // ...but open on the Read tab: learn first, then practise.
+    if (found.module.reading) {
+      const p = store.getPane(s.id);
+      p.activeTab = 'read';
+      store.savePane(s.id, p);
+    }
     s = store.getSession(s.id)!;
   } else {
     const title = req.body?.title?.trim() || `New ${track.toUpperCase()} session`;
@@ -241,7 +247,7 @@ app.post<{ Params: { id: string } }>('/api/sessions/:id/stop', async (req) => {
 app.post<{ Params: { id: string }; Body: Partial<Pick<PaneState, 'activeTab' | 'activeDiagram' | 'hop' | 'view'>> & { labNode?: string } }>('/api/sessions/:id/pane', async (req, reply) => {
   if (!store.getSession(req.params.id)) return reply.code(404).send({ error: 'Not found' });
   const b = req.body ?? {};
-  const tabs = ['topology', 'diagrams', 'progress', 'lab', 'practice'];
+  const tabs = ['read', 'topology', 'diagrams', 'progress', 'lab', 'practice'];
   const views = ['physical', 'l2', 'l3', 'ospf'];
   if (b.activeTab !== undefined && !tabs.includes(b.activeTab)) return reply.code(400).send({ error: 'bad tab' });
   if (b.view !== undefined && !views.includes(b.view)) return reply.code(400).send({ error: 'bad view' });

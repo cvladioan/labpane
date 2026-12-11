@@ -133,6 +133,7 @@ function LinkEdge({ id, sourceX, sourceY, targetX, targetY, data }: EdgeProps<Ed
         <title>{[l.label, l.subnet, l.aIf && `${l.a} ${l.aIf}`, l.bIf && `${l.b} ${l.bIf}`].filter(Boolean).join(' · ')}</title>
       </path>
       {trunk && !d.hl && !d.packet && <path d={path} className="link-trunk-core" />}
+      {d.hl && <path d={path} className="link-hl-flow" />}
       {d.packet && (
         <g key={d.packet.key}>
           <circle r="5" className="packet">
@@ -313,7 +314,7 @@ export function TopologyView(props: {
 
   return (
     <div className="topology">
-      <div className="topology-canvas" ref={canvasRef}>
+      <div className={`topology-canvas ${hlNodes.size || hlLinks.size ? 'has-hl' : ''}`} ref={canvasRef}>
         <ReactFlow
           nodes={viewNodes}
           edges={edges}

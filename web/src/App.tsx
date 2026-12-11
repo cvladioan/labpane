@@ -249,10 +249,10 @@ export default function App() {
   const mod = currentModule ? chapters.flatMap((c) => c.modules).find((m) => m.id === currentModule) : undefined;
   const moduleWelcome = mod && {
     title: mod.title,
-    text: 'Work through the Practice tab on your own, and bring the tutor in whenever you want it taught or explained. In this module you will:',
+    text: 'Start with the short lesson on the Read tab, then work through the Practice tab. Bring the tutor in whenever you want something explained. In this module you will:',
     objectives: mod.objectives,
     starters: [
-      'Teach me this module: start with a quick probe of what I know, then the first objective, then send me back to practice.',
+      'Teach me this module from the reading, one idea at a time with an example on the map. Explain first, then ask me one easy question about what you just showed.',
       'Quiz me on what I keep getting wrong in this module, one question at a time.',
       'Give me a hands-on task for this module and check my work.',
     ],

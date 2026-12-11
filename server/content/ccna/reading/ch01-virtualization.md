@@ -1,0 +1,24 @@
+### The idea
+One physical server can run many virtual servers. The network still has to reach each of them, so you need to know how their traffic gets out.
+
+### Hypervisors
+- **Type 1 (bare metal)**: runs directly on the hardware. Examples: VMware ESXi, Microsoft Hyper-V, KVM. Used in data centers.
+- **Type 2 (hosted)**: runs as an app on a normal OS. Examples: VirtualBox, VMware Workstation. Used on laptops.
+
+### VMs vs containers
+| | Virtual machine | Container |
+|---|---|---|
+| Has its own OS kernel | Yes, a full guest OS | No, shares the host kernel |
+| Size / start time | GBs, minutes | MBs, seconds |
+| Example | A Windows server VM | A Docker container running nginx |
+
+### How a VM reaches the network
+Each VM has a **virtual NIC (vNIC)** with its own MAC. vNICs plug into a **virtual switch** inside the hypervisor. The virtual switch uses the server's **physical NIC** as its uplink to the real switch.
+- If VMs are in several VLANs, the physical switch port facing the server must be an **802.1Q trunk** carrying those VLANs.
+- The VLAN for each VM is set on the virtual switch (port group), not inside the VM.
+
+### Related ideas
+- **VRF**: separate routing tables on one router (virtualization of routing).
+- **Cloud**: the provider runs the hypervisors. Your VM's network is controlled by security groups and virtual networks, not your switches.
+
+> Exam traps: containers do not have their own kernel. A VM's MAC is not the server's MAC. Many VLANs on one host means a trunk.

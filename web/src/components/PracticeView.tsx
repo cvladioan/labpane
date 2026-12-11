@@ -119,7 +119,7 @@ export function PracticeView(props: { sessionId: string; pane: PaneState; busy: 
     <div className="practice">
       <ModuleProgressBar pane={pane} />
       <div className="practice-actions-top">
-        <button className="btn small ghost" disabled={busy} onClick={() => onAsk('Teach me this module: start with a quick probe of what I know, then the first objective, then send me back to practice.')}>
+        <button className="btn small ghost" disabled={busy} onClick={() => onAsk('Teach me this module from the reading, one idea at a time with an example on the map. Explain first, then ask me one easy question about what you just showed.')}>
           Teach me this module
         </button>
         <button className="btn small ghost" disabled={busy} onClick={() => onAsk('Write me 5 fresh practice items for this module, targeting what I get wrong, and put the first one on the Practice tab.')}>

@@ -1,0 +1,31 @@
+### The idea
+For any address and prefix, you must find four things fast: **network, broadcast, first host, last host**. The trick is the **block size**.
+
+### The method (one "interesting" octet)
+1. Find the octet where the mask is not 255 or 0. That is the interesting octet.
+2. **Block size** = 256 − mask value in that octet.
+3. Network = the multiple of the block size at or below the address in that octet.
+4. Broadcast = next network − 1.
+5. First host = network + 1. Last host = broadcast − 1.
+
+### Worked example: 172.16.45.130/20
+- /20 → mask 255.255.**240**.0 → interesting octet is the 3rd, block = 256 − 240 = **16**.
+- Multiples of 16: …32, **48**… 45 sits in the block starting at **32**.
+- Network **172.16.32.0**, next network 172.16.48.0 → broadcast **172.16.47.255**.
+- Hosts **172.16.32.1 – 172.16.47.254**.
+
+### Counting hosts
+Usable hosts = 2^(host bits) − 2 (network and broadcast).
+
+| Prefix | Hosts |
+|---|---|
+| /30 | 2 |
+| /29 | 6 |
+| /28 | 14 |
+| /27 | 30 |
+| /26 | 62 |
+| /24 | 254 |
+
+A **/31** has 2 addresses and no broadcast: allowed on point-to-point links. A **/32** is a single host.
+
+> Exam traps: in /20 or /22 the interesting octet is the 3rd, so the 4th octet of the network is 0 and of the broadcast is 255. Always subtract 2 for hosts.

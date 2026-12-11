@@ -1,0 +1,42 @@
+### The idea
+Configuring single-area OSPF is three things: start the process, put interfaces into area 0, and stop hellos where there are no routers.
+
+### Enable OSPF – two ways
+**Network statements** (match interfaces by IP and wildcard):
+```
+router ospf 1
+ router-id 1.1.1.1
+ network 10.0.12.0 0.0.0.3 area 0
+ network 192.168.10.0 0.0.0.255 area 0
+```
+Any interface whose IP falls inside the network/wildcard is enabled. `network 10.0.0.0 0.255.255.255 area 0` matches every 10.x interface.
+
+**Per interface** (clearer):
+```
+interface g0/1
+ ip ospf 1 area 0
+```
+
+### Passive interfaces
+On LAN interfaces with only hosts, stop sending hellos but still advertise the subnet:
+```
+router ospf 1
+ passive-interface g0/2
+```
+Or `passive-interface default`, then `no passive-interface g0/0` on the router links.
+
+### Default route into OSPF
+On the edge router with a default route to the ISP: `default-information originate`.
+
+### Verify
+| Command | Shows |
+|---|---|
+| `show ip ospf neighbor` | Neighbours and state (want FULL) |
+| `show ip ospf interface brief` | Which interfaces run OSPF, area, cost, state |
+| `show ip route ospf` | OSPF-learned routes |
+| `show ip protocols` | Router ID, networks, passive interfaces |
+
+### On the routing triangle
+Enable OSPF on all three routers' links and LANs, make the LAN interfaces passive, then PC1 can ping SRV1 without any static routes.
+
+> Exam trap: the wildcard is the inverse of the mask (/30 → 0.0.0.3).

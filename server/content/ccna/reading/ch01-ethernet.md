@@ -1,0 +1,27 @@
+### The idea
+On a LAN, data travels inside **Ethernet frames**. A frame is an envelope: the outside says who it is for and who sent it, and the inside carries the real data (usually an IP packet).
+
+### The frame, in wire order
+
+| Field | Size | What it is for |
+|---|---|---|
+| Preamble + SFD | 8 bytes | Wakes up and syncs the receiver ("a frame starts now"). Not counted in frame size. |
+| **Destination MAC** | 6 bytes | Who the frame is for. Comes first so a switch can decide fast. |
+| **Source MAC** | 6 bytes | Who sent it. Switches learn from this. |
+| **EtherType** | 2 bytes | What is inside: 0x0800 = IPv4, 0x86DD = IPv6, 0x0806 = ARP. |
+| Payload | 46–1500 bytes | The packet. Padded up to 46 if smaller. |
+| **FCS** | 4 bytes | A checksum (CRC). The receiver recalculates it; if it does not match, the frame is dropped. |
+
+Memory hook: **"To, From, Type, Data, Check."** Minimum frame 64 bytes, maximum 1518 (without a VLAN tag).
+
+### MAC addresses
+- 48 bits, written in hex: Cisco style `0000.0a00.0011`, or `00:00:0a:00:00:11`.
+- First 24 bits = **OUI** (the vendor), last 24 bits = the NIC's own number.
+- `ffff.ffff.ffff` = **broadcast** (everyone in the VLAN).
+- If the lowest bit of the first byte is 1 it is **multicast** (e.g. `0100.5e..` for IPv4 multicast, `3333..` for IPv6).
+
+### On the map
+PC1 sends an ARP request to find PC3. The frame on the PC1–SW1 link is:
+`Dst ffff.ffff.ffff · Src PC1's MAC · EtherType 0x0806 (ARP) · ARP payload · FCS`.
+
+> Exam traps: the **destination** comes before the source; the preamble is not part of the 64-byte minimum; a router rewrites both MACs at every hop, but the IP addresses stay the same.

@@ -1,0 +1,26 @@
+### The idea
+IPv6 addresses are 128 bits, written as **8 groups of 4 hex digits**, separated by colons. Two rules make them shorter.
+
+`2001:0db8:0000:0000:0000:ff00:0042:8329`
+
+### The two compression rules
+1. **Drop leading zeros** in each group: `0db8` → `db8`, `0042` → `42`, `0000` → `0`.
+2. Replace **one** run of all-zero groups with `::`. Only **once** per address, otherwise you cannot tell how many zeros each `::` replaces.
+
+Result: `2001:db8::ff00:42:8329`
+
+### Preferred form (RFC 5952)
+- Lowercase hex.
+- Use `::` on the **longest** run of zero groups; if two runs tie, use the **first** one.
+- Do not use `::` for a single zero group: write `0`.
+
+Example: `2001:0db8:0000:0000:1000:0000:0000:0001` → two runs of two → compress the first → `2001:db8::1000:0:0:1`.
+
+### Expanding
+Count the groups you see, the `::` stands for the missing ones to make 8. `2001:db8::1` → 3 groups shown → `::` = 5 groups → `2001:0db8:0000:0000:0000:0000:0000:0001`.
+
+### Prefix and interface ID
+Almost every LAN is a **/64**: the first 4 groups are the network (prefix), the last 4 groups are the **interface ID** (the host part).
+`2001:db8:acad:10::25/64` → prefix `2001:db8:acad:10::/64`, interface ID `::25`.
+
+> Exam traps: never remove zeros at the **end** of a group (`2001:db8:a00::` is not `2001:db8:a::`). Only one `::`.

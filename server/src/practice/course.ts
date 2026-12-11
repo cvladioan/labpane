@@ -28,6 +28,7 @@ export interface ModuleDef {
   lab?: string; // lab template for hands-on items
   target: number; // practice items to complete
   optional?: boolean; // outside the current exam (v1.1-only extras)
+  reading?: string; // short lesson (markdown) the learner reads before practising
   generators: { type: string; weight?: number }[];
   items: PracticeItem[];
 }
@@ -45,6 +46,11 @@ export interface Course {
 
 const contentDir = () => process.env.LABPANE_CONTENT ?? path.resolve('content');
 const cache = new Map<string, Course>();
+
+function readLesson(courseDir: string, id: string): string | undefined {
+  const f = path.join(courseDir, '..', 'reading', `${id}.md`);
+  return existsSync(f) ? readFileSync(f, 'utf8').trim() : undefined;
+}
 
 export function loadCourse(track: string): Course | undefined {
   if (cache.has(track)) return cache.get(track);
@@ -68,6 +74,7 @@ export function loadCourse(track: string): Course | undefined {
         lab: m.lab,
         target: m.target ?? 100,
         optional: m.optional === true,
+        reading: readLesson(dir, m.id),
         generators: (m.generators ?? []).map((g: any) => (typeof g === 'string' ? { type: g } : g)),
         items: (m.items ?? []).map((it: any) => shuffleMcq({ ...it, id: `${m.id}/${it.id}` })),
       })),

@@ -1,0 +1,31 @@
+### The idea
+**OSPFv3** is OSPF for IPv6. Same ideas (hellos, LSAs, SPF, areas, DR/BDR, cost), a few differences.
+
+### What is different from OSPFv2
+| | OSPFv2 | OSPFv3 |
+|---|---|---|
+| Routes | IPv4 | IPv6 |
+| Enabled with | network statements or per interface | **per interface only** |
+| Hello source | interface IPv4 address | interface **link-local** address |
+| Next hops | neighbour's IPv4 | neighbour's **link-local** (`FE80::…`) |
+| Multicast | 224.0.0.5 / .6 | `ff02::5` / `ff02::6` |
+| Router ID | 32-bit | **still a 32-bit dotted number**; set it by hand if the router has no IPv4 |
+
+### Config
+```
+ipv6 unicast-routing
+ipv6 router ospf 1
+ router-id 1.1.1.1
+interface g0/0
+ ipv6 ospf 1 area 0
+```
+Verify: `show ipv6 ospf neighbor`, `show ipv6 route ospf`.
+
+### IPv6 static and default routes
+```
+ipv6 route 2001:db8:20::/48 2001:db8:0:12::2
+ipv6 route ::/0 g0/1 fe80::2
+```
+A link-local next hop must also name the exit interface.
+
+> Exam traps: forgetting `ipv6 unicast-routing`; forgetting the router ID on an IPv6-only router (OSPFv3 will not start); a LAN interface not enabled with `ipv6 ospf 1 area 0` is not advertised.

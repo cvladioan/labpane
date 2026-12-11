@@ -6,8 +6,10 @@ import { PlanStrip } from './PlanStrip';
 import { QuestionCard } from './QuestionCard';
 import { LabView } from './LabView';
 import { PracticeView } from './PracticeView';
+import { ReadView } from './ReadView';
 
 const TABS: { id: PaneState['activeTab']; label: string }[] = [
+  { id: 'read', label: 'Read' },
   { id: 'practice', label: 'Practice' },
   { id: 'topology', label: 'Topology' },
   { id: 'diagrams', label: 'Diagrams' },
@@ -33,7 +35,7 @@ export function Pane(props: {
   onAsk: (text: string) => void;
 }) {
   const { sessionId, onLabNode, pane, concepts, due, busy, onTab, onDiagram, onHop, onView, onPick, onPredict, onReview, onHint, onAsk } = props;
-  const tabs = TABS.filter((t) => t.id !== 'practice' || pane.practice);
+  const tabs = TABS.filter((t) => (t.id !== 'practice' || pane.practice) && (t.id !== 'read' || pane.practice?.reading));
   const tab = tabs.some((t) => t.id === pane.activeTab) ? pane.activeTab : tabs[0].id;
   return (
     <div className="pane">
@@ -54,6 +56,7 @@ export function Pane(props: {
         ))}
       </div>
       <div className="pane-body">
+        {tab === 'read' && <ReadView pane={pane} busy={busy} onAsk={onAsk} onTab={onTab} />}
         {tab === 'practice' && <PracticeView sessionId={sessionId} pane={pane} busy={busy} onAsk={onAsk} onTab={onTab} />}
         {tab === 'topology' && (
           <TopologyView
