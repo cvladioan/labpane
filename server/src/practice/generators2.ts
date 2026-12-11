@@ -8,7 +8,7 @@ import type { PracticeItem } from './types.js';
 type Gen = (r: Rng) => Omit<PracticeItem, 'id'>;
 
 const mcq = (r: Rng, prompt: string, right: string, wrong: string[], explain: string, tags?: string[]): Omit<PracticeItem, 'id'> => {
-  const opts = r.shuffle([right, ...[...new Set(wrong)].filter((w) => w !== right).slice(0, 3)]);
+  const opts = r.shuffle([right, ...r.shuffle([...new Set(wrong)].filter((w) => w !== right)).slice(0, 3)]);
   return { type: 'mcq', prompt, options: opts, answer: opts.indexOf(right), explain, tags };
 };
 const block = (s: string) => '```\n' + s + '\n```';

@@ -6,6 +6,7 @@ import { intToIp, ipToInt, maskOf, wildcardOf, networkOf, broadcastOf, usableHos
 import { expand6, compress6, eui64 } from './ipv6.js';
 import { generators2 } from './generators2.js';
 import { labGenerators } from './generators-lab.js';
+import { tsGenerators } from './generators-ts.js';
 import { GEN_LEVEL } from './levels.js';
 
 type Gen = (r: Rng) => Omit<PracticeItem, 'id'>;
@@ -365,7 +366,7 @@ export const generators: Record<string, { title: string; gen: Gen }> = {
 };
 
 Object.assign(generators, generators2);
-for (const [k, g] of Object.entries(labGenerators)) {
+for (const [k, g] of Object.entries({ ...labGenerators, ...tsGenerators })) {
   generators[k] = g;
   GEN_LEVEL[k] = g.level;
 }
