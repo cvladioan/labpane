@@ -27,6 +27,7 @@ export interface ModuleDef {
   topology?: string; // built-in topology to show
   lab?: string; // lab template for hands-on items
   target: number; // practice items to complete
+  optional?: boolean; // outside the current exam (v1.1-only extras)
   generators: { type: string; weight?: number }[];
   items: PracticeItem[];
 }
@@ -66,6 +67,7 @@ export function loadCourse(track: string): Course | undefined {
         topology: m.topology,
         lab: m.lab,
         target: m.target ?? 100,
+        optional: m.optional === true,
         generators: (m.generators ?? []).map((g: any) => (typeof g === 'string' ? { type: g } : g)),
         items: (m.items ?? []).map((it: any) => shuffleMcq({ ...it, id: `${m.id}/${it.id}` })),
       })),

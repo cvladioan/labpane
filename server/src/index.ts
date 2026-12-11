@@ -129,6 +129,7 @@ app.get<{ Querystring: { track?: string } }>('/api/course', async (req, reply) =
         title: m.title,
         objectives: m.objectives,
         exam: m.exam,
+        optional: m.optional,
         items: allItems(m).length,
         labs: m.items.filter((i) => i.type === 'lab').length,
         drills: m.generators.length,

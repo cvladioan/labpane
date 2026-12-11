@@ -571,7 +571,7 @@ export function moduleContext(sessionId: string) {
     .join('\n');
   const cur = store.getPane(sessionId).practice;
   return `# This session's course module
-Chapter: ${chapter.title}. Module: ${m.title} [${m.id}]${m.exam?.length ? `, exam topics ${m.exam.join(', ')}` : ''}.
+Chapter: ${chapter.title}. Module: ${m.title} [${m.id}]${m.exam?.length ? `, CCNA v2.0 exam topics ${m.exam.join(', ')}` : ''}.${m.optional ? ' OPTIONAL module: these topics are on the old v1.1 exam only, not v2.0 (the learner sits v2.0). Teach them as useful background, keep it short, and say so.' : ''}
 Objectives:
 ${m.objectives.map((o) => `- ${o}`).join('\n')}
 ${m.lesson ? `Lesson script: get_lesson step ${m.lesson} (teach the parts that serve these objectives).` : ''}${m.topology ? `\nModule topology: ${m.topology} (load it with show_topology id "${m.topology}"; practice items show it next to the question, so build your examples on it).` : ''}${m.lab ? `\nHands-on lab for this module: ${m.lab}.` : ''}

@@ -4,8 +4,10 @@ import type { CourseChapter, CourseModule } from '../api';
 const pct = (m: CourseModule) => Math.min(100, Math.round((m.stats.done / Math.max(1, m.stats.target)) * 100));
 
 function chapterProgress(ch: CourseChapter) {
-  const done = ch.modules.reduce((a, m) => a + Math.min(m.stats.done, m.stats.target), 0);
-  const target = ch.modules.reduce((a, m) => a + m.stats.target, 0);
+  const core = ch.modules.filter((m) => !m.optional);
+  if (!core.length) return 0;
+  const done = core.reduce((a, m) => a + Math.min(m.stats.done, m.stats.target), 0);
+  const target = core.reduce((a, m) => a + m.stats.target, 0);
   return Math.round((done / Math.max(1, target)) * 100);
 }
 
@@ -34,14 +36,16 @@ export function CourseNav(props: {
     setExpanded(next);
     localStorage.setItem('labpane.chapters', JSON.stringify(next));
   };
-  const totalDone = chapters.flatMap((c) => c.modules).filter((m) => m.stats.mastered).length;
-  const total = chapters.flatMap((c) => c.modules).length;
+  // Optional (v1.1-only) modules don't count towards course progress.
+  const core = chapters.flatMap((c) => c.modules).filter((m) => !m.optional);
+  const totalDone = core.filter((m) => m.stats.mastered).length;
+  const total = core.length;
 
   return (
     <aside className={`course-nav ${open ? 'open' : ''}`} aria-label="Course">
       <div className="course-head">
         <div>
-          <div className="course-title">CCNA course</div>
+          <div className="course-title">CCNA course <span className="muted small">v2.0</span></div>
           <div className="muted small">
             {totalDone}/{total} modules mastered
           </div>
@@ -64,14 +68,15 @@ export function CourseNav(props: {
                 {ch.modules.map((m) => (
                   <li key={m.id}>
                     <button
-                      className={`module-btn ${m.id === currentModule ? 'on' : ''}`}
+                      className={`module-btn ${m.id === currentModule ? 'on' : ''} ${m.optional ? 'optional' : ''}`}
                       onClick={() => onOpen(m)}
-                      title={`${m.objectives.join('\n')}\n\n${m.items} written items${m.labs ? `, ${m.labs} labs` : ''}${m.drills ? ', endless drills' : ''}`}
+                      title={`${m.optional ? 'Optional: v1.1 exam only, not in v2.0. Does not count towards course progress.\n\n' : ''}${m.objectives.join('\n')}\n\n${m.items} written items${m.labs ? `, ${m.labs} labs` : ''}${m.drills ? ', endless drills' : ''}`}
                     >
                       <span className={`mastery ${m.stats.mastered ? 'mastered' : m.stats.attempts ? 'started' : ''}`} aria-hidden />
                       <span className="module-name">
                         {m.title}
                         {m.labs > 0 && <span className="lab-tag">lab</span>}
+                        {m.optional && <span className="lab-tag v11-tag">v1.1</span>}
                       </span>
                       <span className="module-count">
                         {Math.min(m.stats.done, m.stats.target)}/{m.stats.target}

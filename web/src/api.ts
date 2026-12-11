@@ -20,6 +20,7 @@ export interface CourseModule {
   title: string;
   objectives: string[];
   exam?: string[];
+  optional?: boolean;
   items: number;
   labs: number;
   drills: number;
