@@ -18,6 +18,7 @@ export default function App() {
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string>();
   const [draft, setDraft] = useState('');
+  const echo = useRef<string[]>([]); // texts this tab sent, so their server echo isn't shown twice
   const [hintsUsed, setHintsUsed] = useState<{ q: string; n: number } | null>(null);
   const [split, setSplit] = useState(() => Number(localStorage.getItem('labpane.split')) || 38);
   const [menu, setMenu] = useState(false);
@@ -62,6 +63,11 @@ export default function App() {
           setStreaming('');
           setActivity([]);
           break;
+        case 'user_message':
+          // Our own sends are already shown; this is for other tabs/devices on the same session.
+          if (echo.current.length && echo.current[0] === ev.text) echo.current.shift();
+          else setMessages((m) => [...m, { id: Date.now(), role: 'user', text: ev.text, createdAt: new Date().toISOString() }]);
+          break;
         case 'text_delta':
           setStreaming((s) => s + ev.text);
           break;
@@ -102,19 +108,21 @@ export default function App() {
     return () => clearInterval(t);
   }, [track, refreshDue]);
 
-  const sendText = async (raw: string) => {
+  const sendText = async (raw: string, isAnswer = false) => {
     let text = raw.trim();
     if (!text || !current) return;
-    // Tell the tutor how much help this answer needed.
-    if (hintsUsed && hintsUsed.q === pane.question?.id && hintsUsed.n > 0) {
+    // Tell the tutor how much help this answer needed (only for answers typed in the composer).
+    if (isAnswer && hintsUsed && hintsUsed.q === pane.question?.id && hintsUsed.n > 0) {
       text += `\n\n(I opened ${hintsUsed.n} hint${hintsUsed.n > 1 ? 's' : ''}.)`;
       setHintsUsed(null);
     }
     setMessages((m) => [...m, { id: Date.now(), role: 'user', text, createdAt: new Date().toISOString() }]);
+    echo.current.push(text);
     setRunning(true);
     try {
       await api.send(current, text);
     } catch (e: any) {
+      echo.current = echo.current.filter((t) => t !== text);
       setRunning(false);
       setError(e.message);
     }
@@ -122,7 +130,7 @@ export default function App() {
   const send = () => {
     const text = draft;
     setDraft('');
-    return sendText(text);
+    return sendText(text, true);
   };
 
   const newSession = async () => {

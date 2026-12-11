@@ -37,7 +37,9 @@ export function normalize(path: string, v: string | undefined): string {
 export function checkPrediction(p: PaneState, hop: number, guesses: Record<string, string>): PredictionResult | string {
   const h = p.trace?.hops[hop];
   if (!h) return 'No such hop in the current trace.';
-  const fields = (h.predict ?? Object.keys(guesses)).map((path) => {
+  const paths = (h.predict ?? Object.keys(guesses)).filter((path) => Object.hasOwn(LABEL, path));
+  if (!paths.length) return 'Nothing to check at this hop.';
+  const fields = paths.map((path) => {
     const actual = getField(h.headers, path) ?? '';
     const guess = guesses[path] ?? '';
     return { path, guess, actual, ok: normalize(path, guess) === normalize(path, actual) };

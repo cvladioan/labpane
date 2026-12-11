@@ -157,8 +157,9 @@ export function gradeRecall(id: string, grade: RecallGrade, now = new Date()) {
   const next = scheduler.next(card, now, ratings[grade] as Grade).card;
   const ok = grade !== 'again';
   db.prepare(
-    `UPDATE concepts SET card = ?, due = ?, reps = reps + 1, attempts = attempts + 1, correct = correct + ?, updated_at = datetime('now') WHERE id = ?`,
-  ).run(JSON.stringify(next), new Date(next.due).toISOString(), ok ? 1 : 0, id);
+    `UPDATE concepts SET card = ?, due = ?, reps = reps + 1, attempts = attempts + 1, correct = correct + ?,
+       status = CASE WHEN ? = 0 AND status = 'solid' THEN 'shaky' ELSE status END, updated_at = datetime('now') WHERE id = ?`,
+  ).run(JSON.stringify(next), new Date(next.due).toISOString(), ok ? 1 : 0, ok ? 1 : 0, id);
   return getConcept(id);
 }
 

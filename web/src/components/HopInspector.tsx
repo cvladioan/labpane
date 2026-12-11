@@ -177,6 +177,7 @@ function PredictForm(props: {
               value={guesses[p] ?? ''}
               onChange={(e) => setGuesses({ ...guesses, [p]: e.target.value })}
               placeholder="?"
+              aria-label={`Predict ${labels[p]?.label ?? p}`}
             />
           </label>
         ))}

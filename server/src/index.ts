@@ -58,8 +58,11 @@ app.get<{ Params: { id: string } }>('/api/sessions/:id', async (req, reply) => {
   };
 });
 
-app.patch<{ Params: { id: string }; Body: { title: string } }>('/api/sessions/:id', async (req) => {
-  store.renameSession(req.params.id, req.body.title);
+app.patch<{ Params: { id: string }; Body: { title: string } }>('/api/sessions/:id', async (req, reply) => {
+  const title = typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 120) : '';
+  if (!title) return reply.code(400).send({ error: 'title is required' });
+  if (!store.getSession(req.params.id)) return reply.code(404).send({ error: 'Not found' });
+  store.renameSession(req.params.id, title);
   return { ok: true };
 });
 
@@ -112,13 +115,20 @@ app.post<{ Params: { id: string } }>('/api/sessions/:id/stop', async (req) => {
 });
 
 // UI-side pane changes (tab switches) so a reload comes back to the same view.
-app.post<{ Params: { id: string }; Body: Partial<Pick<PaneState, 'activeTab' | 'activeDiagram' | 'hop' | 'view'>> & { labNode?: string } }>('/api/sessions/:id/pane', async (req) => {
+app.post<{ Params: { id: string }; Body: Partial<Pick<PaneState, 'activeTab' | 'activeDiagram' | 'hop' | 'view'>> & { labNode?: string } }>('/api/sessions/:id/pane', async (req, reply) => {
+  if (!store.getSession(req.params.id)) return reply.code(404).send({ error: 'Not found' });
+  const b = req.body ?? {};
+  const tabs = ['topology', 'diagrams', 'progress', 'lab'];
+  const views = ['physical', 'l2', 'l3', 'ospf'];
+  if (b.activeTab !== undefined && !tabs.includes(b.activeTab)) return reply.code(400).send({ error: 'bad tab' });
+  if (b.view !== undefined && !views.includes(b.view)) return reply.code(400).send({ error: 'bad view' });
+  if (b.hop !== undefined && !(Number.isInteger(b.hop) && b.hop >= 0 && b.hop < 500)) return reply.code(400).send({ error: 'bad hop' });
   const pane = store.getPane(req.params.id);
-  if (req.body.labNode && pane.lab) pane.lab.node = req.body.labNode;
-  if (req.body.activeTab) pane.activeTab = req.body.activeTab;
-  if (req.body.activeDiagram) pane.activeDiagram = req.body.activeDiagram;
-  if (typeof req.body.hop === 'number') pane.hop = req.body.hop;
-  if (req.body.view) pane.view = req.body.view;
+  if (typeof b.labNode === 'string' && pane.lab) pane.lab.node = b.labNode.slice(0, 40);
+  if (b.activeTab) pane.activeTab = b.activeTab;
+  if (typeof b.activeDiagram === 'string' && pane.diagrams.some((d) => d.id === b.activeDiagram)) pane.activeDiagram = b.activeDiagram;
+  if (typeof b.hop === 'number') pane.hop = b.hop;
+  if (b.view) pane.view = b.view;
   store.savePane(req.params.id, pane);
   return { ok: true };
 });
@@ -141,7 +151,7 @@ app.post<{ Params: { id: string }; Body: { lab: string } }>('/api/sessions/:id/l
   const res = await deployLab(info.id);
   if (!res.ok) return reply.code(500).send({ error: res.error ?? 'Deploy failed', output: res.output });
   const pane = store.getPane(id);
-  pane.lab = { id: info.id, title: info.meta.title, node: pane.lab?.id === info.id ? pane.lab.node : Object.keys(info.meta.nodes)[0], task: pane.lab?.id === info.id ? pane.lab.task : undefined };
+  pane.lab = { id: info.id, title: info.meta.title, node: pane.lab?.id === info.id ? pane.lab.node : Object.keys(info.meta.nodes)[0], task: pane.lab?.id === info.id ? pane.lab.task : undefined, deployedAt: Date.now() };
   if (info.meta.topology) pane.topology = info.meta.topology;
   pane.trace = undefined;
   pane.activeTab = 'lab';
@@ -155,6 +165,9 @@ app.post<{ Params: { id: string } }>('/api/sessions/:id/lab/destroy', async (req
   if (!pane.lab) return reply.code(400).send({ error: 'No lab open' });
   const res = await destroyLab(pane.lab.id);
   if (!res.ok) return reply.code(500).send({ error: res.error ?? 'Destroy failed', output: res.output });
+  pane.lab.deployedAt = undefined;
+  store.savePane(req.params.id, pane);
+  broadcast(req.params.id)({ type: 'pane', pane: publicPane(pane) });
   return { ok: true };
 });
 

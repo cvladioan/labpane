@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ReactFlow,
   Background,
@@ -7,6 +7,7 @@ import {
   Position,
   EdgeLabelRenderer,
   useNodesState,
+  useReactFlow,
   type Node,
   type Edge,
   type NodeProps,
@@ -101,7 +102,7 @@ function LinkEdge({ id, sourceX, sourceY, targetX, targetY, data }: EdgeProps<Ed
     label = l.subnet ?? (l.kind === 'trunk' ? undefined : l.label);
   }
   const down = l.aState === 'down' || l.bState === 'down' || l.aState === 'err-disabled' || l.bState === 'err-disabled';
-  const showStates = d.view !== 'physical' && d.view !== 'l3';
+  const showStates = d.view === 'l2';
 
   return (
     <>
@@ -160,6 +161,31 @@ const VIEWS: { id: TopoView; label: string }[] = [
   { id: 'ospf', label: 'OSPF' },
 ];
 
+/** Keeps the whole map in view when the canvas is resized (inspector opens, window/split changes) or the map changes. */
+function AutoFit({ target, keys }: { target: React.RefObject<HTMLDivElement | null>; keys: unknown[] }) {
+  const { fitView } = useReactFlow();
+  useEffect(() => {
+    const el = target.current;
+    if (!el) return;
+    let t: ReturnType<typeof setTimeout>;
+    const ro = new ResizeObserver(() => {
+      clearTimeout(t);
+      t = setTimeout(() => fitView({ padding: 0.12, duration: 150 }), 60);
+    });
+    ro.observe(el);
+    return () => {
+      clearTimeout(t);
+      ro.disconnect();
+    };
+  }, [target, fitView]);
+  useEffect(() => {
+    const t = setTimeout(() => fitView({ padding: 0.12, duration: 150 }), 80);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, keys);
+  return null;
+}
+
 export function TopologyView(props: {
   pane: PaneState;
   hop: number;
@@ -170,6 +196,7 @@ export function TopologyView(props: {
   onAsk: (text: string) => void;
   busy: boolean;
 }) {
+  const canvasRef = useRef<HTMLDivElement>(null);
   const { pane, hop: hopIdx, onHop, onView, onPredict, onGuessFault, onAsk, busy } = props;
   const [cmd, setCmd] = useState('');
   const topo = pane.topology;
@@ -262,7 +289,7 @@ export function TopologyView(props: {
 
   return (
     <div className="topology">
-      <div className="topology-canvas">
+      <div className="topology-canvas" ref={canvasRef}>
         <ReactFlow
           nodes={viewNodes}
           edges={edges}
@@ -279,6 +306,7 @@ export function TopologyView(props: {
           nodesConnectable={false}
           forceColorMode="dark"
         >
+          <AutoFit target={canvasRef} keys={[topo.id, view, topo.nodes.length]} />
           <Background gap={24} size={1} />
           <Controls showInteractive={false} />
         </ReactFlow>

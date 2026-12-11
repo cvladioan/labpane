@@ -108,6 +108,7 @@ export function tutorTools(sessionId: string, track: string, emit: Emit) {
         if (!topo) return fail(`Unknown topology id "${id}". Built-in: ${Object.keys(builtinTopologies).join(', ')}`);
         update((p) => {
           p.topology = structuredClone(topo);
+          if (p.fault?.status === 'open') p.fault = undefined; // a new map ends an unfinished fault exercise
           p.trace = undefined;
           p.highlight = undefined;
           p.predictions = undefined;
@@ -273,6 +274,9 @@ export function tutorTools(sessionId: string, track: string, emit: Emit) {
         update((p) => {
           p.fault = { id: randomUUID(), symptom, status: 'open', answer, guesses: [] };
           p.trace = undefined;
+          p.question = undefined; // the previous lesson's question and plan don't apply to the exercise
+          p.plan = undefined;
+          p.predictions = undefined;
           p.highlight = undefined;
           p.activeTab = 'topology';
         });
@@ -452,7 +456,7 @@ export function tutorTools(sessionId: string, track: string, emit: Emit) {
         const res = await deployLab(lab);
         if (!res.ok) return fail(`Deploy failed: ${res.error ?? ''}\n${res.output ?? ''}`.slice(0, 3000));
         update((p) => {
-          p.lab = { id: lab, title: info.meta.title, node: node ?? Object.keys(info.meta.nodes)[0], task };
+          p.lab = { id: lab, title: info.meta.title, node: node ?? Object.keys(info.meta.nodes)[0], task, deployedAt: Date.now() };
           if (info.meta.topology) p.topology = info.meta.topology;
           p.trace = undefined;
           p.highlight = undefined;
@@ -533,6 +537,7 @@ export async function runTurn(sessionId: string, userText: string, emit: Emit) {
   const abort = new AbortController();
   running.set(sessionId, abort);
   store.addMessage(sessionId, 'user', userText);
+  emit({ type: 'user_message', text: userText });
   emit({ type: 'turn_start' });
 
   const pane = store.getPane(sessionId);
@@ -552,7 +557,7 @@ export async function runTurn(sessionId: string, userText: string, emit: Emit) {
       await runMockTurn(tools as any, userText, (t) => {
         text += t;
         emit({ type: 'text_delta', text: t });
-      });
+      }, abort.signal);
       return;
     }
     const q = query({
@@ -601,6 +606,7 @@ export async function runTurn(sessionId: string, userText: string, emit: Emit) {
     }
     text = text.trim();
     if (text) store.addMessage(sessionId, 'assistant', text);
+    if (error) store.addMessage(sessionId, 'error', error);
     emit({ type: 'assistant_done', text });
     emit({ type: 'turn_end', error });
   }

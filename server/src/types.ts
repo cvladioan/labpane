@@ -145,6 +145,7 @@ export interface LabPane {
   title?: string;
   node?: string; // node whose terminal is in front
   task?: string; // what the learner should configure, shown above the terminal
+  deployedAt?: number; // set on each (re)deploy so open browsers refresh and reconnect
 }
 
 export interface PaneState {
@@ -172,6 +173,7 @@ export type ServerEvent =
   | { type: 'tool'; name: string; summary: string }
   | { type: 'pane'; pane: PaneState }
   | { type: 'turn_start' }
+  | { type: 'user_message'; text: string }
   | { type: 'turn_end'; error?: string }
   | { type: 'concepts'; concepts: Concept[] };
 
@@ -192,7 +194,7 @@ export interface Concept {
 
 export interface ChatMessage {
   id: number;
-  role: 'user' | 'assistant' | 'tool';
+  role: 'user' | 'assistant' | 'tool' | 'error';
   text: string;
   createdAt: string;
 }

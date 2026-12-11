@@ -85,7 +85,7 @@ function NodeTerminal({ lab, node, visible, epoch }: { lab: string; node: string
 
 export function LabView({ sessionId, pane, onNode, onMap }: { sessionId: string; pane: PaneState; onNode: (n: string) => void; onMap: () => void }) {
   const [labs, setLabs] = useState<LabInfo[] | null>(null);
-  const [available, setAvailable] = useState(true);
+  const [available, setAvailable] = useState<boolean | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [epoch, setEpoch] = useState(0); // bump to reconnect every terminal after a redeploy
@@ -100,16 +100,17 @@ export function LabView({ sessionId, pane, onNode, onMap }: { sessionId: string;
       })
       .catch((e) => setError(String(e.message ?? e)));
 
+  // Re-read lab state and reconnect terminals whenever a deploy/stop happens (here, by the tutor, or in another tab).
   useEffect(() => {
     refresh();
-  }, [pane.lab?.id]);
+    setEpoch((e) => e + 1);
+  }, [pane.lab?.id, pane.lab?.deployedAt]);
 
   const run = async (what: string, fn: () => Promise<unknown>) => {
     setBusy(what);
     setError(null);
     try {
       await fn();
-      setEpoch((e) => e + 1);
     } catch (e: any) {
       setError(String(e.message ?? e));
     } finally {
@@ -118,6 +119,7 @@ export function LabView({ sessionId, pane, onNode, onMap }: { sessionId: string;
     }
   };
 
+  if (available === null) return <div className="lab-empty"><p>Checking labs…</p></div>;
   if (!available) {
     return (
       <div className="lab-empty">

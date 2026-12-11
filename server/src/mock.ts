@@ -3,11 +3,15 @@
 
 type ToolDef = { name: string; handler: (args: any, extra: unknown) => Promise<any> };
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const ARP = 'ARP who-has 192.168.10.13 tell 192.168.10.11';
 
-export async function runMockTurn(tools: ToolDef[], userText: string, say: (t: string) => void) {
+export async function runMockTurn(tools: ToolDef[], userText: string, say: (t: string) => void, signal?: AbortSignal) {
+  const sleep = async (ms: number) => {
+    if (signal?.aborted) throw new Error('Stopped');
+    await pause(ms);
+  };
   const call = async (name: string, args: any) => {
     const t = tools.find((x) => x.name === name)!;
     const res = await t.handler(args, undefined);
@@ -30,6 +34,18 @@ export async function runMockTurn(tools: ToolDef[], userText: string, say: (t: s
     await stream('(Mock tutor.) Time to do it for real. ');
     await call('deploy_lab', { lab: 'ccna-routing', node: 'R1', task: 'Make PC1 ping SRV1 (192.168.30.50) using static routes on R1 and R3.' });
     await stream('Your lab is up in the **Lab** tab. Start on R1: which route is missing for 192.168.30.0/24? Check with `show ip route` first.');
+    return;
+  }
+
+  if (/review|quiz/i.test(userText)) {
+    await stream('(Mock tutor.) Quick review, mixed. ');
+    await call('ask_question', {
+      prompt: 'A switch receives a frame whose destination MAC is not in its MAC table. What does it do?',
+      kind: 'mcq',
+      options: ['Drops it', 'Floods it out all ports in that VLAN except the one it came in on', 'Sends it to the default gateway', 'Sends an ARP request'],
+      hints: ['Think about what the switch does NOT know.', 'Unknown unicast is treated like a broadcast.', 'It is the same thing it does with ffff.ffff.ffff.'],
+    });
+    await stream('Pick one and tell me why.');
     return;
   }
 
