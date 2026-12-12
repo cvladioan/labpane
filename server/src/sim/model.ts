@@ -6,7 +6,7 @@ export type SwMode = 'access' | 'trunk' | 'dynamic auto' | 'dynamic desirable';
 
 export interface Iface {
   name: string; // full IOS name: FastEthernet0/1, GigabitEthernet0/0.10, Vlan10, Loopback0, eth0
-  kind: 'phys' | 'svi' | 'subif' | 'loop' | 'nic';
+  kind: 'phys' | 'svi' | 'subif' | 'loop' | 'nic' | 'po';
   adminUp: boolean;
   description?: string;
   mac: string;
@@ -24,7 +24,15 @@ export interface Iface {
   dot1q?: { vlan: number; native: boolean }; // router subinterfaces
   speed?: string;
   duplex?: string;
+  errDisabled?: string; // reason, e.g. 'bpduguard'; cleared by shutdown / no shutdown
+  channel?: { group: number; mode: ChannelMode };
+  stp?: { cost?: number; prio?: number; portfast?: 'edge' | 'trunk' | 'disable'; bpduguard?: boolean; rootGuard?: boolean; vlanCost?: Record<string, number>; vlanPrio?: Record<string, number> };
+  cdp?: boolean; // undefined = enabled
+  lldpTx?: boolean; // undefined = enabled
+  lldpRx?: boolean;
 }
+
+export type ChannelMode = 'on' | 'active' | 'passive' | 'desirable' | 'auto';
 
 export interface StaticRoute {
   net: string;
@@ -67,6 +75,11 @@ export interface Device {
   mac: MacEntry[];
   startup?: string; // saved running-config text
   log: string[]; // console log buffer (newest last)
+  stp?: { mode?: 'pvst' | 'rapid-pvst'; prio?: Record<string, number>; off?: number[]; portfastDefault?: boolean; bpduguardDefault?: boolean };
+  cdp?: boolean; // undefined = cdp run (on)
+  lldp?: boolean; // lldp run (off by default)
+  lb?: string; // port-channel load-balance method
+  seen?: string[]; // warnings already logged (e.g. CDP native VLAN mismatch), so they are logged once
 }
 
 export interface Link {
@@ -254,7 +267,7 @@ export const findIface = (d: Device, name: string) => d.ifaces.find((f) => f.nam
 
 /** Interfaces in IOS display order: physical by slot/port, then subinterfaces under their parent, then Vlan, Loopback. */
 export function sortIfaces(d: Device) {
-  const rank = (f: Iface) => (f.kind === 'phys' || f.kind === 'subif' || f.kind === 'nic' ? 0 : f.kind === 'svi' ? 2 : 1);
+  const rank = (f: Iface) => (f.kind === 'po' ? -1 : f.kind === 'phys' || f.kind === 'subif' || f.kind === 'nic' ? 0 : f.kind === 'svi' ? 2 : 1);
   const key = (f: Iface) => {
     const m = /^([A-Za-z-]+)([\d/]+)(?:\.(\d+))?$/.exec(f.name);
     if (!m) return [9, f.name];

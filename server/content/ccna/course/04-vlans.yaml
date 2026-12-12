@@ -819,6 +819,7 @@ modules:
 - id: ch04-etherchannel
   title: EtherChannel, CDP and LLDP
   topology: ccna-etherchannel
+  lab: ec-lab
   exam: ['2.1', '2.3']
   lesson: 4
   objectives: [Configure LACP and static EtherChannels and know which mode pairs work, List what must match for members to bundle, Use CDP and LLDP to discover neighbours]
@@ -1015,3 +1016,111 @@ modules:
     options: [Make Gi0/2's switchport settings match the others (trunk), Change both ends to mode on so no checks are done, Shut Po1 so the members renegotiate, Change Gi0/2 to LACP passive mode]
     answer: 0
     explain: Members must match in mode and VLANs; the odd port is suspended until it does.
+  - id: sim1
+    type: lab
+    lab: ec-lab
+    level: 2
+    prompt: 'EtherChannel lab: bundle Gi0/1 and Gi0/2 into Port-channel 1 with LACP: active on SW1, passive on SW2.'
+    hints:
+    - '`interface range gi0/1 - 2` then `channel-group 1 mode active` (SW1) or `mode passive` (SW2).'
+    checks:
+    - node: SW1
+      command: show etherchannel summary
+      expect: Po1\(SU\)\s+LACP\s+Gi0/1\(P\)\s+Gi0/2\(P\)
+      label: SW1 bundles both links with LACP
+    - node: SW2
+      command: show etherchannel summary
+      expect: Po1\(SU\)\s+LACP\s+Gi0/1\(P\)\s+Gi0/2\(P\)
+      label: SW2 bundles both links with LACP
+    explain: active + passive forms an LACP bundle; passive + passive never does, because neither side starts the negotiation.
+  - id: sim2
+    type: lab
+    lab: ec-lab
+    level: 3
+    prompt: Make Port-channel 1 a static trunk on both switches and prove PC1 reaches PC2 (192.168.10.12).
+    hints:
+    - 'Configure the port-channel interface (`interface port-channel 1`), not the members: IOS copies it to them.'
+    checks:
+    - node: SW1
+      command: show interfaces trunk
+      expect: ^Po1\s+on\s+802\.1q\s+trunking
+      label: SW1 Po1 is a trunk
+    - node: SW2
+      command: show interfaces trunk
+      expect: ^Po1\s+on\s+802\.1q\s+trunking
+      label: SW2 Po1 is a trunk
+    - node: PC1
+      command: ping 192.168.10.12
+      expect: Received = [1-9]
+      label: PC1 reaches PC2
+    explain: interface port-channel 1 / switchport mode trunk on both sides.
+  - id: sim3
+    type: lab
+    lab: ec-lab
+    level: 3
+    prompt: Look at spanning tree on SW1 now. Before the bundle one of the two links was blocked; now STP should list a single port, Po1, forwarding.
+    hints:
+    - '`show spanning-tree` lists Po1 instead of Gi0/1 and Gi0/2.'
+    checks:
+    - node: SW1
+      command: show spanning-tree
+      expect: ^Po1\s+\S+\s+FWD
+      label: SW1 Po1 is forwarding
+    - node: SW1
+      command: show spanning-tree
+      expect: ^Gi0/[12]\s
+      label: No separate Gi0/1 or Gi0/2 in STP
+      absent: true
+    explain: STP treats the bundle as one link, so both physical links carry traffic and nothing is blocked.
+  - id: sim4
+    type: lab
+    lab: ec-lab
+    level: 3
+    prompt: Turn on LLDP on both switches and check that SW1 sees SW2 on both Gi0/1 and Gi0/2.
+    hints:
+    - '`lldp run` in global configuration. LLDP is off by default on Cisco; CDP is on.'
+    checks:
+    - node: SW1
+      command: show lldp neighbors
+      expect: ^SW2\s+Gi0/1\s
+      label: SW1 sees SW2 on Gi0/1 via LLDP
+    - node: SW1
+      command: show lldp neighbors
+      expect: ^SW2\s+Gi0/2\s
+      label: SW1 sees SW2 on Gi0/2 via LLDP
+    explain: 'lldp run on both switches. Both sides must run it: LLDP needs a neighbour that transmits.'
+  - id: sim5
+    type: lab
+    lab: ec-lab
+    level: 3
+    prompt: Stop SW1 from sending CDP out its PC port Fa0/1, but keep CDP on the uplinks.
+    hints:
+    - '`no cdp enable` on the interface. `no cdp run` would turn CDP off on the whole switch.'
+    checks:
+    - node: SW1
+      command: show running-config interface fa0/1
+      expect: ^ no cdp enable$
+      label: CDP is off on Fa0/1
+    - node: SW1
+      command: show cdp neighbors
+      expect: ^SW2\s+Gig 0/1
+      label: CDP still sees SW2 on the uplink
+    explain: 'CDP tells anyone listening the model, IOS version and addresses: a security best practice is to disable it towards end hosts.'
+  - id: sim6
+    type: lab
+    lab: ec-broken
+    level: 4
+    prompt: 'Troubleshooting lab (starts broken): Port-channel 1 is configured on both switches but the links are not bundled. There are two faults. Find and fix them so both switches show Gi0/1(P) and Gi0/2(P).'
+    hints:
+    - 'Compare `show etherchannel summary` on both switches: what does (I) or (s) mean?'
+    - Compare the channel-group modes, then `show running-config interface gi0/2` against Po1.
+    checks:
+    - node: SW1
+      command: show etherchannel summary
+      expect: Po1\(SU\)\s+LACP\s+Gi0/1\(P\)\s+Gi0/2\(P\)
+      label: SW1 bundles both links
+    - node: SW2
+      command: show etherchannel summary
+      expect: Po1\(SU\)\s+LACP\s+Gi0/1\(P\)\s+Gi0/2\(P\)
+      label: SW2 bundles both links
+    explain: 'Both sides were LACP passive (nobody starts LACP), and SW2 Gi0/2 had been changed to an access port, so it no longer matched Po1 and was suspended. Fix: channel-group 1 mode active on one side; switchport mode trunk on SW2 Gi0/2.'

@@ -6,7 +6,8 @@ import {
 } from './model.js';
 import {
   baseMac, carries, l3Ifaces, lineStatus, linkUp, logChanges, opMode, peerOf, ping, probe, protoUp, routingTable,
-  snapshot, timestamp, vlanExists, type RouteEntry,
+  snapshot, timestamp, vlanExists, type RouteEntry, l2Ports, physUp, logicalOf, bundleState, members, poOf, channelProto,
+  stpVlan, stpForwarding, L2_FIELDS, isSw, type StpBridge,
 } from './net.js';
 
 export type Mode = 'user' | 'priv' | 'config' | 'if' | 'ifrange' | 'subif' | 'vlan' | 'line';
@@ -122,6 +123,7 @@ const pad = (s: string | number, n: number) => String(s).padEnd(n);
 const padL = (s: string | number, n: number) => String(s).padStart(n);
 const vlanName = (v: number) => `VLAN${String(v).padStart(4, '0')}`;
 const isSwitch = (d: Device) => d.kind === 'switch' || d.kind === 'l3switch';
+const isL2 = (f: Iface) => (f.kind === 'phys' || f.kind === 'po') && f.switchport;
 const routes = (d: Device) => d.kind === 'router' || (d.kind === 'l3switch' && d.ipRouting);
 
 function promptOf(d: Device, mode: Mode) {
@@ -161,7 +163,7 @@ function eachIf(c: Ctx, fn: (f: Iface) => void) {
   }
 }
 function needSwitchport(c: Ctx, f: Iface): boolean {
-  if (f.kind !== 'phys' || !f.switchport) {
+  if (!isL2(f)) {
     throw new Invalid(c.at(0));
   }
   return true;
@@ -247,7 +249,7 @@ const CMDS: Cmd[] = [
   { p: ['show clock'], modes: EXEC, h: (c) => void c.out.push(`*${timestamp(c.now).slice(7)} UTC ${new Date(c.now).toUTCString().slice(0, 16).replace(',', '')}`) },
   { p: ['show vlan', 'show vlan brief', 'show vlan id <vlan>'], modes: EXEC, kinds: SW, h: (c) => showVlan(c) },
   { p: ['show interfaces trunk', 'show interfaces <if> trunk'], modes: EXEC, kinds: SW, h: (c) => showTrunk(c) },
-  { p: ['show interfaces status'], modes: EXEC, kinds: SW, h: (c) => showStatus(c) },
+  { p: ['show interfaces status', 'show interfaces status err-disabled'], modes: EXEC, kinds: SW, h: (c) => showStatus(c) },
   { p: ['show interfaces <if> switchport', 'show interfaces switchport'], modes: EXEC, kinds: SW, h: (c) => showSwitchport(c) },
   { p: ['show interfaces description'], modes: EXEC, kinds: ALLDEV, h: (c) => showDescr(c) },
   { p: ['show interfaces', 'show interfaces <if>'], modes: EXEC, kinds: ALLDEV, h: (c) => showInterfaces(c) },
@@ -369,7 +371,11 @@ const CMDS: Cmd[] = [
   // --- interface mode ---
   {
     p: ['shutdown'], noP: ['shutdown'], modes: IFM, kinds: ALLDEV,
-    h: (c) => eachIf(c, (f) => void (f.adminUp = c.no)),
+    h: (c) =>
+      eachIf(c, (f) => {
+        f.adminUp = c.no;
+        if (!c.no) f.errDisabled = undefined;
+      }),
   },
   {
     p: ['description <line>'], noP: ['description', 'description <line>'], modes: IFM, kinds: ALLDEV,
@@ -451,7 +457,7 @@ const CMDS: Cmd[] = [
     p: ['switchport'], noP: ['switchport'], modes: ['if', 'ifrange'], kinds: ['l3switch'],
     h: (c) =>
       eachIf(c, (f) => {
-        if (f.kind !== 'phys') throw new Invalid(c.at(0));
+        if (f.kind !== 'phys' && f.kind !== 'po') throw new Invalid(c.at(0));
         if (c.no && f.switchport) {
           f.switchport = false;
           c.d.mac = c.d.mac.filter((e) => e.port !== f.name);
@@ -489,6 +495,447 @@ const CMDS: Cmd[] = [
     h: (c) => eachIf(c, (f) => void (f.duplex = c.no || c.v[1] === 'auto' ? undefined : c.v[1])),
   },
 ];
+
+// ---------- stage 2: spanning tree, EtherChannel, CDP and LLDP ----------
+
+const PRIO_HELP = [
+  '% Bridge Priority must be in increments of 4096.',
+  '% Allowed values are:',
+  '  0     4096  8192  12288 16384 20480 24576 28672',
+  '  32768 36864 40960 45056 49152 53248 57344 61440',
+];
+
+function stpSetPrio(c: Ctx, vlans: number[], prio: number | undefined) {
+  const st = (c.d.stp ??= {});
+  const prioMap = (st.prio ??= {});
+  for (const v of vlans) {
+    if (prio === undefined) delete prioMap[String(v)];
+    else prioMap[String(v)] = prio;
+  }
+}
+
+/** Copy a port-channel's layer 2 settings to its members (IOS does this when you configure the port-channel). */
+function syncMembers(d: Device, po: Iface) {
+  for (const m of d.ifaces) {
+    if (m.kind !== 'phys' || !m.channel || `Port-channel${m.channel.group}` !== po.name) continue;
+    for (const k of L2_FIELDS) (m as any)[k] = (po as any)[k];
+  }
+}
+
+CMDS.push(
+  // global
+  {
+    p: ['spanning-tree mode {pvst|rapid-pvst|mst}'], noP: ['spanning-tree mode'], modes: CFG, kinds: SW,
+    h: (c) => {
+      if (c.v[2] === 'mst') return void c.out.push('% MST is not modelled in this simulator: use pvst or rapid-pvst (the CCNA exam covers PVST+ and Rapid PVST+).');
+      (c.d.stp ??= {}).mode = c.no ? undefined : (c.v[2] as 'pvst' | 'rapid-pvst');
+    },
+  },
+  {
+    p: ['spanning-tree vlan <vlans> priority <n>'], noP: ['spanning-tree vlan <vlans> priority', 'spanning-tree vlan <vlans> priority <n>'], modes: CFG, kinds: SW,
+    h: (c) => {
+      const vl = parseVlanList(c.v[2]!)!;
+      if (c.no) return stpSetPrio(c, vl, undefined);
+      const n = Number(c.v[4]);
+      if (n % 4096 || n > 61440) return void c.out.push(...PRIO_HELP);
+      stpSetPrio(c, vl, n);
+    },
+  },
+  {
+    p: ['spanning-tree vlan <vlans> root {primary|secondary}'], noP: ['spanning-tree vlan <vlans> root'], modes: CFG, kinds: SW,
+    h: (c) => {
+      const vl = parseVlanList(c.v[2]!)!;
+      if (c.no) return stpSetPrio(c, vl, undefined);
+      for (const v of vl) {
+        if (c.v[4] === 'secondary') {
+          stpSetPrio(c, [v], 28672);
+          continue;
+        }
+        // primary: 24576, or 4096 below the current root if that is already lower
+        const root = [...stpVlan(c.st, v).values()].find((b) => b.dev !== c.d.name);
+        const rootPrio = root ? root.rootPrio - v : 32768;
+        const rootIsMe = root && root.rootMac === baseMac(c.d);
+        let p = 24576;
+        if (root && !rootIsMe && rootPrio <= 24576) p = Math.max(0, rootPrio - 4096);
+        stpSetPrio(c, [v], p);
+      }
+    },
+  },
+  {
+    p: ['spanning-tree vlan <vlans>'], noP: ['spanning-tree vlan <vlans>'], modes: CFG, kinds: SW,
+    h: (c) => {
+      const vl = parseVlanList(c.v[2]!)!;
+      const st = (c.d.stp ??= {});
+      const off = new Set(st.off ?? []);
+      for (const v of vl) c.no ? off.add(v) : off.delete(v);
+      st.off = [...off].sort((a, b) => a - b);
+    },
+  },
+  {
+    p: ['spanning-tree portfast default', 'spanning-tree portfast edge default'], noP: ['spanning-tree portfast default', 'spanning-tree portfast edge default'], modes: CFG, kinds: SW,
+    h: (c) => {
+      (c.d.stp ??= {}).portfastDefault = !c.no;
+      if (!c.no) c.out.push('%Warning: this command enables portfast by default on all interfaces. You', ' should now disable portfast explicitly on switched ports leading to hubs,', ' switches and bridges as they may create temporary bridging loops.');
+    },
+  },
+  {
+    p: ['spanning-tree portfast bpduguard default', 'spanning-tree portfast edge bpduguard default'], noP: ['spanning-tree portfast bpduguard default', 'spanning-tree portfast edge bpduguard default'], modes: CFG, kinds: SW,
+    h: (c) => void ((c.d.stp ??= {}).bpduguardDefault = !c.no),
+  },
+  { p: ['cdp run'], noP: ['cdp run'], modes: CFG, kinds: ALLDEV, h: (c) => void (c.d.cdp = c.no ? false : undefined) },
+  { p: ['lldp run'], noP: ['lldp run'], modes: CFG, kinds: ALLDEV, h: (c) => void (c.d.lldp = c.no ? undefined : true) },
+  {
+    p: ['port-channel load-balance {src-mac|dst-mac|src-dst-mac|src-ip|dst-ip|src-dst-ip}'], noP: ['port-channel load-balance'], modes: CFG, kinds: SW,
+    h: (c) => void (c.d.lb = c.no ? undefined : c.v[2]),
+  },
+  // interface
+  {
+    p: ['spanning-tree portfast', 'spanning-tree portfast {edge|trunk|disable}', 'spanning-tree portfast edge trunk'], noP: ['spanning-tree portfast', 'spanning-tree portfast {edge|trunk|disable}', 'spanning-tree portfast edge trunk'], modes: ['if', 'ifrange'], kinds: SW,
+    h: (c) =>
+      eachIf(c, (f) => {
+        needSwitchport(c, f);
+        if (c.no) return void (f.stp && (f.stp.portfast = undefined));
+        const how = c.v[3] === 'trunk' || c.v[3 + 1] === 'trunk' ? 'trunk' : c.v[2] === 'disable' || c.v[3] === 'disable' ? 'disable' : 'edge';
+        (f.stp ??= {}).portfast = how;
+        if (how === 'disable') return;
+        c.out.push(
+          '%Warning: portfast should only be enabled on ports connected to a single',
+          ' host. Connecting hubs, concentrators, switches, bridges, etc... to this',
+          ' interface  when portfast is enabled, can cause temporary bridging loops.',
+          ' Use with CAUTION',
+          '',
+        );
+        if (how === 'edge') c.out.push(`%Portfast has been configured on ${f.name} but will only`, ' have effect when the interface is in a non-trunking mode.');
+      }),
+  },
+  {
+    p: ['spanning-tree bpduguard {enable|disable}'], noP: ['spanning-tree bpduguard', 'spanning-tree bpduguard {enable|disable}'], modes: ['if', 'ifrange'], kinds: SW,
+    h: (c) => eachIf(c, (f) => needSwitchport(c, f) && void ((f.stp ??= {}).bpduguard = c.no ? undefined : c.v[2] === 'enable')),
+  },
+  {
+    p: ['spanning-tree guard {root|none}'], noP: ['spanning-tree guard', 'spanning-tree guard root'], modes: ['if', 'ifrange'], kinds: SW,
+    h: (c) => eachIf(c, (f) => needSwitchport(c, f) && void ((f.stp ??= {}).rootGuard = !c.no && c.v[2] === 'root' ? true : undefined)),
+  },
+  {
+    p: ['spanning-tree cost <n>', 'spanning-tree vlan <vlans> cost <n>'], noP: ['spanning-tree cost', 'spanning-tree vlan <vlans> cost'], modes: ['if', 'ifrange'], kinds: SW,
+    h: (c) =>
+      eachIf(c, (f) => {
+        needSwitchport(c, f);
+        const s = (f.stp ??= {});
+        if (c.v[1] === 'vlan') {
+          const vc = (s.vlanCost ??= {});
+          for (const v of parseVlanList(c.v[2]!)!) c.no ? delete vc[String(v)] : (vc[String(v)] = Number(c.v[4]));
+        } else s.cost = c.no ? undefined : Number(c.v[2]);
+      }),
+  },
+  {
+    p: ['spanning-tree port-priority <n>', 'spanning-tree vlan <vlans> port-priority <n>'], noP: ['spanning-tree port-priority', 'spanning-tree vlan <vlans> port-priority'], modes: ['if', 'ifrange'], kinds: SW,
+    h: (c) => {
+      const n = Number(c.v[1] === 'vlan' ? c.v[4] : c.v[2]);
+      if (!c.no && (n % 16 || n > 240)) return void c.out.push('% Port Priority in increments of 16 is required', '% Allowed values are:', '  0   16  32  48  64  80  96  112 128 144 160 176 192 208 224 240');
+      eachIf(c, (f) => {
+        needSwitchport(c, f);
+        const s = (f.stp ??= {});
+        if (c.v[1] === 'vlan') {
+          const vp = (s.vlanPrio ??= {});
+          for (const v of parseVlanList(c.v[2]!)!) c.no ? delete vp[String(v)] : (vp[String(v)] = n);
+        } else s.prio = c.no ? undefined : n;
+      });
+    },
+  },
+  {
+    p: ['channel-group <n> mode {on|active|passive|desirable|auto}'], noP: ['channel-group', 'channel-group <n>', 'channel-group <n> mode {on|active|passive|desirable|auto}'], modes: ['if', 'ifrange'], kinds: SW,
+    h: (c) =>
+      eachIf(c, (f) => {
+        if (f.kind !== 'phys') throw new Invalid(c.at(0));
+        if (c.no) return void (f.channel = undefined);
+        const g = Number(c.v[1]);
+        if (g < 1 || g > 48) throw new Invalid(c.at(1));
+        const mode = c.v[3] as NonNullable<Iface['channel']>['mode'];
+        const others = c.d.ifaces.filter((m) => m !== f && m.channel?.group === g);
+        if (others.some((m) => channelProto(m.channel!.mode) !== channelProto(mode))) {
+          return void c.out.push(`Command rejected (Port-channel${g}, ${f.name}): Invalid etherchnl mode`);
+        }
+        let po = findIface(c.d, `Port-channel${g}`);
+        if (!po) {
+          po = newIface(`Port-channel${g}`, 'po', baseMac(c.d), f.switchport);
+          for (const k of L2_FIELDS) (po as any)[k] = (f as any)[k];
+          c.d.ifaces.push(po);
+          sortIfaces(c.d);
+          c.out.push(`Creating a port-channel interface Port-channel ${g}`, '');
+        } else for (const k of L2_FIELDS) (f as any)[k] = (po as any)[k];
+        f.channel = { group: g, mode };
+      }),
+  },
+  { p: ['cdp enable'], noP: ['cdp enable'], modes: IFM, kinds: ALLDEV, h: (c) => eachIf(c, (f) => void (f.cdp = c.no ? false : undefined)) },
+  { p: ['lldp transmit'], noP: ['lldp transmit'], modes: IFM, kinds: ALLDEV, h: (c) => eachIf(c, (f) => void (f.lldpTx = c.no ? false : undefined)) },
+  { p: ['lldp receive'], noP: ['lldp receive'], modes: IFM, kinds: ALLDEV, h: (c) => eachIf(c, (f) => void (f.lldpRx = c.no ? false : undefined)) },
+  // shows
+  { p: ['show spanning-tree', 'show spanning-tree vlan <vlan>'], modes: EXEC, kinds: SW, h: (c) => showStp(c) },
+  { p: ['show spanning-tree summary'], modes: EXEC, kinds: SW, h: (c) => showStpSummary(c) },
+  { p: ['show spanning-tree interface <if>'], modes: EXEC, kinds: SW, h: (c) => showStpIf(c) },
+  { p: ['show spanning-tree root'], modes: EXEC, kinds: SW, h: (c) => showStpRoot(c) },
+  { p: ['show etherchannel summary'], modes: EXEC, kinds: SW, h: (c) => showEcSummary(c) },
+  { p: ['show etherchannel load-balance'], modes: EXEC, kinds: SW, h: (c) => void c.out.push('EtherChannel Load-Balancing Configuration:', `        ${c.d.lb ?? 'src-mac'}`, '') },
+  { p: ['show cdp'], modes: EXEC, kinds: ALLDEV, h: (c) => void c.out.push(...(c.d.cdp === false ? ['% CDP is not enabled'] : ['Global CDP information:', '\tSending CDP packets every 60 seconds', '\tSending a holdtime value of 180 seconds', '\tSending CDPv2 advertisements is  enabled'])) },
+  { p: ['show cdp neighbors', 'show cdp neighbors detail', 'show cdp neighbors <if>', 'show cdp neighbors <if> detail'], modes: EXEC, kinds: ALLDEV, h: (c) => showCdp(c) },
+  { p: ['show lldp'], modes: EXEC, kinds: ALLDEV, h: (c) => void c.out.push(...(!c.d.lldp ? ['% LLDP is not enabled'] : ['', 'Global LLDP Information:', '    Status: ACTIVE', '    LLDP advertisements are sent every 30 seconds', '    LLDP hold time advertised is 120 seconds', '    LLDP interface reinitialisation delay is 2 seconds'])) },
+  { p: ['show lldp neighbors', 'show lldp neighbors detail'], modes: EXEC, kinds: ALLDEV, h: (c) => showLldp(c) },
+);
+
+// ---------- stage 2 show output ----------
+
+const vlanTag = (v: number) => `VLAN${String(v).padStart(4, '0')}`;
+function stpVlansOf(c: Ctx): number[] {
+  return Object.keys(c.d.vlans).map(Number).filter((v) => v < 1002).sort((a, b) => a - b);
+}
+const stpRow = (c: Ctx, p: StpBridge['ports'][number], first: string) =>
+  `${pad(first, 20)}${pad(p.role, 5)}${p.state === 'BKN' ? 'BKN*' : pad(p.state, 4)}${pad(p.cost, 10)}${pad(`${p.prio}.${p.num}`, 9)}P2p${p.edge ? ' Edge' : ''}${p.inc ? ' *ROOT_Inc' : ''}`;
+
+function showStp(c: Ctx) {
+  const only = c.v[3] ? Number(c.v[3]) : undefined;
+  const rstp = c.d.stp?.mode === 'rapid-pvst';
+  let any = false;
+  for (const v of only !== undefined ? [only] : stpVlansOf(c)) {
+    const br = stpVlan(c.st, v).get(c.d.name);
+    if (!br || !br.ports.length) continue;
+    any = true;
+    const isRoot = !br.rootPort;
+    const rp = br.rootPort ? findIface(c.d, br.rootPort)! : undefined;
+    c.out.push(
+      '',
+      vlanTag(v),
+      `  Spanning tree enabled protocol ${rstp ? 'rstp' : 'ieee'}`,
+      `  Root ID    Priority    ${br.rootPrio}`,
+      `             Address     ${br.rootMac}`,
+      ...(isRoot ? ['             This bridge is the root'] : [`             Cost        ${br.rootCost}`, `             Port        ${portNumOf(c, rp!)} (${rp!.name})`]),
+      '             Hello Time   2 sec  Max Age 20 sec  Forward Delay 15 sec',
+      '',
+      `  Bridge ID  Priority    ${br.prio}  (priority ${br.prio - v} sys-id-ext ${v})`,
+      `             Address     ${br.mac}`,
+      '             Hello Time   2 sec  Max Age 20 sec  Forward Delay 15 sec',
+      '             Aging Time  300 sec',
+      '',
+      'Interface           Role Sts Cost      Prio.Nbr Type',
+      '------------------- ---- --- --------- -------- --------------------------------',
+    );
+    for (const p of br.ports) c.out.push(stpRow(c, p, shortIf(p.port)));
+  }
+  if (!any) c.out.push(only !== undefined ? `Spanning tree instance(s) for vlan ${only} does not exist.` : 'No spanning tree instance exists.');
+  c.out.push('');
+}
+const portNumOf = (c: Ctx, f: Iface) => stpNum(c.d, f);
+function stpNum(d: Device, f: Iface) {
+  if (f.kind === 'po') return 64 + Number(f.name.slice('Port-channel'.length));
+  return d.ifaces.filter((x) => x.kind === 'phys').indexOf(f) + 1;
+}
+
+function showStpSummary(c: Ctx) {
+  const rows: [string, number, number][] = [];
+  const roots: string[] = [];
+  for (const v of stpVlansOf(c)) {
+    const br = stpVlan(c.st, v).get(c.d.name);
+    if (!br || !br.ports.length) continue;
+    if (!br.rootPort) roots.push(vlanTag(v));
+    rows.push([vlanTag(v), br.ports.filter((p) => p.state !== 'FWD').length, br.ports.filter((p) => p.state === 'FWD').length]);
+  }
+  const en = (b: boolean | undefined) => (b ? 'enabled' : 'disabled');
+  c.out.push(
+    `Switch is in ${c.d.stp?.mode ?? 'pvst'} mode`,
+    `Root bridge for: ${roots.length ? roots.join(', ') : 'none'}`,
+    'Extended system ID                      is enabled',
+    `Portfast Default                        is ${en(c.d.stp?.portfastDefault)}`,
+    `PortFast BPDU Guard Default             is ${en(c.d.stp?.bpduguardDefault)}`,
+    'Portfast BPDU Filter Default            is disabled',
+    'Loopguard Default                       is disabled',
+    'EtherChannel misconfig guard            is enabled',
+    'UplinkFast                              is disabled',
+    'BackboneFast                            is disabled',
+    'Configured Pathcost method used is short',
+    '',
+    'Name                   Blocking Listening Learning Forwarding STP Active',
+    '---------------------- -------- --------- -------- ---------- ----------',
+  );
+  for (const [n, b, f] of rows) c.out.push(`${pad(n, 23)}${padL(b, 8)}${padL(0, 10)}${padL(0, 9)}${padL(f, 11)}${padL(b + f, 11)}`);
+  const tb = rows.reduce((a, r) => a + r[1], 0);
+  const tf = rows.reduce((a, r) => a + r[2], 0);
+  c.out.push('---------------------- -------- --------- -------- ---------- ----------', `${pad(`${rows.length} vlan${rows.length === 1 ? '' : 's'}`, 23)}${padL(tb, 8)}${padL(0, 10)}${padL(0, 9)}${padL(tf, 11)}${padL(tb + tf, 11)}`, '');
+}
+
+function showStpIf(c: Ctx) {
+  const f = findIface(c.d, c.v[3]!);
+  if (!f) throw new Invalid(c.at(3));
+  const lg = f.kind === 'phys' ? logicalOf(c.st, c.d, f) : f;
+  const rows: string[] = [];
+  for (const v of stpVlansOf(c)) {
+    const p = lg && stpVlan(c.st, v).get(c.d.name)?.ports.find((x) => x.port === lg.name);
+    if (p) rows.push(stpRow(c, p, vlanTag(v)));
+  }
+  if (!rows.length) return void c.out.push(`no spanning tree info available for ${f.name}`);
+  c.out.push('Vlan                Role Sts Cost      Prio.Nbr Type', '------------------- ---- --- --------- -------- --------------------------------', ...rows, '');
+}
+
+function showStpRoot(c: Ctx) {
+  c.out.push(
+    '                                        Root    Hello Max Fwd',
+    'Vlan                   Root ID          Cost    Time  Age Dly  Root Port',
+    '---------------- -------------------- --------- ----- --- ---  ------------',
+  );
+  for (const v of stpVlansOf(c)) {
+    const br = stpVlan(c.st, v).get(c.d.name);
+    if (!br || !br.ports.length) continue;
+    c.out.push(`${pad(vlanTag(v), 17)}${pad(`${br.rootPrio} ${br.rootMac}`, 21)}${padL(br.rootCost, 9)}${padL(2, 6)}${padL(20, 4)}${padL(15, 4)}  ${br.rootPort ? shortIf(br.rootPort) : ''}`.trimEnd());
+  }
+}
+
+function showEcSummary(c: Ctx) {
+  const pos = c.d.ifaces.filter((f) => f.kind === 'po');
+  c.out.push(
+    'Flags:  D - down        P - bundled in port-channel',
+    '        I - stand-alone s - suspended',
+    '        H - Hot-standby (LACP only)',
+    '        R - Layer3      S - Layer2',
+    '        U - in use      f - failed to allocate aggregator',
+    '',
+    '        M - not in use, minimum links not met',
+    '        u - unsuitable for bundling',
+    '        w - waiting to be aggregated',
+    '        d - default port',
+    '',
+    '        A - formed by Auto LAG',
+    '',
+    '',
+    `Number of channel-groups in use: ${pos.length}`,
+    `Number of aggregators:           ${pos.length}`,
+    '',
+    'Group  Port-channel  Protocol    Ports',
+    '------+-------------+-----------+-----------------------------------------------',
+  );
+  for (const po of pos) {
+    const g = Number(po.name.slice('Port-channel'.length));
+    const ms = members(c.st, c.d, po, 'any');
+    const proto = ms.length ? channelProto(ms[0].channel!.mode) : '-';
+    const flag = `${po.switchport ? 'S' : 'R'}${linkUp(c.st, c.d, po) ? 'U' : 'D'}`;
+    const list = ms.map((m) => pad(`${shortIf(m.name)}(${bundleState(c.st, c.d, m)})`, 12)).join('');
+    c.out.push(`${pad(g, 7)}${pad(`Po${g}(${flag})`, 16)}${pad(proto, 10)}${list}`.trimEnd());
+  }
+  c.out.push('');
+}
+
+function cdpIf(name: string) {
+  const s = shortIf(name);
+  return s.replace(/^Gi/, 'Gig ').replace(/^Fa/, 'Fas ').replace(/^Po/, 'Port-channel ');
+}
+const caps = (d: Device) => (d.kind === 'router' ? 'R B S I' : d.kind === 'l3switch' ? 'R S I' : 'S I');
+const capWords = (d: Device) => (d.kind === 'router' ? 'Router Source-Route-Bridge Switch IGMP' : d.kind === 'l3switch' ? 'Router Switch IGMP' : 'Switch IGMP');
+function holdOf(a: string, b: string) {
+  let h = 0;
+  for (const ch of a + b) h = (h * 33 + ch.charCodeAt(0)) >>> 0;
+  return 125 + (h % 50);
+}
+function mgmtIp(c: Ctx, d: Device, f: Iface) {
+  if (f.ip && !isL2(f) && protoUp(c.st, d, f)) return f.ip;
+  return l3Ifaces(c.st, d)[0]?.ip;
+}
+function neighbours(c: Ctx, proto: 'cdp' | 'lldp') {
+  const out: { local: Iface; dev: Device; port: Iface }[] = [];
+  for (const f of c.d.ifaces) {
+    if (f.kind !== 'phys' || !physUp(c.st, c.d, f)) continue;
+    if (proto === 'cdp' && f.cdp === false) continue;
+    if (proto === 'lldp' && f.lldpRx === false) continue;
+    const p = peerOf(c.st, c.d, f);
+    if (!p || p[0].kind === 'host') continue;
+    if (proto === 'cdp' && (p[0].cdp === false || p[1].cdp === false)) continue;
+    if (proto === 'lldp' && (!p[0].lldp || p[1].lldpTx === false)) continue;
+    out.push({ local: f, dev: p[0], port: p[1] });
+  }
+  return out;
+}
+const devId = (d: Device) => d.hostname + (d.extra.find((x) => x.startsWith('ip domain-name '))?.replace('ip domain-name ', '.') ?? '');
+
+function showCdp(c: Ctx) {
+  if (c.d.cdp === false) return void c.out.push('% CDP is not enabled');
+  const detail = c.v.includes('detail');
+  const onlyIf = c.v[3] && c.v[3] !== 'detail' ? c.v[3] : undefined;
+  const ns = neighbours(c, 'cdp').filter((n) => !onlyIf || n.local.name === onlyIf);
+  if (detail) {
+    for (const n of ns) {
+      const ip = mgmtIp(c, n.dev, n.port);
+      const lp = logicalOf(c.st, n.dev, n.port);
+      c.out.push(
+        '-------------------------',
+        `Device ID: ${devId(n.dev)}`,
+        'Entry address(es): ',
+        ...(ip ? [`  IP address: ${ip}`] : []),
+        `Platform: cisco ${n.dev.model},  Capabilities: ${capWords(n.dev)} `,
+        `Interface: ${n.local.name},  Port ID (outgoing port): ${n.port.name}`,
+        `Holdtime : ${holdOf(c.d.name, n.dev.name)} sec`,
+        '',
+        'Version :',
+        isSw(n.dev) ? `Cisco IOS Software, C${n.dev.kind === 'switch' ? '2960' : '3560'} Software, Version 15.2(7)E, RELEASE SOFTWARE (fc1)` : 'Cisco IOS XE Software, Version 16.09.05',
+        '',
+        'advertisement version: 2',
+        ...(n.port.switchport && lp ? [`Native VLAN: ${opMode(c.st, n.dev, lp) === 'trunk' ? lp.nativeVlan : lp.accessVlan}`] : []),
+        `Duplex: ${n.port.duplex ?? 'full'}`,
+        'Management address(es): ',
+        ...(ip ? [`  IP address: ${ip}`] : []),
+        '',
+      );
+    }
+    c.out.push('', `Total cdp entries displayed : ${ns.length}`);
+    return;
+  }
+  c.out.push(
+    'Capability Codes: R - Router, T - Trans Bridge, B - Source Route Bridge',
+    '                  S - Switch, H - Host, I - IGMP, r - Repeater, P - Phone, ',
+    '                  D - Remote, C - CVTA, M - Two-port Mac Relay ',
+    '',
+    'Device ID        Local Intrfce     Holdtme    Capability  Platform  Port ID',
+  );
+  for (const n of ns) c.out.push(`${pad(devId(n.dev).slice(0, 16), 17)}${pad(cdpIf(n.local.name), 18)}${pad(holdOf(c.d.name, n.dev.name), 11)}${padL(caps(n.dev), 10)}  ${pad(n.dev.model.slice(0, 9), 10)}${cdpIf(n.port.name)}`);
+  c.out.push('', `Total cdp entries displayed : ${ns.length}`);
+}
+
+function showLldp(c: Ctx) {
+  if (!c.d.lldp) return void c.out.push('% LLDP is not enabled');
+  const ns = neighbours(c, 'lldp');
+  const cap = (d: Device) => (d.kind === 'router' ? 'R' : d.kind === 'l3switch' ? 'B,R' : 'B');
+  if (c.v[3] === 'detail') {
+    for (const n of ns) {
+      const ip = mgmtIp(c, n.dev, n.port);
+      c.out.push(
+        '------------------------------------------------',
+        `Local Intf: ${shortIf(n.local.name)}`,
+        `Chassis id: ${baseMac(n.dev)}`,
+        `Port id: ${shortIf(n.port.name)}`,
+        `Port Description: ${n.port.description ?? n.port.name}`,
+        `System Name: ${devId(n.dev)}`,
+        '',
+        'System Description: ',
+        isSw(n.dev) ? `Cisco IOS Software, C${n.dev.kind === 'switch' ? '2960' : '3560'} Software, Version 15.2(7)E, RELEASE SOFTWARE (fc1)` : 'Cisco IOS XE Software, Version 16.09.05',
+        '',
+        `Time remaining: ${holdOf(n.dev.name, c.d.name) - 60} seconds`,
+        `System Capabilities: ${cap(n.dev)}`,
+        `Enabled Capabilities: ${cap(n.dev)}`,
+        'Management Addresses:',
+        ...(ip ? [`    IP: ${ip}`] : ['    - not advertised']),
+        'Auto Negotiation - supported, enabled',
+        '',
+      );
+    }
+    c.out.push('', `Total entries displayed: ${ns.length}`);
+    return;
+  }
+  c.out.push(
+    'Capability codes:',
+    '    (R) Router, (B) Bridge, (T) Telephone, (C) DOCSIS Cable Device',
+    '    (W) WLAN Access Point, (P) Repeater, (S) Station, (O) Other',
+    '',
+    'Device ID           Local Intf     Hold-time  Capability      Port ID',
+  );
+  for (const n of ns) c.out.push(`${pad(devId(n.dev).slice(0, 19), 20)}${pad(shortIf(n.local.name), 15)}${pad(120, 11)}${pad(cap(n.dev), 16)}${shortIf(n.port.name)}`);
+  c.out.push('', `Total entries displayed: ${ns.length}`, '');
+}
 
 interface Pat {
   cmd: Cmd;
@@ -673,6 +1120,12 @@ function runCommand(st: SimState, d: Device, sess: Session, line: string, pr: st
   const ctx: Ctx = { st, d, sess, no: o.pat.no, v: vals, at: (i) => tix[i] ?? 0, raw: line, now, out };
   try {
     o.pat.cmd.h(ctx);
+    if (o.pat.cmd.modes.some((m) => m === 'if' || m === 'ifrange')) {
+      for (const n of sess.ifs) {
+        const f = findIface(d, n);
+        if (f?.kind === 'po') syncMembers(d, f);
+      }
+    }
     if (o.pat.cmd.p[0].startsWith('interface')) sortIfaces(d);
   } catch (e) {
     if (!(e instanceof Invalid)) throw e;
@@ -790,6 +1243,14 @@ function createIface(c: Ctx, name: string): Iface {
     d.ifaces.push(f);
     return f;
   }
+  if (name.startsWith('Port-channel')) {
+    if (!isSwitch(d)) throw new Invalid(c.at(1));
+    const n = Number(name.slice('Port-channel'.length));
+    if (n < 1 || n > 48) throw new Invalid(c.at(1));
+    const f = newIface(name, 'po', baseMac(d), true);
+    d.ifaces.push(f);
+    return f;
+  }
   if (name.startsWith('Loopback')) {
     const f = newIface(name, 'loop', '0000.0000.0000', false);
     f.adminUp = true;
@@ -847,7 +1308,7 @@ function ipAddress(c: Ctx, f: Iface) {
     return;
   }
   const [ip, mask] = [c.v[2]!, c.v[3]!];
-  if (f.kind === 'phys' && f.switchport) {
+  if (isL2(f)) {
     if (c.d.kind === 'switch') throw new Invalid(c.at(0));
     return void c.out.push('% IP addresses may not be configured on L2 links.');
   }
@@ -863,7 +1324,7 @@ function ipAddress(c: Ctx, f: Iface) {
   if (len < 31 && (network(ip, mask) === ip || broadcastOf(ip, mask) === ip)) return void c.out.push(`Bad mask /${len} for address ${ip}`);
   for (const x of c.d.ifaces) {
     if (x === f || !x.ip || !x.mask) continue;
-    if (x.kind === 'phys' && x.switchport) continue;
+    if (isL2(x)) continue;
     const shorter = maskToLen(x.mask) < len ? x.mask : mask;
     if (sameNet(ip, x.ip, shorter)) {
       if (c.d.kind === 'switch' && f.kind === 'svi' && x.kind === 'svi') continue; // 2960: only one SVI is really up; keep it simple
@@ -928,7 +1389,7 @@ function ifaceConfig(d: Device, f: Iface): string[] {
   const l: string[] = [];
   if (f.description) l.push(` description ${f.description}`);
   if (f.kind === 'subif' && f.dot1q) l.push(` encapsulation dot1Q ${f.dot1q.vlan}${f.dot1q.native ? ' native' : ''}`);
-  if (f.kind === 'phys' && f.switchport && isSwitch(d)) {
+  if (isL2(f) && isSwitch(d)) {
     if (d.kind === 'l3switch' && f.trunkEncap) l.push(` switchport trunk encapsulation ${f.trunkEncap}`);
     if (f.nativeVlan !== 1) l.push(` switchport trunk native vlan ${f.nativeVlan}`);
     if (f.allowed !== '1-4094') l.push(` switchport trunk allowed vlan ${f.allowed}`);
@@ -936,9 +1397,21 @@ function ifaceConfig(d: Device, f: Iface): string[] {
     if (f.mode !== 'dynamic auto') l.push(` switchport mode ${f.mode}`);
     if (f.nonegotiate) l.push(' switchport nonegotiate');
   }
-  if (f.kind === 'phys' && !f.switchport && d.kind === 'l3switch') l.push(' no switchport');
-  const l3able = f.kind !== 'phys' || !f.switchport;
+  if ((f.kind === 'phys' || f.kind === 'po') && !f.switchport && d.kind === 'l3switch') l.push(' no switchport');
+  const l3able = !isL2(f);
   if (l3able) l.push(f.ip ? ` ip address ${f.ip} ${f.mask}` : ' no ip address');
+  if (f.channel) l.push(` channel-group ${f.channel.group} mode ${f.channel.mode}`);
+  const s = f.stp;
+  if (s?.portfast) l.push(s.portfast === 'edge' ? ' spanning-tree portfast' : ` spanning-tree portfast ${s.portfast}`);
+  if (s?.bpduguard !== undefined) l.push(` spanning-tree bpduguard ${s.bpduguard ? 'enable' : 'disable'}`);
+  if (s?.rootGuard) l.push(' spanning-tree guard root');
+  if (s?.cost) l.push(` spanning-tree cost ${s.cost}`);
+  if (s?.prio !== undefined) l.push(` spanning-tree port-priority ${s.prio}`);
+  for (const [v, n] of Object.entries(s?.vlanCost ?? {})) l.push(` spanning-tree vlan ${v} cost ${n}`);
+  for (const [v, n] of Object.entries(s?.vlanPrio ?? {})) l.push(` spanning-tree vlan ${v} port-priority ${n}`);
+  if (f.cdp === false) l.push(' no cdp enable');
+  if (f.lldpTx === false) l.push(' no lldp transmit');
+  if (f.lldpRx === false) l.push(' no lldp receive');
   if (!f.adminUp) l.push(' shutdown');
   if (f.kind === 'phys' && d.kind === 'router') {
     l.push(f.duplex ? ` duplex ${f.duplex}` : ' duplex auto', f.speed ? ` speed ${f.speed}` : ' speed auto');
@@ -965,11 +1438,24 @@ export function runningConfig(st: SimState, d: Device, header: boolean): string 
   for (const x of d.extra.filter((x) => x.startsWith('ip domain-name'))) l.push(x);
   if (d.kind === 'l3switch' && d.ipRouting) l.push('ip routing');
   l.push('!');
-  if (isSwitch(d)) l.push('spanning-tree mode pvst', 'spanning-tree extend system-id', '!', 'vlan internal allocation policy ascending', '!');
+  if (isSwitch(d)) {
+    l.push(`spanning-tree mode ${d.stp?.mode ?? 'pvst'}`);
+    if (d.stp?.portfastDefault) l.push('spanning-tree portfast default');
+    if (d.stp?.bpduguardDefault) l.push('spanning-tree portfast bpduguard default');
+    l.push('spanning-tree extend system-id');
+    if (d.stp?.off?.length) l.push(`no spanning-tree vlan ${formatVlanList(d.stp.off)}`);
+    const byPrio = new Map<number, number[]>();
+    for (const [v, p] of Object.entries(d.stp?.prio ?? {})) byPrio.set(p, [...(byPrio.get(p) ?? []), Number(v)]);
+    for (const [p, vs] of [...byPrio].sort((a, b) => Math.min(...a[1]) - Math.min(...b[1]))) l.push(`spanning-tree vlan ${formatVlanList(vs)} priority ${p}`);
+    if (d.lb) l.push(`port-channel load-balance ${d.lb}`);
+    l.push('!', 'vlan internal allocation policy ascending', '!');
+  }
   for (const f of d.ifaces) {
     l.push(`interface ${f.name}`, ...ifaceConfig(d, f), '!');
   }
   if (d.defaultGateway) l.push(`ip default-gateway ${d.defaultGateway}`);
+  if (d.cdp === false) l.push('no cdp run');
+  if (d.lldp) l.push('lldp run');
   l.push('ip forward-protocol nd', 'ip http server', 'ip http secure-server', '!');
   for (const r of d.routes) l.push(`ip route ${r.net} ${r.mask}${r.iface ? ' ' + r.iface : ''}${r.nh ? ' ' + r.nh : ''}${r.ad !== 1 ? ' ' + r.ad : ''}`);
   if (d.routes.length) l.push('!');
@@ -1021,7 +1507,8 @@ function showVersion(c: Ctx) {
 
 function vlanPorts(c: Ctx, v: number): string[] {
   return c.d.ifaces
-    .filter((f) => f.kind === 'phys' && f.switchport && f.accessVlan === v && !(linkUp(c.st, c.d, f) && opMode(c.st, c.d, f) === 'trunk'))
+    .filter((f) => l2Ports(c.st, c.d).includes(f) || (f.kind === 'phys' && f.switchport && !f.channel))
+    .filter((f) => f.accessVlan === v && !(linkUp(c.st, c.d, f) && opMode(c.st, c.d, f) === 'trunk'))
     .map((f) => shortIf(f.name));
 }
 
@@ -1048,7 +1535,7 @@ function showVlan(c: Ctx) {
 }
 
 function trunking(c: Ctx, f: Iface) {
-  return f.kind === 'phys' && f.switchport && linkUp(c.st, c.d, f) && opMode(c.st, c.d, f) === 'trunk';
+  return l2Ports(c.st, c.d).includes(f) && linkUp(c.st, c.d, f) && opMode(c.st, c.d, f) === 'trunk';
 }
 
 function showTrunk(c: Ctx) {
@@ -1064,33 +1551,38 @@ function showTrunk(c: Ctx) {
   c.out.push('', 'Port        Vlans allowed and active in management domain');
   for (const f of ports) c.out.push(`${pad(shortIf(f.name), 12)}${active(f)}`);
   c.out.push('', 'Port        Vlans in spanning tree forwarding state and not pruned');
-  for (const f of ports) c.out.push(`${pad(shortIf(f.name), 12)}${active(f)}`);
+  const stp = new Map<number, Map<string, StpBridge>>();
+  const inst = (v: number) => stp.get(v) ?? stp.set(v, stpVlan(c.st, v)).get(v)!;
+  const fwd = (f: Iface) => formatVlanList([...allowedSet(f.allowed)].filter((v) => vlanExists(c.d, v) && stpForwarding(inst(v), c.d, f)));
+  for (const f of ports) c.out.push(`${pad(shortIf(f.name), 12)}${fwd(f)}`);
   c.out.push('');
 }
 
 function portStatus(c: Ctx, f: Iface) {
-  return !f.adminUp ? 'disabled' : linkUp(c.st, c.d, f) ? 'connected' : 'notconnect';
+  return !f.adminUp ? 'disabled' : f.errDisabled ? 'err-disabled' : (f.kind === 'po' ? linkUp(c.st, c.d, f) : physUp(c.st, c.d, f)) ? 'connected' : 'notconnect';
 }
 
 function showStatus(c: Ctx) {
   c.out.push('', 'Port      Name               Status       Vlan       Duplex  Speed Type');
-  for (const f of c.d.ifaces.filter((x) => x.kind === 'phys')) {
-    const up = linkUp(c.st, c.d, f);
-    const vlan = !f.switchport ? 'routed' : up && opMode(c.st, c.d, f) === 'trunk' ? 'trunk' : String(f.accessVlan);
+  const errOnly = c.v[3] === 'err-disabled';
+  for (const f of c.d.ifaces.filter((x) => (x.kind === 'phys' || x.kind === 'po') && (!errOnly || x.errDisabled))) {
+    const up = f.kind === 'po' ? linkUp(c.st, c.d, f) : physUp(c.st, c.d, f);
+    const lg = (f.kind === 'phys' && logicalOf(c.st, c.d, f)) || f;
+    const vlan = !f.switchport ? 'routed' : up && linkUp(c.st, c.d, lg) && opMode(c.st, c.d, lg) === 'trunk' ? 'trunk' : String(f.accessVlan);
     const gig = f.name.startsWith('Gigabit');
     const duplex = up ? (f.duplex ?? 'a-full') : (f.duplex ?? 'auto');
     const speed = up ? (f.speed ?? (gig ? 'a-1000' : 'a-100')) : (f.speed ?? 'auto');
-    c.out.push(`${pad(shortIf(f.name), 10)}${pad((f.description ?? '').slice(0, 18), 19)}${pad(portStatus(c, f), 13)}${pad(vlan, 11)}${padL(duplex, 6)} ${padL(speed, 6)} ${gig ? '10/100/1000BaseTX' : '10/100BaseTX'}`);
+    c.out.push(`${pad(shortIf(f.name), 10)}${pad((f.description ?? '').slice(0, 18), 19)}${pad(portStatus(c, f), 13)}${pad(vlan, 11)}${padL(duplex, 6)} ${padL(speed, 6)} ${f.kind === 'po' ? '' : gig ? '10/100/1000BaseTX' : '10/100BaseTX'}`.trimEnd());
   }
   c.out.push('');
 }
 
 function showSwitchport(c: Ctx) {
   const name = c.v[2] !== 'switchport' ? c.v[2] : undefined;
-  const list = name ? [findIface(c.d, name)] : c.d.ifaces.filter((f) => f.kind === 'phys');
+  const list = name ? [findIface(c.d, name)] : c.d.ifaces.filter((f) => f.kind === 'phys' || f.kind === 'po');
   if (name && !list[0]) throw new Invalid(c.at(2));
   for (const f of list as Iface[]) {
-    if (!f.switchport || f.kind !== 'phys') {
+    if (!isL2(f)) {
       c.out.push(`Name: ${shortIf(f.name)}`, 'Switchport: Disabled', '');
       continue;
     }
@@ -1144,13 +1636,14 @@ function showInterfaces(c: Ctx) {
   for (const f of list as Iface[]) {
     const ls = lineStatus(c.st, c.d, f);
     const pu = protoUp(c.st, c.d, f);
-    const tag = f.kind === 'phys' && f.switchport ? ` (${portStatus(c, f) === 'disabled' ? 'disabled' : pu ? 'connected' : 'notconnect'})` : '';
+    const ps = portStatus(c, f);
+    const tag = isL2(f) ? ` (${ps === 'disabled' || ps === 'err-disabled' ? ps : pu ? 'connected' : 'notconnect'})` : '';
     c.out.push(`${f.name} is ${ls}, line protocol is ${pu ? 'up' : 'down'}${tag} `);
     const mac = f.kind === 'svi' ? baseMac(c.d) : f.mac;
     const hw = f.kind === 'svi' ? 'EtherSVI' : f.kind === 'loop' ? 'Loopback' : f.name.startsWith('Fast') ? 'Fast Ethernet' : 'Gigabit Ethernet';
     c.out.push(f.kind === 'loop' ? '  Hardware is Loopback' : `  Hardware is ${hw}, address is ${mac} (bia ${mac})`);
     if (f.description) c.out.push(`  Description: ${f.description}`);
-    if (f.ip && f.mask && (f.kind !== 'phys' || !f.switchport)) c.out.push(`  Internet address is ${f.ip}/${maskToLen(f.mask)}`);
+    if (f.ip && f.mask && !isL2(f)) c.out.push(`  Internet address is ${f.ip}/${maskToLen(f.mask)}`);
     const gig = f.name.startsWith('Gigabit');
     const bw = f.kind === 'loop' ? 8000000 : gig ? 1000000 : 100000;
     c.out.push(`  MTU ${f.kind === 'loop' ? 1514 : 1500} bytes, BW ${bw} Kbit/sec, DLY ${f.kind === 'loop' ? 5000 : gig ? 10 : 100} usec, `, '     reliability 255/255, txload 1/255, rxload 1/255');
@@ -1167,7 +1660,7 @@ function showInterfaces(c: Ctx) {
 function showIpIntBrief(c: Ctx) {
   c.out.push('Interface              IP-Address      OK? Method Status                Protocol');
   for (const f of c.d.ifaces) {
-    const l3 = f.kind !== 'phys' || !f.switchport;
+    const l3 = !isL2(f);
     const ip = l3 && f.ip ? f.ip : 'unassigned';
     c.out.push(`${pad(f.name, 23)}${pad(ip, 16)}YES ${pad(l3 && f.ip ? 'manual' : 'unset', 7)}${pad(lineStatus(c.st, c.d, f), 22)}${protoUp(c.st, c.d, f) ? 'up' : 'down'}`);
   }

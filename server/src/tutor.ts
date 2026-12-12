@@ -456,7 +456,7 @@ export function tutorTools(sessionId: string, track: string, emit: Emit) {
     ),
     tool(
       'list_labs',
-      'List the lab templates and whether each is running. Simulator labs (sim: switching, VLANs, trunks, inter-VLAN routing) run in Labpane\'s own IOS-style simulator: Cisco CLI on switches and routers, PCs with ipconfig/ping/tracert/arp -a. Real labs (containerlab on the server) give FRRouting routers (Cisco-like vtysh) and Linux hosts.',
+      'List the lab templates and whether each is running. Simulator labs (sim: VLANs, trunks, inter-VLAN routing, spanning tree, EtherChannel, CDP/LLDP) run in Labpane\'s own IOS-style simulator: Cisco CLI on switches and routers, PCs with ipconfig/ping/tracert/arp -a. Real labs (containerlab on the server) give FRRouting routers (Cisco-like vtysh) and Linux hosts.',
       {},
       async () => {
         if (!labsAvailable()) return fail('Real labs are not installed on this server. Teach with the simulated pane instead.');

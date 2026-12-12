@@ -181,6 +181,85 @@ test('link state logs reach the peer console; startup-config is saved by copy ru
   assert.match(run(st, 'R1', ['show running-config | include ^interface']).out, /^interface GigabitEthernet0\/0\ninterface GigabitEthernet0\/1/m);
 });
 
+test('spanning tree: root election, port roles, cost tuning and loop-free forwarding', () => {
+  const st = buildLab(simDefs().get('stp-triangle')!);
+  const bridges = ['SW1', 'SW2', 'SW3'].map((n) => ({ n, root: /This bridge is the root/.test(run(st, n, ['show spanning-tree vlan 10']).out) }));
+  assert.equal(bridges.filter((b) => b.root).length, 1, 'exactly one root');
+  const blocked = () => ['SW1', 'SW2', 'SW3'].flatMap((n) => (run(st, n, ['show spanning-tree vlan 10']).out.match(/^\S+\s+Altn BLK/gm) ?? []).map((l) => `${n} ${l.split(/\s+/)[0]}`));
+  assert.equal(blocked().length, 1, 'one blocked port in a triangle');
+  cfg(st, 'SW1', ['spanning-tree vlan 10 root primary']);
+  assert.match(run(st, 'SW1', ['show spanning-tree vlan 10']).out, /Priority    24586  \(priority 24576 sys-id-ext 10\)/);
+  assert.equal(blocked().length, 1);
+  assert.ok(blocked()[0].endsWith('Gi0/2'), 'with SW1 as root the SW2-SW3 link blocks');
+  assert.match(cfg(st, 'SW2', ['spanning-tree vlan 10 priority 1000']), /increments of 4096/);
+  // traffic still flows (and does not loop)
+  assert.match(run(st, 'PC1', ['ping 192.168.10.12']).out, /Received = 4/);
+  // shutting the SW1-SW3 link makes the blocked port forward
+  cfg(st, 'SW1', ['int g0/2', 'shutdown']);
+  assert.equal(blocked().length, 0);
+  assert.match(run(st, 'PC1', ['ping 192.168.10.12']).out, /Received = 4/);
+});
+
+test('BPDU guard err-disables a port that hears a switch, and shutdown/no shutdown recovers it', () => {
+  const st = buildLab(simDefs().get('stp-triangle')!);
+  const s = newSession('SW2', 'priv');
+  for (const l of ['conf t', 'int g0/2']) execLine(st, s, l);
+  const r = execLine(st, s, 'spanning-tree bpduguard enable');
+  assert.match(r.out, /%SPANTREE-2-BLOCK_BPDUGUARD: Received BPDU on port GigabitEthernet0\/2/);
+  assert.match(r.out, /%PM-4-ERR_DISABLE: bpduguard error detected on Gi0\/2/);
+  assert.match(r.logs.SW3.join('\n'), /Line protocol on Interface GigabitEthernet0\/2, changed state to down/);
+  assert.match(run(st, 'SW2', ['show interfaces status err-disabled']).out, /^Gi0\/2\s+err-disabled/m);
+  assert.match(run(st, 'SW2', ['show interfaces g0/2']).out, /is down, line protocol is down \(err-disabled\)/);
+  cfg(st, 'SW2', ['int g0/2', 'no spanning-tree bpduguard enable', 'shutdown', 'no shutdown']);
+  assert.match(run(st, 'SW2', ['show interfaces g0/2']).out, /is up, line protocol is up/);
+});
+
+test('EtherChannel: which modes bundle, protocol mixing is refused, mismatched members are suspended', () => {
+  const pairs: [string, string, boolean][] = [
+    ['active', 'passive', true], ['passive', 'passive', false], ['desirable', 'auto', true], ['auto', 'auto', false], ['on', 'on', true], ['on', 'active', false], ['active', 'desirable', false],
+  ];
+  for (const [a, b, ok] of pairs) {
+    const st = buildLab(simDefs().get('ec-lab')!);
+    cfg(st, 'SW1', ['int range g0/1 - 2', `channel-group 1 mode ${a}`]);
+    cfg(st, 'SW2', ['int range g0/1 - 2', `channel-group 1 mode ${b}`]);
+    assert.equal(/Gi0\/1\(P\)\s+Gi0\/2\(P\)/.test(run(st, 'SW1', ['show etherchannel summary']).out), ok, `${a} + ${b}`);
+  }
+  const st = buildLab(simDefs().get('ec-lab')!);
+  cfg(st, 'SW1', ['int g0/1', 'channel-group 1 mode active']);
+  assert.match(cfg(st, 'SW1', ['int g0/2', 'channel-group 1 mode desirable']), /Invalid etherchnl mode/);
+  cfg(st, 'SW1', ['int g0/2', 'channel-group 1 mode active']);
+  cfg(st, 'SW2', ['int range g0/1 - 2', 'channel-group 1 mode active']);
+  cfg(st, 'SW2', ['int g0/2', 'switchport access vlan 10']);
+  assert.match(run(st, 'SW2', ['show etherchannel summary']).out, /Gi0\/1\(P\)\s+Gi0\/2\(s\)/);
+  // the port-channel trunks, MACs are learned on Po1, and spanning tree sees one link
+  cfg(st, 'SW2', ['int g0/2', 'no switchport access vlan']);
+  cfg(st, 'SW1', ['int po1', 'switchport mode trunk']);
+  assert.match(run(st, 'PC1', ['ping 192.168.10.12']).out, /Received = 4/);
+  assert.match(run(st, 'SW1', ['show mac address-table dynamic']).out, /DYNAMIC\s+Po1$/m);
+  assert.match(run(st, 'SW1', ['show spanning-tree']).out, /^Po1\s+Desg|^Po1\s+Root/m);
+});
+
+test('CDP and LLDP neighbours, and the CDP native VLAN mismatch warning', () => {
+  const st = buildLab(simDefs().get('sw-trunk')!);
+  assert.match(run(st, 'SW1', ['show cdp neighbors']).out, /^SW2\s+Gig 0\/1\s+\d+\s+S I\s+WS-C2960-\s+Gig 0\/1$/m);
+  assert.match(run(st, 'SW1', ['show lldp neighbors']).out, /% LLDP is not enabled/);
+  cfg(st, 'SW1', ['lldp run']);
+  assert.match(run(st, 'SW1', ['show lldp neighbors']).out, /Total entries displayed: 0/);
+  cfg(st, 'SW2', ['lldp run']);
+  assert.match(run(st, 'SW1', ['show lldp neighbors']).out, /^SW2\s+Gi0\/1\s+120\s+B\s+Gi0\/1$/m);
+  cfg(st, 'SW1', ['int g0/1', 'switchport mode trunk']);
+  cfg(st, 'SW2', ['int g0/1', 'switchport mode trunk']);
+  const s = newSession('SW1', 'priv');
+  for (const l of ['conf t', 'int g0/1']) execLine(st, s, l);
+  const r = execLine(st, s, 'switchport trunk native vlan 99');
+  assert.match(r.out, /%CDP-4-NATIVE_VLAN_MISMATCH: Native VLAN mismatch discovered on GigabitEthernet0\/1 \(99\), with SW2 GigabitEthernet0\/1 \(1\)\./);
+  assert.match(r.logs.SW2.join(''), /NATIVE_VLAN_MISMATCH/);
+  // logged once, not on every command
+  assert.doesNotMatch(execLine(st, s, 'description uplink').out, /NATIVE_VLAN_MISMATCH/);
+  cfg(st, 'SW1', ['no cdp run']);
+  assert.match(run(st, 'SW1', ['show cdp neighbors']).out, /% CDP is not enabled/);
+});
+
 // Every lab definition must build, and every simulator lab item's checks must fail on the fresh lab and pass after the model answer.
 const SOLUTIONS: Record<string, [string, string[]][]> = {
   'ch04-access/sim1': [['SW1', ['conf t', 'vlan 10', 'name SALES', 'vlan 20', 'name HR', 'end']]],
@@ -198,6 +277,21 @@ const SOLUTIONS: Record<string, [string, string[]][]> = {
   'ch04-intervlan/sim3': [['PC1', ['ping 192.168.20.12']]],
   'ch04-intervlan/sim4': [['SW1', ['conf t', 'vlan 99', 'int g0/1', 'switchport trunk native vlan 99', 'end']], ['R1', ['conf t', 'int g0/0.99', 'encapsulation dot1Q 99 native', 'ip address 192.168.99.1 255.255.255.0', 'end']]],
   'ch04-intervlan/sim5': [['DSW1', ['conf t', 'ip routing', 'int vlan 10', 'ip address 192.168.10.1 255.255.255.0', 'int vlan 20', 'ip address 192.168.20.1 255.255.255.0', 'end']]],
+  'ch04-etherchannel/sim1': [['SW1', ['conf t', 'int range g0/1 - 2', 'channel-group 1 mode active', 'end']], ['SW2', ['conf t', 'int range g0/1 - 2', 'channel-group 1 mode passive', 'end']]],
+  'ch04-etherchannel/sim2': [['SW1', ['conf t', 'int po1', 'switchport mode trunk', 'end']], ['SW2', ['conf t', 'int po1', 'switchport mode trunk', 'end']]],
+  'ch04-etherchannel/sim3': [],
+  'ch04-etherchannel/sim4': [['SW1', ['conf t', 'lldp run', 'end']], ['SW2', ['conf t', 'lldp run', 'end']]],
+  'ch04-etherchannel/sim5': [['SW1', ['conf t', 'int fa0/1', 'no cdp enable', 'end']]],
+  'ch04-etherchannel/sim6': [['SW1', ['conf t', 'int range g0/1 - 2', 'channel-group 1 mode active', 'end']], ['SW2', ['conf t', 'int g0/2', 'switchport mode trunk', 'end']]],
+  'ch05-election/sim1': [['SW1', ['conf t', 'spanning-tree vlan 10,20 root primary', 'end']]],
+  'ch05-election/sim2': [['SW2', ['conf t', 'spanning-tree vlan 10,20 root secondary', 'end']]],
+  'ch05-election/sim3': [['SW3', ['conf t', 'int g0/1', 'spanning-tree vlan 10 cost 1', 'end']]],
+  'ch05-rstp/sim1': [['SW1', ['conf t', 'spanning-tree mode rapid-pvst', 'end']], ['SW2', ['conf t', 'spanning-tree mode rapid-pvst', 'end']], ['SW3', ['conf t', 'spanning-tree mode rapid-pvst', 'end']]],
+  'ch05-rstp/sim2': [['SW2', ['conf t', 'int fa0/1', 'spanning-tree portfast', 'end']], ['SW3', ['conf t', 'int fa0/1', 'spanning-tree portfast', 'end']]],
+  'ch05-edge/sim1': [['SW2', ['conf t', 'int fa0/1', 'spanning-tree portfast', 'spanning-tree bpduguard enable', 'end']], ['SW3', ['conf t', 'int fa0/1', 'spanning-tree portfast', 'spanning-tree bpduguard enable', 'end']]],
+  'ch05-edge/sim2': ['SW1', 'SW2', 'SW3'].map((sw) => [sw, ['conf t', 'spanning-tree portfast default', 'spanning-tree portfast bpduguard default', 'end']] as [string, string[]]),
+  'ch05-edge/sim3': [['SW1', ['conf t', 'int range g0/1 - 2', 'spanning-tree guard root', 'end']], ['SW3', ['conf t', 'spanning-tree vlan 10 priority 0', 'end']]],
+  'ch05-edge/sim4': [['SW3', ['conf t', 'int g0/2', 'no spanning-tree bpduguard enable', 'shutdown', 'no shutdown', 'end']]],
   'ch04-intervlan/sim6': [['DSW1', ['conf t', 'int g0/1', 'no switchport', 'ip address 10.0.0.1 255.255.255.252', 'exit', 'ip route 0.0.0.0 0.0.0.0 10.0.0.2', 'end']], ['R1', ['conf t', 'ip route 192.168.0.0 255.255.224.0 10.0.0.1', 'end']], ['PC1', ['ping 8.8.8.8']]],
 };
 
