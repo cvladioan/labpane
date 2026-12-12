@@ -1,4 +1,7 @@
-import { useEffect, useRef, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { DISCUSS_PROMPT } from './StepBar';
+import { BOARD_PROMPT } from './BoardView';
+import { REVIEW_PROMPT, STARTERS } from '../prompts';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import type { ChatMessage } from '../types';
@@ -20,6 +23,35 @@ const toolLabel: Record<string, string> = {
   whiteboard: 'Whiteboard',
   classmate_says: 'Sam',
 };
+
+/** Buttons send long instructions to the tutor; the chat shows them as a short label (the full text on hover). */
+const CANNED: [string | RegExp, string][] = [
+  [DISCUSS_PROMPT, 'Quiz me on this module'],
+  [BOARD_PROMPT, 'Walk me through it on the whiteboard'],
+  [REVIEW_PROMPT, 'Start my spaced review'],
+  [/^I stepped through the whiteboard\./, 'Check that I got the whiteboard'],
+  [/^I did not get step (\d+) of the whiteboard/, 'Explain that whiteboard step another way'],
+  ...STARTERS.map((x) => [x.text, x.label] as [string, string]),
+];
+const cannedLabel = (t: string) => CANNED.find(([k]) => (typeof k === 'string' ? k === t : k.test(t)))?.[1];
+
+/** "Thinking" bubble with elapsed seconds: the real tutor takes 15-30 s, so say so instead of a bare spinner. */
+function Thinking() {
+  const [s, setS] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setS((x) => x + 1), 1000);
+    return () => clearInterval(t);
+  }, []);
+  return (
+    <div className="thinking">
+      <div className="typing"><span /><span /><span /></div>
+      <span className="muted small">
+        The tutor is thinking{s >= 3 ? ` · ${s}s` : ''}
+        {s >= 8 ? ' · replies usually take 15 to 30 seconds' : ''}
+      </span>
+    </div>
+  );
+}
 
 const SAM_TAG: Record<string, string> = { mistake: 'Is Sam right?', question: 'Sam asks', idea: 'Sam suggests' };
 
@@ -89,6 +121,10 @@ export function Chat(props: {
                   <span className="msg-tag">{m.text.startsWith('[practice-help') ? 'About a practice item' : 'Practice answer'}</span>
                   {m.text.replace(/^\[practice(-help)? [^\]]+\] /, '')}
                 </>
+              ) : cannedLabel(m.text) ? (
+                <span className="msg-chip" title={m.text}>
+                  {cannedLabel(m.text)}
+                </span>
               ) : (
                 m.text
               )}
@@ -120,7 +156,7 @@ export function Chat(props: {
             {streaming ? (
               <div className="md"><ReactMarkdown remarkPlugins={[remarkGfm]}>{streaming}</ReactMarkdown></div>
             ) : (
-              <div className="typing"><span /><span /><span /></div>
+              <Thinking />
             )}
           </div>
         )}

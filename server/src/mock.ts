@@ -89,11 +89,7 @@ export async function runMockTurn(tools: ToolDef[], userText: string, say: (t: s
   }
 
   if (/review|quiz/i.test(userText)) {
-    try {
-      await call('classmate_says', { kind: 'mistake', text: 'Easy one: if the switch does not know the MAC, it just drops the frame, right?' });
-    } catch {
-      /* the learner turned Sam off */
-    }
+    // Sam waits until the learner has answered once (see the prompt): the first quiz turn has one question only.
     await stream('(Mock tutor.) Quick review, mixed. ');
     await call('ask_question', {
       prompt: 'A switch receives a frame whose destination MAC is not in its MAC table. What does it do?',
@@ -119,6 +115,18 @@ export async function runMockTurn(tools: ToolDef[], userText: string, say: (t: s
       }],
     });
     await stream('(Mock tutor.) Here is a broken lab. Ask me for any show command, and click SW1 to see the one I already ran. Where do you start, and why there?');
+    return;
+  }
+
+  if (/^[A-D]\) |My reasoning:/.test(userText)) {
+    // An answer to the pinned question: correct it, then Sam joins with a misconception to catch.
+    await call('clear_question', {}).catch(() => {});
+    try {
+      await call('classmate_says', { kind: 'mistake', text: 'So when the switch floods, it sends the frame back out the port it came in on too, right?' });
+    } catch {
+      /* the learner turned Sam off */
+    }
+    await stream('(Mock tutor.) Right idea: an unknown destination is flooded within the VLAN. Now, is Sam right about the port it came in on? Tell Sam why or why not.');
     return;
   }
 

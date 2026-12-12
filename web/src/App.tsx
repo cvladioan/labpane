@@ -11,6 +11,7 @@ import { DailyView } from './components/DailyView';
 import { SpeedDrillView } from './components/SpeedDrillView';
 import { dailyApi } from './api';
 import { Home } from './components/Home';
+import { REVIEW_PROMPT, STARTERS } from './prompts';
 
 function useIsPhone() {
   const [phone, setPhone] = useState(() => window.matchMedia('(max-width: 900px)').matches);
@@ -336,11 +337,7 @@ export default function App() {
     title: mod.title,
     text: 'Start with the short lesson on the Read tab, then work through the Practice tab. Bring the tutor in whenever you want something explained. In this module you will:',
     objectives: mod.objectives,
-    starters: [
-      'Teach me this module from the reading, one idea at a time with an example on the map. Explain first, then ask me one easy question about what you just showed.',
-      'Quiz me on what I keep getting wrong in this module, one question at a time.',
-      'Give me a hands-on task for this module and check my work.',
-    ],
+    starters: STARTERS.map((x) => x.text),
   };
 
   return (
@@ -375,7 +372,7 @@ export default function App() {
           )}
         </div>
         {due > 0 && view === 'session' && (
-          <button className="btn small review-btn" disabled={running} onClick={() => sendText('Start my spaced review: quiz me on what is due, mixed together.')}>
+          <button className="btn small review-btn" disabled={running} onClick={() => sendText(REVIEW_PROMPT)}>
             Review · {due} due
           </button>
         )}
@@ -483,9 +480,9 @@ export default function App() {
           onDiagram={setDiagram}
           onHop={setHop}
           onView={setTopoView}
-          onPick={(t) => setDraft(t)}
+          onPick={(t) => (setDraft(t), setChatPref(true))}
           onPredict={predict}
-          onReview={() => sendText('Start my spaced review: quiz me on what is due, mixed together.')}
+          onReview={() => sendText(REVIEW_PROMPT)}
           onHint={(n) => pane.question && setHintsUsed({ q: pane.question.id, n })}
           onAsk={(t) => sendText(t)}
           onDismissQuestion={() => {
