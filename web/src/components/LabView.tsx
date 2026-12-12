@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
+import { loadDisplay } from '../display';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import { api, type LabInfo, type LabTask } from '../api';
@@ -23,7 +24,10 @@ function NodeTerminal({ lab, node, visible, epoch }: { lab: string; node: string
       cursorBlink: true,
       theme: { background: '#0b1020', foreground: '#d6deeb' },
       scrollback: 5000,
+      screenReaderMode: loadDisplay().reader,
     });
+    const onDisplay = () => (term.options.screenReaderMode = loadDisplay().reader);
+    window.addEventListener('labpane:display', onDisplay);
     termRef.current = term;
     const fit = new FitAddon();
     fitRef.current = fit;
@@ -63,6 +67,7 @@ function NodeTerminal({ lab, node, visible, epoch }: { lab: string; node: string
     });
     ro.observe(el.current!);
     return () => {
+      window.removeEventListener('labpane:display', onDisplay);
       ro.disconnect();
       sub.dispose();
       resize.dispose();
@@ -82,7 +87,7 @@ function NodeTerminal({ lab, node, visible, epoch }: { lab: string; node: string
   }, [visible]);
 
   return (
-    <div className="term-wrap" style={{ display: visible ? 'flex' : 'none' }}>
+    <div className="term-wrap" style={{ display: visible ? 'flex' : 'none' }} role="group" aria-label={`${node} console`}>
       <div className="term" ref={el} />
       {state === 'closed' && (
         <button className="term-reconnect" onClick={() => setGen((g) => g + 1)}>

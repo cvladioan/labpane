@@ -4,6 +4,7 @@ export type ThemePref = 'dark' | 'light' | 'system';
 export interface DisplayPrefs {
   size: number; // percent: 90, 100, 115, 130
   theme: ThemePref;
+  reader: boolean; // screen reader mode: terminal output is read out, maps open as text lists
 }
 export const SIZES = [
   { pct: 90, label: 'Small' },
@@ -18,10 +19,11 @@ export function loadDisplay(): DisplayPrefs {
     const p = JSON.parse(localStorage.getItem(KEY) ?? '{}');
     return {
       size: SIZES.some((s) => s.pct === p.size) ? p.size : 100,
+      reader: p.reader === true,
       theme: ['dark', 'light', 'system'].includes(p.theme) ? p.theme : 'dark',
     };
   } catch {
-    return { size: 100, theme: 'dark' };
+    return { size: 100, theme: 'dark', reader: false };
   }
 }
 
@@ -36,6 +38,7 @@ export function applyDisplay(p: DisplayPrefs) {
   // CSS zoom scales every px size at once (the stylesheet is written in px).
   root.style.setProperty('zoom', p.size === 100 ? '' : String(p.size / 100));
   if (changed) window.dispatchEvent(new Event('labpane:theme'));
+  window.dispatchEvent(new Event('labpane:display'));
 }
 
 export function saveDisplay(p: DisplayPrefs) {

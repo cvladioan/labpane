@@ -66,11 +66,11 @@ export function Pane(props: {
     tabsRef.current?.querySelector('.tab.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, [tab]);
   return (
-    <div className="pane">
+    <div className="pane" id="main" tabIndex={-1} aria-label="Lesson pane">
       <PlanStrip plan={pane.plan} onDismiss={onDismissPlan} />
       <div className="tabs" ref={tabsRef} role="tablist">
         {tabs.map((t) => (
-          <button key={t.id} className={`tab ${tab === t.id ? 'on' : ''}`} onClick={() => onTab(t.id)}>
+          <button key={t.id} role="tab" aria-selected={tab === t.id} className={`tab ${tab === t.id ? 'on' : ''}`} onClick={() => onTab(t.id)}>
             {t.label}
             {t.id === 'board' && pane.board && <span className="count">{pane.board.steps.length}</span>}
             {t.id === 'diagrams' && pane.diagrams.length > 0 && <span className="count">{pane.diagrams.length}</span>}

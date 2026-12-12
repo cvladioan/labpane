@@ -31,7 +31,7 @@ export function ModuleProgressBar({ pane, onLevel }: { pane: PaneState; onLevel?
         </span>
         {st.mastered && <span className="badge solid">Mastered</span>}
       </div>
-      <div className="pp-bar" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
+      <div className="pp-bar" role="progressbar" aria-label="Module progress" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
         <span style={{ width: `${pct}%` }} />
       </div>
       {st.levels && (
@@ -277,11 +277,11 @@ export function PracticeView(props: { sessionId: string; pane: PaneState; busy: 
             </div>
           ) : null}
 
-          {error && <div className="pc-error">{error}</div>}
+          {error && <div className="pc-error" role="alert">{error}</div>}
 
           {answered && (
             <div className="pc-result">
-              <div className="verdict">
+              <div className="verdict" role="status">
                 {result!.correct ? 'Right.' : item.type === 'lab' ? 'Not yet: fix what failed and check again.' : 'Not quite.'}
                 {!result!.correct && result!.expected && item.type !== 'mcq' && (
                   <>

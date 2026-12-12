@@ -58,6 +58,12 @@ export function DisplaySettingsButton() {
               </button>
             ))}
           </div>
+          <div className="ts-head">Accessibility</div>
+          <label className={`ts-opt ${p.reader ? 'on' : ''}`}>
+            <input type="checkbox" checked={p.reader} onChange={(e) => change({ reader: e.target.checked })} />
+            <span className="ts-label">Screen reader mode</span>
+            <span className="ts-note">Lab consoles are read out line by line, and maps open as a text list of devices and links</span>
+          </label>
           <div className="ts-foot">Saved in this browser. Ctrl + and Ctrl − still zoom too.</div>
         </div>
       )}

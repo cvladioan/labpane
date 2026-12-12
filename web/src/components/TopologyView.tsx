@@ -1,4 +1,4 @@
-import { useTheme } from '../display';
+import { useTheme, loadDisplay } from '../display';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ReactFlow,
@@ -244,6 +244,8 @@ export function TopologyView(props: {
   const trace = pane.trace;
   const view: TopoView = pane.view ?? 'physical';
   const [selected, setSelected] = useState<string | null>(null);
+  // Text list of devices and links: for screen readers, and for anyone who'd rather read than look.
+  const [asList, setAsList] = useState(() => loadDisplay().reader);
   const [cardTab, setCardTab] = useState('Interfaces');
 
   const safeHop = Math.min(hopIdx, (trace?.hops.length ?? 1) - 1);
@@ -344,12 +346,16 @@ export function TopologyView(props: {
               <button key={v.id} className={view === v.id ? 'on' : ''} onClick={() => onView(v.id)}>{v.label}</button>
             ))}
           </div>
-          {vlansInUse.length > 0 && (
+          <button className={`btn small ghost topo-list-btn ${asList ? 'on' : ''}`} aria-pressed={asList} onClick={() => setAsList(!asList)} title="Devices and links as a text list">
+            {asList ? 'Map' : 'List'}
+          </button>
+          {vlansInUse.length > 0 && !asList && (
             <div className="legend">
               {vlansInUse.map((v) => <span key={v}><i style={{ background: vlanColor(v) }} />VLAN {v}</span>)}
             </div>
           )}
         </div>
+        {asList && <TopoList topo={topo} onDevice={(id) => setSelected(id)} />}
         {fault && (
           <div className={`fault-banner ${fault.status} ${bannerMin ? 'min' : ''}`} onClick={() => setBannerMin(!bannerMin)} title={bannerMin ? 'Show' : 'Minimise'}>
             <span className="fault-tag">{fault.status === 'open' ? 'Find the fault' : fault.status === 'solved' ? 'Fault found' : 'Fault revealed'}</span>
@@ -442,6 +448,61 @@ export function TopologyView(props: {
 }
 
 /** Read-only map for the Practice tab: the topology that goes with the current item. */
+/** The map as text: every device with its interfaces, then every link. */
+function TopoList({ topo, onDevice }: { topo: import('../types').Topology; onDevice: (id: string) => void }) {
+  const KIND: Record<string, string> = { router: 'Router', switch: 'Switch', l3switch: 'Layer 3 switch', pc: 'PC', server: 'Server', cloud: 'Cloud', firewall: 'Firewall', ap: 'Access point', phone: 'IP phone' };
+  const name = (id: string) => topo.nodes.find((n) => n.id === id)?.label ?? id;
+  return (
+    <div className="topo-list" role="region" aria-label={`${topo.title}: devices and links`}>
+      <h3>Devices ({topo.nodes.length})</h3>
+      <table>
+        <thead>
+          <tr><th scope="col">Device</th><th scope="col">Interfaces</th><th scope="col">Notes</th></tr>
+        </thead>
+        <tbody>
+          {topo.nodes.map((n) => (
+            <tr key={n.id}>
+              <th scope="row">
+                <button className="link-btn" onClick={() => onDevice(n.id)} title="Show its details and command output">{n.label ?? n.id}</button>
+                <div className="muted small">{KIND[n.kind] ?? n.kind}</div>
+              </th>
+              <td>
+                {(n.interfaces ?? []).length === 0 ? '–' : (
+                  <ul>
+                    {(n.interfaces ?? []).map((i) => (
+                      <li key={i.name}>
+                        <span className="mono">{i.name}</span>
+                        {[i.ip, i.ipv6, i.vlan && (i.vlan.startsWith('trunk') ? i.vlan : `VLAN ${i.vlan}`), i.note].filter(Boolean).map((t) => ` · ${t}`).join('')}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </td>
+              <td>{[...(n.badges ?? []), n.note].filter(Boolean).join('; ') || '–'}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <h3>Links ({topo.links.length})</h3>
+      <table>
+        <thead>
+          <tr><th scope="col">From</th><th scope="col">To</th><th scope="col">What it carries</th></tr>
+        </thead>
+        <tbody>
+          {topo.links.map((l) => (
+            <tr key={l.id}>
+              <td>{name(l.a)} <span className="mono">{l.aIf ?? ''}</span>{l.aState ? ` (${l.aState})` : ''}</td>
+              <td>{name(l.b)} <span className="mono">{l.bIf ?? ''}</span>{l.bState ? ` (${l.bState})` : ''}</td>
+              <td>{[l.kind, l.label, l.subnet && l.subnet !== l.label ? l.subnet : '', l.vlans?.length && !l.label?.includes(l.vlans.join(',')) ? `VLANs ${l.vlans.join(', ')}` : ''].filter(Boolean).join(' · ') || '–'}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {topo.notes && <p className="muted small">{topo.notes}</p>}
+    </div>
+  );
+}
+
 export function MiniMap({ topo, onOpen }: { topo: import('../types').Topology; onOpen?: () => void }) {
   const theme = useTheme();
   const ref = useRef<HTMLDivElement>(null);

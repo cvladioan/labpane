@@ -334,6 +334,9 @@ export default function App() {
 
   return (
     <div className="app">
+      <a href="#main" className="skip-link" onClick={(e) => (e.preventDefault(), (document.getElementById('main') ?? document.querySelector<HTMLElement>('main'))?.focus())}>
+        Skip to the lesson
+      </a>
       <header className="topbar">
         <button className={`icon-btn nav-toggle ${navOpen ? 'on' : ''}`} onClick={() => toggleNav()} aria-label="Course menu" title="Course menu">
           ☰
@@ -389,7 +392,7 @@ export default function App() {
         />
       )}
       {view === 'home' || (view === 'session' && !current) ? (
-        <main className="exam-main">
+        <main className="exam-main" id="main" tabIndex={-1}>
           <Home
             chapters={chapters}
             sessions={sessions}
@@ -401,11 +404,11 @@ export default function App() {
           />
         </main>
       ) : view === 'speed' ? (
-        <main className="exam-main">
+        <main className="exam-main" id="main" tabIndex={-1}>
           <SpeedDrillView />
         </main>
       ) : view === 'daily' ? (
-        <main className="exam-main">
+        <main className="exam-main" id="main" tabIndex={-1}>
           <DailyView
             cardsDue={cardsDue}
             onCards={() => (setCardsModule(null), setView('cards'))}
@@ -417,11 +420,11 @@ export default function App() {
           />
         </main>
       ) : view === 'cards' ? (
-        <main className="exam-main">
+        <main className="exam-main" id="main" tabIndex={-1}>
           <FlashcardView module={cardsModule} chapters={chapters} onModule={setCardsModule} onChanged={refreshCards} />
         </main>
       ) : view === 'exam' ? (
-        <main className="exam-main">
+        <main className="exam-main" id="main" tabIndex={-1}>
           <ExamView
             onOpenModule={(id) => {
               const m = chapters.flatMap((c) => c.modules).find((x) => x.id === id);

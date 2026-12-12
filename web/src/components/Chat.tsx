@@ -83,6 +83,18 @@ export function Chat(props: {
     if (/(My reasoning: |because )$/.test(draft)) input.current?.focus();
   }, [draft]);
 
+  // Screen readers hear each finished reply once, not every streamed word.
+  const [announce, setAnnounce] = useState('');
+  const wasRunning = useRef(running);
+  useEffect(() => {
+    if (wasRunning.current && !running) {
+      const last = [...messages].reverse().find((m) => m.role === 'assistant' || m.role === 'classmate');
+      if (last) setAnnounce(`${last.role === 'classmate' ? 'Sam' : 'Tutor'}: ${last.text.replace(/[#*`_>|]/g, ' ').slice(0, 600)}`);
+    }
+    if (!wasRunning.current && running) setAnnounce('The tutor is thinking.');
+    wasRunning.current = running;
+  }, [running, messages]);
+
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
@@ -91,8 +103,11 @@ export function Chat(props: {
   };
 
   return (
-    <div className="chat">
-      <div className="messages">
+    <div className="chat" role="region" aria-label="Chat with the tutor">
+      <div className="sr-only" aria-live="polite">
+        {announce}
+      </div>
+      <div className="messages" role="log" aria-live="off" aria-label="Conversation">
         {messages.length === 0 && !running && (
           <div className="welcome">
             <h2>{welcome?.title ?? 'What do you want to understand today?'}</h2>
