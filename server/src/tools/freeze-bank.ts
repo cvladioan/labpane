@@ -20,7 +20,7 @@ const only = args.filter((a, i) => !a.startsWith('--') && args[i - 1] !== '--tot
 const track = 'ccna';
 const root = path.resolve('content', track);
 
-const norm = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
+const norm = (s: string) => s.toLowerCase().replace(/[`*_]/g, '').replace(/\s+/g, ' ').trim();
 
 export function valid(it: PracticeItem): string | null {
   if (!it.prompt?.trim()) return 'no prompt';

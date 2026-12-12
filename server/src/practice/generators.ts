@@ -371,7 +371,11 @@ export const generators: Record<string, { title: string; gen: Gen }> = {
       const n = r.int(0, 7);
       return r.next() < 0.5
         ? { type: 'short', kind: 'number', prompt: `What number is syslog severity **${lv[n]}**?`, answer: [String(n)], explain: lv.map((x, i) => `${i} ${x}`).join(', ') + '. Mnemonic: "Every Awesome Cisco Engineer Will Need Ice cream Daily".' }
-        : mcq(r, `\`logging trap ${n}\` sends which messages to the syslog server?`, `Severity 0 to ${n} (${lv[n]} and more severe)`, [`Only severity ${n}`, `Severity ${n} to 7`, 'All severities'], 'A level includes itself and everything more severe (lower numbers).');
+        : (n === 0
+          ? mcq(r, '`logging trap 0` sends which messages to the syslog server?', 'Only severity 0 (Emergency)', ['Every severity from 0 to 7', 'Severity 1 to 7 (less severe)', 'Severity 0 and 1 only'], 'A level includes itself and everything more severe; nothing is more severe than 0.')
+          : n === 7
+          ? mcq(r, '`logging trap 7` sends which messages to the syslog server?', 'Every severity from 0 to 7', ['Only severity 7 (Debugging)', 'Severity 0 to 6 only', 'Nothing: 7 turns logging off'], 'Debugging (7) is the least severe level, so it includes everything.')
+          : mcq(r, `\`logging trap ${n}\` sends which messages to the syslog server?`, `Severity 0 to ${n} (${lv[n]} and worse)`, [`Only severity ${n} messages`, `Severity ${n} to 7 (less severe)`, 'Every severity from 0 to 7'], 'A level includes itself and everything more severe (lower numbers).'));
     },
   },
 };
