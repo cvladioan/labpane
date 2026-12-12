@@ -342,7 +342,7 @@ export function PracticeView(props: { sessionId: string; pane: PaneState; busy: 
 }
 
 /** Compact version of the current lab item, shown above the terminals so the learner can check without leaving the Lab tab. */
-export function LabTaskStrip({ sessionId, pane, onTab }: { sessionId: string; pane: PaneState; onTab: (t: PaneState['activeTab']) => void }) {
+export function LabTaskStrip({ sessionId, pane, onTab, onNextTask }: { sessionId: string; pane: PaneState; onTab: (t: PaneState['activeTab']) => void; onNextTask?: () => void }) {
   const item = pane.practice?.item;
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
@@ -377,9 +377,20 @@ export function LabTaskStrip({ sessionId, pane, onTab }: { sessionId: string; pa
           })}
         </span>
         {result?.correct ? (
-          <button className="btn small" disabled={pending} onClick={() => go(async () => (await api.practiceNext(sessionId), onTab('practice')))}>
-            Next item →
-          </button>
+          onNextTask ? (
+            <span className="lp-next">
+              <button className="btn small ghost" disabled={pending} onClick={() => go(async () => (await api.practiceNext(sessionId), onTab('practice')))}>
+                Back to questions
+              </button>
+              <button className="btn small" disabled={pending} onClick={onNextTask}>
+                Next lab task →
+              </button>
+            </span>
+          ) : (
+            <button className="btn small" disabled={pending} onClick={() => go(async () => (await api.practiceNext(sessionId), onTab('practice')))}>
+              Next item →
+            </button>
+          )
         ) : (
           <button className="btn small" disabled={pending} onClick={() => go(() => api.practiceCheckLab(sessionId, item.id))}>
             {pending ? 'Checking…' : 'Check my work'}

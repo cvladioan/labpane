@@ -12,6 +12,7 @@ import { SpeedDrillView } from './components/SpeedDrillView';
 import { dailyApi } from './api';
 import { Home } from './components/Home';
 import { REVIEW_PROMPT, STARTERS } from './prompts';
+import { useDismiss } from './useDismiss';
 
 function useIsPhone() {
   const [phone, setPhone] = useState(() => window.matchMedia('(max-width: 900px)').matches);
@@ -57,17 +58,7 @@ export default function App() {
   const [split, setSplit] = useState(() => Number(localStorage.getItem('labpane.split')) || 38);
   const [menu, setMenu] = useState(false);
   const pickerRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!menu) return;
-    const down = (e: PointerEvent) => !pickerRef.current?.contains(e.target as Node) && setMenu(false);
-    const key = (e: KeyboardEvent) => e.key === 'Escape' && setMenu(false);
-    document.addEventListener('pointerdown', down);
-    document.addEventListener('keydown', key);
-    return () => {
-      document.removeEventListener('pointerdown', down);
-      document.removeEventListener('keydown', key);
-    };
-  }, [menu]);
+  useDismiss(menu, useCallback(() => setMenu(false), []), pickerRef);
   const [chapters, setChapters] = useState<CourseChapter[]>([]);
   // Tutor column: auto (open once there is a conversation, or in free chat) unless the learner toggled it.
   const [chatPref, setChatPref] = useState<boolean | null>(null);

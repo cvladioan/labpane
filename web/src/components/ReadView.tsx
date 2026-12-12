@@ -10,7 +10,17 @@ export function ReadView(props: { pane: PaneState; busy: boolean; onAsk: (text: 
   const p = pane.practice;
   if (!p?.reading) return <div className="empty">This module has no reading yet. Ask the tutor to teach it.</div>;
   return (
-    <div className="reading">
+    <div
+      className="reading"
+      onScroll={(e) => {
+        // Scrolled to the end of the lesson: count it as read (Home's Continue then moves on to practice).
+        const el = e.currentTarget;
+        if (el.scrollTop + el.clientHeight >= el.scrollHeight - 40 && !localStorage.getItem(`labpane:read:${p.module}`)) {
+          markRead(p.module);
+          window.dispatchEvent(new Event('labpane:steps'));
+        }
+      }}
+    >
       <StepBar pane={pane} at="read" busy={busy} onTab={onTab} onAsk={onAsk} />
       <div className="reading-head">
         <span className="reading-kicker">Read first · about 3 minutes</span>

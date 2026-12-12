@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useDismiss } from '../useDismiss';
 import { api, type TutorSettingsInfo } from '../api';
 
 const EFFORT_NOTE: Record<string, string> = {
@@ -15,6 +16,8 @@ export function TutorSettingsButton() {
   const [info, setInfo] = useState<TutorSettingsInfo>();
   const [open, setOpen] = useState(false);
   const [saved, setSaved] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useDismiss(open, useCallback(() => setOpen(false), []), box);
   useEffect(() => {
     api.tutorSettings().then(setInfo).catch(() => {});
   }, []);
@@ -27,13 +30,13 @@ export function TutorSettingsButton() {
     setTimeout(() => setSaved(false), 1500);
   };
   return (
-    <div className="tutor-settings">
+    <div className="tutor-settings" ref={box}>
       <button className="btn small ghost" onClick={() => setOpen(!open)} title="Tutor model and effort">
         Tutor: {label}
         {info.effort ? ` · ${info.effort}` : ''}
       </button>
       {open && (
-        <div className="tutor-settings-menu" onMouseLeave={() => setOpen(false)}>
+        <div className="tutor-settings-menu">
           <div className="ts-head">Model</div>
           {info.models.map((m) => (
             <label key={m.id || 'default'} className={`ts-opt ${info.model === m.id ? 'on' : ''}`}>

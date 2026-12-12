@@ -12,7 +12,9 @@ const fmtDate = (iso: string) => new Date(`${iso}T12:00:00`).toLocaleDateString(
 export function continueModule(chapters: CourseChapter[], sessions: SessionInfo[]) {
   const all = chapters.flatMap((c) => c.modules).filter((m) => !m.optional);
   const recent = [...sessions].filter((s) => s.module).sort((a, b) => b.updated_at.localeCompare(a.updated_at));
-  const fromRecent = recent.map((s) => all.find((m) => m.id === s.module)).find((m) => m && !m.stats.mastered);
+  // Only modules the learner actually worked in (answered or read), not ones they just peeked at.
+  const worked = (m: CourseModule) => m.stats.attempts > 0 || !!localStorage.getItem(readKey(m.id));
+  const fromRecent = recent.map((s) => all.find((m) => m.id === s.module)).find((m) => m && worked(m) && !m.stats.mastered);
   const cur = fromRecent ?? all.find((m) => !m.stats.mastered);
   const i = cur ? all.indexOf(cur) : -1;
   return { cur, next: i >= 0 ? all.slice(i + 1, i + 3) : [], all };

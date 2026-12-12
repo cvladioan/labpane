@@ -102,6 +102,7 @@ export function LabView({ sessionId, pane, onNode, onMap, onTab }: { sessionId: 
   const [tasks, setTasks] = useState<LabTask[] | null>(null);
   const [showAll, setShowAll] = useState(false);
   const [picker, setPicker] = useState(false); // the task list while a lab runs
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
   const module = pane.practice?.module;
   const lastResult = pane.practice?.result?.correct;
   useEffect(() => {
@@ -161,7 +162,8 @@ export function LabView({ sessionId, pane, onNode, onMap, onTab }: { sessionId: 
   const current = pane.lab ? labs?.find((l) => l.id === pane.lab!.id) : undefined;
   const running = current && Object.values(current.nodes).some((s) => s === 'running');
 
-  const titleOf = (id?: string) => labs?.find((l) => l.id === id)?.meta.title ?? id ?? '';
+  const titleOf = (id?: string) => labs?.find((l) => l.id === id)?.meta.title ?? (id ? `Real lab: ${id} (FRR routers on your server)` : '');
+  const canRun = (id?: string) => !!labs?.some((l) => l.id === id);
   const labCard = (l: LabInfo) => (
     <div key={l.id} className="lab-card">
       <div className="lab-card-title">
@@ -195,18 +197,24 @@ export function LabView({ sessionId, pane, onNode, onMap, onTab }: { sessionId: 
             {groups.map(([lab, ts]) => (
               <div key={lab} className="lab-group">
                 <div className="lab-group-title">{titleOf(lab)}</div>
+                {!canRun(lab) && labs && <p className="muted small">This lab needs the real-lab helper on the server, which is not set up here.</p>}
                 <ul className="lab-tasks">
-                  {ts.map((t) => (
+                  {(openGroups[lab] ? ts : ts.filter((t) => !t.done).slice(0, 6)).map((t) => (
                     <li key={t.id} className={t.done ? 'done' : ''}>
                       <span className="check-mark">{t.done ? '✓' : t.tried ? '◐' : '○'}</span>
                       <span className="lt-text">{firstLine(t.prompt)}</span>
                       {t.level && <span className="level-tag">L{t.level}</span>}
-                      <button className="btn small" disabled={!!busy} onClick={() => startTask(t)}>
+                      <button className="btn small" disabled={!!busy || !canRun(t.lab)} onClick={() => startTask(t)}>
                         {busy === 'task' ? 'Opening…' : t.done ? 'Again' : 'Start'}
                       </button>
                     </li>
                   ))}
                 </ul>
+                {!openGroups[lab] && ts.length > ts.filter((t) => !t.done).slice(0, 6).length && (
+                  <button className="link-btn" onClick={() => setOpenGroups({ ...openGroups, [lab]: true })}>
+                    Show all {ts.length} tasks{ts.some((t) => t.done) ? ` (${ts.filter((t) => t.done).length} done)` : ''}
+                  </button>
+                )}
               </div>
             ))}
           </>
@@ -239,6 +247,10 @@ export function LabView({ sessionId, pane, onNode, onMap, onTab }: { sessionId: 
     );
   }
 
+  // After a task passes: the next undone task, in this lab first.
+  const curId = pane.practice?.item?.id;
+  const undone = (tasks ?? []).filter((t) => !t.done && t.id !== curId && canRun(t.lab));
+  const nextTask = undone.find((t) => t.lab === current.id) ?? undone[0];
   const nodes = Object.keys(current.meta.nodes);
   const active = pane.lab.node && nodes.includes(pane.lab.node) ? pane.lab.node : nodes[0];
   return (
@@ -275,7 +287,7 @@ export function LabView({ sessionId, pane, onNode, onMap, onTab }: { sessionId: 
         </div>
       </div>
       {pane.lab.task && !(pane.practice?.item?.type === 'lab' && pane.practice.item.lab === pane.lab.id) && <div className="lab-task">Task: {pane.lab.task}</div>}
-      <LabTaskStrip sessionId={sessionId} pane={pane} onTab={onTab} />
+      <LabTaskStrip sessionId={sessionId} pane={pane} onTab={onTab} onNextTask={nextTask ? () => startTask(nextTask) : undefined} />
       {!(pane.practice?.item?.type === 'lab' && pane.practice.item.lab === current.id) && (tasks ?? []).some((t) => t.lab === current.id) && (
         <details className="lab-practice lab-pick" open>
           <summary>Tasks in this lab ({(tasks ?? []).filter((t) => t.lab === current.id && t.done).length}/{(tasks ?? []).filter((t) => t.lab === current.id).length} done)</summary>
