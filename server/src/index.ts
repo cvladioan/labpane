@@ -14,7 +14,7 @@ import { loadCourse, findModule } from './practice/course.js';
 import { startExam, getExam, saveAnswers, submitExam, listExams, readiness } from './practice/exam.js';
 import { studyQueue, gradeCard, previewIntervals, stats as flashStats, type FlashGrade } from './practice/flashcards.js';
 import { moduleStats, allItems } from './practice/engine.js';
-import { PracticeError, practiceNext, practiceAnswer, checkLabItem, refreshStats, showPracticeTopology, topologyFor } from './practice/service.js';
+import { PracticeError, practiceNext, practiceAnswer, checkLabItem, refreshStats, showPracticeTopology, topologyFor, moduleLabTasks, pickItem } from './practice/service.js';
 import { labsAvailable, listLabs, getLab, deployLab, destroyLab, openShell } from './labs.js';
 import { drillsFor, drillById, drillMode, drillView, checkDrill, recordDrill, DEFAULT_TARGET, type Mode } from './practice/buildit.js';
 
@@ -224,6 +224,19 @@ app.post<{ Params: { id: string } }>('/api/sessions/:id/practice/answer', practi
   const r = practiceAnswer(id, body.itemId, body.answer);
   if (r.forward) startTurn(id, r.forward);
   return r;
+}));
+app.get<{ Params: { id: string } }>('/api/sessions/:id/practice/labs', async (req, reply) => {
+  try {
+    return moduleLabTasks(req.params.id);
+  } catch (e: any) {
+    if (e instanceof PracticeError) return reply.code(e.status).send({ error: e.message });
+    throw e;
+  }
+});
+app.post<{ Params: { id: string } }>('/api/sessions/:id/practice/pick', practiceRoute((id, body) => {
+  if (typeof body.itemId !== 'string') throw new PracticeError('itemId is required');
+  const tabs = ['practice', 'lab'];
+  return pickItem(id, body.itemId, tabs.includes(body.tab) ? body.tab : undefined);
 }));
 app.post<{ Params: { id: string } }>('/api/sessions/:id/practice/show-topology', practiceRoute((id) => showPracticeTopology(id)));
 app.post<{ Params: { id: string } }>('/api/sessions/:id/practice/check-lab', practiceRoute((id, body) => checkLabItem(id, body.itemId)));

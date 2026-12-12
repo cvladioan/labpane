@@ -49,15 +49,13 @@ export function Pane(props: {
     setDrillCount(0);
     if (module) buildit.list(module).then((r) => setDrillCount(r.drills.length), () => {});
   }, [module]);
-  const showLab = !pane.practice || !!pane.lab || !!pane.practice.lab || pane.practice.item?.type === 'lab';
   const tabs = TABS.filter(
     (t) =>
       (t.id !== 'practice' || pane.practice) &&
       (t.id !== 'build' || drillCount > 0) &&
       (t.id !== 'read' || pane.practice?.reading) &&
       (t.id !== 'board' || pane.board || pane.practice?.reading || pane.activeTab === 'board') &&
-      (t.id !== 'diagrams' || pane.diagrams.length > 0 || pane.activeTab === 'diagrams') &&
-      (t.id !== 'lab' || showLab),
+      (t.id !== 'diagrams' || pane.diagrams.length > 0 || pane.activeTab === 'diagrams'),
   );
   const tab = tabs.some((t) => t.id === pane.activeTab) ? pane.activeTab : tabs[0].id;
   const tabsRef = useRef<HTMLDivElement>(null);

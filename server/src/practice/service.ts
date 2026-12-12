@@ -161,3 +161,28 @@ export async function checkLabItem(sessionId: string, itemId?: string) {
   refreshStats(sessionId, pane);
   return { pane: save(sessionId, pane), passed, results };
 }
+
+/** The module's lab tasks, with whether each was done, so the Lab tab can list them by lab. */
+export function moduleLabTasks(sessionId: string) {
+  const { module: m } = moduleOf(sessionId);
+  const rows = db.prepare('SELECT item_id, correct FROM practice_attempts WHERE module = ?').all(m.id) as { item_id: string; correct: number }[];
+  const right = new Set(rows.filter((r) => r.correct).map((r) => r.item_id));
+  const tried = new Set(rows.map((r) => r.item_id));
+  const tasks = allItems(m)
+    .filter((it) => it.type === 'lab' && (it.lab ?? m.lab))
+    .map((it) => ({ ...viewOf(it, m.lab), done: right.has(it.id), tried: tried.has(it.id) }));
+  return { tasks };
+}
+
+/** Put a chosen item of the module on the Practice tab (the Lab tab's task list), whatever its level. */
+export function pickItem(sessionId: string, itemId: string, tab?: PaneState['activeTab']) {
+  const { session, module: m } = moduleOf(sessionId);
+  const it = allItems(m).find((x) => x.id === itemId) ?? itemById(session.track, m.id, itemId);
+  if (!it || it.id.startsWith('gen:')) throw new PracticeError('That item is not in this module.', 404);
+  const r = showItem(sessionId, it);
+  if (tab) {
+    r.pane.activeTab = tab;
+    save(sessionId, r.pane);
+  }
+  return r;
+}

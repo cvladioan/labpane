@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
-import { api, type LabInfo } from '../api';
+import { api, type LabInfo, type LabTask } from '../api';
 import type { PaneState } from '../types';
 import { LabTaskStrip } from './PracticeView';
 
@@ -99,6 +99,22 @@ export function LabView({ sessionId, pane, onNode, onMap, onTab }: { sessionId: 
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [epoch, setEpoch] = useState(0); // bump to reconnect every terminal after a redeploy
+  const [tasks, setTasks] = useState<LabTask[] | null>(null);
+  const [showAll, setShowAll] = useState(false);
+  const [picker, setPicker] = useState(false); // the task list while a lab runs
+  const module = pane.practice?.module;
+  const lastResult = pane.practice?.result?.correct;
+  useEffect(() => {
+    if (!module) return setTasks(null);
+    api.practiceLabs(sessionId).then((r) => setTasks(r.tasks), () => setTasks(null));
+  }, [sessionId, module, lastResult]);
+  /** Make a task the current item and open its lab (reusing it if it already runs). */
+  const startTask = (t: LabTask) =>
+    run('task', async () => {
+      setPicker(false);
+      await api.practicePick(sessionId, t.id, 'lab');
+      if (t.lab && !(pane.lab?.id === t.lab && pane.lab.deployedAt)) await api.labDeploy(sessionId, t.lab);
+    });
 
   const refresh = () =>
     api
@@ -145,25 +161,70 @@ export function LabView({ sessionId, pane, onNode, onMap, onTab }: { sessionId: 
   const current = pane.lab ? labs?.find((l) => l.id === pane.lab!.id) : undefined;
   const running = current && Object.values(current.nodes).some((s) => s === 'running');
 
-  if (!pane.lab || !current) {
+  const titleOf = (id?: string) => labs?.find((l) => l.id === id)?.meta.title ?? id ?? '';
+  const labCard = (l: LabInfo) => (
+    <div key={l.id} className="lab-card">
+      <div className="lab-card-title">
+        {l.meta.title} <span className="lab-kind">{l.meta.sim ? 'Simulator' : 'Real (FRR)'}</span>
+      </div>
+      <div className="lab-card-desc">{l.meta.description}</div>
+      <button disabled={!!busy} onClick={() => run('deploy', () => api.labDeploy(sessionId, l.id))}>
+        {busy === 'deploy' ? (l.meta.sim ? 'Starting…' : 'Starting… (up to a minute)') : Object.keys(l.nodes).length ? 'Open (running)' : 'Free play'}
+      </button>
+    </div>
+  );
+
+  if (!pane.lab || !current || picker) {
+    const groups = groupByLab(tasks ?? []);
+    const doneN = (tasks ?? []).filter((t) => t.done).length;
     return (
-      <div className="lab-empty">
-        <h3>Pick a lab</h3>
-        <p>Simulator labs run Cisco-style switches and routers inside Labpane and start instantly. Real labs run FRR routers on your server. Ask the tutor for one, or start it here.</p>
-        {labs === null && <p>Loading…</p>}
-        <div className="lab-list">
-          {labs?.map((l) => (
-            <div key={l.id} className="lab-card">
-              <div className="lab-card-title">
-                {l.meta.title} <span className="lab-kind">{l.meta.sim ? 'Simulator' : 'Real (FRR)'}</span>
-              </div>
-              <div className="lab-card-desc">{l.meta.description}</div>
-              <button disabled={!!busy} onClick={() => run('deploy', () => api.labDeploy(sessionId, l.id))}>
-                {busy === 'deploy' ? (l.meta.sim ? 'Starting…' : 'Starting… (up to a minute)') : Object.keys(l.nodes).length ? 'Open (running)' : 'Start lab'}
-              </button>
+      <div className="lab-empty lab-picker">
+        {tasks && tasks.length > 0 ? (
+          <>
+            <div className="lab-head">
+              <h3>Labs for this module</h3>
+              {picker && current && (
+                <button className="btn small ghost" onClick={() => setPicker(false)}>
+                  Back to {current.meta.title.split(':')[0]} →
+                </button>
+              )}
             </div>
-          ))}
-        </div>
+            <p className="muted small">
+              {doneN}/{tasks.length} tasks done. Each task opens its lab with the task beside the console, and <b>Check my work</b> grades it. Simulator labs start instantly.
+            </p>
+            {groups.map(([lab, ts]) => (
+              <div key={lab} className="lab-group">
+                <div className="lab-group-title">{titleOf(lab)}</div>
+                <ul className="lab-tasks">
+                  {ts.map((t) => (
+                    <li key={t.id} className={t.done ? 'done' : ''}>
+                      <span className="check-mark">{t.done ? '✓' : t.tried ? '◐' : '○'}</span>
+                      <span className="lt-text">{firstLine(t.prompt)}</span>
+                      {t.level && <span className="level-tag">L{t.level}</span>}
+                      <button className="btn small" disabled={!!busy} onClick={() => startTask(t)}>
+                        {busy === 'task' ? 'Opening…' : t.done ? 'Again' : 'Start'}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </>
+        ) : (
+          <>
+            <h3>Pick a lab</h3>
+            <p>Simulator labs run Cisco-style switches and routers inside Labpane and start instantly. Real labs run FRR routers on your server. Ask the tutor for one, or start it here.</p>
+          </>
+        )}
+        {labs === null && <p>Loading…</p>}
+        {tasks && tasks.length > 0 ? (
+          <details className="all-labs" open={showAll} onToggle={(e) => setShowAll((e.target as HTMLDetailsElement).open)}>
+            <summary>All labs ({labs?.length ?? 0}) for free play</summary>
+            {showAll && <div className="lab-list">{labs?.map(labCard)}</div>}
+          </details>
+        ) : (
+          <div className="lab-list">{labs?.map(labCard)}</div>
+        )}
         {error && <p className="lab-error">{error}</p>}
       </div>
     );
@@ -179,6 +240,11 @@ export function LabView({ sessionId, pane, onNode, onMap, onTab }: { sessionId: 
           {current.meta.title}
         </div>
         <div className="lab-actions">
+          {(tasks ?? []).length > 0 && (
+            <button className="ghost" onClick={() => setPicker(true)} title="This module's lab tasks">
+              Tasks
+            </button>
+          )}
           <button className="ghost" onClick={onMap}>
             Map
           </button>
@@ -201,6 +267,24 @@ export function LabView({ sessionId, pane, onNode, onMap, onTab }: { sessionId: 
       </div>
       {pane.lab.task && !(pane.practice?.item?.type === 'lab' && pane.practice.item.lab === pane.lab.id) && <div className="lab-task">Task: {pane.lab.task}</div>}
       <LabTaskStrip sessionId={sessionId} pane={pane} onTab={onTab} />
+      {!(pane.practice?.item?.type === 'lab' && pane.practice.item.lab === current.id) && (tasks ?? []).some((t) => t.lab === current.id) && (
+        <details className="lab-practice lab-pick" open>
+          <summary>Tasks in this lab ({(tasks ?? []).filter((t) => t.lab === current.id && t.done).length}/{(tasks ?? []).filter((t) => t.lab === current.id).length} done)</summary>
+          <ul className="lab-tasks">
+            {(tasks ?? [])
+              .filter((t) => t.lab === current.id)
+              .map((t) => (
+                <li key={t.id} className={t.done ? 'done' : ''}>
+                  <span className="check-mark">{t.done ? '✓' : t.tried ? '◐' : '○'}</span>
+                  <span className="lt-text">{firstLine(t.prompt)}</span>
+                  <button className="btn small" disabled={!!busy} onClick={() => run('task', () => api.practicePick(sessionId, t.id, 'lab'))}>
+                    Do this task
+                  </button>
+                </li>
+              ))}
+          </ul>
+        </details>
+      )}
       {error && <div className="lab-error">{error}</div>}
       <div className="lab-nodes">
         {nodes.map((n) => (
@@ -221,4 +305,20 @@ export function LabView({ sessionId, pane, onNode, onMap, onTab }: { sessionId: 
       {current.meta.cli && <div className="lab-cli">{current.meta.cli}</div>}
     </div>
   );
+}
+
+/** First sentence-ish line of a task prompt, without markdown marks, for lists. */
+function firstLine(p: string) {
+  const line = p.split('\n').find((l) => l.trim()) ?? '';
+  const plain = line.replace(/[*_`#>]/g, '').trim();
+  return plain.length > 140 ? plain.slice(0, 137) + '…' : plain;
+}
+
+function groupByLab(tasks: LabTask[]): [string, LabTask[]][] {
+  const m = new Map<string, LabTask[]>();
+  for (const t of tasks) {
+    const k = t.lab ?? '';
+    m.set(k, [...(m.get(k) ?? []), t]);
+  }
+  return [...m];
 }

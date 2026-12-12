@@ -1,4 +1,4 @@
-import type { ChatMessage, Concept, ModuleProgress, PaneState, PredictionResult, ServerEvent } from './types';
+import type { ChatMessage, Concept, ModuleProgress, PaneState, PracticeItemView, PredictionResult, ServerEvent } from './types';
 
 export interface LabInfo {
   id: string;
@@ -111,6 +111,11 @@ export interface TutorSettingsInfo {
   efforts: string[];
 }
 
+export interface LabTask extends PracticeItemView {
+  done: boolean;
+  tried: boolean;
+}
+
 export interface StudyProfile {
   examDate: string;
   experience: '' | 'new' | 'some' | 'working';
@@ -137,6 +142,9 @@ export const api = {
   practiceNext: (id: string, skip = false) => fetch(`/api/sessions/${id}/practice/next`, { method: 'POST', ...json({ skip }) }).then(j<{ pane: PaneState }>),
   practiceAnswer: (id: string, itemId: string, answer: string | number) =>
     fetch(`/api/sessions/${id}/practice/answer`, { method: 'POST', ...json({ itemId, answer }) }).then(j<{ pane: PaneState }>),
+  practiceLabs: (id: string) => fetch(`/api/sessions/${id}/practice/labs`).then(j<{ tasks: LabTask[] }>),
+  practicePick: (id: string, itemId: string, tab?: 'practice' | 'lab') =>
+    fetch(`/api/sessions/${id}/practice/pick`, { method: 'POST', ...json({ itemId, tab }) }).then(j<{ pane: PaneState }>),
   practiceShowTopology: (id: string) => fetch(`/api/sessions/${id}/practice/show-topology`, { method: 'POST', ...json({}) }).then(j<{ pane: PaneState }>),
   practiceCheckLab: (id: string, itemId: string) =>
     fetch(`/api/sessions/${id}/practice/check-lab`, { method: 'POST', ...json({ itemId }) }).then(j<{ pane: PaneState; passed: boolean }>),
