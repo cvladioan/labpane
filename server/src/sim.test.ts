@@ -780,3 +780,40 @@ test('simulator lab items: checks fail before and pass after the model answer', 
   }
   assert.equal(n, Object.keys(SOLUTIONS).length);
 });
+
+test('reload brings back the saved configuration and forgets the unsaved; erase empties it', () => {
+  const st = lab([['SW1', 'switch']], []);
+  const s = newSession('SW1', 'priv');
+  for (const l of ['configure terminal', 'hostname S1', 'enable secret cisco', 'username admin secret pass1234', 'vlan 10', 'interface fa0/1', 'switchport access vlan 10', 'end', 'copy running-config startup-config'])
+    execLine(st, s, l);
+  const saved = execLine(st, s, 'show running-config').out;
+  for (const l of ['configure terminal', 'hostname CHANGED', 'end']) execLine(st, s, l);
+  assert.match(execLine(st, s, 'reload').out, /Proceed with reload\? \[confirm\]/);
+  assert.match(execLine(st, s, '').out, /Press RETURN/);
+  assert.equal(s.mode, 'user');
+  assert.equal(execLine(st, newSession('SW1', 'priv'), 'show running-config').out, saved);
+  execLine(st, s, 'enable');
+  execLine(st, s, 'erase startup-config');
+  assert.match(execLine(st, s, '').out, /Erase of nvram: complete/);
+  assert.match(execLine(st, s, 'show startup-config').out, /not present/);
+  execLine(st, s, 'reload');
+  execLine(st, s, '');
+  assert.match(execLine(st, newSession('SW1', 'priv'), 'show running-config').out, /hostname Switch/);
+});
+
+test('everyday commands: voice VLAN, show history, accepted lines kept in running-config, DAI per VLAN', () => {
+  const st = lab([['SW1', 'switch'], ['R1', 'router']], []);
+  cfg(st, 'SW1', ['interface fa0/2', 'switchport mode access', 'switchport voice vlan 20', 'storm-control broadcast level 20']);
+  const sw = run(st, 'SW1', ['show running-config interface fa0/2', 'show interfaces fa0/2 switchport', 'show ip arp inspection vlan 10', 'show history']).out;
+  assert.match(sw, / switchport voice vlan 20\n/);
+  assert.match(sw, / storm-control broadcast level 20\n/);
+  assert.match(sw, /Voice VLAN: 20 \(VLAN0020\)/);
+  assert.match(sw, /\s+10\s+Disabled\s+Inactive/);
+  assert.match(sw, /show interfaces fa0\/2 switchport\n/);
+  const r = cfg(st, 'R1', ['login block-for 60 attempts 3 within 30', 'no ip http server', 'interface g0/0', 'no ip redirects', 'ip mtu 1400']);
+  assert.doesNotMatch(r, /% Invalid/);
+  const run1 = run(st, 'R1', ['show running-config']).out;
+  for (const want of [/^login block-for 60 attempts 3 within 30$/m, /^no ip http server$/m, /^ no ip redirects$/m, /^ ip mtu 1400$/m]) assert.match(run1, want);
+  assert.match(run(st, 'R1', ['show login']).out, /If more than 3 login failures occur in 30 seconds/);
+  assert.match(run(st, 'R1', ['show users', 'show flash', 'show privilege']).out, /con 0[\s\S]*bytes total[\s\S]*privilege level is 15/);
+});

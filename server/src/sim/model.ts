@@ -46,6 +46,8 @@ export interface Iface {
   bandwidth?: number; // kbps (bandwidth command)
   ospf?: OspfIf;
   ospf6?: OspfIf; // OSPFv3 (ipv6 ospf ...)
+  voiceVlan?: number; // switchport voice vlan
+  extra?: string[]; // accepted interface lines we do not model, kept in running-config
 }
 
 export interface OspfIf {
@@ -66,6 +68,7 @@ export interface OspfRoute { net: string; // IPv4 dotted, or IPv6 as IOS prints 
   len: number; cost: number; kind: 'O' | 'IA' | 'E2'; adv: string; nhs: { ip: string; iface: string; from: string }[] }
 export interface OspfConfig {
   pid: number;
+  extra?: string[]; // accepted lines we do not model (log-adjacency-changes, distance), kept in running-config
   rid?: string; // router-id command
   ridActive?: string; // router ID in use (changes only with clear ip ospf process)
   networks: { ip: string; wc: string; area: string }[];
@@ -201,6 +204,7 @@ export interface Device {
   arp: ArpEntry[];
   mac: MacEntry[];
   startup?: string; // saved running-config text
+  saved?: string; // the device as saved (JSON), what reload brings back
   log: string[]; // console log buffer (newest last)
   stp?: { mode?: 'pvst' | 'rapid-pvst'; prio?: Record<string, number>; off?: number[]; portfastDefault?: boolean; bpduguardDefault?: boolean };
   cdp?: boolean; // undefined = cdp run (on)

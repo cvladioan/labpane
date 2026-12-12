@@ -3,6 +3,7 @@ import {
   allowedSet, findIface, formatVlanList, isIp, isMask, lenToMask, maskToLen, network, newIface, parseIfName, parseVlanList,
   shortIf, sortIfaces, broadcastOf, ipToInt, sameNet, intToIp,
   type Device, type Iface, type SimState, type Acl, type PortSecurity, type NatConfig,
+  newDevice,
 } from './model.js';
 import {
   baseMac, carries, l3Ifaces, lineStatus, linkUp, logChanges, opMode, peerOf, ping, probe, protoUp, routingTable,
@@ -24,7 +25,8 @@ export interface Session {
   line?: 'con' | 'vty';
   acl?: string; // named ACL being edited
   pool?: string; // DHCP pool being edited
-  confirm?: 'clear-ospf' | 'clear-ospf6'; // waiting for an answer to a [yes/no] question
+  confirm?: 'clear-ospf' | 'clear-ospf6' | 'erase' | 'reload' | 'counters'; // waiting for an answer to a [yes/no] or [confirm] question
+  hist?: string[]; // commands typed in this session, for show history
 }
 export interface Result {
   out: string; // text to print after the command (each line ends with \n)
@@ -196,14 +198,14 @@ const CMDS: Cmd[] = [
   {
     p: ['copy running-config startup-config'], modes: PRIV,
     h: (c) => {
-      c.d.startup = runningConfig(c.st, c.d, false);
+      saveStartup(c);
       c.out.push('Destination filename [startup-config]? ', 'Building configuration...', '[OK]');
     },
   },
   {
     p: ['write [memory]'], modes: PRIV,
     h: (c) => {
-      c.d.startup = runningConfig(c.st, c.d, false);
+      saveStartup(c);
       c.out.push('Building configuration...', '[OK]');
     },
   },
@@ -274,7 +276,134 @@ const CMDS: Cmd[] = [
     p: ['show mac address-table', 'show mac address-table dynamic', 'show mac address-table vlan <vlan>', 'show mac address-table interface <if>', 'show mac address-table dynamic vlan <vlan>', 'show mac address-table dynamic interface <if>', 'show mac address-table count'],
     modes: EXEC, kinds: SW, h: (c) => showMac(c),
   },
-  { p: ['show history'], modes: EXEC, h: () => {} },
+  { p: ['show history'], modes: EXEC, h: (c) => void c.out.push(...(c.sess.hist ?? []).slice(-10).map((l) => `  ${l}`)) },
+  // --- everyday exec commands people type out of habit ---
+  {
+    p: ['show users'], modes: EXEC,
+    h: (c) => void c.out.push('    Line       User       Host(s)              Idle       Location', '*  0 con 0                idle                 00:00:00', '', '  Interface    User               Mode         Idle     Peer Address'),
+  },
+  { p: ['show privilege'], modes: EXEC, h: (c) => void c.out.push(`Current privilege level is ${c.sess.mode === 'user' ? 1 : 15}`) },
+  {
+    p: ['show flash', 'show flash:', 'dir', 'dir flash:', 'dir bootflash:'], modes: EXEC,
+    h: (c) => {
+      const sw = isSwitch(c.d);
+      const files: [string, number][] = sw ? [['c2960-lanbasek9-mz.152-7.E.bin', 26468964], ['vlan.dat', 1048]] : [['isr4300-universalk9.16.09.05.SPA.bin', 433150972]];
+      if (c.d.startup) files.push(['startup-config (nvram:)', c.d.startup.length]);
+      c.out.push(`Directory of ${sw ? 'flash' : 'bootflash'}:/`, '');
+      files.forEach(([f, n], i) => c.out.push(`${padL(i + 1, 5)}  -rw-  ${padL(n, 10)}  Dec 12 2026 09:00:00 +00:00  ${f}`));
+      const total = sw ? 64016384 : 7194652672;
+      const used = files.reduce((a, [, n]) => a + n, 0);
+      c.out.push('', `${total} bytes total (${total - used} bytes free)`);
+    },
+  },
+  {
+    p: ['show processes cpu', 'show processes cpu sorted', 'show processes cpu history'], modes: EXEC,
+    h: (c) =>
+      void c.out.push(
+        'CPU utilization for five seconds: 2%/0%; one minute: 1%; five minutes: 1%',
+        ' PID Runtime(ms)     Invoked      uSecs   5Sec   1Min   5Min TTY Process',
+        '   1           4         312         12  0.00%  0.00%  0.00%   0 Chunk Manager',
+        '  58         212       11034         19  0.15%  0.07%  0.05%   0 ARP Input',
+        '  92         180        2210         81  0.07%  0.04%  0.03%   0 IP Input',
+        ...(c.d.ospf ? [' 166          96        1543         62  0.07%  0.03%  0.02%   0 OSPF-1 Hello'] : []),
+      ),
+  },
+  {
+    p: ['show line', 'show line console 0', 'show line vty <n> [<n>]'], modes: EXEC,
+    h: (c) => {
+      c.out.push('   Tty Typ     Tx/Rx    A Modem  Roty AccO AccI   Uses   Noise  Overruns   Int', '*    0 CTY              -    -      -    -    -      0       0     0/0       -');
+      for (let i = 0; i < 5; i++) c.out.push(`   ${padL(i + 1, 3)} VTY              -    -      -    -    -      0       0     0/0       -`);
+    },
+  },
+  {
+    p: ['show ssh'], modes: EXEC,
+    h: (c) => void c.out.push(c.d.ssh?.on ? '%No SSHv2 server connections running.' : '%No SSHv1 server connections running.\n%No SSHv2 server connections running.'),
+  },
+  {
+    p: ['show hosts'], modes: EXEC,
+    h: (c) => {
+      const dom = c.d.extra.find((x) => x.startsWith('ip domain-name '))?.slice(15);
+      const ns = c.d.extra.filter((x) => x.startsWith('ip name-server ')).map((x) => x.slice(15));
+      c.out.push(
+        `Default domain is ${dom ?? 'not set'}`,
+        `Name/address lookup uses ${c.d.domainLookup ? 'domain service' : 'static mappings'}`,
+        `Name servers are ${ns.length ? ns.join(', ') : '255.255.255.255'}`,
+        '',
+        'Codes: UN - unknown, EX - expired, OK - OK, ?? - revalidate',
+        '       temp - temporary, perm - permanent',
+        '       NA - Not Applicable None - Not defined',
+        '',
+        'Host                      Port  Flags      Age Type   Address(es)',
+      );
+    },
+  },
+  { p: ['show ip default-gateway'], modes: EXEC, kinds: ALLDEV, h: (c) => void c.out.push(c.d.defaultGateway ?? '0.0.0.0') },
+  {
+    p: ['show ip dhcp conflict'], modes: EXEC, kinds: ALLDEV,
+    h: (c) => void c.out.push('IP address        Detection method   Detection time          VRF'),
+  },
+  {
+    p: ['show login'], modes: EXEC,
+    h: (c) => {
+      const m = c.d.extra.map((x) => /^login block-for (\d+) attempts (\d+) within (\d+)/.exec(x)).find(Boolean);
+      if (!m) return void c.out.push('     No login delay has been applied.', '     No Quiet-Mode access list has been configured.', '', `     ${c.d.hostname} NOT enabled to watch for login Attacks`);
+      c.out.push(
+        '     A default login delay of 1 seconds is applied.',
+        '     No Quiet-Mode access list has been configured.',
+        '',
+        `     Router enabled to watch for login Attacks.`,
+        `     If more than ${m[2]} login failures occur in ${m[3]} seconds or less,`,
+        `     logins will be disabled for ${m[1]} seconds.`,
+        '',
+        '     Router presently in Normal-Mode.',
+        '     Current Watch Window',
+        `         Time remaining: ${m[3]} seconds.`,
+        '         Login failures for current window: 0.',
+        '     Total login failures: 0.',
+      );
+    },
+  },
+  {
+    p: ['show snmp'], modes: EXEC,
+    h: (c) => {
+      const s = c.d.snmp;
+      if (!s || !Object.keys(s.communities).length) return void c.out.push('%SNMP agent not enabled');
+      c.out.push(`Chassis: FTX1234A5BC`, ...(s.contact ? [`Contact: ${s.contact}`] : []), ...(s.location ? [`Location: ${s.location}`] : []), '0 SNMP packets input', '    0 Bad SNMP version errors', '    0 Unknown community name', '0 SNMP packets output', '', `SNMP logging: ${s.hosts.length ? 'enabled' : 'disabled'}`);
+      for (const h of s.hosts) c.out.push(`    Logging to ${h.ip}.162, 0/10, 0 sent, 0 dropped.`);
+    },
+  },
+  { p: ['show spanning-tree', 'show spanning-tree vlan <vlan>'], modes: EXEC, kinds: ['router'], h: (c) => void c.out.push('No spanning tree instance exists.') },
+  {
+    p: ['erase startup-config', 'erase nvram:', 'write erase'], modes: PRIV,
+    h: (c) => {
+      c.out.push('Erasing the nvram filesystem will remove all configuration files! Continue? [confirm]');
+      c.sess.confirm = 'erase';
+    },
+  },
+  {
+    p: ['reload'], modes: PRIV,
+    h: (c) => {
+      if ((c.d.startup ?? '') !== runningConfig(c.st, c.d, false)) c.out.push('', 'System configuration has been modified. Changes that are not saved are lost on reload.');
+      c.out.push('Proceed with reload? [confirm]');
+      c.sess.confirm = 'reload';
+    },
+  },
+  {
+    p: ['clear counters', 'clear counters <if>'], modes: PRIV,
+    h: (c) => {
+      c.out.push(`Clear "show interface" counters on ${c.v[2] ? 'this interface' : 'all interfaces'} [confirm]`);
+      c.sess.confirm = 'counters';
+    },
+  },
+  {
+    p: ['debug ip ospf {adj|hello|events|packet}', 'debug ip packet', 'debug ip icmp', 'debug ip nat', 'debug ip dhcp server {events|packet}', 'debug ipv6 ospf {adj|hello}', 'debug standby', 'debug spanning-tree events'],
+    modes: PRIV,
+    h: (c) => {
+      const what = c.raw.trim().replace(/^de\w*\s+/i, '');
+      c.out.push(`${what.toUpperCase().replace(/^IP /, 'IP ')} debugging is on`, '(Labpane: debug output is not simulated; use show commands and the console log messages.)');
+    },
+  },
+  { p: ['undebug all', 'no debug all', 'un all'], modes: PRIV, h: (c) => void c.out.push('All possible debugging has been turned off') },
 
   // --- global configuration ---
   { p: ['hostname <word>'], modes: CFG, h: (c) => void (c.d.hostname = c.v[1]!.slice(0, 63)) },
@@ -336,6 +465,31 @@ const CMDS: Cmd[] = [
   { p: ['ip domain-name <word>'], noP: ['ip domain-name', 'ip domain-name <word>'], modes: CFG, kinds: ALLDEV, h: (c) => extraLine(c, 'ip domain-name', c.v[2]) },
   { p: ['enable secret <word>'], noP: ['enable secret', 'enable secret <word>'], modes: CFG, kinds: ALLDEV, h: (c) => void (c.d.enableSecret = c.no ? undefined : c.v[2]) },
   { p: ['enable password <word>'], noP: ['enable password', 'enable password <word>'], modes: CFG, kinds: ALLDEV, h: (c) => extraLine(c, 'enable password', c.v[2]) },
+  // accepted and kept in running-config; not modelled further
+  { p: ['login block-for <n> attempts <n> within <n>'], noP: ['login block-for'], modes: CFG, kinds: ALLDEV, h: (c) => extraLine(c, 'login block-for', c.no ? undefined : `${c.v[2]} attempts ${c.v[4]} within ${c.v[6]}`) },
+  { p: ['security passwords min-length <n>'], noP: ['security passwords min-length'], modes: CFG, kinds: ALLDEV, h: (c) => extraLine(c, 'security passwords min-length', c.v[3]) },
+  {
+    p: ['service timestamps {log|debug} {datetime|uptime} [<line>]'], noP: ['service timestamps {log|debug}', 'service timestamps'], modes: CFG, kinds: ALLDEV,
+    h: (c) => extraLine(c, `service timestamps ${c.v[2] ?? 'log'}`, c.no ? undefined : c.raw.trim().split(/\s+/).slice(3).join(' ')),
+  },
+  { p: ['ip name-server <line>'], noP: ['ip name-server', 'ip name-server <line>'], modes: CFG, kinds: ALLDEV, h: (c) => extraLine(c, 'ip name-server', c.v[2]) },
+  ...(['ip http server', 'ip http secure-server'] as const).map(
+    (k): Cmd => ({ p: [k], noP: [k], modes: CFG, kinds: ALLDEV, h: (c) => void (c.d.extra = [...c.d.extra.filter((x) => x !== `no ${k}`), ...(c.no ? [`no ${k}`] : [])]) }),
+  ),
+  { p: ['config-register <word>'], modes: CFG, kinds: ALLDEV, h: (c) => extraLine(c, 'config-register', c.v[1]) },
+  { p: ['boot system <line>'], noP: ['boot system', 'boot system <line>'], modes: CFG, kinds: ALLDEV, h: (c) => extraLine(c, 'boot system', c.v[2]) },
+  {
+    p: ['default interface <if>'], modes: CFG, kinds: ALLDEV,
+    h: (c) => {
+      const f = findIface(c.d, parseIfName(c.v[2]!) ?? '');
+      if (!f) throw new Invalid(c.at(2));
+      const nf = newIface(f.name, f.kind, f.mac, f.switchport && isSwitch(c.d));
+      if (f.kind === 'phys' && c.d.kind === 'router') nf.adminUp = false;
+      if (f.kind === 'svi') nf.adminUp = false;
+      c.d.ifaces[c.d.ifaces.indexOf(f)] = nf;
+      c.out.push(`Interface ${f.name} set to default configuration`);
+    },
+  },
   { p: ['service password-encryption'], noP: ['service password-encryption'], modes: CFG, kinds: ALLDEV, h: (c) => extraLine(c, 'service password-encryption', '') },
   { p: ['banner motd <line>'], noP: ['banner motd'], modes: CFG, kinds: ALLDEV, h: (c) => extraLine(c, 'banner motd', c.v[2]) },
   {
@@ -380,6 +534,8 @@ const CMDS: Cmd[] = [
   { p: ['password <word>'], noP: ['password'], modes: ['line'], h: (c) => lineSet(c, 'password', c.no ? undefined : `password ${c.v[1]}`) },
   { p: ['login', 'login local'], noP: ['login'], modes: ['line'], h: (c) => lineSet(c, 'login', c.no ? undefined : c.raw.trim().replace(/^\S+/, 'login')) },
   { p: ['logging synchronous'], noP: ['logging synchronous'], modes: ['line'], h: (c) => lineSet(c, 'logging synchronous', c.no ? undefined : 'logging synchronous') },
+  { p: ['privilege level <n>'], noP: ['privilege level', 'privilege level <n>'], modes: ['line'], h: (c) => lineSet(c, 'privilege level', c.no ? undefined : `privilege level ${c.v[2]}`) },
+  { p: ['history size <n>'], noP: ['history size', 'history size <n>'], modes: ['line'], h: (c) => lineSet(c, 'history size', c.no ? undefined : `history size ${c.v[2]}`) },
   { p: ['exec-timeout <n> [<n>]'], noP: ['exec-timeout'], modes: ['line'], h: (c) => lineSet(c, 'exec-timeout', c.no ? undefined : `exec-timeout ${c.v[1]} ${c.v[2] ?? 0}`) },
   { p: ['transport input {ssh|telnet|all|none}', 'transport input telnet ssh', 'transport input ssh telnet'], modes: ['line'], h: (c) => lineSet(c, 'transport input', c.raw.trim().split(/\s+/).slice(2).join(' ').replace(/^/, 'transport input ')) },
 
@@ -390,6 +546,56 @@ const CMDS: Cmd[] = [
       eachIf(c, (f) => {
         f.adminUp = c.no;
         if (!c.no) f.errDisabled = undefined;
+      }),
+  },
+  // interface lines accepted and kept in running-config; not modelled further
+  ...(
+    [
+      ['mtu <n>', 'mtu'],
+      ['ip mtu <n>', 'ip mtu'],
+      ['ip proxy-arp', 'ip proxy-arp'],
+      ['ip redirects', 'ip redirects'],
+      ['ip unreachables', 'ip unreachables'],
+      ['load-interval <n>', 'load-interval'],
+      ['keepalive [<n>]', 'keepalive'],
+      ['mac-address <word>', 'mac-address'],
+      ['ip tcp adjust-mss <n>', 'ip tcp adjust-mss'],
+      ['ipv6 nd ra suppress [all]', 'ipv6 nd ra suppress'],
+      ['ip ospf authentication [message-digest]', 'ip ospf authentication'],
+      ['ip ospf message-digest-key <n> md5 <word>', 'ip ospf message-digest-key'],
+      ['storm-control {broadcast|multicast|unicast} level <line>', 'storm-control'],
+      ['storm-control action {shutdown|trap}', 'storm-control action'],
+      ['spanning-tree bpdufilter {enable|disable}', 'spanning-tree bpdufilter'],
+      ['spanning-tree link-type {point-to-point|shared}', 'spanning-tree link-type'],
+      ['switchport protected', 'switchport protected'],
+    ] as const
+  ).map(([pat, key]): Cmd => ({
+    p: [pat], noP: [key, pat], modes: IFM, kinds: ALLDEV,
+    h: (c) =>
+      eachIf(c, (f) => {
+        const k = key === 'storm-control' ? `storm-control ${c.v[1]}` : key;
+        // "no ip redirects" style lines are the ones that show in the config
+        const defaultsOn = key === 'ip proxy-arp' || key === 'ip redirects' || key === 'ip unreachables';
+        f.extra = (f.extra ?? []).filter((x) => !(x === k || x.startsWith(k + ' ') || x === `no ${k}`));
+        if (defaultsOn) {
+          if (c.no) f.extra.push(`no ${k}`);
+        } else if (!c.no) f.extra.push(c.v.filter((x) => x !== undefined).join(' '));
+      }),
+  })),
+  {
+    p: ['ip address dhcp'], modes: IFM, kinds: ALLDEV,
+    h: (c) => void c.out.push('% Labpane: a router or switch as a DHCP client is not simulated yet. Give this interface a static address; PCs in the labs use DHCP (ipconfig /renew).'),
+  },
+  {
+    p: ['switchport voice vlan <vlan>'], noP: ['switchport voice vlan', 'switchport voice vlan <vlan>'], modes: ['if', 'ifrange'], kinds: SW,
+    h: (c) =>
+      eachIf(c, (f) => {
+        if (!needSwitchport(c, f)) return;
+        f.voiceVlan = c.no ? undefined : Number(c.v[3]);
+        if (f.voiceVlan && !c.d.vlans[String(f.voiceVlan)]) {
+          c.d.vlans[String(f.voiceVlan)] = vlanName(f.voiceVlan);
+          c.out.push(`% Access VLAN does not exist. Creating vlan ${f.voiceVlan}`);
+        }
       }),
   },
   {
@@ -1491,7 +1697,7 @@ function showSnoopBinding(c: Ctx) {
 
 function showDai(c: Ctx) {
   const dai = c.d.dai ?? { vlans: [], drops: {} };
-  const want = c.v[4] ? parseVlanList(c.v[4])! : dai.vlans;
+  const want = c.v[5] ? (parseVlanList(c.v[5]) ?? []) : dai.vlans;
   c.out.push('', 'Source Mac Validation      : Disabled', 'Destination Mac Validation : Disabled', 'IP Address Validation      : Disabled', '');
   c.out.push(' Vlan     Configuration    Operation   ACL Match          Static ACL', ' ----     -------------    ---------   ---------          ----------');
   for (const v of want) {
@@ -1914,6 +2120,20 @@ CMDS.push(
       if (!c.no) c.out.push('% OSPF: Reference bandwidth is changed.', '        Please ensure reference bandwidth is consistent across all routers.');
     },
   },
+  ...(
+    [
+      ['log-adjacency-changes [detail]', 'log-adjacency-changes'],
+      ['distance <n>', 'distance'],
+      ['timers throttle spf <n> <n> <n>', 'timers throttle spf'],
+    ] as const
+  ).map(([pat, key]): Cmd => ({
+    p: [pat], noP: [key, pat], modes: ['router'], kinds: L3,
+    h: (c) => {
+      const o = c.d.ospf!;
+      o.extra = (o.extra ?? []).filter((x) => !(x === key || x.startsWith(key + ' ')));
+      if (!c.no) o.extra.push(c.v.filter((x) => x !== undefined).join(' '));
+    },
+  })),
   {
     p: ['maximum-paths <n>'], noP: ['maximum-paths', 'maximum-paths <n>'], modes: ['router', 'router6'], kinds: L3,
     h: (c) => {
@@ -2151,6 +2371,7 @@ function ospf6Running(d: Device): string[] {
   for (const f of o.passive) l.push(` passive-interface ${f}`);
   if (o.defaultOrig) l.push(` default-information originate${o.defaultOrig === 'always' ? ' always' : ''}`);
   if (o.maxPaths) l.push(` maximum-paths ${o.maxPaths}`);
+  for (const x of o.extra ?? []) l.push(` ${x}`);
   l.push('!');
   return l;
 }
@@ -2903,6 +3124,43 @@ function parse(d: Device, mode: Mode, toks: Tok[], raw: string): { r: Parsed; al
 
 const PIPE = ['include', 'exclude', 'begin', 'section'];
 
+/** copy run start: keeps the text for show startup-config and the configuration itself, for reload. */
+function saveStartup(c: Ctx) {
+  c.d.startup = runningConfig(c.st, c.d, false);
+  c.d.saved = JSON.stringify({ ...c.d, startup: undefined, saved: undefined });
+}
+
+/** reload: the device starts again from what was saved; anything unsaved and everything learned is gone. */
+function reloadDevice(st: SimState, d: Device, sess: Session, now: number): string {
+  void now;
+  const fresh: Device = d.saved
+    ? JSON.parse(d.saved)
+    : newDevice(d.name, d.kind, { model: d.model, ports: d.ifaces.filter((f) => f.kind === 'phys').map((f) => f.name) });
+  Object.assign(fresh, { startup: d.startup, saved: d.saved, arp: [], mac: [], log: [], nd: [], seen: [] });
+  if (fresh.dhcp) fresh.dhcp.bindings = [];
+  if (fresh.snoop) fresh.snoop.bindings = [];
+  if (fresh.dai) Object.assign(fresh.dai, { drops: {}, fwd: {} });
+  for (const o of [fresh.ospf, fresh.ospf6]) if (o) Object.assign(o, { nbrs: [], warned: [] });
+  for (const f of fresh.ifaces) {
+    f.errDisabled = f.errAt = undefined;
+    if (f.psec) Object.assign(f.psec, { macs: f.psec.macs.filter((m) => m.type !== 'dynamic'), count: 0, last: undefined });
+    for (const o of [f.ospf, f.ospf6]) if (o) o.dr = o.bdr = o.since = undefined;
+  }
+  st.devices[d.name] = fresh;
+  Object.assign(sess, { mode: 'user', ifs: [], vlans: [], line: undefined, acl: undefined, pool: undefined, confirm: undefined });
+  return [
+    '',
+    'Reload requested by console. Reload Reason: Reload Command.',
+    '',
+    'System Bootstrap, Version 16.9(1r)',
+    'Loading the image from flash...',
+    d.startup ? 'Configuration loaded from startup-config.' : 'No startup-config: the device starts with its factory defaults.',
+    '',
+    'Press RETURN to get started!',
+    '',
+  ].join('\n');
+}
+
 export function execLine(st: SimState, sess: Session, line: string, now = Date.now()): Result {
   const d = st.devices[sess.dev];
   if (Object.values(st.devices).some((x) => x.host?.auto6 || x.ifaces.some((f) => f.v6?.auto))) refreshSlaac(st, now);
@@ -2917,11 +3175,22 @@ export function execLine(st: SimState, sess: Session, line: string, now = Date.n
   if (sess.confirm) {
     const what = sess.confirm;
     sess.confirm = undefined;
-    if (/^\s*y(es)?\s*$/i.test(line)) clearOspf(st, d, now, what === 'clear-ospf6' ? 6 : 4);
+    const yes = /^\s*y(es)?\s*$/i.test(line) || (/^\s*$/.test(line) && (what === 'erase' || what === 'reload' || what === 'counters'));
+    if (yes && (what === 'clear-ospf' || what === 'clear-ospf6')) clearOspf(st, d, now, what === 'clear-ospf6' ? 6 : 4);
+    if (yes && what === 'erase') {
+      d.startup = d.saved = undefined;
+      return { out: '[OK]\nErase of nvram: complete\n', logs: {} };
+    }
+    if (yes && what === 'reload') return { out: reloadDevice(st, d, sess, now), logs: {} };
+    if (what !== 'clear-ospf' && what !== 'clear-ospf6') return { out: yes ? '' : '%Aborted\n', logs: {} };
     const logs = logChanges(st, before, now);
     const mine = logs[d.name] ?? [];
     delete logs[d.name];
     return { out: mine.length ? '\n' + mine.join('\n') + '\n' : '', logs };
+  }
+  if (line.trim()) {
+    (sess.hist ??= []).push(line.trim());
+    if (sess.hist.length > 20) sess.hist.shift();
   }
   const pr = promptOf(d, sess.mode);
   const out: string[] = [];
@@ -3272,6 +3541,7 @@ function ifaceConfig(d: Device, f: Iface): string[] {
     if (f.nativeVlan !== 1) l.push(` switchport trunk native vlan ${f.nativeVlan}`);
     if (f.allowed !== '1-4094') l.push(` switchport trunk allowed vlan ${f.allowed}`);
     if (f.accessVlan !== 1) l.push(` switchport access vlan ${f.accessVlan}`);
+    if (f.voiceVlan) l.push(` switchport voice vlan ${f.voiceVlan}`);
     if (f.mode !== 'dynamic auto') l.push(` switchport mode ${f.mode}`);
     if (f.nonegotiate) l.push(' switchport nonegotiate');
   }
@@ -3300,6 +3570,7 @@ function ifaceConfig(d: Device, f: Iface): string[] {
   if (f.cdp === false) l.push(' no cdp enable');
   if (f.lldpTx === false) l.push(' no lldp transmit');
   if (f.lldpRx === false) l.push(' no lldp receive');
+  for (const x of f.extra ?? []) l.push(` ${x}`);
   if (!f.adminUp) l.push(' shutdown');
   if (f.kind === 'phys' && d.kind === 'router') {
     l.push(f.duplex ? ` duplex ${f.duplex}` : ' duplex auto', f.speed ? ` speed ${f.speed}` : ' speed auto');
@@ -3313,7 +3584,8 @@ function ifaceConfig(d: Device, f: Iface): string[] {
 export function runningConfig(st: SimState, d: Device, header: boolean): string {
   void st;
   const l: string[] = [];
-  l.push('!', 'version 15.2', 'no service pad', 'service timestamps debug datetime msec', 'service timestamps log datetime msec');
+  const ts = (k: string) => d.extra.find((x) => x.startsWith(`service timestamps ${k} `)) ?? `service timestamps ${k} datetime msec`;
+  l.push('!', 'version 15.2', 'no service pad', ts('debug'), ts('log'));
   l.push(d.extra.includes('service password-encryption') ? 'service password-encryption' : 'no service password-encryption', '!', `hostname ${d.hostname}`, '!', 'boot-start-marker', 'boot-end-marker', '!');
   if (d.enableSecret) l.push(`enable secret 5 $1$${fakeHash(d.enableSecret)}`);
   for (const x of d.extra.filter((x) => x.startsWith('enable password'))) l.push(shownSecret(d, x));
@@ -3325,6 +3597,7 @@ export function runningConfig(st: SimState, d: Device, header: boolean): string 
   l.push('!');
   if (!d.domainLookup) l.push('no ip domain-lookup');
   for (const x of d.extra.filter((x) => x.startsWith('ip domain-name'))) l.push(x);
+  for (const k of ['ip name-server', 'login block-for', 'security passwords', 'boot system', 'config-register']) for (const x of d.extra.filter((x) => x.startsWith(k))) l.push(x);
   if (d.kind === 'l3switch' && d.ipRouting) l.push('ip routing');
   l.push('!');
   if (d.v6Routing) l.push('ipv6 unicast-routing', '!');
@@ -3349,7 +3622,7 @@ export function runningConfig(st: SimState, d: Device, header: boolean): string 
   if (d.defaultGateway) l.push(`ip default-gateway ${d.defaultGateway}`);
   if (d.cdp === false) l.push('no cdp run');
   if (d.lldp) l.push('lldp run');
-  l.push('ip forward-protocol nd', 'ip http server', 'ip http secure-server', '!');
+  l.push('ip forward-protocol nd', ...['ip http server', 'ip http secure-server'].map((k) => (d.extra.includes(`no ${k}`) ? `no ${k}` : k)), '!');
   for (const r of d.routes) l.push(`ip route ${r.net} ${r.mask}${r.iface ? ' ' + r.iface : ''}${r.nh ? ' ' + r.nh : ''}${r.ad !== 1 ? ' ' + r.ad : ''}`);
   if (d.routes.length) l.push('!');
   for (const r of d.routes6 ?? []) l.push(`ipv6 route ${r.net}/${r.len}${r.iface ? ' ' + r.iface : ''}${r.nh ? ' ' + r.nh : ''}${r.ad !== 1 ? ' ' + r.ad : ''}`);
@@ -3520,7 +3793,7 @@ function showSwitchport(c: Ctx) {
       `Access Mode VLAN: ${vname(f.accessVlan)}`,
       `Trunking Native Mode VLAN: ${vname(f.nativeVlan)}`,
       'Administrative Native VLAN tagging: enabled',
-      'Voice VLAN: none',
+      `Voice VLAN: ${f.voiceVlan ? `${f.voiceVlan} (${c.d.vlans[String(f.voiceVlan)] ?? 'Inactive'})` : 'none'}`,
       'Administrative private-vlan host-association: none',
       'Administrative private-vlan mapping: none',
       'Operational private-vlan: none',
