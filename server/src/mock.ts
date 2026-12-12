@@ -42,6 +42,45 @@ export async function runMockTurn(tools: ToolDef[], userText: string, say: (t: s
     return;
   }
 
+  if (/whiteboard/i.test(userText)) {
+    await call('whiteboard', {
+      title: 'How a switch learns MAC addresses',
+      steps: [
+        { say: 'Here is one switch, SW1, with three PCs on ports 1, 2 and 3.', draw: [
+          { kind: 'node', x: 500, y: 120, device: 'switch', label: 'SW1' },
+          { kind: 'node', x: 200, y: 430, device: 'pc', label: 'PC1  aaaa' },
+          { kind: 'node', x: 500, y: 430, device: 'pc', label: 'PC2  bbbb' },
+          { kind: 'node', x: 800, y: 430, device: 'pc', label: 'PC3  cccc' },
+          { kind: 'line', x1: 470, y1: 150, x2: 220, y2: 395 },
+          { kind: 'line', x1: 500, y1: 160, x2: 500, y2: 390 },
+          { kind: 'line', x1: 530, y1: 150, x2: 780, y2: 395 },
+          { kind: 'text', x: 395, y: 200, text: 'Gi0/1', size: 16 },
+          { kind: 'text', x: 510, y: 215, text: 'Gi0/2', size: 16 },
+          { kind: 'text', x: 570, y: 200, text: 'Gi0/3', size: 16 },
+        ] },
+        { say: 'The MAC table starts empty. The switch knows nothing yet.', draw: [
+          { kind: 'box', x: 690, y: 30, w: 280, h: 150, label: 'MAC table', color: 'blue' },
+        ] },
+        { say: 'PC1 sends a frame to PC2. It arrives on Gi0/1 with source MAC aaaa.', draw: [
+          { kind: 'arrow', x1: 175, y1: 370, x2: 400, y2: 160, label: 'src aaaa  dst bbbb', color: 'orange' },
+        ] },
+        { say: 'The switch learns from the SOURCE address: aaaa lives on Gi0/1.', draw: [
+          { kind: 'text', x: 720, y: 110, text: 'aaaa -> Gi0/1', size: 20, color: 'green' },
+          { kind: 'highlight', x: 705, y: 85, w: 220, h: 36 },
+        ] },
+        { say: 'bbbb is not in the table yet, so the switch floods the frame out every other port in the VLAN.', draw: [
+          { kind: 'arrow', x1: 540, y1: 250, x2: 540, y2: 380, label: 'flood', color: 'red', dashed: true },
+          { kind: 'arrow', x1: 600, y1: 160, x2: 830, y2: 370, label: 'flood', color: 'red', dashed: true },
+        ] },
+        { say: 'Exam trap: a switch never learns from the destination MAC. Only replies teach it where bbbb lives.', draw: [
+          { kind: 'text', x: 60, y: 560, text: 'Learn: source MAC.  Forward: destination MAC.', size: 24, color: 'purple' },
+        ] },
+      ],
+    });
+    await stream('(Mock tutor.) Step through the **Board** on the right. When you are done: which address does the switch learn from?');
+    return;
+  }
+
   if (/\blab\b/i.test(userText)) {
     await stream('(Mock tutor.) Time to do it for real. ');
     await call('deploy_lab', { lab: 'ccna-routing', node: 'R1', task: 'Make PC1 ping SRV1 (192.168.30.50) using static routes on R1 and R3.' });
@@ -50,6 +89,11 @@ export async function runMockTurn(tools: ToolDef[], userText: string, say: (t: s
   }
 
   if (/review|quiz/i.test(userText)) {
+    try {
+      await call('classmate_says', { kind: 'mistake', text: 'Easy one: if the switch does not know the MAC, it just drops the frame, right?' });
+    } catch {
+      /* the learner turned Sam off */
+    }
     await stream('(Mock tutor.) Quick review, mixed. ');
     await call('ask_question', {
       prompt: 'A switch receives a frame whose destination MAC is not in its MAC table. What does it do?',

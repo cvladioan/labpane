@@ -1,0 +1,41 @@
+// Tutor settings the learner can change in the app: which Claude model the tutor runs on and how hard it thinks.
+// Stored in the database; the LABPANE_MODEL / LABPANE_EFFORT environment variables are only the defaults.
+import { db } from './db.js';
+
+db.exec(`CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
+
+/** Model aliases Claude Code resolves to the newest model of each family. '' = Claude Code's own default. */
+export const MODELS = [
+  { id: '', label: 'Default', note: 'Whatever Claude Code picks for your plan' },
+  { id: 'opus', label: 'Opus', note: 'Most capable, slowest, uses the most of your plan' },
+  { id: 'sonnet', label: 'Sonnet', note: 'Fast and strong: a good everyday tutor' },
+  { id: 'haiku', label: 'Haiku', note: 'Fastest and lightest: fine for quick drills' },
+] as const;
+export const EFFORTS = ['', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type Effort = Exclude<(typeof EFFORTS)[number], ''>;
+
+export interface TutorSettings {
+  model: string;
+  effort: string;
+  classmate: boolean; // Sam, the AI classmate, joins discussions
+}
+
+const get = (k: string) => (db.prepare('SELECT value FROM settings WHERE key = ?').get(k) as { value: string } | undefined)?.value;
+const set = (k: string, v: string) => db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(k, v);
+
+export function tutorSettings(): TutorSettings {
+  return { model: get('tutor.model') ?? process.env.LABPANE_MODEL ?? '', effort: get('tutor.effort') ?? process.env.LABPANE_EFFORT ?? '', classmate: (get('tutor.classmate') ?? '1') === '1' };
+}
+
+export function saveTutorSettings(s: Partial<TutorSettings>): TutorSettings {
+  if (s.model !== undefined) {
+    if (!MODELS.some((m) => m.id === s.model)) throw new Error(`Unknown model ${s.model}`);
+    set('tutor.model', s.model);
+  }
+  if (s.effort !== undefined) {
+    if (!(EFFORTS as readonly string[]).includes(s.effort)) throw new Error(`Unknown effort ${s.effort}`);
+    set('tutor.effort', s.effort);
+  }
+  if (s.classmate !== undefined) set('tutor.classmate', s.classmate ? '1' : '0');
+  return tutorSettings();
+}

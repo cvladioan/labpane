@@ -197,8 +197,30 @@ export interface PracticePane {
   topology?: Topology; // the map that goes with the current item (module default, item or lab override)
 }
 
+/** One thing drawn on the whiteboard. Coordinates are on a 1000 x 600 board. */
+export type BoardShape =
+  | { kind: 'text'; x: number; y: number; text: string; size?: number; color?: BoardColor }
+  | { kind: 'box'; x: number; y: number; w: number; h: number; label?: string; color?: BoardColor }
+  | { kind: 'node'; x: number; y: number; device: 'router' | 'switch' | 'pc' | 'server' | 'cloud' | 'firewall' | 'ap'; label?: string }
+  | { kind: 'line'; x1: number; y1: number; x2: number; y2: number; label?: string; dashed?: boolean; color?: BoardColor }
+  | { kind: 'arrow'; x1: number; y1: number; x2: number; y2: number; label?: string; dashed?: boolean; color?: BoardColor }
+  | { kind: 'circle'; x: number; y: number; r: number; label?: string; color?: BoardColor }
+  | { kind: 'highlight'; x: number; y: number; w: number; h: number };
+export type BoardColor = 'ink' | 'blue' | 'green' | 'red' | 'orange' | 'purple';
+export interface BoardStep {
+  say: string; // the narration for this step, shown as a caption
+  draw: BoardShape[]; // what appears in this step
+  clear?: boolean; // wipe the board before drawing this step
+}
+export interface Board {
+  id: string;
+  title: string;
+  steps: BoardStep[];
+}
+
 export interface PaneState {
-  activeTab: 'read' | 'topology' | 'diagrams' | 'progress' | 'lab' | 'practice' | 'build';
+  activeTab: 'read' | 'board' | 'topology' | 'diagrams' | 'progress' | 'lab' | 'practice' | 'build';
+  board?: Board;
   lab?: LabPane;
   practice?: PracticePane;
   view?: TopoView;
@@ -225,7 +247,10 @@ export type ServerEvent =
   | { type: 'turn_start' }
   | { type: 'user_message'; text: string }
   | { type: 'turn_end'; error?: string }
-  | { type: 'concepts'; concepts: Concept[] };
+  | { type: 'concepts'; concepts: Concept[] }
+  | { type: 'classmate'; text: string; kind: ClassmateKind };
+
+export type ClassmateKind = 'question' | 'mistake' | 'idea';
 
 export interface Concept {
   id: string;
@@ -244,7 +269,7 @@ export interface Concept {
 
 export interface ChatMessage {
   id: number;
-  role: 'user' | 'assistant' | 'tool' | 'error';
+  role: 'user' | 'assistant' | 'tool' | 'error' | 'classmate';
   text: string;
   createdAt: string;
   meta?: TurnMeta;

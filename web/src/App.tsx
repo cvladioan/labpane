@@ -1,3 +1,4 @@
+import { TutorSettingsButton } from './components/TutorSettings';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, subscribe, type CourseChapter, type CourseModule, type SessionInfo } from './api';
 import type { ChatMessage, Concept, PaneState, ServerEvent, TopoView } from './types';
@@ -139,6 +140,9 @@ export default function App() {
         case 'concepts':
           setConcepts(ev.concepts);
           refreshDue();
+          break;
+        case 'classmate':
+          setMessages((m) => [...m, { id: Date.now() + Math.random(), role: 'classmate', text: ev.text, createdAt: new Date().toISOString(), meta: { kind: ev.kind } as any }]);
           break;
         case 'assistant_done':
           if (ev.text) setMessages((m) => [...m, { id: Date.now(), role: 'assistant', text: ev.text, createdAt: new Date().toISOString(), meta: ev.meta }]);
@@ -338,6 +342,7 @@ export default function App() {
             Review · {due} due
           </button>
         )}
+        <TutorSettingsButton />
         <button className="btn small ghost" onClick={() => api.logout()} title="Sign out">Sign out</button>
       </header>
       <div className={`body ${navOpen ? 'nav-open' : ''}`}>

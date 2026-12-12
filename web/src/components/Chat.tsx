@@ -17,7 +17,11 @@ const toolLabel: Record<string, string> = {
   ask_question: 'Question pinned',
   set_plan: 'Plan',
   record_understanding: 'Noted progress',
+  whiteboard: 'Whiteboard',
+  classmate_says: 'Sam',
 };
+
+const SAM_TAG: Record<string, string> = { mistake: 'Is Sam right?', question: 'Sam asks', idea: 'Sam suggests' };
 
 export function Chat(props: {
   messages: ChatMessage[];
@@ -89,10 +93,18 @@ export function Chat(props: {
                 m.text
               )}
             </div>
+          ) : m.role === 'classmate' ? (
+            <div key={m.id} className="msg classmate">
+              <span className="sam-avatar" aria-hidden>S</span>
+              <div>
+                <div className="sam-name">Sam <span className="muted">· classmate{SAM_TAG[(m.meta as any)?.kind] ? ` · ${SAM_TAG[(m.meta as any).kind]}` : ''}</span></div>
+                <div className="md"><ReactMarkdown remarkPlugins={[remarkGfm]}>{m.text}</ReactMarkdown></div>
+              </div>
+            </div>
           ) : (
             <div key={m.id} className={`msg ${m.role}`}>
               <div className="md"><ReactMarkdown remarkPlugins={[remarkGfm]}>{m.text}</ReactMarkdown></div>
-              {m.meta && <div className="msg-meta">{metaText(m.meta)}</div>}
+              {m.meta && m.role === 'assistant' && <div className="msg-meta">{metaText(m.meta)}</div>}
             </div>
           )
         ))}

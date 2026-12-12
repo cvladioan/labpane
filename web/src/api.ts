@@ -103,6 +103,14 @@ export interface ExamState {
 }
 export interface ExamSummary { id: string; size: number; startedAt: string; finishedAt: string | null; score?: number; domains?: ExamDomainResult[] }
 
+export interface TutorSettingsInfo {
+  model: string;
+  effort: string;
+  classmate: boolean;
+  models: { id: string; label: string; note: string }[];
+  efforts: string[];
+}
+
 export const api = {
   flashcards: (module?: string, track = 'ccna') => fetch(`/api/flashcards?track=${track}${module ? `&module=${encodeURIComponent(module)}` : ''}`).then(j<FlashQueue>),
   flashStats: (track = 'ccna') => fetch(`/api/flashcards/stats?track=${track}`).then(j<FlashStats>),
@@ -112,6 +120,8 @@ export const api = {
   exam: (id: string) => fetch(`/api/exams/${id}`).then(j<ExamState>),
   examSave: (id: string, answers: Record<string, string | number>) => fetch(`/api/exams/${id}/answers`, { method: 'PUT', ...json({ answers }) }).then(j),
   examSubmit: (id: string, answers: Record<string, string | number>) => fetch(`/api/exams/${id}/submit`, { method: 'POST', ...json({ answers }) }).then(j<ExamResult>),
+  tutorSettings: () => fetch('/api/settings/tutor').then(j<TutorSettingsInfo>),
+  saveTutorSettings: (body: { model?: string; effort?: string; classmate?: boolean }) => fetch('/api/settings/tutor', { method: 'PUT', ...json(body) }).then(j<{ model: string; effort: string; classmate: boolean }>),
   logout: () => fetch('/api/auth/logout', { method: 'POST' }).then(() => window.dispatchEvent(new Event('labpane:unauthorized'))),
   sessions: () => fetch('/api/sessions').then(j<SessionInfo[]>),
   create: (track = 'ccna') => fetch('/api/sessions', { method: 'POST', ...json({ track }) }).then(j<SessionInfo>),

@@ -9,10 +9,12 @@ import { LabView } from './LabView';
 import { PracticeView } from './PracticeView';
 import { ReadView } from './ReadView';
 import { BuildItView } from './BuildItView';
+import { BoardView } from './BoardView';
 import { buildit } from '../api';
 
 const TABS: { id: PaneState['activeTab']; label: string }[] = [
   { id: 'read', label: 'Read' },
+  { id: 'board', label: 'Board' },
   { id: 'practice', label: 'Practice' },
   { id: 'build', label: 'Build it' },
   { id: 'topology', label: 'Topology' },
@@ -51,6 +53,7 @@ export function Pane(props: {
       (t.id !== 'practice' || pane.practice) &&
       (t.id !== 'build' || drillCount > 0) &&
       (t.id !== 'read' || pane.practice?.reading) &&
+      (t.id !== 'board' || pane.board || pane.practice?.reading || pane.activeTab === 'board') &&
       (t.id !== 'diagrams' || pane.diagrams.length > 0 || pane.activeTab === 'diagrams') &&
       (t.id !== 'lab' || showLab),
   );
@@ -62,6 +65,7 @@ export function Pane(props: {
         {tabs.map((t) => (
           <button key={t.id} className={`tab ${tab === t.id ? 'on' : ''}`} onClick={() => onTab(t.id)}>
             {t.label}
+            {t.id === 'board' && pane.board && <span className="count">{pane.board.steps.length}</span>}
             {t.id === 'diagrams' && pane.diagrams.length > 0 && <span className="count">{pane.diagrams.length}</span>}
             {t.id === 'lab' && pane.lab && <span className="count live">live</span>}
             {t.id === 'practice' && pane.practice?.stats && (
@@ -75,6 +79,7 @@ export function Pane(props: {
       </div>
       <div className="pane-body">
         {tab === 'read' && <ReadView pane={pane} busy={busy} onAsk={onAsk} onTab={onTab} />}
+        {tab === 'board' && <BoardView pane={pane} busy={busy} onAsk={onAsk} />}
         {tab === 'practice' && <PracticeView sessionId={sessionId} pane={pane} busy={busy} onAsk={onAsk} onTab={onTab} />}
         {tab === 'build' && module && <BuildItView module={module} />}
         {tab === 'topology' && (

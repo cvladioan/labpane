@@ -2,6 +2,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import type { PaneState } from '../types';
 import { DISCUSS_PROMPT, StepBar, markRead } from './StepBar';
+import { BOARD_PROMPT } from './BoardView';
 
 /** The module's short lesson. Read first, then practise. */
 export function ReadView(props: { pane: PaneState; busy: boolean; onAsk: (text: string) => void; onTab: (t: PaneState['activeTab']) => void }) {
@@ -30,6 +31,9 @@ export function ReadView(props: { pane: PaneState; busy: boolean; onAsk: (text: 
           }}
         >
           Done reading: discuss it with the tutor
+        </button>
+        <button className="btn ghost" disabled={busy} onClick={() => (pane.board ? onTab('board') : onAsk(BOARD_PROMPT))}>
+          {pane.board ? 'Open the whiteboard lesson' : 'Walk me through it on the whiteboard'}
         </button>
         <button className="btn ghost" onClick={() => { markRead(p.module); onTab('practice'); }}>Skip to practice</button>
         <button className="btn ghost" onClick={() => window.dispatchEvent(new CustomEvent('labpane:cards', { detail: p.module }))}>

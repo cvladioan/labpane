@@ -84,9 +84,20 @@ const broadcast = (sessionId: string) => (ev: ServerEvent) => {
   for (const ws of subs.get(sessionId) ?? []) if (ws.readyState === ws.OPEN) ws.send(data);
 };
 
+import { EFFORTS, MODELS, saveTutorSettings, tutorSettings, type TutorSettings } from './settings.js';
+
 const TRACKS = ['ccna'];
 
 app.get('/api/health', async () => ({ ok: true }));
+
+app.get('/api/settings/tutor', async () => ({ ...tutorSettings(), models: MODELS, efforts: EFFORTS }));
+app.put<{ Body: Partial<TutorSettings> }>('/api/settings/tutor', async (req, reply) => {
+  try {
+    return saveTutorSettings({ model: req.body?.model, effort: req.body?.effort, classmate: typeof req.body?.classmate === 'boolean' ? req.body.classmate : undefined });
+  } catch (e: any) {
+    return reply.code(400).send({ error: e.message });
+  }
+});
 
 app.get('/api/sessions', async () => store.listSessions());
 
@@ -284,7 +295,7 @@ app.post<{ Params: { id: string } }>('/api/sessions/:id/stop', async (req) => {
 app.post<{ Params: { id: string }; Body: Partial<Pick<PaneState, 'activeTab' | 'activeDiagram' | 'hop' | 'view'>> & { labNode?: string } }>('/api/sessions/:id/pane', async (req, reply) => {
   if (!store.getSession(req.params.id)) return reply.code(404).send({ error: 'Not found' });
   const b = req.body ?? {};
-  const tabs = ['read', 'topology', 'diagrams', 'progress', 'lab', 'practice', 'build'];
+  const tabs = ['read', 'board', 'topology', 'diagrams', 'progress', 'lab', 'practice', 'build'];
   const views = ['physical', 'l2', 'l3', 'ospf'];
   if (b.activeTab !== undefined && !tabs.includes(b.activeTab)) return reply.code(400).send({ error: 'bad tab' });
   if (b.view !== undefined && !views.includes(b.view)) return reply.code(400).send({ error: 'bad view' });

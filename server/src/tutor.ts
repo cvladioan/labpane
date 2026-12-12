@@ -1,4 +1,5 @@
 import { query, tool, createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
+import { tutorSettings, type Effort } from './settings.js';
 import { z } from 'zod';
 import { readFileSync, readdirSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
@@ -14,7 +15,7 @@ import { moduleStats, recentMisses, itemById, allItems, addCustomItem, MASTERY }
 import { PracticeError, practiceNext, gradePractice, checkLabItem, showItem } from './practice/service.js';
 import { checkAnswer } from './practice/check.js';
 import type { PracticeItem } from './practice/types.js';
-import type { PaneState, ServerEvent, Topology, TopoNode, TopoLink, TurnMeta } from './types.js';
+import type { BoardStep, PaneState, ServerEvent, Topology, TopoNode, TopoLink, TurnMeta } from './types.js';
 
 const contentDir = process.env.LABPANE_CONTENT ?? path.resolve('content');
 
@@ -27,6 +28,7 @@ export type Emit = (ev: ServerEvent) => void;
 const ok = (text: string) => ({ content: [{ type: 'text' as const, text }] });
 const fail = (text: string) => ({ content: [{ type: 'text' as const, text }], isError: true });
 
+const BOARD_COLOR = z.enum(['ink', 'blue', 'green', 'red', 'orange', 'purple']).optional();
 const nodeKind = z.enum(['router', 'switch', 'l3switch', 'pc', 'server', 'cloud', 'firewall', 'ap', 'phone']);
 const portState = z.enum(['forwarding', 'blocking', 'down', 'root', 'designated', 'alternate', 'err-disabled']);
 const ifaceSchema = z.object({
@@ -327,6 +329,54 @@ export function tutorTools(sessionId: string, track: string, emit: Emit) {
       },
     ),
     tool(
+      'whiteboard',
+      'Teach on the Board tab: a whiteboard lesson the learner steps through. Each step has one short narration (say) and the shapes that appear with it, drawn in as the step plays. Build the picture up step by step (6-10 steps), like a teacher at a board: draw the devices first, then add arrows, labels and highlights as you explain. Board is 1000 wide x 600 high, origin top left; keep shapes inside, leave 40px margins, keep text short (labels under 30 chars, text under 60). Set clear on a step only to start a fresh picture.',
+      {
+        title: z.string(),
+        steps: z
+          .array(
+            z.object({
+              say: z.string().describe('1-3 short sentences, spoken while this step is drawn'),
+              clear: z.boolean().optional(),
+              draw: z.array(
+                z.discriminatedUnion('kind', [
+                  z.object({ kind: z.literal('text'), x: z.number(), y: z.number(), text: z.string(), size: z.number().optional().describe('font px, default 22'), color: BOARD_COLOR }),
+                  z.object({ kind: z.literal('box'), x: z.number(), y: z.number(), w: z.number(), h: z.number(), label: z.string().optional(), color: BOARD_COLOR }),
+                  z.object({ kind: z.literal('node'), x: z.number(), y: z.number(), device: z.enum(['router', 'switch', 'pc', 'server', 'cloud', 'firewall', 'ap']), label: z.string().optional() }),
+                  z.object({ kind: z.literal('line'), x1: z.number(), y1: z.number(), x2: z.number(), y2: z.number(), label: z.string().optional(), dashed: z.boolean().optional(), color: BOARD_COLOR }),
+                  z.object({ kind: z.literal('arrow'), x1: z.number(), y1: z.number(), x2: z.number(), y2: z.number(), label: z.string().optional(), dashed: z.boolean().optional(), color: BOARD_COLOR }),
+                  z.object({ kind: z.literal('circle'), x: z.number(), y: z.number(), r: z.number(), label: z.string().optional(), color: BOARD_COLOR }),
+                  z.object({ kind: z.literal('highlight'), x: z.number(), y: z.number(), w: z.number(), h: z.number() }),
+                ]),
+              ),
+            }),
+          )
+          .min(1)
+          .max(16),
+      },
+      async ({ title, steps }) => {
+        update((p) => {
+          p.board = { id: randomUUID(), title, steps: steps as BoardStep[] };
+          p.activeTab = 'board';
+        });
+        note('whiteboard', `${title} (${steps.length} steps)`);
+        return ok(`Board shown with ${steps.length} steps. The learner steps through it at their own pace; keep your chat message to one line pointing at it, then check understanding after.`);
+      },
+    ),
+    tool(
+      'classmate_says',
+      'Let Sam, the learner\'s AI classmate, say something in the chat (shown as Sam\'s own bubble, before your text). Sam is a fellow CCNA student: friendly, curious, sometimes wrong. Use Sam in discussions for a naive question the learner can answer, or a typical misconception the learner should catch and correct. Never let Sam be right when stating a mistake, and never correct Sam yourself in the same turn: ask the learner what they think of what Sam said.',
+      {
+        text: z.string().describe("Sam's words, first person, one or two casual sentences"),
+        kind: z.enum(['question', 'mistake', 'idea']),
+      },
+      async ({ text, kind }) => {
+        if (!tutorSettings().classmate) return fail('The learner turned the classmate off. Carry on without Sam.');
+        emit({ type: 'classmate', text, kind });
+        return ok('Sam said it. Now hand it to the learner: ask them to answer or correct Sam.');
+      },
+    ),
+    tool(
       'ask_question',
       "Pin a question in a card at the bottom of the pane, visible on every tab, so the learner can look at the topology or diagram while answering. The answer arrives as the learner's next chat message. One question at a time.",
       {
@@ -537,7 +587,7 @@ export function tutorTools(sessionId: string, track: string, emit: Emit) {
     tool(
       'focus_tab',
       "Switch the pane to a tab. progress shows the learner's concept map.",
-      { tab: z.enum(['topology', 'diagrams', 'progress', 'lab', 'practice']) },
+      { tab: z.enum(['board', 'topology', 'diagrams', 'progress', 'lab', 'practice']) },
       async ({ tab }) => {
         update((p) => {
           p.activeTab = tab;
@@ -733,10 +783,23 @@ export async function runTurn(sessionId: string, userText: string, emit: Emit) {
     .map((c) => `- ${c.name} [${c.id}, ${c.kind}]`)
     .join('\n');
   const fault = pane.fault?.status === 'open' ? `Symptom: ${pane.fault.symptom}\nAnswer: ${JSON.stringify(pane.fault.answer)}` : '';
-  const tools = tutorTools(sessionId, session.track, emit);
+  let text = '';
+  // Sam's bubble must land between the tutor's paragraphs: close the tutor's message so far, then show Sam.
+  const turnEmit: Emit = (ev) => {
+    if (ev.type === 'classmate') {
+      const before = text.trim();
+      if (before) {
+        store.addMessage(sessionId, 'assistant', before);
+        emit({ type: 'assistant_done', text: before });
+      }
+      text = '';
+      store.addMessage(sessionId, 'classmate', ev.text, { kind: ev.kind });
+    }
+    emit(ev);
+  };
+  const tools = tutorTools(sessionId, session.track, turnEmit);
   const server = createSdkMcpServer({ name: 'tutor', version: '1.0.0', tools });
 
-  let text = '';
   let error: string | undefined;
   const started = Date.now();
   let meta: TurnMeta | undefined;
@@ -759,8 +822,8 @@ export async function runTurn(sessionId: string, userText: string, emit: Emit) {
         settingSources: [],
         includePartialMessages: true,
         resume: session.claude_session_id ?? undefined,
-        model: process.env.LABPANE_MODEL || undefined,
-        effort: (process.env.LABPANE_EFFORT as any) || undefined,
+        model: tutorSettings().model || undefined,
+        effort: (tutorSettings().effort as Effort) || undefined,
         cwd: workDir,
         abortController: abort,
         maxTurns: 30,
