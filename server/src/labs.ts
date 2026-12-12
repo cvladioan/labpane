@@ -3,6 +3,7 @@
 import net from 'node:net';
 import { existsSync } from 'node:fs';
 import type { Topology } from './types.js';
+import { isSimLab, simList, simDeploy, simDestroy, simExec, simShell, simDefs } from './sim/labs.js';
 
 export const HELPER_SOCKET = process.env.LABPANE_HELPER_SOCKET ?? '/run/labpane/helper.sock';
 
@@ -14,6 +15,7 @@ export interface LabMeta {
   cli?: string;
   nodes: Record<string, { kind: 'router' | 'switch' | 'host'; shell: string[] }>;
   topology?: Topology;
+  sim?: boolean; // runs in Labpane's own IOS simulator (no helper needed)
 }
 export interface LabInfo {
   id: string;
@@ -21,12 +23,14 @@ export interface LabInfo {
   nodes: Record<string, string>; // node -> container state ("running", ...)
 }
 
-export const labsAvailable = () => existsSync(HELPER_SOCKET);
+export const helperAvailable = () => existsSync(HELPER_SOCKET);
+/** Labs exist when the containerlab helper is installed or simulator labs are defined. */
+export const labsAvailable = () => helperAvailable() || simDefs().size > 0;
 
 /** One request, one JSON line back. */
 export function helperCall<T = any>(req: Record<string, unknown>, timeoutMs = 30_000): Promise<T> {
   return new Promise((resolve, reject) => {
-    if (!labsAvailable()) return reject(new Error('Real labs are not installed on this server (no lab helper socket).'));
+    if (!helperAvailable()) return reject(new Error('Real labs are not installed on this server (no lab helper socket).'));
     const sock = net.createConnection(HELPER_SOCKET);
     let buf = '';
     const timer = setTimeout(() => {
@@ -55,23 +59,28 @@ export function helperCall<T = any>(req: Record<string, unknown>, timeoutMs = 30
 }
 
 export async function listLabs(): Promise<LabInfo[]> {
-  const r = await helperCall<{ ok: boolean; labs: LabInfo[]; error?: string }>({ op: 'list' });
-  if (!r.ok) throw new Error(r.error ?? 'list failed');
-  return r.labs;
+  const sim = simList() as LabInfo[];
+  if (!helperAvailable()) return sim;
+  const r = await helperCall<{ ok: boolean; labs: LabInfo[]; error?: string }>({ op: 'list' }).catch((e) => ({ ok: false, labs: [], error: String(e?.message ?? e) }));
+  if (!r.ok) {
+    if (sim.length) return sim;
+    throw new Error(r.error ?? 'list failed');
+  }
+  return [...sim, ...r.labs];
 }
 
 export async function getLab(id: string): Promise<LabInfo | undefined> {
   return (await listLabs()).find((l) => l.id === id);
 }
 
-export const deployLab = (lab: string) =>
-  helperCall<{ ok: boolean; output?: string; error?: string; nodes?: Record<string, string> }>({ op: 'deploy', lab }, 15 * 60_000);
+export const deployLab = async (lab: string) =>
+  isSimLab(lab) ? simDeploy(lab) : helperCall<{ ok: boolean; output?: string; error?: string; nodes?: Record<string, string> }>({ op: 'deploy', lab }, 15 * 60_000);
 
-export const destroyLab = (lab: string) =>
-  helperCall<{ ok: boolean; output?: string; error?: string }>({ op: 'destroy', lab }, 5 * 60_000);
+export const destroyLab = async (lab: string) =>
+  isSimLab(lab) ? simDestroy(lab) : helperCall<{ ok: boolean; output?: string; error?: string }>({ op: 'destroy', lab }, 5 * 60_000);
 
-export const execLab = (lab: string, node: string, command: string) =>
-  helperCall<{ ok: boolean; output?: string; error?: string }>({ op: 'exec', lab, node, argv: [command] }, 60_000);
+export const execLab = async (lab: string, node: string, command: string) =>
+  isSimLab(lab) ? simExec(lab, node, command) : helperCall<{ ok: boolean; output?: string; error?: string }>({ op: 'exec', lab, node, argv: [command] }, 60_000);
 
 export interface ShellStream {
   write(data: Buffer | string): void;
@@ -86,6 +95,7 @@ export function openShell(
   size: { cols: number; rows: number },
   on: { data: (b: Buffer) => void; exit: (info: { code?: number; error?: string }) => void },
 ): ShellStream {
+  if (isSimLab(lab)) return simShell(lab, node, on);
   const sock = net.createConnection(HELPER_SOCKET);
   let started = false;
   let ended = false;

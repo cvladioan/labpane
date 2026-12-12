@@ -5,6 +5,7 @@ modules:
 - id: ch04-access
   title: VLANs and access ports
   topology: ccna-reference
+  lab: sw-vlans
   exam: ['2.2']
   lesson: 3
   objectives: [Create VLANs and assign access ports, Predict which hosts can talk at layer 2, Configure a voice VLAN]
@@ -172,9 +173,90 @@ modules:
     options: [VLAN 40 does not exist in the VLAN database, Fa0/4 is administratively shut down, Fa0/4 has negotiated itself into a trunk, VLAN 40 is configured as the native VLAN]
     answer: 0
     explain: The port points at a VLAN that was deleted or never created. Create it with vlan 40.
+  - id: sim1
+    type: lab
+    lab: sw-vlans
+    level: 2
+    prompt: In the VLANs lab, create VLAN 10 named SALES and VLAN 20 named HR on SW1. Check your work with `show vlan brief`.
+    hints:
+    - '`vlan 10` in global configuration mode takes you into (config-vlan)#, where `name SALES` sets the name.'
+    - 'VLAN names are case-sensitive in the check: SALES and HR.'
+    checks:
+    - node: SW1
+      command: show vlan brief
+      expect: ^10\s+SALES\s+active
+      label: VLAN 10 SALES exists
+    - node: SW1
+      command: show vlan brief
+      expect: ^20\s+HR\s+active
+      label: VLAN 20 HR exists
+    explain: vlan 10 / name SALES / vlan 20 / name HR. On a 2960 the VLANs live in vlan.dat, not in the running-config.
+  - id: sim2
+    type: lab
+    lab: sw-vlans
+    level: 2
+    prompt: Make Fa0/1 and Fa0/2 static access ports in VLAN 10, and Fa0/3 and Fa0/4 static access ports in VLAN 20.
+    hints:
+    - '`interface range fa0/1 - 2` configures both ports at once.'
+    - 'Two commands per port: `switchport mode access` and `switchport access vlan 10`.'
+    checks:
+    - node: SW1
+      command: show vlan brief
+      expect: ^10\s+SALES\s+active\s+Fa0/1, Fa0/2$
+      label: Fa0/1 and Fa0/2 are in VLAN 10
+    - node: SW1
+      command: show vlan brief
+      expect: ^20\s+HR\s+active\s+Fa0/3, Fa0/4$
+      label: Fa0/3 and Fa0/4 are in VLAN 20
+    - node: SW1
+      command: show interfaces fa0/3 switchport
+      expect: 'Administrative Mode: static access'
+      label: Fa0/3 is a static access port (no DTP)
+    explain: interface range fa0/1 - 2 / switchport mode access / switchport access vlan 10, then the same for fa0/3 - 4 with VLAN 20.
+  - id: sim3
+    type: lab
+    lab: sw-vlans
+    level: 3
+    prompt: All four PCs are in 192.168.1.0/24. With the VLANs in place, show that PC1 still reaches PC2 (192.168.1.12) but no longer reaches PC3 (192.168.1.13). Run the pings from PC1's terminal.
+    hints:
+    - 'Same subnet does not mean same LAN: a VLAN is its own broadcast domain, so PC1''s ARP request for PC3 never reaches it.'
+    checks:
+    - node: PC1
+      command: ping 192.168.1.12
+      expect: Received = [1-9]
+      label: PC1 reaches PC2 (same VLAN)
+    - node: PC1
+      command: ping 192.168.1.13
+      expect: Received = 0
+      label: PC1 cannot reach PC3 (other VLAN)
+    explain: ARP is a broadcast and broadcasts stay inside the VLAN. Without a router between VLANs, PC1 never learns PC3's MAC.
+  - id: sim4
+    type: lab
+    lab: sw-vlans
+    level: 3
+    prompt: 'Give SW1 a management address in VLAN 10: interface Vlan10 with 192.168.1.2/24, and default gateway 192.168.1.1. Then ping PC1 (192.168.1.11) from SW1.'
+    hints:
+    - '`interface vlan 10`, `ip address 192.168.1.2 255.255.255.0`, `no shutdown`.'
+    - A layer 2 switch uses `ip default-gateway`, not a default route.
+    - The SVI comes up only while VLAN 10 exists and has an active port in it.
+    checks:
+    - node: SW1
+      command: show ip interface brief
+      expect: ^Vlan10\s+192\.168\.1\.2\s+YES manual up\s+up
+      label: Vlan10 is up/up with 192.168.1.2
+    - node: SW1
+      command: show running-config
+      expect: ^ip default-gateway 192\.168\.1\.1$
+      label: Default gateway is 192.168.1.1
+    - node: SW1
+      command: ping 192.168.1.11
+      expect: Success rate is [1-9]
+      label: SW1 can ping PC1
+    explain: 'interface vlan 10 / ip address 192.168.1.2 255.255.255.0 / no shutdown / exit / ip default-gateway 192.168.1.1. The first ping often shows ''.!!!!'': the first echo is lost while SW1 ARPs.'
 - id: ch04-trunks
   title: 802.1Q trunks and the native VLAN
   topology: ccna-reference
+  lab: sw-trunk
   exam: ['2.1']
   lesson: 3
   objectives: [Configure trunks and allowed VLAN lists, Explain tagging and the native VLAN, 'Diagnose trunk mismatches (mode, native, allowed list)']
@@ -347,9 +429,123 @@ modules:
     options: [VLAN 1, VLAN 0, VLAN 99, VLAN 1002]
     answer: 0
     explain: Best practice is to change it to an unused VLAN on both ends.
+  - id: sim1
+    type: lab
+    lab: sw-trunk
+    level: 2
+    prompt: In the trunk lab, both switches leave Gi0/1 at the default. Look at `show interfaces gi0/1 switchport` on SW1 first (is it trunking?), then make Gi0/1 a static trunk on both SW1 and SW2.
+    hints:
+    - 'Default on a 2960 is dynamic auto. Auto + auto never forms a trunk: neither side asks.'
+    - '`switchport mode trunk` on each side.'
+    checks:
+    - node: SW1
+      command: show interfaces trunk
+      expect: ^Gi0/1\s+on\s+802\.1q\s+trunking
+      label: SW1 Gi0/1 is a static trunk
+    - node: SW2
+      command: show interfaces trunk
+      expect: ^Gi0/1\s+on\s+802\.1q\s+trunking
+      label: SW2 Gi0/1 is a static trunk
+    explain: Two dynamic auto ports stay access ports. switchport mode trunk on both ends gives Mode 'on' in show interfaces trunk.
+  - id: sim2
+    type: lab
+    lab: sw-trunk
+    level: 2
+    prompt: With the trunk up, PC1 must reach PC2 (VLAN 10, 192.168.10.12) and PC3 must reach PC4 (VLAN 20, 192.168.20.14).
+    hints:
+    - 'If a ping fails, check `show interfaces trunk`: are VLANs 10 and 20 in ''allowed and active''?'
+    checks:
+    - node: PC1
+      command: ping 192.168.10.12
+      expect: Received = [1-9]
+      label: PC1 reaches PC2 across the trunk
+    - node: PC3
+      command: ping 192.168.20.14
+      expect: Received = [1-9]
+      label: PC3 reaches PC4 across the trunk
+    explain: The trunk tags each frame with its VLAN (802.1Q) so one link carries both VLANs.
+  - id: sim3
+    type: lab
+    lab: sw-trunk
+    level: 3
+    prompt: 'Prune the trunk: allow only VLANs 10, 20 and 99 on Gi0/1 of both switches. Both VLANs must still work.'
+    hints:
+    - '`switchport trunk allowed vlan 10,20,99` replaces the list. `add` and `remove` change it.'
+    checks:
+    - node: SW1
+      command: show interfaces trunk
+      expect: ^Gi0/1\s+10,20,99$
+      label: SW1 allows 10,20,99
+    - node: SW2
+      command: show interfaces trunk
+      expect: ^Gi0/1\s+10,20,99$
+      label: SW2 allows 10,20,99
+    - node: PC3
+      command: ping 192.168.20.14
+      expect: Received = [1-9]
+      label: VLAN 20 still works
+    explain: 'switchport trunk allowed vlan 10,20,99 on both ends. Forgetting ''add'' later (switchport trunk allowed vlan 30) would wipe the list: a classic outage.'
+  - id: sim4
+    type: lab
+    lab: sw-trunk
+    level: 3
+    prompt: Create VLAN 99 named NATIVE on both switches and make it the native VLAN of the trunk on both sides.
+    hints:
+    - '`switchport trunk native vlan 99` on Gi0/1, both switches.'
+    - The native VLAN must match on both ends, or untagged frames land in the wrong VLAN.
+    checks:
+    - node: SW1
+      command: show interfaces trunk
+      expect: ^Gi0/1\s+on\s+802\.1q\s+trunking\s+99$
+      label: SW1 native VLAN is 99
+    - node: SW2
+      command: show interfaces trunk
+      expect: ^Gi0/1\s+on\s+802\.1q\s+trunking\s+99$
+      label: SW2 native VLAN is 99
+    - node: SW1
+      command: show vlan brief
+      expect: ^99\s+NATIVE\s+active
+      label: VLAN 99 NATIVE exists on SW1
+    explain: vlan 99 / name NATIVE, then switchport trunk native vlan 99 on each trunk end.
+  - id: sim5
+    type: lab
+    lab: sw-trunk
+    level: 3
+    prompt: Turn DTP off on the trunk ports of both switches, and confirm with `show interfaces gi0/1 switchport`.
+    hints:
+    - '`switchport nonegotiate` works only on a port that is already access or trunk, not dynamic.'
+    checks:
+    - node: SW1
+      command: show interfaces gi0/1 switchport
+      expect: 'Negotiation of Trunking: Off'
+      label: SW1 sends no DTP
+    - node: SW2
+      command: show interfaces gi0/1 switchport
+      expect: 'Negotiation of Trunking: Off'
+      label: SW2 sends no DTP
+    explain: 'switchport nonegotiate stops DTP frames: a best practice so a rogue device cannot negotiate a trunk.'
+  - id: sim6
+    type: lab
+    lab: sw-trunk-broken
+    level: 4
+    prompt: 'Troubleshooting lab (it starts broken): neither PC1 to PC2 (VLAN 10) nor PC3 to PC4 (VLAN 20) works. There are two faults on the link between the switches. Find them with show commands and fix them.'
+    hints:
+    - Compare `show interfaces trunk` on both switches. A switch that lists no trunk at all is a clue.
+    - Then compare the allowed VLAN lists.
+    checks:
+    - node: PC1
+      command: ping 192.168.10.12
+      expect: Received = [1-9]
+      label: VLAN 10 works end to end
+    - node: PC3
+      command: ping 192.168.20.14
+      expect: Received = [1-9]
+      label: VLAN 20 works end to end
+    explain: 'SW2 Gi0/1 was ''switchport mode access'' (tagged frames are dropped), and SW1 allowed only VLAN 10 on the trunk. Fix: switchport mode trunk on SW2, switchport trunk allowed vlan add 20 (or all) on SW1.'
 - id: ch04-intervlan
   title: Inter-VLAN routing (ROAS and SVIs)
   topology: ccna-reference
+  lab: sw-roas
   exam: ['2.1']
   lesson: 4
   objectives: [Configure router-on-a-stick subinterfaces, Configure SVIs on a layer 3 switch, Trace a packet between VLANs and name what changes per hop]
@@ -503,6 +699,123 @@ modules:
     options: [VLAN 30 is not allowed on the trunk to R1, G0/0.30 needs the native keyword, ip routing is missing on R1, The PCs need R1's physical G0/0 IP as gateway]
     answer: 0
     explain: switchport trunk allowed vlan add 30 on the switch port facing R1.
+  - id: sim1
+    type: lab
+    lab: sw-roas
+    level: 2
+    prompt: 'Router-on-a-stick lab: make SW1 Gi0/1 (toward R1) a static trunk.'
+    hints:
+    - R1's port is still shut down, so the trunk will not show in `show interfaces trunk` yet. Check `show interfaces gi0/1 switchport`.
+    checks:
+    - node: SW1
+      command: show interfaces gi0/1 switchport
+      expect: 'Administrative Mode: trunk'
+      label: SW1 Gi0/1 is set to trunk
+    explain: interface gi0/1 / switchport mode trunk. A router does not speak DTP, so the switch side must be a static trunk.
+  - id: sim2
+    type: lab
+    lab: sw-roas
+    level: 3
+    prompt: 'On R1, bring Gi0/0 up and create subinterfaces: Gi0/0.10 for VLAN 10 with 192.168.10.1/24 and Gi0/0.20 for VLAN 20 with 192.168.20.1/24.'
+    hints:
+    - '`interface g0/0.10`, then `encapsulation dot1Q 10` BEFORE `ip address`.'
+    - The physical Gi0/0 needs `no shutdown`; it carries no IP itself.
+    checks:
+    - node: R1
+      command: show ip interface brief
+      expect: ^GigabitEthernet0/0\.10\s+192\.168\.10\.1\s+YES manual up\s+up
+      label: Gi0/0.10 is up with 192.168.10.1
+    - node: R1
+      command: show ip interface brief
+      expect: ^GigabitEthernet0/0\.20\s+192\.168\.20\.1\s+YES manual up\s+up
+      label: Gi0/0.20 is up with 192.168.20.1
+    - node: R1
+      command: show running-config
+      expect: ^ encapsulation dot1Q 20$
+      label: Gi0/0.20 tags VLAN 20
+    explain: interface g0/0 / no shutdown / interface g0/0.10 / encapsulation dot1Q 10 / ip address 192.168.10.1 255.255.255.0, and the same for .20.
+  - id: sim3
+    type: lab
+    lab: sw-roas
+    level: 3
+    prompt: 'Prove inter-VLAN routing: PC1 pings PC2 (192.168.20.12), and `tracert` from PC1 shows R1 as the first hop.'
+    hints:
+    - If the very first ping is lost, that is R1 doing ARP. Ping again.
+    checks:
+    - node: PC1
+      command: ping 192.168.20.12
+      expect: Received = [1-9]
+      label: PC1 reaches PC2 through R1
+    - node: PC1
+      command: tracert 192.168.20.12
+      expect: ^\s+1\s.*192\.168\.10\.1$
+      label: R1 (192.168.10.1) is the first hop
+    explain: The frame goes up the trunk tagged 10, R1 routes it out Gi0/0.20 tagged 20, and SW1 delivers it to PC2.
+  - id: sim4
+    type: lab
+    lab: sw-roas
+    level: 4
+    prompt: 'Make VLAN 99 the native VLAN on the trunk at both ends: on SW1 (create VLAN 99 too) and on R1 with Gi0/0.99, `encapsulation dot1Q 99 native` and 192.168.99.1/24. VLANs 10 and 20 must keep working.'
+    hints:
+    - On the router, the `native` keyword makes that subinterface send and receive untagged frames.
+    checks:
+    - node: SW1
+      command: show interfaces trunk
+      expect: ^Gi0/1\s+on\s+802\.1q\s+trunking\s+99$
+      label: SW1 native VLAN is 99
+    - node: R1
+      command: show running-config
+      expect: ^ encapsulation dot1Q 99 native$
+      label: R1 Gi0/0.99 is the native subinterface
+    - node: PC1
+      command: ping 192.168.20.12
+      expect: Received = [1-9]
+      label: Inter-VLAN routing still works
+    explain: 'SW1: vlan 99, interface gi0/1, switchport trunk native vlan 99. R1: interface g0/0.99, encapsulation dot1Q 99 native, ip address 192.168.99.1 255.255.255.0.'
+  - id: sim5
+    type: lab
+    lab: sw-l3
+    level: 3
+    prompt: 'Layer 3 switch lab: on DSW1 create SVIs Vlan10 (192.168.10.1/24) and Vlan20 (192.168.20.1/24) and turn on IP routing, so PC1 pings PC2.'
+    hints:
+    - Without `ip routing` a multilayer switch does not route between its SVIs.
+    - An SVI is up/up only while its VLAN has an active port.
+    checks:
+    - node: DSW1
+      command: show ip route
+      expect: ^C\s+192\.168\.10\.0/24 is directly connected, Vlan10$
+      label: Vlan10 is a connected route
+    - node: DSW1
+      command: show ip route
+      expect: ^C\s+192\.168\.20\.0/24 is directly connected, Vlan20$
+      label: Vlan20 is a connected route
+    - node: PC1
+      command: ping 192.168.20.12
+      expect: Received = [1-9]
+      label: PC1 reaches PC2 through DSW1
+    explain: ip routing / interface vlan 10 / ip address 192.168.10.1 255.255.255.0 / interface vlan 20 / ip address 192.168.20.1 255.255.255.0.
+  - id: sim6
+    type: lab
+    lab: sw-l3
+    level: 4
+    prompt: 'Same lab: make Gi0/1 a routed port with 10.0.0.1/30 toward R1 (already 10.0.0.2), give DSW1 a default route via R1, and add what R1 needs so PC1 can ping 8.8.8.8 (R1''s Loopback0).'
+    hints:
+    - '`no switchport` turns a 3560 port into a routed port.'
+    - 'R1 knows only 10.0.0.0/30: it needs routes back to 192.168.10.0/24 and 192.168.20.0/24 via 10.0.0.1.'
+    checks:
+    - node: DSW1
+      command: show running-config interface gi0/1
+      expect: ^ no switchport$
+      label: Gi0/1 is a routed port
+    - node: DSW1
+      command: show ip route
+      expect: ^S\*\s+0\.0\.0\.0/0 \[1/0\] via 10\.0\.0\.2$
+      label: DSW1 has a default route via R1
+    - node: PC1
+      command: ping 8.8.8.8
+      expect: Received = [1-9]
+      label: PC1 reaches 8.8.8.8
+    explain: 'DSW1: interface gi0/1 / no switchport / ip address 10.0.0.1 255.255.255.252 / exit / ip route 0.0.0.0 0.0.0.0 10.0.0.2. R1: ip route 192.168.10.0 255.255.255.0 10.0.0.1 and ip route 192.168.20.0 255.255.255.0 10.0.0.1 (or one summary 192.168.0.0 255.255.224.0).'
 - id: ch04-etherchannel
   title: EtherChannel, CDP and LLDP
   topology: ccna-etherchannel

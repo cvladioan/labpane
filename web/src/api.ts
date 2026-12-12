@@ -2,7 +2,7 @@ import type { ChatMessage, Concept, ModuleProgress, PaneState, PredictionResult,
 
 export interface LabInfo {
   id: string;
-  meta: { id: string; track: string; title: string; description: string; cli?: string; nodes: Record<string, { kind: string; shell: string[] }> };
+  meta: { id: string; track: string; title: string; description: string; cli?: string; nodes: Record<string, { kind: string; shell: string[] }>; sim?: boolean };
   nodes: Record<string, string>;
 }
 

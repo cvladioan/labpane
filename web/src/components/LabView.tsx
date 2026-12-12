@@ -140,15 +140,17 @@ export function LabView({ sessionId, pane, onNode, onMap, onTab }: { sessionId: 
     return (
       <div className="lab-empty">
         <h3>Pick a lab</h3>
-        <p>Each lab is a set of real routers and hosts running on your server. Ask the tutor for one, or start it here.</p>
+        <p>Simulator labs run Cisco-style switches and routers inside Labpane and start instantly. Real labs run FRR routers on your server. Ask the tutor for one, or start it here.</p>
         {labs === null && <p>Loading…</p>}
         <div className="lab-list">
           {labs?.map((l) => (
             <div key={l.id} className="lab-card">
-              <div className="lab-card-title">{l.meta.title}</div>
+              <div className="lab-card-title">
+                {l.meta.title} <span className="lab-kind">{l.meta.sim ? 'Simulator' : 'Real (FRR)'}</span>
+              </div>
               <div className="lab-card-desc">{l.meta.description}</div>
               <button disabled={!!busy} onClick={() => run('deploy', () => api.labDeploy(sessionId, l.id))}>
-                {busy === 'deploy' ? 'Starting… (up to a minute)' : Object.keys(l.nodes).length ? 'Open (running)' : 'Start lab'}
+                {busy === 'deploy' ? (l.meta.sim ? 'Starting…' : 'Starting… (up to a minute)') : Object.keys(l.nodes).length ? 'Open (running)' : 'Start lab'}
               </button>
             </div>
           ))}

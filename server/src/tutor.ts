@@ -456,7 +456,7 @@ export function tutorTools(sessionId: string, track: string, emit: Emit) {
     ),
     tool(
       'list_labs',
-      'List the real lab templates (containerlab on the server) and whether one is running. Real labs give the learner a live terminal on FRRouting routers (Cisco-like vtysh CLI) and Linux hosts.',
+      'List the lab templates and whether each is running. Simulator labs (sim: switching, VLANs, trunks, inter-VLAN routing) run in Labpane\'s own IOS-style simulator: Cisco CLI on switches and routers, PCs with ipconfig/ping/tracert/arp -a. Real labs (containerlab on the server) give FRRouting routers (Cisco-like vtysh) and Linux hosts.',
       {},
       async () => {
         if (!labsAvailable()) return fail('Real labs are not installed on this server. Teach with the simulated pane instead.');
@@ -466,7 +466,7 @@ export function tutorTools(sessionId: string, track: string, emit: Emit) {
             .map((l) => {
               const nodes = Object.entries(l.nodes);
               const state = nodes.length ? nodes.map(([n, s]) => `${n}:${s}`).join(' ') : 'not deployed';
-              return `- ${l.id} (${l.meta.track}): ${l.meta.title}. ${l.meta.description}\n  CLI: ${l.meta.cli ?? ''}\n  State: ${state}`;
+              return `- ${l.id} (${l.meta.track}${l.meta.sim ? ', simulator' : ', real'}): ${l.meta.title}. ${l.meta.description}\n  CLI: ${l.meta.cli ?? ''}\n  State: ${state}`;
             })
             .join('\n') || 'No lab templates.',
         );
@@ -509,7 +509,7 @@ export function tutorTools(sessionId: string, track: string, emit: Emit) {
     ),
     tool(
       'lab_run',
-      'Run one read-only command on a node of the running lab and get its output, to check the learner\'s work. Routers: vtysh "show ..." (e.g. "show ip route", "show ip ospf neighbor", "show running-config"), "ping <ip>", "traceroute <ip>". Hosts: "ping <ip>", "traceroute <ip>", "ip addr", "ip route", "ip neigh". You cannot change config: the learner does that.',
+      'Run one read-only command on a node of the running lab and get its output, to check the learner\'s work. Simulator labs: any IOS show command (show vlan brief, show interfaces trunk, show ip route, show running-config...), ping, traceroute; on PCs ipconfig, ping, tracert, arp -a. Real labs: routers vtysh "show ..." (e.g. "show ip route", "show ip ospf neighbor", "show running-config"), "ping <ip>", "traceroute <ip>". Hosts: "ping <ip>", "traceroute <ip>", "ip addr", "ip route", "ip neigh". You cannot change config: the learner does that.',
       { node: z.string(), command: z.string() },
       async ({ node, command }) => {
         const lab = store.getPane(sessionId).lab;

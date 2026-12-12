@@ -1,0 +1,1394 @@
+// The simulator's IOS command line: modes, keyword abbreviation, '?', Tab, error messages and show output.
+import {
+  allowedSet, findIface, formatVlanList, isIp, isMask, lenToMask, maskToLen, network, newIface, parseIfName, parseVlanList,
+  shortIf, sortIfaces, broadcastOf, ipToInt, sameNet,
+  type Device, type Iface, type SimState,
+} from './model.js';
+import {
+  baseMac, carries, l3Ifaces, lineStatus, linkUp, logChanges, opMode, peerOf, ping, probe, protoUp, routingTable,
+  snapshot, timestamp, vlanExists, type RouteEntry,
+} from './net.js';
+
+export type Mode = 'user' | 'priv' | 'config' | 'if' | 'ifrange' | 'subif' | 'vlan' | 'line';
+export interface Session {
+  dev: string;
+  mode: Mode;
+  ifs: string[]; // interfaces being configured
+  vlans: number[]; // VLANs being configured
+  line?: 'con' | 'vty';
+}
+export interface Result {
+  out: string; // text to print after the command (each line ends with \n)
+  logs: Record<string, string[]>; // log lines for consoles of other devices
+}
+
+export const newSession = (dev: string, mode: Mode = 'user'): Session => ({ dev, mode, ifs: [], vlans: [] });
+
+// ---------- command patterns ----------
+
+type Spec = { t: 'kw'; w: string[]; opt?: boolean } | { t: 'p'; p: string; opt?: boolean };
+interface Tok { s: string; at: number }
+interface Ctx {
+  st: SimState;
+  d: Device;
+  sess: Session;
+  no: boolean;
+  v: (string | undefined)[]; // one value per spec: full keyword, parameter text, or undefined (optional left out)
+  at: (i: number) => number; // token index of spec i, for '^' errors
+  raw: string;
+  now: number;
+  out: string[];
+}
+type Kinds = Device['kind'][];
+interface Cmd {
+  p: string[]; // patterns
+  modes: Mode[];
+  kinds?: Kinds;
+  noP?: string[]; // patterns allowed after "no"
+  h: (c: Ctx) => void;
+}
+
+class Invalid extends Error {
+  constructor(public tok: number) {
+    super('invalid');
+  }
+}
+
+const P: Record<string, { help: string; take: (t: Tok[], i: number, raw: string) => { n: number; v: string } | undefined }> = {
+  '<vlan>': { help: '<1-4094>  VLAN ID', take: (t, i) => (/^\d+$/.test(t[i].s) && +t[i].s >= 1 && +t[i].s <= 4094 ? { n: 1, v: String(+t[i].s) } : undefined) },
+  '<vlans>': { help: 'WORD  VLAN IDs of the allowed VLANs when this port is in trunking mode', take: (t, i) => (parseVlanList(t[i].s) ? { n: 1, v: t[i].s } : undefined) },
+  '<ip>': { help: 'A.B.C.D  IP address', take: (t, i) => (isIp(t[i].s) ? { n: 1, v: t[i].s } : undefined) },
+  '<mask>': { help: 'A.B.C.D  IP subnet mask', take: (t, i) => (isIp(t[i].s) ? { n: 1, v: t[i].s } : undefined) },
+  '<n>': { help: '<0-4294967295>  Number', take: (t, i) => (/^\d+$/.test(t[i].s) ? { n: 1, v: t[i].s } : undefined) },
+  '<ad>': { help: '<1-255>  Distance metric for this route', take: (t, i) => (/^\d+$/.test(t[i].s) && +t[i].s >= 1 && +t[i].s <= 255 ? { n: 1, v: t[i].s } : undefined) },
+  '<line#>': { help: '<0-15>  First Line number', take: (t, i) => (/^\d+$/.test(t[i].s) && +t[i].s <= 15 ? { n: 1, v: t[i].s } : undefined) },
+  '<word>': { help: 'WORD', take: (t, i) => ({ n: 1, v: t[i].s }) },
+  '<line>': { help: 'LINE', take: (t, i, raw) => ({ n: t.length - i, v: raw.slice(t[i].at).trim() }) },
+  '<if>': {
+    help: 'Interface name, e.g. GigabitEthernet0/1',
+    take: (t, i) => {
+      const one = parseIfName(t[i].s);
+      if (one) return { n: 1, v: one };
+      if (i + 1 < t.length && /^[a-z-]+$/i.test(t[i].s) && /^\d/.test(t[i + 1].s)) {
+        const two = parseIfName(t[i].s + t[i + 1].s);
+        if (two) return { n: 2, v: two };
+      }
+      return undefined;
+    },
+  },
+};
+
+function parsePattern(p: string): Spec[] {
+  return p.split(' ').map((w) => {
+    const opt = w.startsWith('[') && w.endsWith(']');
+    if (opt) w = w.slice(1, -1);
+    if (w.startsWith('{')) return { t: 'kw', w: w.slice(1, -1).split('|').map((x) => x.toLowerCase()), opt };
+    if (w.startsWith('<')) return { t: 'p', p: w, opt };
+    return { t: 'kw', w: [w.toLowerCase()], opt };
+  });
+}
+
+const HELP: Record<string, string> = {
+  enable: 'Turn on privileged commands', disable: 'Turn off privileged commands', exit: 'Exit from the EXEC', logout: 'Exit from the EXEC',
+  configure: 'Enter configuration mode', terminal: 'Configure from the terminal', copy: 'Copy from one file to another',
+  'running-config': 'Current operating configuration', 'startup-config': 'Contents of startup configuration', write: 'Write running configuration to memory',
+  memory: 'Write to NV memory', clear: 'Reset functions', 'mac': 'MAC configuration', 'address-table': 'MAC forwarding table', dynamic: 'dynamic entry type',
+  'arp-cache': 'Clear the entire ARP cache', ping: 'Send echo messages', traceroute: 'Trace route to destination', show: 'Show running system information',
+  vlan: 'VLAN commands', brief: 'VTP all VLAN status in brief', id: 'VTP VLAN status by VLAN id', interfaces: 'Interface status and configuration',
+  switchport: 'Set switching mode characteristics', trunk: 'Set trunking mode to TRUNK unconditionally', status: 'Show interface line status',
+  ip: 'IP information', interface: 'Select an interface to configure', route: 'IP routing table', arp: 'ARP table', version: 'System hardware and software status',
+  hostname: 'Set system\'s network name', routing: 'Enable IP routing', 'default-gateway': 'Specify default gateway (if not routing IP)',
+  'domain-lookup': 'Enable IP Domain Name System hostname translation', 'domain-name': 'Define the default domain name', secret: 'Assign the privileged level secret',
+  password: 'Assign the terminal connection password', line: 'Configure a terminal line', console: 'Primary terminal line', vty: 'Virtual terminal',
+  end: 'Exit from configure mode', do: 'To run exec commands in config mode', no: 'Negate a command or set its defaults', shutdown: 'Shutdown the selected interface',
+  description: 'Interface specific description', mode: 'Set trunking mode of the interface', access: 'Set access mode characteristics of the interface',
+  native: 'Set trunking native characteristics when interface is in trunking mode', allowed: 'Set allowed VLAN characteristics when interface is in trunking mode',
+  add: 'add VLANs to the current list', remove: 'remove VLANs from the current list', except: 'all VLANs except the following', all: 'all VLANs', none: 'no VLANs',
+  encapsulation: 'Set encapsulation type for an interface', dot1q: 'IEEE 802.1Q Virtual LAN', nonegotiate: 'Device will not engage in negotiation protocol on this interface',
+  address: 'Set the IP address of an interface', name: 'Ascii name of the VLAN', range: 'interface range command', login: 'Enable password checking',
+  'logging': 'Modify message logging facilities', synchronous: 'Synchronized message output', 'exec-timeout': 'Set the EXEC timeout', include: 'Include lines that match',
+  exclude: 'Exclude lines that match', begin: 'Begin with the line that matches', section: 'Filter a section of output', auto: 'Set trunking mode dynamic negotiation parameter to AUTO',
+  desirable: 'Set trunking mode dynamic negotiation parameter to DESIRABLE', speed: 'Configure speed operation.', duplex: 'Configure duplex operation.',
+  source: 'specify source address or name', repeat: 'specify repeat count', static: 'Static routes', connected: 'Connected networks', 'service': 'Modify use of network based services',
+  'password-encryption': 'Encrypt system passwords', banner: 'Define a login banner', motd: 'Set Message of the Day banner', username: 'Establish User Name Authentication',
+  privilege: 'Set user privilege level', transport: 'Define transport protocols for line', input: 'Define which protocols to use when connecting to the terminal server',
+  description_: '', clock: 'Display the system clock', history: 'Display the session command history', 'terminal_': '', length: 'Set number of lines on a screen',
+  monitor: 'Copy debug output to the current terminal line',
+};
+
+// ---------- small helpers ----------
+
+const pad = (s: string | number, n: number) => String(s).padEnd(n);
+const padL = (s: string | number, n: number) => String(s).padStart(n);
+const vlanName = (v: number) => `VLAN${String(v).padStart(4, '0')}`;
+const isSwitch = (d: Device) => d.kind === 'switch' || d.kind === 'l3switch';
+const routes = (d: Device) => d.kind === 'router' || (d.kind === 'l3switch' && d.ipRouting);
+
+function promptOf(d: Device, mode: Mode) {
+  const h = d.hostname;
+  return {
+    user: `${h}>`, priv: `${h}#`, config: `${h}(config)#`, if: `${h}(config-if)#`, ifrange: `${h}(config-if-range)#`,
+    subif: `${h}(config-subif)#`, vlan: `${h}(config-vlan)#`, line: `${h}(config-line)#`,
+  }[mode];
+}
+export const prompt = (st: SimState, s: Session) => {
+  const d = st.devices[s.dev];
+  return d.kind === 'host' ? `${d.name}>` : promptOf(d, s.mode);
+};
+
+function tokenize(line: string): Tok[] {
+  const out: Tok[] = [];
+  const re = /\S+/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(line))) out.push({ s: m[0], at: m.index });
+  return out;
+}
+
+// ---------- the command table ----------
+
+const EXEC: Mode[] = ['user', 'priv'];
+const PRIV: Mode[] = ['priv'];
+const CFG: Mode[] = ['config'];
+const IFM: Mode[] = ['if', 'ifrange', 'subif'];
+const SW: Kinds = ['switch', 'l3switch'];
+const L3: Kinds = ['router', 'l3switch'];
+const ALLDEV: Kinds = ['switch', 'l3switch', 'router'];
+
+function eachIf(c: Ctx, fn: (f: Iface) => void) {
+  for (const n of c.sess.ifs) {
+    const f = findIface(c.d, n);
+    if (f) fn(f);
+  }
+}
+function needSwitchport(c: Ctx, f: Iface): boolean {
+  if (f.kind !== 'phys' || !f.switchport) {
+    throw new Invalid(c.at(0));
+  }
+  return true;
+}
+
+const CMDS: Cmd[] = [
+  // --- exec ---
+  { p: ['enable'], modes: EXEC, h: (c) => void (c.sess.mode = 'priv') },
+  { p: ['disable'], modes: PRIV, h: (c) => void (c.sess.mode = 'user') },
+  { p: ['exit', 'logout'], modes: EXEC, h: (c) => void (c.sess.mode = 'user') },
+  {
+    p: ['configure [terminal]'], modes: PRIV,
+    h: (c) => {
+      c.sess.mode = 'config';
+      c.out.push('Enter configuration commands, one per line.  End with CNTL/Z.');
+    },
+  },
+  {
+    p: ['copy running-config startup-config'], modes: PRIV,
+    h: (c) => {
+      c.d.startup = runningConfig(c.st, c.d, false);
+      c.out.push('Destination filename [startup-config]? ', 'Building configuration...', '[OK]');
+    },
+  },
+  {
+    p: ['write [memory]'], modes: PRIV,
+    h: (c) => {
+      c.d.startup = runningConfig(c.st, c.d, false);
+      c.out.push('Building configuration...', '[OK]');
+    },
+  },
+  { p: ['clear mac address-table dynamic', 'clear mac address-table'], modes: PRIV, kinds: SW, h: (c) => void (c.d.mac = []) },
+  { p: ['clear arp-cache'], modes: PRIV, kinds: ALLDEV, h: (c) => void (c.d.arp = []) },
+  { p: ['terminal length <n>', 'terminal monitor', 'terminal no monitor'], modes: EXEC, h: () => {} },
+  {
+    p: ['ping <word>', 'ping <word> repeat <n>', 'ping <word> source <line>', 'ping <word> repeat <n> source <line>', 'ping <word> source <word> repeat <n>'],
+    modes: EXEC, kinds: ALLDEV,
+    h: (c) => {
+      const dst = c.v[1]!;
+      if (!isIp(dst)) {
+        c.out.push(`% Unrecognized host or address, or protocol not running.`);
+        return;
+      }
+      const vals = c.v.slice(2);
+      let count = 5;
+      let src: string | undefined;
+      for (let i = 0; i < vals.length; i += 2) {
+        if (vals[i] === 'repeat') count = Math.min(100, Math.max(1, Number(vals[i + 1])));
+        if (vals[i] === 'source') {
+          const s = vals[i + 1]!;
+          const ifn = parseIfName(s.replace(/\s+/g, ''));
+          const own = l3Ifaces(c.st, c.d, false);
+          const hit = isIp(s) ? own.find((x) => x.ip === s) : own.find((x) => x.iface.name === ifn);
+          if (!hit) {
+            c.out.push(isIp(s) ? '% Invalid source address- IP address not on any of our up interfaces' : '% Invalid source interface - IP not enabled or interface is down');
+            return;
+          }
+          src = hit.ip;
+        }
+      }
+      c.out.push('Type escape sequence to abort.', `Sending ${count}, 100-byte ICMP Echos to ${dst}, timeout is 2 seconds:`);
+      if (src) c.out.push(`Packet sent with a source address of ${src} `);
+      const marks = ping(c.st, c.d, dst, count, src, c.now);
+      for (let i = 0; i < marks.length; i += 70) c.out.push(marks.slice(i, i + 70).join(''));
+      const ok = marks.filter((m) => m === '!').length;
+      const pct = Math.floor((ok * 100) / count);
+      c.out.push(`Success rate is ${pct} percent (${ok}/${count})${ok ? ', round-trip min/avg/max = 1/1/2 ms' : ''}`);
+    },
+  },
+  {
+    p: ['traceroute <word>'], modes: EXEC, kinds: ALLDEV,
+    h: (c) => {
+      const dst = c.v[1]!;
+      if (!isIp(dst)) return void c.out.push('% Unrecognized host or address, or protocol not running.');
+      c.out.push('Type escape sequence to abort.', `Tracing the route to ${dst}`, 'VRF info: (vrf in name/id, vrf out name/id)');
+      traceLines(c, dst, (hop, from, times) => c.out.push(`  ${hop} ${from ? from + ' ' : ''}${times.map((t) => (t === undefined ? '*' : `${t} msec`)).join(' ')}`.replace(/  +\*/, ' *')));
+    },
+  },
+  // --- show ---
+  { p: ['show running-config', 'show running-config interface <if>'], modes: PRIV, h: (c) => showRun(c) },
+  { p: ['show startup-config'], modes: PRIV, h: (c) => void c.out.push(...(c.d.startup ? c.d.startup.split('\n') : ['startup-config is not present'])) },
+  { p: ['show version'], modes: EXEC, h: (c) => showVersion(c) },
+  { p: ['show clock'], modes: EXEC, h: (c) => void c.out.push(`*${timestamp(c.now).slice(7)} UTC ${new Date(c.now).toUTCString().slice(0, 16).replace(',', '')}`) },
+  { p: ['show vlan', 'show vlan brief', 'show vlan id <vlan>'], modes: EXEC, kinds: SW, h: (c) => showVlan(c) },
+  { p: ['show interfaces trunk', 'show interfaces <if> trunk'], modes: EXEC, kinds: SW, h: (c) => showTrunk(c) },
+  { p: ['show interfaces status'], modes: EXEC, kinds: SW, h: (c) => showStatus(c) },
+  { p: ['show interfaces <if> switchport', 'show interfaces switchport'], modes: EXEC, kinds: SW, h: (c) => showSwitchport(c) },
+  { p: ['show interfaces description'], modes: EXEC, kinds: ALLDEV, h: (c) => showDescr(c) },
+  { p: ['show interfaces', 'show interfaces <if>'], modes: EXEC, kinds: ALLDEV, h: (c) => showInterfaces(c) },
+  { p: ['show ip interface brief'], modes: EXEC, kinds: ALLDEV, h: (c) => showIpIntBrief(c) },
+  { p: ['show ip route', 'show ip route {static|connected}', 'show ip route <ip>'], modes: EXEC, kinds: ALLDEV, h: (c) => showIpRoute(c) },
+  { p: ['show arp', 'show ip arp'], modes: EXEC, kinds: ALLDEV, h: (c) => showArp(c) },
+  {
+    p: ['show mac address-table', 'show mac address-table dynamic', 'show mac address-table vlan <vlan>', 'show mac address-table interface <if>', 'show mac address-table dynamic vlan <vlan>', 'show mac address-table dynamic interface <if>', 'show mac address-table count'],
+    modes: EXEC, kinds: SW, h: (c) => showMac(c),
+  },
+  { p: ['show history'], modes: EXEC, h: () => {} },
+
+  // --- global configuration ---
+  { p: ['hostname <word>'], modes: CFG, h: (c) => void (c.d.hostname = c.v[1]!.slice(0, 63)) },
+  {
+    p: ['vlan <vlans>'], noP: ['vlan <vlans>'], modes: CFG, kinds: SW,
+    h: (c) => {
+      const ids = parseVlanList(c.v[1]!)!;
+      if (c.no) {
+        for (const v of ids) {
+          if (v === 1 || (v >= 1002 && v <= 1005)) c.out.push(`%Default VLAN ${v} may not be deleted.`);
+          else delete c.d.vlans[String(v)];
+        }
+        return;
+      }
+      if (ids.some((v) => v >= 1002 && v <= 1005)) return void c.out.push(`%Default VLAN ${ids.find((v) => v >= 1002)} may not be modified.`);
+      for (const v of ids) if (!c.d.vlans[String(v)]) c.d.vlans[String(v)] = vlanName(v);
+      c.sess.vlans = ids;
+      c.sess.mode = 'vlan';
+    },
+  },
+  {
+    p: ['interface <if>'], noP: ['interface <if>'], modes: CFG, kinds: ALLDEV,
+    h: (c) => {
+      const name = c.v[1]!;
+      let f = findIface(c.d, name);
+      if (c.no) {
+        if (f && (f.kind === 'subif' || f.kind === 'loop' || (f.kind === 'svi' && f.name !== 'Vlan1'))) {
+          c.d.ifaces = c.d.ifaces.filter((x) => x !== f);
+          c.d.routes = c.d.routes.filter((r) => r.iface !== f!.name);
+        } else throw new Invalid(c.at(1));
+        return;
+      }
+      if (!f) f = createIface(c, name);
+      c.sess.ifs = [f.name];
+      c.sess.mode = f.kind === 'subif' ? 'subif' : 'if';
+    },
+  },
+  {
+    p: ['interface range <line>'], modes: CFG, kinds: ALLDEV,
+    h: (c) => {
+      const names = expandRange(c.d, c.v[2]!);
+      if (!names) throw new Invalid(c.at(2));
+      c.sess.ifs = names;
+      c.sess.mode = 'ifrange';
+    },
+  },
+  { p: ['ip routing'], noP: ['ip routing'], modes: CFG, kinds: L3, h: (c) => void (c.d.ipRouting = c.d.kind === 'router' ? true : !c.no) },
+  {
+    p: ['ip default-gateway <ip>'], noP: ['ip default-gateway', 'ip default-gateway <ip>'], modes: CFG, kinds: ALLDEV,
+    h: (c) => void (c.d.defaultGateway = c.no ? undefined : c.v[2]),
+  },
+  {
+    p: ['ip route <ip> <mask> <ip> [<ad>]', 'ip route <ip> <mask> <if> [<ad>]', 'ip route <ip> <mask> <if> <ip> [<ad>]'],
+    noP: ['ip route <ip> <mask>', 'ip route <ip> <mask> <ip> [<ad>]', 'ip route <ip> <mask> <if> [<ad>]', 'ip route <ip> <mask> <if> <ip> [<ad>]'],
+    modes: CFG, kinds: L3,
+    h: (c) => ipRoute(c),
+  },
+  { p: ['ip domain-lookup'], noP: ['ip domain-lookup'], modes: CFG, kinds: ALLDEV, h: (c) => void (c.d.domainLookup = !c.no) },
+  { p: ['ip domain-name <word>'], noP: ['ip domain-name', 'ip domain-name <word>'], modes: CFG, kinds: ALLDEV, h: (c) => extraLine(c, 'ip domain-name', c.v[2]) },
+  { p: ['enable secret <word>'], noP: ['enable secret', 'enable secret <word>'], modes: CFG, kinds: ALLDEV, h: (c) => void (c.d.enableSecret = c.no ? undefined : c.v[2]) },
+  { p: ['enable password <word>'], noP: ['enable password', 'enable password <word>'], modes: CFG, kinds: ALLDEV, h: (c) => extraLine(c, 'enable password', c.v[2]) },
+  { p: ['service password-encryption'], noP: ['service password-encryption'], modes: CFG, kinds: ALLDEV, h: (c) => extraLine(c, 'service password-encryption', '') },
+  { p: ['banner motd <line>'], noP: ['banner motd'], modes: CFG, kinds: ALLDEV, h: (c) => extraLine(c, 'banner motd', c.v[2]) },
+  {
+    p: ['username <word> {secret|password} <word>', 'username <word> privilege <n> {secret|password} <word>'], noP: ['username <word>'], modes: CFG, kinds: ALLDEV,
+    h: (c) => extraLine(c, `username ${c.v[1]}`, c.no ? undefined : c.raw.trim().split(/\s+/).slice(2).join(' ')),
+  },
+  {
+    p: ['line console <line#>', 'line vty <line#> [<line#>]'], modes: CFG, kinds: ALLDEV,
+    h: (c) => {
+      c.sess.line = c.v[1] === 'console' ? 'con' : 'vty';
+      c.sess.mode = 'line';
+    },
+  },
+  {
+    p: ['end'], modes: ['config', 'if', 'ifrange', 'subif', 'vlan', 'line'],
+    h: (c) => leaveConfig(c),
+  },
+  {
+    p: ['exit'], modes: ['config', 'if', 'ifrange', 'subif', 'vlan', 'line'],
+    h: (c) => {
+      if (c.sess.mode === 'config') return leaveConfig(c);
+      c.sess.mode = 'config';
+      c.sess.ifs = [];
+      c.sess.vlans = [];
+    },
+  },
+  { p: ['do <line>'], modes: ['config', 'if', 'ifrange', 'subif', 'vlan', 'line'], h: (c) => doExec(c) },
+
+  // --- vlan mode ---
+  {
+    p: ['name <word>'], noP: ['name', 'name <word>'], modes: ['vlan'],
+    h: (c) => {
+      for (const v of c.sess.vlans) {
+        if (v === 1) c.out.push('%Default VLAN 1 may not have its name changed.');
+        else c.d.vlans[String(v)] = c.no ? vlanName(v) : c.v[1]!.slice(0, 32);
+      }
+    },
+  },
+
+  // --- line mode ---
+  { p: ['password <word>'], noP: ['password'], modes: ['line'], h: (c) => lineSet(c, 'password', c.no ? undefined : `password ${c.v[1]}`) },
+  { p: ['login', 'login local'], noP: ['login'], modes: ['line'], h: (c) => lineSet(c, 'login', c.no ? undefined : c.raw.trim().replace(/^\S+/, 'login')) },
+  { p: ['logging synchronous'], noP: ['logging synchronous'], modes: ['line'], h: (c) => lineSet(c, 'logging synchronous', c.no ? undefined : 'logging synchronous') },
+  { p: ['exec-timeout <n> [<n>]'], noP: ['exec-timeout'], modes: ['line'], h: (c) => lineSet(c, 'exec-timeout', c.no ? undefined : `exec-timeout ${c.v[1]} ${c.v[2] ?? 0}`) },
+  { p: ['transport input {ssh|telnet|all|none}', 'transport input telnet ssh', 'transport input ssh telnet'], modes: ['line'], h: (c) => lineSet(c, 'transport input', c.raw.trim().split(/\s+/).slice(2).join(' ').replace(/^/, 'transport input ')) },
+
+  // --- interface mode ---
+  {
+    p: ['shutdown'], noP: ['shutdown'], modes: IFM, kinds: ALLDEV,
+    h: (c) => eachIf(c, (f) => void (f.adminUp = c.no)),
+  },
+  {
+    p: ['description <line>'], noP: ['description', 'description <line>'], modes: IFM, kinds: ALLDEV,
+    h: (c) => eachIf(c, (f) => void (f.description = c.no ? undefined : c.v[1]!.slice(0, 240))),
+  },
+  {
+    p: ['switchport mode {access|trunk}', 'switchport mode dynamic {auto|desirable}'], noP: ['switchport mode', 'switchport mode {access|trunk}', 'switchport mode dynamic {auto|desirable}'],
+    modes: ['if', 'ifrange'], kinds: SW,
+    h: (c) =>
+      eachIf(c, (f) => {
+        needSwitchport(c, f);
+        if (c.no) return void (f.mode = 'dynamic auto');
+        const m = (c.v[2] === 'dynamic' ? `dynamic ${c.v[3]}` : c.v[2]) as Iface['mode'];
+        if (m === 'trunk' && c.d.kind === 'l3switch' && f.trunkEncap !== 'dot1q') {
+          return void c.out.push('Command rejected: An interface whose trunk encapsulation is "Auto" can not be configured to "trunk" mode.');
+        }
+        if (m.startsWith('dynamic') && f.nonegotiate) return void c.out.push("Command rejected: Conflict between 'nonegotiate' and 'dynamic' status.");
+        f.mode = m;
+      }),
+  },
+  {
+    p: ['switchport access vlan <vlan>'], noP: ['switchport access vlan', 'switchport access vlan <vlan>'], modes: ['if', 'ifrange'], kinds: SW,
+    h: (c) => {
+      const v = c.no ? 1 : Number(c.v[3]);
+      if (!c.no && !c.d.vlans[String(v)]) {
+        if (v >= 1002 && v <= 1005) return void c.out.push(`Command rejected: VLAN ${v} not valid for this command.`);
+        c.out.push(`% Access VLAN does not exist. Creating vlan ${v}`);
+        c.d.vlans[String(v)] = vlanName(v);
+      }
+      eachIf(c, (f) => needSwitchport(c, f) && void (f.accessVlan = v));
+    },
+  },
+  {
+    p: ['switchport trunk native vlan <vlan>'], noP: ['switchport trunk native vlan', 'switchport trunk native vlan <vlan>'], modes: ['if', 'ifrange'], kinds: SW,
+    h: (c) => eachIf(c, (f) => needSwitchport(c, f) && void (f.nativeVlan = c.no ? 1 : Number(c.v[4]))),
+  },
+  {
+    p: ['switchport trunk allowed vlan <vlans>', 'switchport trunk allowed vlan {add|remove|except} <vlans>', 'switchport trunk allowed vlan {all|none}'],
+    noP: ['switchport trunk allowed vlan', 'switchport trunk allowed vlan <vlans>'], modes: ['if', 'ifrange'], kinds: SW,
+    h: (c) =>
+      eachIf(c, (f) => {
+        needSwitchport(c, f);
+        if (c.no) return void (f.allowed = '1-4094');
+        const op = c.v[4]!;
+        const cur = new Set(allowedSet(f.allowed));
+        const list = () => parseVlanList(c.v[5]!)!;
+        let next: Set<number>;
+        if (op === 'all') next = new Set(parseVlanList('1-4094'));
+        else if (op === 'none') next = new Set();
+        else if (op === 'add') next = new Set([...cur, ...list()]);
+        else if (op === 'remove') next = new Set([...cur].filter((v) => !list().includes(v)));
+        else if (op === 'except') {
+          const ex = new Set(list());
+          next = new Set(parseVlanList('1-4094')!.filter((v) => !ex.has(v)));
+        } else next = new Set(parseVlanList(op)!);
+        f.allowed = next.size === 4094 ? '1-4094' : next.size === 0 ? 'none' : formatVlanList(next);
+      }),
+  },
+  {
+    p: ['switchport trunk encapsulation {dot1q|negotiate|isl}'], noP: ['switchport trunk encapsulation'], modes: ['if', 'ifrange'], kinds: ['l3switch'],
+    h: (c) =>
+      eachIf(c, (f) => {
+        needSwitchport(c, f);
+        if (c.v[3] === 'isl') return void c.out.push('% ISL is not modelled in this simulator: use dot1q (802.1Q), the only trunking protocol on the CCNA exam.');
+        f.trunkEncap = c.no ? undefined : (c.v[3] as 'dot1q' | 'negotiate');
+        if (f.mode === 'trunk' && f.trunkEncap !== 'dot1q') f.mode = 'dynamic auto';
+      }),
+  },
+  {
+    p: ['switchport nonegotiate'], noP: ['switchport nonegotiate'], modes: ['if', 'ifrange'], kinds: SW,
+    h: (c) =>
+      eachIf(c, (f) => {
+        needSwitchport(c, f);
+        if (!c.no && f.mode.startsWith('dynamic')) return void c.out.push("Command rejected: Conflict between 'nonegotiate' and 'dynamic' status.");
+        f.nonegotiate = !c.no;
+      }),
+  },
+  {
+    p: ['switchport'], noP: ['switchport'], modes: ['if', 'ifrange'], kinds: ['l3switch'],
+    h: (c) =>
+      eachIf(c, (f) => {
+        if (f.kind !== 'phys') throw new Invalid(c.at(0));
+        if (c.no && f.switchport) {
+          f.switchport = false;
+          c.d.mac = c.d.mac.filter((e) => e.port !== f.name);
+        } else if (!c.no && !f.switchport) {
+          f.switchport = true;
+          f.ip = f.mask = undefined;
+        }
+      }),
+  },
+  {
+    p: ['ip address <ip> <mask>'], noP: ['ip address', 'ip address <ip> <mask>'], modes: IFM, kinds: ALLDEV,
+    h: (c) => eachIf(c, (f) => ipAddress(c, f)),
+  },
+  {
+    p: ['encapsulation dot1q <vlan> [native]'], noP: ['encapsulation dot1q', 'encapsulation dot1q <vlan>'], modes: ['subif'], kinds: L3,
+    h: (c) =>
+      eachIf(c, (f) => {
+        if (c.no) {
+          f.dot1q = undefined;
+          f.ip = f.mask = undefined;
+          return;
+        }
+        const v = Number(c.v[2]);
+        const clash = c.d.ifaces.find((x) => x !== f && x.kind === 'subif' && x.name.split('.')[0] === f.name.split('.')[0] && x.dot1q?.vlan === v);
+        if (clash) return void c.out.push(`Configuration of multiple subinterfaces of the same main\ninterface with the same VID (${v}) is not permitted.\nThis VID is already configured on ${clash.name}.`);
+        f.dot1q = { vlan: v, native: c.v[3] === 'native' };
+      }),
+  },
+  {
+    p: ['speed {10|100|1000|auto}'], noP: ['speed'], modes: IFM, kinds: ALLDEV,
+    h: (c) => eachIf(c, (f) => void (f.speed = c.no || c.v[1] === 'auto' ? undefined : c.v[1])),
+  },
+  {
+    p: ['duplex {full|half|auto}'], noP: ['duplex'], modes: IFM, kinds: ALLDEV,
+    h: (c) => eachIf(c, (f) => void (f.duplex = c.no || c.v[1] === 'auto' ? undefined : c.v[1])),
+  },
+];
+
+interface Pat {
+  cmd: Cmd;
+  specs: Spec[];
+  no: boolean;
+  order: number;
+}
+const PATS: Pat[] = [];
+CMDS.forEach((cmd, i) => {
+  for (const p of cmd.p) PATS.push({ cmd, specs: parsePattern(p), no: false, order: i });
+  for (const p of cmd.noP ?? []) PATS.push({ cmd, specs: [{ t: 'kw', w: ['no'] }, ...parsePattern(p)], no: true, order: i });
+});
+
+// ---------- matching ----------
+
+interface Outcome {
+  pat: Pat;
+  kind: 'full' | 'inc' | 'fail';
+  ti: number; // first token not consumed (fail position)
+  vals: (string | undefined)[];
+  toks: number[]; // token index per spec
+  kws: Map<number, { w: string; exact: boolean; path: string }>;
+  next?: Spec; // for help: the spec waiting at the end of input
+}
+
+function runPat(pat: Pat, toks: Tok[], raw: string): Outcome[] {
+  const res: Outcome[] = [];
+  const go = (si: number, ti: number, vals: (string | undefined)[], tix: number[], kws: Outcome['kws']) => {
+    const specs = pat.specs;
+    if (si === specs.length) {
+      res.push({ pat, kind: ti === toks.length ? 'full' : 'fail', ti, vals, toks: tix, kws });
+      return;
+    }
+    const sp = specs[si];
+    if (ti === toks.length) {
+      if (specs.slice(si).every((x) => x.opt)) res.push({ pat, kind: 'full', ti, vals: [...vals, ...specs.slice(si).map(() => undefined)], toks: tix, kws });
+      res.push({ pat, kind: 'inc', ti, vals, toks: tix, kws, next: sp });
+      return;
+    }
+    if (sp.opt) go(si + 1, ti, [...vals, undefined], [...tix, ti], kws);
+    const tok = toks[ti].s;
+    if (sp.t === 'kw') {
+      const low = tok.toLowerCase();
+      const exact = sp.w.find((w) => w === low);
+      const cands = exact ? [exact] : sp.w.filter((w) => w.startsWith(low));
+      if (!cands.length) res.push({ pat, kind: 'fail', ti, vals, toks: tix, kws });
+      const path = vals.filter((x) => x !== undefined).join(' ');
+      for (const w of cands) go(si + 1, ti + 1, [...vals, w], [...tix, ti], new Map(kws).set(ti, { w, exact: !!exact, path }));
+    } else {
+      const r = P[sp.p].take(toks, ti, raw);
+      if (!r) res.push({ pat, kind: 'fail', ti, vals, toks: tix, kws });
+      else go(si + 1, ti + r.n, [...vals, r.v], [...tix, ti], kws);
+    }
+  };
+  go(0, 0, [], [], new Map());
+  return res;
+}
+
+function candidates(d: Device, mode: Mode): Pat[] {
+  const ok = (p: Pat, m: Mode) => p.cmd.modes.includes(m) && (!p.cmd.kinds || p.cmd.kinds.includes(d.kind));
+  const own = PATS.filter((p) => ok(p, mode));
+  // Global configuration commands also work from any configuration submode (IOS then leaves the submode).
+  if (mode !== 'user' && mode !== 'priv' && mode !== 'config') {
+    const names = new Set(own.map((p) => p.specs.map((s) => (s.t === 'kw' ? s.w.join('|') : s.p)).join(' ')));
+    for (const p of PATS) if (ok(p, 'config') && !names.has(p.specs.map((s) => (s.t === 'kw' ? s.w.join('|') : s.p)).join(' '))) own.push(p);
+  }
+  return own;
+}
+
+type Parsed =
+  | { kind: 'full'; o: Outcome }
+  | { kind: 'ambiguous' }
+  | { kind: 'inc' }
+  | { kind: 'fail'; ti: number }
+  | { kind: 'empty' };
+
+function parse(d: Device, mode: Mode, toks: Tok[], raw: string): { r: Parsed; all: Outcome[] } {
+  if (!toks.length) return { r: { kind: 'empty' }, all: [] };
+  let all = candidates(d, mode).flatMap((p) => runPat(p, toks, raw));
+  // An exact keyword beats prefixes of longer keywords at the same position ("ip route" vs "ip routing").
+  for (let k = 0; k < toks.length; k++) {
+    const groups = new Map<string, Outcome[]>();
+    for (const o of all) {
+      const kw = o.kws.get(k);
+      if (kw) groups.set(kw.path, [...(groups.get(kw.path) ?? []), o]);
+    }
+    for (const g of groups.values()) {
+      if (g.some((o) => o.kws.get(k)!.exact)) {
+        const drop = new Set(g.filter((o) => !o.kws.get(k)!.exact));
+        all = all.filter((o) => !drop.has(o));
+      } else {
+        const words = new Set(g.map((o) => o.kws.get(k)!.w));
+        if (words.size > 1) return { r: { kind: 'ambiguous' }, all };
+      }
+    }
+  }
+  const full = all.filter((o) => o.kind === 'full').sort((a, b) => a.pat.order - b.pat.order);
+  if (full.length) return { r: { kind: 'full', o: full[0] }, all };
+  if (all.some((o) => o.kind === 'inc')) return { r: { kind: 'inc' }, all };
+  return { r: { kind: 'fail', ti: Math.max(0, ...all.map((o) => o.ti)) }, all };
+}
+
+// ---------- running a line ----------
+
+const PIPE = ['include', 'exclude', 'begin', 'section'];
+
+export function execLine(st: SimState, sess: Session, line: string, now = Date.now()): Result {
+  const d = st.devices[sess.dev];
+  if (d.kind === 'host') return { out: hostLine(st, d, line, now), logs: {} };
+  const before = snapshot(st);
+  const pr = promptOf(d, sess.mode);
+  const out: string[] = [];
+  let cmdText = line;
+  let filter: ((lines: string[]) => string[]) | undefined;
+  const bar = line.indexOf('|');
+  if (bar >= 0 && !/^\s*(banner|description|do\s+.*description)\b/i.test(line)) {
+    cmdText = line.slice(0, bar);
+    const m = /^\s*(\S+)\s+(.+?)\s*$/.exec(line.slice(bar + 1));
+    const kw = m && PIPE.filter((w) => w.startsWith(m[1].toLowerCase()));
+    if (!m || !kw || kw.length !== 1) {
+      return { out: `${' '.repeat(pr.length + bar + 2)}^\n% Invalid input detected at '^' marker.\n\n`, logs: {} };
+    }
+    let re: RegExp;
+    try {
+      re = new RegExp(m[2]);
+    } catch {
+      re = new RegExp(m[2].replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    }
+    filter = (ls) => {
+      if (kw[0] === 'include') return ls.filter((l) => re.test(l));
+      if (kw[0] === 'exclude') return ls.filter((l) => !re.test(l));
+      if (kw[0] === 'begin') {
+        const i = ls.findIndex((l) => re.test(l));
+        return i < 0 ? [] : ls.slice(i);
+      }
+      // section: a matching top-level line plus its indented children
+      const keep: string[] = [];
+      let on = false;
+      for (const l of ls) {
+        if (!/^\s/.test(l)) on = re.test(l);
+        else if (re.test(l) && !on) keep.push(l);
+        if (on) keep.push(l);
+      }
+      return keep;
+    };
+  }
+  const ok = runCommand(st, d, sess, cmdText, pr, out, now);
+  let lines = out;
+  if (filter && ok) lines = filter(lines);
+  const logs = logChanges(st, before, now);
+  const mine = logs[d.name] ?? [];
+  delete logs[d.name];
+  const text = lines.length ? lines.join('\n') + '\n' : '';
+  return { out: text + (mine.length ? mine.join('\n') + '\n' : ''), logs };
+}
+
+function runCommand(st: SimState, d: Device, sess: Session, line: string, pr: string, out: string[], now: number): boolean {
+  const toks = tokenize(line);
+  const { r } = parse(d, sess.mode, toks, line);
+  if (r.kind === 'empty') return true;
+  if (r.kind === 'ambiguous') return void out.push(`% Ambiguous command:  "${line.trim()}"`), false;
+  if (r.kind === 'inc') return void out.push('% Incomplete command.', ''), false;
+  if (r.kind === 'fail') {
+    if ((sess.mode === 'user' || sess.mode === 'priv') && toks.length === 1 && r.ti === 0) {
+      // A lone unknown word is taken as a host name to telnet to.
+      out.push(d.domainLookup ? `Translating "${toks[0].s}"...domain server (255.255.255.255)` : `Translating "${toks[0].s}"`);
+      out.push('% Unknown command or computer name, or unable to find computer address');
+      return false;
+    }
+    const at = r.ti < toks.length ? toks[r.ti].at : line.length;
+    out.push(`${' '.repeat(pr.length + at)}^`, "% Invalid input detected at '^' marker.", '');
+    return false;
+  }
+  const o = r.o;
+  const vals = o.pat.no ? o.vals.slice(1) : o.vals;
+  const tix = o.pat.no ? o.toks.slice(1) : o.toks;
+  const global = !o.pat.cmd.modes.includes(sess.mode);
+  const saved = { ...sess };
+  if (global) {
+    sess.mode = 'config';
+  }
+  const ctx: Ctx = { st, d, sess, no: o.pat.no, v: vals, at: (i) => tix[i] ?? 0, raw: line, now, out };
+  try {
+    o.pat.cmd.h(ctx);
+    if (o.pat.cmd.p[0].startsWith('interface')) sortIfaces(d);
+  } catch (e) {
+    if (!(e instanceof Invalid)) throw e;
+    Object.assign(sess, saved);
+    const at = e.tok < toks.length ? toks[e.tok].at : line.length;
+    out.push(`${' '.repeat(pr.length + at)}^`, "% Invalid input detected at '^' marker.", '');
+    return false;
+  }
+  return true;
+}
+
+// ---------- '?' help and Tab ----------
+
+export function help(st: SimState, sess: Session, line: string): string {
+  const d = st.devices[sess.dev];
+  if (d.kind === 'host') return hostHelp();
+  const bar = line.lastIndexOf('|');
+  if (bar >= 0) {
+    const after = line.slice(bar + 1);
+    if (/^\s*\S*$/.test(after)) {
+      const pre = after.trim().toLowerCase();
+      const words = PIPE.filter((w) => w.startsWith(pre));
+      return words.map((w) => `  ${pad(w, 10)}${HELP[w] ?? ''}`).join('\n') + '\n';
+    }
+    return '  LINE  Regular Expression\n';
+  }
+  const trailingSpace = line === '' || /\s$/.test(line);
+  const toks = tokenize(line);
+  const partial = trailingSpace ? '' : toks.pop()!.s.toLowerCase();
+  const all = candidates(d, sess.mode).flatMap((p) => runPat(p, toks, line));
+  const waiting = all.filter((o) => o.ti === toks.length);
+  const kws = new Map<string, string>();
+  const params = new Map<string, string>();
+  let cr = false;
+  for (const o of waiting) {
+    if (o.kind === 'full') cr = true;
+    let sp = o.next;
+    let idx = o.vals.length;
+    if (o.kind !== 'inc') continue;
+    // optional specs: show the optional one and the ones after it
+    while (sp) {
+      if (sp.t === 'kw') for (const w of sp.w) w.startsWith(partial) && kws.set(w, HELP[w] ?? '');
+      else if (!partial) params.set(P[sp.p].help.split('  ')[0], P[sp.p].help.split('  ')[1] ?? '');
+      if (!sp.opt) break;
+      idx++;
+      sp = o.pat.specs[idx];
+      if (!sp) cr = true;
+    }
+  }
+  if (!trailingSpace) {
+    if (!kws.size) return '% Unrecognized command\n';
+    return [...kws.keys()].sort().join('  ') + '\n\n';
+  }
+  const lines: string[] = [];
+  const width = Math.max(10, ...[...kws.keys(), ...params.keys()].map((k) => k.length + 2));
+  for (const [k, h] of [...kws].sort()) lines.push(`  ${pad(k, width)}${h}`);
+  for (const [k, h] of params) lines.push(`  ${pad(k, width)}${h}`);
+  if (cr && toks.length) lines.push('  <cr>');
+  if (!lines.length) return '% Unrecognized command\n';
+  return lines.join('\n') + '\n\n';
+}
+
+/** Tab completion of the last word; returns the new line (unchanged when not unique). */
+export function complete(st: SimState, sess: Session, line: string): string {
+  const d = st.devices[sess.dev];
+  if (d.kind === 'host' || /\s$/.test(line) || !line.trim()) return line;
+  const toks = tokenize(line);
+  const last = toks.pop()!;
+  const all = candidates(d, sess.mode).flatMap((p) => runPat(p, toks, line));
+  const words = new Set<string>();
+  for (const o of all) {
+    if (o.kind !== 'inc' || o.ti !== toks.length) continue;
+    let idx = o.vals.length;
+    let sp: Spec | undefined = o.next;
+    while (sp) {
+      if (sp.t === 'kw') for (const w of sp.w) if (w.startsWith(last.s.toLowerCase())) words.add(w);
+      if (!sp.opt) break;
+      sp = o.pat.specs[++idx];
+    }
+  }
+  if (words.size !== 1) return line;
+  const w = [...words][0];
+  return line.slice(0, last.at) + (w === 'dot1q' ? 'dot1Q' : w) + ' ';
+}
+
+// ---------- handlers ----------
+
+function leaveConfig(c: Ctx) {
+  c.sess.mode = 'priv';
+  c.sess.ifs = [];
+  c.sess.vlans = [];
+  const l = `*${timestamp(c.now)}: %SYS-5-CONFIG_I: Configured from console by console`;
+  c.d.log.push(l);
+  c.out.push(l);
+}
+
+function doExec(c: Ctx) {
+  const mode = c.sess.mode;
+  const fake: Session = { ...c.sess, mode: 'priv' };
+  const toks = tokenize(c.v[1]!);
+  const { r } = parse(c.d, 'priv', toks, c.v[1]!);
+  if (r.kind === 'full' && ['configure', 'enable', 'disable', 'exit', 'logout'].includes(r.o.vals[0] ?? '')) throw new Invalid(c.at(1));
+  runCommand(c.st, c.d, fake, c.v[1]!, promptOf(c.d, mode) + 'do ', c.out, c.now);
+}
+
+function createIface(c: Ctx, name: string): Iface {
+  const d = c.d;
+  const m = /^(.*?)(\d+)$/.exec(name)!;
+  if (name.startsWith('Vlan')) {
+    if (!isSwitch(d)) throw new Invalid(c.at(1));
+    const v = Number(name.slice(4));
+    if (v < 1 || v > 4094) throw new Invalid(c.at(1));
+    const f = newIface(name, 'svi', baseMac(d), false);
+    f.adminUp = true;
+    d.ifaces.push(f);
+    return f;
+  }
+  if (name.startsWith('Loopback')) {
+    const f = newIface(name, 'loop', '0000.0000.0000', false);
+    f.adminUp = true;
+    d.ifaces.push(f);
+    return f;
+  }
+  if (name.includes('.')) {
+    const parent = findIface(d, name.split('.')[0]);
+    if (!parent || parent.kind !== 'phys' || (parent.switchport && d.kind !== 'router') || d.kind === 'switch') throw new Invalid(c.at(1));
+    const f = newIface(name, 'subif', parent.mac, false);
+    f.adminUp = true;
+    d.ifaces.push(f);
+    return f;
+  }
+  void m;
+  throw new Invalid(c.at(1));
+}
+
+/** "fa0/1 - 5, gi0/1 - 2" -> full names (all must exist). */
+function expandRange(d: Device, spec: string): string[] | undefined {
+  const names: string[] = [];
+  for (const part of spec.split(',')) {
+    const m = /^\s*([a-z-]+)\s*(\d+\/(?:\d+\/)?)(\d+)\s*(?:-\s*(\d+))?\s*$/i.exec(part);
+    const mv = /^\s*(vlan)\s*(\d+)\s*(?:-\s*(\d+))?\s*$/i.exec(part);
+    if (m) {
+      const a = Number(m[3]);
+      const b = m[4] ? Number(m[4]) : a;
+      if (b < a) return undefined;
+      for (let i = a; i <= b; i++) {
+        const n = parseIfName(`${m[1]}${m[2]}${i}`);
+        const f = n && findIface(d, n);
+        if (!f || f.kind !== 'phys') return undefined;
+        names.push(f.name);
+      }
+    } else if (mv && isSwitch(d)) {
+      const a = Number(mv[2]);
+      const b = mv[3] ? Number(mv[3]) : a;
+      for (let i = a; i <= b; i++) {
+        let f = findIface(d, `Vlan${i}`);
+        if (!f) {
+          f = newIface(`Vlan${i}`, 'svi', baseMac(d), false);
+          f.adminUp = true;
+          d.ifaces.push(f);
+        }
+        names.push(f.name);
+      }
+    } else return undefined;
+  }
+  return names.length ? names : undefined;
+}
+
+function ipAddress(c: Ctx, f: Iface) {
+  if (c.no) {
+    f.ip = f.mask = undefined;
+    return;
+  }
+  const [ip, mask] = [c.v[2]!, c.v[3]!];
+  if (f.kind === 'phys' && f.switchport) {
+    if (c.d.kind === 'switch') throw new Invalid(c.at(0));
+    return void c.out.push('% IP addresses may not be configured on L2 links.');
+  }
+  if (f.kind === 'subif' && !f.dot1q) {
+    return void c.out.push(
+      '% Configuring IP routing on a LAN subinterface is only allowed if that',
+      'subinterface is already configured as part of an IEEE 802.10, IEEE 802.1Q,',
+      'or ISL vLAN.',
+    );
+  }
+  if (!isMask(mask)) return void c.out.push(`Bad mask 0x${ipToInt(mask).toString(16).toUpperCase()} for address ${ip}`);
+  const len = maskToLen(mask);
+  if (len < 31 && (network(ip, mask) === ip || broadcastOf(ip, mask) === ip)) return void c.out.push(`Bad mask /${len} for address ${ip}`);
+  for (const x of c.d.ifaces) {
+    if (x === f || !x.ip || !x.mask) continue;
+    if (x.kind === 'phys' && x.switchport) continue;
+    const shorter = maskToLen(x.mask) < len ? x.mask : mask;
+    if (sameNet(ip, x.ip, shorter)) {
+      if (c.d.kind === 'switch' && f.kind === 'svi' && x.kind === 'svi') continue; // 2960: only one SVI is really up; keep it simple
+      return void c.out.push(`% ${network(ip, mask)} overlaps with ${x.name}`);
+    }
+  }
+  f.ip = ip;
+  f.mask = mask;
+}
+
+function ipRoute(c: Ctx) {
+  const [net, mask] = [c.v[2]!, c.v[3]!];
+  const rest = c.v.slice(4).filter((x) => x !== undefined) as string[];
+  let nh: string | undefined;
+  let iface: string | undefined;
+  let ad = 1;
+  for (const x of rest) {
+    if (isIp(x)) nh = x;
+    else if (/^\d+$/.test(x)) ad = Number(x);
+    else iface = x;
+  }
+  if (!isMask(mask) || network(net, mask) !== net) return void c.out.push('%Inconsistent address and mask');
+  const len = maskToLen(mask);
+  if (c.no) {
+    c.d.routes = c.d.routes.filter((r) => !(r.net === net && maskToLen(r.mask) === len && (!nh || r.nh === nh) && (!iface || r.iface === iface)));
+    return;
+  }
+  if (iface && !findIface(c.d, iface)) throw new Invalid(c.at(4));
+  if (nh && l3Ifaces(c.st, c.d, false).some((x) => x.ip === nh)) return void c.out.push("%Invalid next hop address (it's this router)");
+  c.d.routes = c.d.routes.filter((r) => !(r.net === net && maskToLen(r.mask) === len && r.nh === nh && r.iface === iface));
+  c.d.routes.push({ net, mask, nh, iface, ad });
+}
+
+function extraLine(c: Ctx, key: string, value: string | undefined) {
+  c.d.extra = c.d.extra.filter((l) => !(l === key || l.startsWith(key + ' ')));
+  if (!c.no && value !== undefined) c.d.extra.push(value ? `${key} ${value}` : key);
+}
+
+function lineSet(c: Ctx, key: string, value: string | undefined) {
+  const which = c.sess.line ?? 'con';
+  const list = c.d.lines[which].filter((l) => !(l === key || l.startsWith(key + ' ')));
+  if (value !== undefined) list.push(value);
+  c.d.lines[which] = list;
+}
+
+// ---------- show commands ----------
+
+function showRun(c: Ctx) {
+  const ifn = c.v[3];
+  if (ifn) {
+    const f = findIface(c.d, ifn);
+    if (!f) throw new Invalid(c.at(3));
+    const body = ifaceConfig(c.d, f);
+    const text = ['interface ' + f.name, ...body, 'end'];
+    c.out.push('Building configuration...', '', `Current configuration : ${text.join('\n').length + 1} bytes`, '!', ...text, '');
+    return;
+  }
+  c.out.push(...runningConfig(c.st, c.d, true).split('\n'));
+}
+
+function ifaceConfig(d: Device, f: Iface): string[] {
+  const l: string[] = [];
+  if (f.description) l.push(` description ${f.description}`);
+  if (f.kind === 'subif' && f.dot1q) l.push(` encapsulation dot1Q ${f.dot1q.vlan}${f.dot1q.native ? ' native' : ''}`);
+  if (f.kind === 'phys' && f.switchport && isSwitch(d)) {
+    if (d.kind === 'l3switch' && f.trunkEncap) l.push(` switchport trunk encapsulation ${f.trunkEncap}`);
+    if (f.nativeVlan !== 1) l.push(` switchport trunk native vlan ${f.nativeVlan}`);
+    if (f.allowed !== '1-4094') l.push(` switchport trunk allowed vlan ${f.allowed}`);
+    if (f.accessVlan !== 1) l.push(` switchport access vlan ${f.accessVlan}`);
+    if (f.mode !== 'dynamic auto') l.push(` switchport mode ${f.mode}`);
+    if (f.nonegotiate) l.push(' switchport nonegotiate');
+  }
+  if (f.kind === 'phys' && !f.switchport && d.kind === 'l3switch') l.push(' no switchport');
+  const l3able = f.kind !== 'phys' || !f.switchport;
+  if (l3able) l.push(f.ip ? ` ip address ${f.ip} ${f.mask}` : ' no ip address');
+  if (!f.adminUp) l.push(' shutdown');
+  if (f.kind === 'phys' && d.kind === 'router') {
+    l.push(f.duplex ? ` duplex ${f.duplex}` : ' duplex auto', f.speed ? ` speed ${f.speed}` : ' speed auto');
+  } else {
+    if (f.duplex) l.push(` duplex ${f.duplex}`);
+    if (f.speed) l.push(` speed ${f.speed}`);
+  }
+  return l;
+}
+
+export function runningConfig(st: SimState, d: Device, header: boolean): string {
+  void st;
+  const l: string[] = [];
+  l.push('!', 'version 15.2', 'no service pad', 'service timestamps debug datetime msec', 'service timestamps log datetime msec');
+  l.push(d.extra.includes('service password-encryption') ? 'service password-encryption' : 'no service password-encryption', '!', `hostname ${d.hostname}`, '!', 'boot-start-marker', 'boot-end-marker', '!');
+  if (d.enableSecret) l.push(`enable secret 5 $1$${fakeHash(d.enableSecret)}`);
+  for (const x of d.extra.filter((x) => x.startsWith('enable password'))) l.push(x);
+  if (d.enableSecret || d.extra.some((x) => x.startsWith('enable password'))) l.push('!');
+  for (const x of d.extra.filter((x) => x.startsWith('username '))) l.push(x);
+  l.push('no aaa new-model');
+  if (isSwitch(d)) l.push('system mtu routing 1500');
+  l.push('!');
+  if (!d.domainLookup) l.push('no ip domain-lookup');
+  for (const x of d.extra.filter((x) => x.startsWith('ip domain-name'))) l.push(x);
+  if (d.kind === 'l3switch' && d.ipRouting) l.push('ip routing');
+  l.push('!');
+  if (isSwitch(d)) l.push('spanning-tree mode pvst', 'spanning-tree extend system-id', '!', 'vlan internal allocation policy ascending', '!');
+  for (const f of d.ifaces) {
+    l.push(`interface ${f.name}`, ...ifaceConfig(d, f), '!');
+  }
+  if (d.defaultGateway) l.push(`ip default-gateway ${d.defaultGateway}`);
+  l.push('ip forward-protocol nd', 'ip http server', 'ip http secure-server', '!');
+  for (const r of d.routes) l.push(`ip route ${r.net} ${r.mask}${r.iface ? ' ' + r.iface : ''}${r.nh ? ' ' + r.nh : ''}${r.ad !== 1 ? ' ' + r.ad : ''}`);
+  if (d.routes.length) l.push('!');
+  const banner = d.extra.find((x) => x.startsWith('banner motd'));
+  if (banner) l.push(banner, '!');
+  l.push('line con 0', ...d.lines.con.map((x) => ' ' + x), 'line vty 0 4', ...(d.lines.vty.length ? d.lines.vty : ['login']).map((x) => ' ' + x));
+  if (isSwitch(d)) l.push('line vty 5 15', ...(d.lines.vty.length ? d.lines.vty : ['login']).map((x) => ' ' + x));
+  l.push('!', 'end');
+  const body = l.join('\n');
+  return header ? `Building configuration...\n\nCurrent configuration : ${body.length + 1} bytes\n${body}\n` : body;
+}
+
+function fakeHash(s: string) {
+  let h = 5381;
+  for (const ch of s) h = ((h * 33) ^ ch.charCodeAt(0)) >>> 0;
+  const abc = './0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
+  let out = '';
+  for (let i = 0; i < 26; i++) {
+    h = Math.imul(h ^ (h >>> 13), 0x5bd1e995) >>> 0;
+    out += abc[h % 64];
+    if (i === 3) out += '$';
+  }
+  return out;
+}
+
+function showVersion(c: Ctx) {
+  const d = c.d;
+  const sw = isSwitch(d);
+  c.out.push(
+    sw
+      ? `Cisco IOS Software, C${d.kind === 'switch' ? '2960' : '3560'} Software (${d.kind === 'switch' ? 'C2960-LANBASEK9-M' : 'C3560-IPSERVICESK9-M'}), Version 15.2(7)E, RELEASE SOFTWARE (fc1)`
+      : 'Cisco IOS XE Software, Version 16.09.05',
+    'Technical Support: http://www.cisco.com/techsupport',
+    '(Labpane simulator: an IOS-style teaching model, not Cisco software)',
+    '',
+    `${d.hostname} uptime is 2 hours, 14 minutes`,
+    'System returned to ROM by power-on',
+    '',
+    `cisco ${d.model} processor with 524288K bytes of memory.`,
+    `${d.ifaces.filter((f) => f.kind === 'phys' && f.name.startsWith('Fast')).length || 0} FastEthernet interfaces`,
+    `${d.ifaces.filter((f) => f.kind === 'phys' && f.name.startsWith('Gigabit')).length} Gigabit Ethernet interfaces`,
+    '',
+    `Base ethernet MAC Address       : ${baseMac(d).replace(/\./g, '').replace(/(..)(?=.)/g, '$1:').toUpperCase()}`,
+    `Model number                    : ${d.model}`,
+    '',
+    `Configuration register is 0x${sw ? 'F' : '2102'}`,
+  );
+}
+
+function vlanPorts(c: Ctx, v: number): string[] {
+  return c.d.ifaces
+    .filter((f) => f.kind === 'phys' && f.switchport && f.accessVlan === v && !(linkUp(c.st, c.d, f) && opMode(c.st, c.d, f) === 'trunk'))
+    .map((f) => shortIf(f.name));
+}
+
+function showVlan(c: Ctx) {
+  const only = c.v[3] ? Number(c.v[3]) : undefined;
+  if (only !== undefined && !c.d.vlans[String(only)]) {
+    return void c.out.push(`VLAN id ${only} not found in current VLAN database`);
+  }
+  c.out.push('', 'VLAN Name                             Status    Ports', '---- -------------------------------- --------- -------------------------------');
+  const ids = Object.keys(c.d.vlans).map(Number).sort((a, b) => a - b).filter((v) => only === undefined || v === only);
+  for (const v of ids) {
+    const ports = v < 1002 ? vlanPorts(c, v) : [];
+    const rows: string[] = [];
+    for (let i = 0; i < Math.max(1, ports.length); i += 4) rows.push(ports.slice(i, i + 4).join(', '));
+    c.out.push(`${pad(v, 5)}${pad(c.d.vlans[String(v)].slice(0, 32), 33)}${pad(v >= 1002 ? 'act/unsup' : 'active', 10)}${rows[0]}`.trimEnd());
+    for (const r of rows.slice(1)) c.out.push(`${' '.repeat(48)}${r}`);
+  }
+  // Access ports whose VLAN does not exist (shown so the learner can spot them)
+  if (only === undefined) {
+    const orphan = c.d.ifaces.filter((f) => f.kind === 'phys' && f.switchport && !vlanExists(c.d, f.accessVlan) && opMode(c.st, c.d, f) === 'access');
+    void orphan;
+  }
+  c.out.push('');
+}
+
+function trunking(c: Ctx, f: Iface) {
+  return f.kind === 'phys' && f.switchport && linkUp(c.st, c.d, f) && opMode(c.st, c.d, f) === 'trunk';
+}
+
+function showTrunk(c: Ctx) {
+  const ports = c.d.ifaces.filter((f) => trunking(c, f) && (!c.v[2] || c.v[2] === 'trunk' || f.name === c.v[2]));
+  if (!ports.length) return;
+  const encap = (f: Iface) => (c.d.kind === 'l3switch' && f.trunkEncap !== 'dot1q' ? 'n-802.1q' : '802.1q');
+  const mode = (f: Iface) => (f.mode === 'trunk' ? 'on' : f.mode.replace('dynamic ', ''));
+  c.out.push('', 'Port        Mode             Encapsulation  Status        Native vlan');
+  for (const f of ports) c.out.push(`${pad(shortIf(f.name), 12)}${pad(mode(f), 17)}${pad(encap(f), 15)}${pad('trunking', 14)}${f.nativeVlan}`);
+  const active = (f: Iface) => formatVlanList([...allowedSet(f.allowed)].filter((v) => vlanExists(c.d, v)));
+  c.out.push('', 'Port        Vlans allowed on trunk');
+  for (const f of ports) c.out.push(`${pad(shortIf(f.name), 12)}${f.allowed}`);
+  c.out.push('', 'Port        Vlans allowed and active in management domain');
+  for (const f of ports) c.out.push(`${pad(shortIf(f.name), 12)}${active(f)}`);
+  c.out.push('', 'Port        Vlans in spanning tree forwarding state and not pruned');
+  for (const f of ports) c.out.push(`${pad(shortIf(f.name), 12)}${active(f)}`);
+  c.out.push('');
+}
+
+function portStatus(c: Ctx, f: Iface) {
+  return !f.adminUp ? 'disabled' : linkUp(c.st, c.d, f) ? 'connected' : 'notconnect';
+}
+
+function showStatus(c: Ctx) {
+  c.out.push('', 'Port      Name               Status       Vlan       Duplex  Speed Type');
+  for (const f of c.d.ifaces.filter((x) => x.kind === 'phys')) {
+    const up = linkUp(c.st, c.d, f);
+    const vlan = !f.switchport ? 'routed' : up && opMode(c.st, c.d, f) === 'trunk' ? 'trunk' : String(f.accessVlan);
+    const gig = f.name.startsWith('Gigabit');
+    const duplex = up ? (f.duplex ?? 'a-full') : (f.duplex ?? 'auto');
+    const speed = up ? (f.speed ?? (gig ? 'a-1000' : 'a-100')) : (f.speed ?? 'auto');
+    c.out.push(`${pad(shortIf(f.name), 10)}${pad((f.description ?? '').slice(0, 18), 19)}${pad(portStatus(c, f), 13)}${pad(vlan, 11)}${padL(duplex, 6)} ${padL(speed, 6)} ${gig ? '10/100/1000BaseTX' : '10/100BaseTX'}`);
+  }
+  c.out.push('');
+}
+
+function showSwitchport(c: Ctx) {
+  const name = c.v[2] !== 'switchport' ? c.v[2] : undefined;
+  const list = name ? [findIface(c.d, name)] : c.d.ifaces.filter((f) => f.kind === 'phys');
+  if (name && !list[0]) throw new Invalid(c.at(2));
+  for (const f of list as Iface[]) {
+    if (!f.switchport || f.kind !== 'phys') {
+      c.out.push(`Name: ${shortIf(f.name)}`, 'Switchport: Disabled', '');
+      continue;
+    }
+    const up = linkUp(c.st, c.d, f);
+    const op = opMode(c.st, c.d, f);
+    const admin = f.mode === 'access' ? 'static access' : f.mode;
+    const oper = !up && f.mode !== 'access' && f.mode !== 'trunk' ? 'down' : op === 'trunk' ? 'trunk' : 'static access';
+    const vname = (v: number) => (vlanExists(c.d, v) ? `${v} (${c.d.vlans[String(v)]})` : `${v} (Inactive)`);
+    const encap = c.d.kind === 'l3switch' ? (f.trunkEncap === 'dot1q' ? 'dot1q' : 'negotiate') : 'dot1q';
+    c.out.push(
+      `Name: ${shortIf(f.name)}`,
+      'Switchport: Enabled',
+      `Administrative Mode: ${admin}`,
+      `Operational Mode: ${oper}`,
+      `Administrative Trunking Encapsulation: ${encap}`,
+      `Operational Trunking Encapsulation: ${op === 'trunk' && up ? 'dot1q' : 'native'}`,
+      `Negotiation of Trunking: ${f.mode === 'access' || f.nonegotiate ? 'Off' : 'On'}`,
+      `Access Mode VLAN: ${vname(f.accessVlan)}`,
+      `Trunking Native Mode VLAN: ${vname(f.nativeVlan)}`,
+      'Administrative Native VLAN tagging: enabled',
+      'Voice VLAN: none',
+      'Administrative private-vlan host-association: none',
+      'Administrative private-vlan mapping: none',
+      'Operational private-vlan: none',
+      `Trunking VLANs Enabled: ${f.allowed === '1-4094' ? 'ALL' : f.allowed.toUpperCase()}`,
+      'Pruning VLANs Enabled: 2-1001',
+      'Capture Mode Disabled',
+      'Capture VLANs Allowed: ALL',
+      '',
+      'Protected: false',
+      'Unknown unicast blocked: disabled',
+      'Unknown multicast blocked: disabled',
+      'Appliance trust: none',
+      '',
+    );
+  }
+}
+
+function showDescr(c: Ctx) {
+  c.out.push('Interface                      Status         Protocol Description');
+  for (const f of c.d.ifaces) {
+    const st = lineStatus(c.st, c.d, f);
+    c.out.push(`${pad(shortIf(f.name), 31)}${pad(st === 'administratively down' ? 'admin down' : st, 15)}${pad(protoUp(c.st, c.d, f) ? 'up' : 'down', 9)}${f.description ?? ''}`.trimEnd());
+  }
+}
+
+function showInterfaces(c: Ctx) {
+  const name = c.v[2];
+  const list = name ? [findIface(c.d, name)] : c.d.ifaces;
+  if (name && !list[0]) throw new Invalid(c.at(2));
+  for (const f of list as Iface[]) {
+    const ls = lineStatus(c.st, c.d, f);
+    const pu = protoUp(c.st, c.d, f);
+    const tag = f.kind === 'phys' && f.switchport ? ` (${portStatus(c, f) === 'disabled' ? 'disabled' : pu ? 'connected' : 'notconnect'})` : '';
+    c.out.push(`${f.name} is ${ls}, line protocol is ${pu ? 'up' : 'down'}${tag} `);
+    const mac = f.kind === 'svi' ? baseMac(c.d) : f.mac;
+    const hw = f.kind === 'svi' ? 'EtherSVI' : f.kind === 'loop' ? 'Loopback' : f.name.startsWith('Fast') ? 'Fast Ethernet' : 'Gigabit Ethernet';
+    c.out.push(f.kind === 'loop' ? '  Hardware is Loopback' : `  Hardware is ${hw}, address is ${mac} (bia ${mac})`);
+    if (f.description) c.out.push(`  Description: ${f.description}`);
+    if (f.ip && f.mask && (f.kind !== 'phys' || !f.switchport)) c.out.push(`  Internet address is ${f.ip}/${maskToLen(f.mask)}`);
+    const gig = f.name.startsWith('Gigabit');
+    const bw = f.kind === 'loop' ? 8000000 : gig ? 1000000 : 100000;
+    c.out.push(`  MTU ${f.kind === 'loop' ? 1514 : 1500} bytes, BW ${bw} Kbit/sec, DLY ${f.kind === 'loop' ? 5000 : gig ? 10 : 100} usec, `, '     reliability 255/255, txload 1/255, rxload 1/255');
+    if (f.kind === 'subif') c.out.push(`  Encapsulation 802.1Q Virtual LAN, Vlan ID  ${f.dot1q?.vlan ?? 1}.`);
+    else c.out.push(`  Encapsulation ${f.kind === 'loop' ? 'LOOPBACK' : 'ARPA'}, loopback not set`);
+    if (f.kind === 'phys') {
+      const up = linkUp(c.st, c.d, f);
+      c.out.push('  Keepalive set (10 sec)', up ? `  ${f.duplex === 'half' ? 'Half' : 'Full'}-duplex, ${f.speed ?? (gig ? '1000' : '100')}Mb/s, media type is 10/100${gig ? '/1000' : ''}BaseTX` : '  Auto-duplex, Auto-speed, media type is 10/100BaseTX');
+      c.out.push('  ARP type: ARPA, ARP Timeout 04:00:00', '  Last input never, output never, output hang never', '     0 input errors, 0 CRC, 0 frame, 0 overrun, 0 ignored', '     0 output errors, 0 collisions, 0 interface resets');
+    }
+  }
+}
+
+function showIpIntBrief(c: Ctx) {
+  c.out.push('Interface              IP-Address      OK? Method Status                Protocol');
+  for (const f of c.d.ifaces) {
+    const l3 = f.kind !== 'phys' || !f.switchport;
+    const ip = l3 && f.ip ? f.ip : 'unassigned';
+    c.out.push(`${pad(f.name, 23)}${pad(ip, 16)}YES ${pad(l3 && f.ip ? 'manual' : 'unset', 7)}${pad(lineStatus(c.st, c.d, f), 22)}${protoUp(c.st, c.d, f) ? 'up' : 'down'}`);
+  }
+}
+
+const CODES = `Codes: L - local, C - connected, S - static, R - RIP, M - mobile, B - BGP
+       D - EIGRP, EX - EIGRP external, O - OSPF, IA - OSPF inter area
+       N1 - OSPF NSSA external type 1, N2 - OSPF NSSA external type 2
+       E1 - OSPF external type 1, E2 - OSPF external type 2
+       i - IS-IS, su - IS-IS summary, L1 - IS-IS level-1, L2 - IS-IS level-2
+       ia - IS-IS inter area, * - candidate default, U - per-user static route
+       o - ODR, P - periodic downloaded static route, H - NHRP, l - LISP
+       a - application route
+       + - replicated route, % - next hop override, p - overrides from PfR`;
+
+const classfulLen = (net: string) => {
+  const a = Number(net.split('.')[0]);
+  return a < 128 ? 8 : a < 192 ? 16 : 24;
+};
+
+function routeTail(e: RouteEntry) {
+  if (e.code === 'C' || e.code === 'L') return `is directly connected, ${e.iface}`;
+  if (!e.nh) return `is directly connected, ${e.iface}`;
+  return `[${e.ad}/${e.metric}] via ${e.nh}${e.iface ? ', ' + e.iface : ''}`;
+}
+
+function showIpRoute(c: Ctx) {
+  const d = c.d;
+  let table = routingTable(c.st, d);
+  if (!routes(d)) {
+    // A layer 2 switch (or an L3 switch without ip routing) shows only its default gateway.
+    c.out.push(d.defaultGateway ? `Default gateway is ${d.defaultGateway}` : 'Default gateway is not set', '', 'Host               Gateway           Last Use    Total Uses  Interface', 'ICMP redirect cache is empty');
+    return;
+  }
+  const filt = c.v[3];
+  if (filt === 'static') table = table.filter((e) => e.code === 'S');
+  else if (filt === 'connected') table = table.filter((e) => e.code === 'C');
+  else if (filt && isIp(filt)) {
+    const hit = table.filter((e) => e.code !== 'L' || e.net === filt).filter((e) => sameNet(filt, e.net, lenToMask(e.len))).sort((a, b) => b.len - a.len)[0];
+    if (!hit) return void c.out.push('% Network not in table');
+    c.out.push(`Routing entry for ${hit.net}/${hit.len}`, `  Known via "${hit.code === 'S' ? 'static' : 'connected'}", distance ${hit.ad}, metric 0${hit.code === 'C' || hit.code === 'L' ? ' (connected, via interface)' : ''}`, '  Routing Descriptor Blocks:', `  * ${hit.nh ?? 'directly connected'}${hit.nh ? '' : ', via ' + hit.iface}`, '      Route metric is 0, traffic share count is 1');
+    return;
+  }
+  c.out.push(CODES, '');
+  const def = table.find((e) => e.len === 0 && e.code === 'S');
+  c.out.push(def ? `Gateway of last resort is ${def.nh ?? '0.0.0.0'} to network 0.0.0.0` : 'Gateway of last resort is not set', '');
+  // Group by classful network, like IOS.
+  const groups = new Map<string, RouteEntry[]>();
+  for (const e of table) {
+    const cl = e.len === 0 ? '0.0.0.0/0' : `${network(e.net, lenToMask(Math.min(classfulLen(e.net), e.len)))}/${classfulLen(e.net)}`;
+    groups.set(cl, [...(groups.get(cl) ?? []), e]);
+  }
+  const keyOf = (k: string) => ipToInt(k.split('/')[0]);
+  const sorted = [...groups.entries()].sort((a, b) => keyOf(a[0]) - keyOf(b[0]));
+  const codeStr = (e: RouteEntry) => e.code + (e.candidateDefault ? '*' : '');
+  for (const [cl, es] of sorted) {
+    es.sort((a, b) => ipToInt(a.net) - ipToInt(b.net) || a.len - b.len || (a.code === 'C' ? -1 : 1));
+    const [clNet, clLen] = cl.split('/');
+    const sub = es.filter((e) => !(e.net === clNet && e.len === Number(clLen)));
+    if (cl === '0.0.0.0/0' || (sub.length === 0)) {
+      for (const e of es) c.out.push(`${pad(codeStr(e), 6)}${e.net}/${e.len} ${routeTail(e)}`);
+      continue;
+    }
+    const masks = new Set(es.map((e) => e.len));
+    const nets = new Set(es.map((e) => `${e.net}/${e.len}`)).size;
+    const variable = masks.size > 1;
+    c.out.push(`      ${clNet}/${variable ? clLen : [...masks][0]} is ${variable ? 'variably ' : ''}subnetted, ${nets} subnet${nets > 1 ? 's' : ''}${variable ? `, ${masks.size} masks` : ''}`);
+    for (const e of es) c.out.push(`${pad(codeStr(e), 9)}${e.net}${variable ? '/' + e.len : ''} ${routeTail(e)}`);
+  }
+}
+
+function showArp(c: Ctx) {
+  c.out.push('Protocol  Address          Age (min)  Hardware Addr   Type   Interface');
+  const rows: [string, string, string, string][] = [];
+  for (const x of l3Ifaces(c.st, c.d)) rows.push([x.ip, '-', x.mac, x.iface.name]);
+  for (const e of c.d.arp) rows.push([e.ip, String(Math.floor((c.now - e.at) / 60000)), e.mac, e.iface]);
+  rows.sort((a, b) => ipToInt(a[0]) - ipToInt(b[0]));
+  for (const [ip, age, mac, ifn] of rows) c.out.push(`Internet  ${pad(ip, 17)}${padL(age, 9)}   ${pad(mac, 16)}ARPA   ${ifn}`);
+}
+
+function showMac(c: Ctx) {
+  const vals = c.v.slice(3);
+  if (vals[0] === 'count') {
+    const n = c.d.mac.filter((e) => c.now - e.at < 300_000).length;
+    c.out.push('', 'Mac Entries for Vlan All:', '---------------------------', `Dynamic Address Count  : ${n}`, `Static  Address Count  : 0`, `Total Mac Addresses    : ${n}`, '');
+    return;
+  }
+  const dyn = vals.includes('dynamic');
+  const vi = vals.indexOf('vlan');
+  const ii = vals.indexOf('interface');
+  const vlan = vi >= 0 ? Number(vals[vi + 1]) : undefined;
+  const ifn = ii >= 0 ? vals[ii + 1] : undefined;
+  if (ifn && !findIface(c.d, ifn)) throw new Invalid(c.at(3 + ii + 1));
+  c.out.push('          Mac Address Table', '-------------------------------------------', '', 'Vlan    Mac Address       Type        Ports', '----    -----------       --------    -----');
+  let n = 0;
+  if (!dyn && vlan === undefined && !ifn) {
+    for (const m of ['0100.0ccc.cccc', '0100.0ccc.cccd', '0180.c200.0000', '0180.c200.0001', '0180.c200.0002']) {
+      c.out.push(` All    ${m}    STATIC      CPU`);
+      n++;
+    }
+  }
+  const es = c.d.mac
+    .filter((e) => c.now - e.at < 300_000 && (vlan === undefined || e.vlan === vlan) && (!ifn || e.port === ifn))
+    .sort((a, b) => a.vlan - b.vlan || a.mac.localeCompare(b.mac));
+  for (const e of es) {
+    c.out.push(`${padL(e.vlan, 4)}    ${pad(e.mac, 18)}${pad('DYNAMIC', 12)}${shortIf(e.port)}`);
+    n++;
+  }
+  c.out.push(`Total Mac Addresses for this criterion: ${n}`);
+}
+
+// ---------- traceroute (shared by IOS and hosts) ----------
+
+function traceLines(c: { st: SimState; d: Device; now: number }, dst: string, emit: (hop: number, from: string | undefined, times: (number | undefined)[]) => void) {
+  let blank = 0;
+  for (let ttl = 1; ttl <= 30; ttl++) {
+    let from: string | undefined;
+    const times: (number | undefined)[] = [];
+    let done = false;
+    for (let k = 0; k < 3; k++) {
+      const ev = probe(c.st, c.d, dst, { ttl, now: c.now });
+      if (ev && (ev.type === 'ttl-exceeded' || ev.type === 'echo-reply' || ev.type === 'unreach')) {
+        from = ev.from;
+        times.push(ttl > 1 ? 1 : 0);
+        if (ev.type !== 'ttl-exceeded') done = true;
+      } else times.push(undefined);
+    }
+    emit(ttl, from, times);
+    blank = from ? 0 : blank + 1;
+    if (done || blank >= 3) break;
+  }
+}
+
+// ---------- end hosts (a small Windows-like prompt) ----------
+
+function hostHelp() {
+  return [
+    'Commands:',
+    '  ipconfig                         show the address settings',
+    '  ipconfig /all                    also show the MAC address',
+    '  ipconfig <ip> <mask> [gateway]   set a static address',
+    '  ping <ip> [-n count]             send echo requests',
+    '  tracert <ip>                     trace the route',
+    '  arp -a                           show the ARP cache',
+    '  arp -d                           clear the ARP cache',
+    '',
+  ].join('\n');
+}
+
+function hostLine(st: SimState, d: Device, line: string, now: number): string {
+  const t = line.trim().split(/\s+/).filter(Boolean);
+  if (!t.length) return '';
+  const cmd = t[0].toLowerCase();
+  const h = (d.host ??= {});
+  const f = d.ifaces[0];
+  const out: string[] = [];
+  if (cmd === 'help' || cmd === '?') return hostHelp();
+  if (cmd === 'ipconfig') {
+    if (t[1] && isIp(t[1])) {
+      if (!t[2] || !isMask(t[2]) || (t[3] && !isIp(t[3]))) return 'Usage: ipconfig <ip> <mask> [gateway]\n';
+      h.ip = t[1];
+      h.mask = t[2];
+      h.gw = t[3];
+      d.arp = [];
+      return '';
+    }
+    out.push('', 'Ethernet adapter eth0:', '');
+    if (t[1]?.toLowerCase() === '/all') out.push(`   Physical Address. . . . . . . . . : ${f.mac.replace(/\./g, '').replace(/(..)(?=.)/g, '$1-').toUpperCase()}`);
+    out.push(
+      `   IPv4 Address. . . . . . . . . . . : ${h.ip ?? '0.0.0.0'}`,
+      `   Subnet Mask . . . . . . . . . . . : ${h.mask ?? '0.0.0.0'}`,
+      `   Default Gateway . . . . . . . . . : ${h.gw ?? '0.0.0.0'}`,
+      '',
+    );
+    return out.join('\n') + '\n';
+  }
+  if (cmd === 'ping') {
+    const dst = t[1];
+    if (!dst || !isIp(dst)) return 'Ping request could not find host. Please check the name and try again.\n';
+    const ni = t.findIndex((x) => x === '-n');
+    const count = ni > 0 ? Math.min(20, Math.max(1, Number(t[ni + 1]) || 4)) : 4;
+    out.push('', `Pinging ${dst} with 32 bytes of data:`, '');
+    let ok = 0;
+    for (let i = 0; i < count; i++) {
+      const ev = probe(st, d, dst, { now });
+      if (ev?.type === 'echo-reply') {
+        ok++;
+        out.push(`Reply from ${dst}: bytes=32 time<1ms TTL=${ev.ttl}`);
+      } else if (ev?.type === 'unreach') out.push(`Reply from ${ev.from}: Destination host unreachable.`);
+      else if (ev?.type === 'ttl-exceeded') out.push(`Reply from ${ev.from}: TTL expired in transit.`);
+      else if (!h.ip || !h.mask || (!sameNet(dst, h.ip, h.mask) && !h.gw)) out.push('PING: transmit failed. General failure. ');
+      else out.push('Request timed out.');
+    }
+    const lost = count - ok;
+    out.push('', `Ping statistics for ${dst}:`, `    Packets: Sent = ${count}, Received = ${ok}, Lost = ${lost} (${Math.round((lost * 100) / count)}% loss),`);
+    if (ok) out.push('Approximate round trip times in milli-seconds:', '    Minimum = 0ms, Maximum = 1ms, Average = 0ms');
+    return out.join('\n') + '\n';
+  }
+  if (cmd === 'tracert' || cmd === 'traceroute') {
+    const dst = t[1];
+    if (!dst || !isIp(dst)) return 'Unable to resolve target system name.\n';
+    out.push('', `Tracing route to ${dst} over a maximum of 30 hops:`, '');
+    traceLines({ st, d, now }, dst, (hop, from, times) => {
+      out.push(`${padL(hop, 3)}  ${times.map((x) => (x === undefined ? padL('*', 7) : padL(`${x} ms`, 7))).join(' ')}  ${from ?? 'Request timed out.'}`);
+    });
+    out.push('', 'Trace complete.');
+    return out.join('\n') + '\n';
+  }
+  if (cmd === 'arp') {
+    if (t[1] === '-d') {
+      d.arp = [];
+      return '';
+    }
+    if (t[1] !== '-a') return 'Usage: arp -a | arp -d\n';
+    if (!d.arp.length) return 'No ARP Entries Found\n';
+    out.push('', `Interface: ${h.ip ?? '0.0.0.0'} --- 0x1`, '  Internet Address      Physical Address      Type');
+    for (const e of d.arp) out.push(`  ${pad(e.ip, 22)}${pad(e.mac.replace(/\./g, '').replace(/(..)(?=.)/g, '$1-'), 22)}dynamic`);
+    return out.join('\n') + '\n\n';
+  }
+  void peerOf;
+  void carries;
+  void lineStatus;
+  return 'Invalid Command.\n';
+}
