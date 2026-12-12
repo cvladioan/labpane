@@ -30,6 +30,7 @@ export interface ModuleDef {
   optional?: boolean; // outside the current exam (v1.1-only extras)
   reading?: string; // short lesson (markdown) the learner reads before practising
   generators: { type: string; weight?: number }[];
+  bankFrom?: { type: string; weight?: number }[]; // generators the fixed bank was frozen from
   items: PracticeItem[];
 }
 export interface ChapterDef {
@@ -47,6 +48,12 @@ export interface Course {
 const contentDir = () => process.env.LABPANE_CONTENT ?? path.resolve('content');
 const cache = new Map<string, Course>();
 
+/** Fixed question bank for a module (content/<track>/bank/<id>.yaml): checked generator output, frozen. */
+function readBank(courseDir: string, id: string): PracticeItem[] | undefined {
+  const f = path.join(courseDir, '..', 'bank', `${id}.yaml`);
+  return existsSync(f) ? ((parse(readFileSync(f, 'utf8')) ?? []) as PracticeItem[]) : undefined;
+}
+
 function readLesson(courseDir: string, id: string): string | undefined {
   const f = path.join(courseDir, '..', 'reading', `${id}.md`);
   return existsSync(f) ? readFileSync(f, 'utf8').trim() : undefined;
@@ -63,7 +70,10 @@ export function loadCourse(track: string): Course | undefined {
       id: raw.id,
       title: raw.title,
       summary: raw.summary,
-      modules: (raw.modules ?? []).map((m: any) => ({
+      modules: (raw.modules ?? []).map((m: any) => {
+        const bank = readBank(dir, m.id);
+        const gens = (m.generators ?? []).map((g: any) => (typeof g === 'string' ? { type: g } : g));
+        return {
         id: m.id,
         title: m.title,
         summary: m.summary,
@@ -75,9 +85,12 @@ export function loadCourse(track: string): Course | undefined {
         target: m.target ?? 100,
         optional: m.optional === true,
         reading: readLesson(dir, m.id),
-        generators: (m.generators ?? []).map((g: any) => (typeof g === 'string' ? { type: g } : g)),
-        items: (m.items ?? []).map((it: any) => shuffleMcq({ ...it, id: `${m.id}/${it.id}` })),
-      })),
+        // With a bank, practice uses only fixed questions: the generators' checked output is already in it.
+        generators: bank ? [] : gens,
+        bankFrom: bank ? gens : undefined,
+        items: [...(m.items ?? []), ...(bank ?? [])].map((it: any) => shuffleMcq({ ...it, id: `${m.id}/${it.id}` })),
+      };
+      }),
     };
   });
   const course = { track, title: track.toUpperCase(), chapters };

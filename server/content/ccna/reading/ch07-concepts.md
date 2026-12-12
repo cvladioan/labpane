@@ -43,3 +43,7 @@ Process IDs do **not** need to match.
 - Failure detection waits for the dead timer when a switch sits between routers; **BFD** or lower timers detect it faster.
 - **Distance vector vs link state**: distance-vector protocols (RIP) pass their routing table to neighbours and know only "distance and direction"; link-state protocols (OSPF) flood link descriptions so each router holds the whole map and computes paths itself, which converges faster and avoids loops.
 - Every non-backbone area must touch **area 0**; inter-area routes always pass through the backbone.
+- ExStart picks a master and slave (higher router ID is master) for the DBD exchange. Flooding is made reliable by **LSAck** packets, not TCP. LSAs are refreshed every 30 minutes even without changes.
+- On broadcast links the hello also carries the subnet mask, so a /24 and a /25 on the same link never become neighbours.
+- Equal-cost paths are all installed (ECMP). AD is compared only between different sources (static 1 beats OSPF 110); longest prefix is checked before either.
+- Cost examples with the default reference (100 Mb/s): 10 Mb/s = 10, T1 1.544 Mb/s = 64, anything ≥ 100 Mb/s = 1.
