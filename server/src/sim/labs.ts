@@ -74,15 +74,15 @@ export function buildLab(def: SimLabDef, now = Date.now()): SimState {
   }
   // Routers in a lab file come up together: forget the election their one-by-one configuration produced
   // and elect afresh (highest priority, then highest router ID), quietly.
-  if (Object.values(st.devices).some((x) => x.ospf)) {
+  if (Object.values(st.devices).some((x) => x.ospf || x.ospf6)) {
     for (const x of Object.values(st.devices)) {
-      for (const f of x.ifaces) if (f.ospf) f.ospf.dr = f.ospf.bdr = f.ospf.since = undefined;
-      if (x.ospf) x.ospf.nbrs = [];
+      for (const f of x.ifaces) for (const o of [f.ospf, f.ospf6]) if (o) o.dr = o.bdr = o.since = undefined;
+      for (const o of [x.ospf, x.ospf6]) if (o) o.nbrs = [];
     }
     ospfUpdate(st, now);
     drainLogs(st);
     // standing warnings (area mismatch, duplicate router ID) show up on the learner's first command
-    for (const x of Object.values(st.devices)) if (x.ospf) x.ospf.warned = [];
+    for (const x of Object.values(st.devices)) for (const o of [x.ospf, x.ospf6]) if (o) o.warned = [];
   }
   const runSess = new Map<string, Session>();
   for (const [name, line] of def.run ?? []) {

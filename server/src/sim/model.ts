@@ -45,6 +45,7 @@ export interface Iface {
   v6?: V6If;
   bandwidth?: number; // kbps (bandwidth command)
   ospf?: OspfIf;
+  ospf6?: OspfIf; // OSPFv3 (ipv6 ospf ...)
 }
 
 export interface OspfIf {
@@ -60,8 +61,9 @@ export interface OspfIf {
   bdr?: string;
   since?: number; // when OSPF came up on this interface (40 s wait timer before electing alone)
 }
-export interface OspfNbr { rid: string; ip: string; iface: string; prio: number; state: 'FULL' | '2WAY' | 'INIT'; role: 'DR' | 'BDR' | 'DROTHER' | '-'; at: number }
-export interface OspfRoute { net: string; len: number; cost: number; kind: 'O' | 'IA' | 'E2'; adv: string; nhs: { ip: string; iface: string; from: string }[] }
+export interface OspfNbr { rid: string; ip: string; iface: string; peerIf?: string; prio: number; state: 'FULL' | '2WAY' | 'INIT'; role: 'DR' | 'BDR' | 'DROTHER' | '-'; at: number }
+export interface OspfRoute { net: string; // IPv4 dotted, or IPv6 as IOS prints it
+  len: number; cost: number; kind: 'O' | 'IA' | 'E2'; adv: string; nhs: { ip: string; iface: string; from: string }[] }
 export interface OspfConfig {
   pid: number;
   rid?: string; // router-id command
@@ -190,6 +192,7 @@ export interface Device {
   routes6?: StaticRoute6[];
   nd?: NdEntry[]; // IPv6 neighbour cache
   ospf?: OspfConfig;
+  ospf6?: OspfConfig; // ipv6 router ospf (networks unused)
   enableSecret?: string;
   domainLookup: boolean;
   extra: string[]; // accepted global lines we do not model, kept in running-config

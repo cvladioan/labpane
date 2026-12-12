@@ -1143,6 +1143,7 @@ modules:
 - id: ch07-ospfv3
   title: OSPFv3 and IPv6 routing
   topology: ccna-ipv6
+  lab: ospf6-lab
   exam: ['3.3']
   lesson: 8
   objectives: [Know how OSPFv3 differs from OSPFv2, Configure IPv6 static and default routes]
@@ -1351,8 +1352,8 @@ modules:
   - id: h11
     type: mcq
     level: 4
-    prompt: R2 has an OSPFv3 neighbour R1, but R2 cannot ping R1's LAN. show ipv6 route on R2 shows the route via FE80::1 on G0/0. R1 is not forwarding the pings. Most likely?
-    options: [ipv6 unicast-routing is missing on R1, 'FE80::1 is not routable, so the OSPFv3 route is wrong', R2 needs a global next hop for every OSPFv3 route, OSPFv3 routes cannot be used for ICMPv6 echo]
+    prompt: R2 reaches R1's LAN with `ipv6 route 2001:db8:1::/64 g0/0 fe80::1`. R1 has IPv6 addresses on both interfaces and answers pings to them, but pings to hosts on its LAN fail. Most likely?
+    options: [ipv6 unicast-routing is missing on R1, 'FE80::1 is not routable, so the static route is wrong', R2 needs a global next hop for every IPv6 static route, IPv6 static routes cannot be used for ICMPv6 echo]
     answer: 0
     explain: A router without ipv6 unicast-routing acts as a host for IPv6.
   - id: h12
@@ -1369,3 +1370,125 @@ modules:
     options: [Two separate ones, One that carries both, 'One, but with two areas', 'None: dual stack needs EIGRP']
     answer: 0
     explain: They are independent.
+  - id: sim1
+    type: lab
+    lab: ospf6-lab
+    level: 1
+    prompt: 'OSPFv3 lab: OSPFv3 is already running on an IPv6-only triangle. On R1, find its two neighbours (by router ID and interface) and the next hop for PC3''s LAN 2001:db8:3:3::/64. No changes needed.'
+    hints: ['`show ipv6 ospf neighbor` lists neighbours by router ID.', '`show ipv6 route ospf`: look at the "via" line under 2001:DB8:3:3::/64.']
+    checks:
+    - {node: R1, command: show ipv6 ospf neighbor, expect: ^2\.2\.2\.2\s+\d+\s+FULL/.*GigabitEthernet0/1$, label: R2 is a FULL neighbour on G0/1}
+    - {node: R1, command: show ipv6 ospf neighbor, expect: ^3\.3\.3\.3\s+\d+\s+FULL/.*GigabitEthernet0/2$, label: R3 is a FULL neighbour on G0/2}
+    - {node: R1, command: show ipv6 route ospf, expect: '^O   2001:DB8:3:3::/64 \[110/2\]\n     via FE80::3, GigabitEthernet0/2', label: '2001:db8:3:3::/64 via FE80::3 on G0/2'}
+    explain: 'OSPFv3 routes point at the neighbour''s link-local address plus the exit interface: hellos are sent from link-local addresses, so that is the address each router knows its neighbours by. The router ID is still a 32-bit dotted number.'
+  - id: sim2
+    type: lab
+    lab: ospf6-lab
+    level: 3
+    prompt: Make R1 send traffic for 2001:db8:3:3::/64 through R2 instead of straight to R3, by changing one OSPFv3 cost on R1. Keep the direct link up.
+    hints: [The direct path costs 1 + 1 = 2; through R2 it costs 3., 'On R1 G0/2: `ipv6 ospf cost 10`.']
+    checks:
+    - {node: R1, command: show ipv6 route ospf, expect: '^O   2001:DB8:3:3::/64 \[110/3\]\n     via FE80::2, GigabitEthernet0/1', label: 'R1 reaches 2001:db8:3:3::/64 via R2 at cost 3'}
+    - {node: PC1, command: 'tracert 2001:db8:3:3::10', expect: '^  2 .*  2001:db8:0:12::2$', label: The trace goes through R2}
+    explain: 'Same rule as OSPFv2: the lowest total cost wins, and an interface''s cost counts on the way out. The OSPFv3 command is `ipv6 ospf cost`, set per interface.'
+  - id: sim3
+    type: lab
+    lab: ospf6-lab
+    level: 3
+    prompt: The R1-R2 link is a point-to-point cable, so electing a DR and BDR there is wasted work. Make it a point-to-point OSPFv3 network on both ends.
+    hints: ['On R1 G0/1 and R2 G0/1: `ipv6 ospf network point-to-point`.', 'Check with `show ipv6 ospf interface brief`: the state becomes P2P.']
+    checks:
+    - {node: R1, command: show ipv6 ospf neighbor, expect: ^2\.2\.2\.2\s+0\s+FULL/  -\s, label: R1 sees R2 as FULL/ - (no DR on the link)}
+    - {node: R2, command: show ipv6 ospf interface brief, expect: ^Gi0/1\s+1\s+0\s+\d+\s+1\s+P2P\s, label: R2 G0/1 is P2P}
+    explain: 'On a point-to-point network there is no DR or BDR: the neighbour shows as FULL/ - and the priority column as 0. Both ends must use the same network type, or the routers will not agree on how to describe the link.'
+  - id: sim4
+    type: lab
+    lab: ospf6-lab
+    level: 2
+    prompt: 'Watch OSPFv3 reroute: shut R1 G0/1 (the link to R2). R1 must still reach the internet (2001:db8:8::8) through R3.'
+    hints: ['`interface g0/1`, `shutdown` on R1.', 'Then `show ipv6 route ospf` on R1: where does ::/0 point now?']
+    checks:
+    - {node: R1, command: show ipv6 route ospf, expect: '^OE2 ::/0 \[110/1\]\n     via FE80::3, GigabitEthernet0/2', label: R1's default route now points to R3}
+    - {node: PC1, command: 'ping 2001:db8:8::8', expect: 'Reply from 2001:db8:8::8: time', label: PC1 still reaches the internet}
+    explain: 'When a link goes down the neighbour on it is lost at once, SPF runs again and the next best path is installed. The default route is an OE2 route: external type 2 keeps metric 1 however far away the originating router is.'
+  - id: sim5
+    type: lab
+    lab: ospf6-config
+    level: 2
+    prompt: 'OSPFv3 configuration lab: run OSPFv3 process 1 in area 0 on R1 (G0/0, G0/1, G0/2) and on R2 (G0/1, G0/2). There is no IPv4 on these routers, so read what IOS says when the process starts.'
+    hints: ['`ipv6 router ospf 1`, then `router-id 1.1.1.1` (2.2.2.2 on R2): with no IPv4 address there is nothing to take the router ID from.', 'In each interface: `ipv6 ospf 1 area 0`.']
+    checks:
+    - {node: R1, command: show ipv6 ospf neighbor, expect: ^2\.2\.2\.2\s+\d+\s+FULL/.*GigabitEthernet0/1$, label: R1 and R2 are neighbours}
+    - {node: R1, command: show ipv6 protocols, expect: Router ID 1\.1\.1\.1, label: R1 uses router ID 1.1.1.1}
+    - {node: R2, command: show ipv6 protocols, expect: Router ID 2\.2\.2\.2, label: R2 uses router ID 2.2.2.2}
+    explain: 'OSPFv3 is enabled per interface (no network statements) and still needs a 32-bit router ID. Without any IPv4 address IOS cannot pick one and logs %OSPFv3-4-NORTRID: set it by hand with `router-id`.'
+  - id: sim6
+    type: lab
+    lab: ospf6-config
+    level: 3
+    prompt: 'Bring R3 in: OSPFv3 on G0/0, G0/1 and G0/2 in area 0 with router ID 3.3.3.3. PC1 must reach PC3 (2001:db8:3:3::10).'
+    hints: ['If IOS answers "% IPv6 routing not enabled", fix that first: `ipv6 unicast-routing`.', 'Then `ipv6 router ospf 1`, `router-id 3.3.3.3`, and `ipv6 ospf 1 area 0` on the three interfaces.']
+    checks:
+    - {node: R3, command: show ipv6 ospf neighbor, expect: ^1\.1\.1\.1\s+\d+\s+FULL/.*GigabitEthernet0/1$, label: R3 and R1 are neighbours}
+    - {node: R3, command: show ipv6 ospf neighbor, expect: ^2\.2\.2\.2\s+\d+\s+FULL/.*GigabitEthernet0/2$, label: R3 and R2 are neighbours}
+    - {node: PC1, command: 'ping 2001:db8:3:3::10', expect: 'Reply from 2001:db8:3:3::10: time', label: PC1 reaches PC3}
+    explain: 'A router without `ipv6 unicast-routing` treats IPv6 like a host: IOS refuses to start OSPFv3 and the router would not forward IPv6 between its interfaces anyway.'
+  - id: sim7
+    type: lab
+    lab: ospf6-config
+    level: 2
+    prompt: 'Stop sending OSPFv3 hellos to the PCs: make R1 G0/0 and R3 G0/0 passive. Their LANs must still be advertised.'
+    hints: ['In `ipv6 router ospf 1` on R1 and R3: `passive-interface g0/0`.']
+    checks:
+    - {node: R1, command: show ipv6 ospf interface g0/0, expect: No Hellos \(Passive interface\), label: R1 G0/0 is passive}
+    - {node: R3, command: show ipv6 ospf interface g0/0, expect: No Hellos \(Passive interface\), label: R3 G0/0 is passive}
+    - {node: R2, command: show ipv6 route ospf, expect: '^O   2001:DB8:1:1::/64 \[110/2\]', label: 'R2 still learns 2001:db8:1:1::/64'}
+    explain: 'passive-interface works the same in OSPFv3: no hellos and no neighbours on that interface, but its prefixes are still advertised.'
+  - id: sim8
+    type: lab
+    lab: ospf6-config
+    level: 3
+    prompt: R2 has a static default route to the ISP. Advertise it into OSPFv3 so R1 and R3 learn a default route, then ping WEB (2001:db8:8::8) from PC1.
+    hints: ['In `ipv6 router ospf 1` on R2: `default-information originate`.']
+    checks:
+    - {node: R1, command: show ipv6 route ospf, expect: '^OE2 ::/0 \[110/1\]\n     via FE80::2, GigabitEthernet0/1', label: R1 has an OE2 default via R2}
+    - {node: R3, command: show ipv6 route ospf, expect: '^OE2 ::/0 \[110/1\]\n     via FE80::2, GigabitEthernet0/2', label: R3 has an OE2 default via R2}
+    - {node: PC1, command: 'ping 2001:db8:8::8', expect: 'Reply from 2001:db8:8::8: time', label: PC1 reaches WEB}
+    explain: In `show ipv6 route` an external type 2 route is coded OE2 (OSPFv2 shows O*E2). It is advertised only while R2 has a default route itself, unless you add `always`.
+  - id: sim9
+    type: lab
+    lab: ospf6-broken
+    level: 4
+    prompt: 'OSPFv3 troubleshooting lab: R1 and R3 are directly connected but not neighbours, and R1 logs an error. Find the mismatch and fix it on R1.'
+    hints: ['`show ipv6 ospf interface brief` on R1 and R3: compare the Area column for the R1-R3 link.', 'On R1 G0/2: `ipv6 ospf 1 area 0` (it replaces area 1).']
+    checks:
+    - {node: R1, command: show ipv6 ospf neighbor, expect: ^3\.3\.3\.3\s+\d+\s+FULL/.*GigabitEthernet0/2$, label: R1 and R3 are neighbours on G0/2}
+    explain: Both ends of a link must be in the same area, in OSPFv3 exactly as in OSPFv2. The log names the neighbour by its link-local address.
+  - id: sim10
+    type: lab
+    lab: ospf6-broken
+    level: 4
+    prompt: R1 and R2 are not neighbours either, and nothing is logged. Compare the timers on the R1-R2 link and fix R2.
+    hints: ['`show ipv6 ospf interface g0/1` on R1 and R2: look at Hello and Dead.', 'On R2 G0/1: `no ipv6 ospf hello-interval`.']
+    checks:
+    - {node: R1, command: show ipv6 ospf neighbor, expect: ^2\.2\.2\.2\s+\d+\s+FULL/.*GigabitEthernet0/1$, label: R1 and R2 are neighbours on G0/1}
+    explain: Hello and dead intervals must match. The OSPFv3 timers are set with `ipv6 ospf hello-interval` and `ipv6 ospf dead-interval`, separately from any OSPFv2 timers on the same interface.
+  - id: sim11
+    type: lab
+    lab: ospf6-broken
+    level: 4
+    prompt: R2 and R3 are still not neighbours on their shared link, with matching areas and timers. Find what stops R2 from even sending hellos there.
+    hints: ['`show ipv6 ospf interface g0/2` on R2: is it sending hellos?', 'In `ipv6 router ospf 1` on R2: `no passive-interface g0/2`.']
+    checks:
+    - {node: R3, command: show ipv6 ospf neighbor, expect: ^2\.2\.2\.2\s+\d+\s+FULL/.*GigabitEthernet0/2$, label: R3 and R2 are neighbours on G0/2}
+    explain: A passive interface sends no hellos, so no neighbour can form there. Use passive only on interfaces that face hosts.
+  - id: sim12
+    type: lab
+    lab: ospf6-broken
+    level: 4
+    prompt: All neighbours are up now, yet PC1 still cannot reach PC3 (2001:db8:3:3::10). Find what R3 is not advertising and fix it.
+    hints: ['`show ipv6 route ospf` on R1: is 2001:DB8:3:3::/64 there?', '`show ipv6 protocols` on R3 lists the interfaces it runs OSPFv3 on.']
+    checks:
+    - {node: R1, command: show ipv6 route ospf, expect: '^O   2001:DB8:3:3::/64 \[110/\d+\]', label: 'R1 learns 2001:db8:3:3::/64'}
+    - {node: PC1, command: 'ping 2001:db8:3:3::10', expect: 'Reply from 2001:db8:3:3::10: time', label: PC1 reaches PC3}
+    explain: R3's G0/0 had `passive-interface` but no `ipv6 ospf 1 area 0`, so its prefix was never advertised. Passive does not enable OSPF on an interface; it only stops hellos once it is enabled.

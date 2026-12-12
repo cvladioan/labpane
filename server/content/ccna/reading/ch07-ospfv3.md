@@ -34,6 +34,6 @@ A link-local next hop must also name the exit interface.
 - OSPFv3 runs on link-local addresses, uses ff02::5/ff02::6, and still uses a 32-bit IPv4-style router ID.
 - OSPFv2 and OSPFv3 are separate processes: a dual-stack router runs both side by side.
 - Route codes: **O** intra-area, **OI** inter-area, **OE1/OE2** external.
-- Without `ipv6 unicast-routing` a router treats IPv6 like a host: it can have addresses and even OSPFv3 neighbours, but it does not forward IPv6 packets between interfaces.
+- Without `ipv6 unicast-routing` a router treats IPv6 like a host: it can have addresses, but it does not forward IPv6 packets between interfaces, and IOS refuses OSPFv3 (`% IPv6 routing not enabled`).
 
 > Exam traps: forgetting `ipv6 unicast-routing`; forgetting the router ID on an IPv6-only router (OSPFv3 will not start); a LAN interface not enabled with `ipv6 ospf 1 area 0` is not advertised.

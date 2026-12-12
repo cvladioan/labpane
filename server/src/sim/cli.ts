@@ -13,9 +13,9 @@ import {
 import { fmt6, isIp6, isLinkLocal, linkLocalOf, norm6, parse6, parsePrefix, net6, inPrefix6, solicited } from './v6.js';
 import { aclCheck, addEntry, cfgAce, fmtAce, isExtNumber, isStdNumber, parseAce } from './sec.js';
 import { SEVERITY, forwardSyslog, hsrpPeers, hsrpPrio, ntpState, vmacOf } from './svc.js';
-import { areaStr, chooseRid, clearOspf, isPassive as isPassiveIf, ospfIfaces, ospfRouter } from './ospf.js';
+import { areaStr, cfgOf, chooseRid, clearOspf, ifOf, isPassive as isPassiveIf, ospfIfaces, ospfRouter, type Fam } from './ospf.js';
 
-export type Mode = 'user' | 'priv' | 'config' | 'if' | 'ifrange' | 'subif' | 'vlan' | 'line' | 'nacl-std' | 'nacl-ext' | 'dhcp' | 'router';
+export type Mode = 'user' | 'priv' | 'config' | 'if' | 'ifrange' | 'subif' | 'vlan' | 'line' | 'nacl-std' | 'nacl-ext' | 'dhcp' | 'router' | 'router6';
 export interface Session {
   dev: string;
   mode: Mode;
@@ -24,7 +24,7 @@ export interface Session {
   line?: 'con' | 'vty';
   acl?: string; // named ACL being edited
   pool?: string; // DHCP pool being edited
-  confirm?: 'clear-ospf'; // waiting for an answer to a [yes/no] question
+  confirm?: 'clear-ospf' | 'clear-ospf6'; // waiting for an answer to a [yes/no] question
 }
 export interface Result {
   out: string; // text to print after the command (each line ends with \n)
@@ -141,12 +141,12 @@ function promptOf(d: Device, mode: Mode) {
   return {
     user: `${h}>`, priv: `${h}#`, config: `${h}(config)#`, if: `${h}(config-if)#`, ifrange: `${h}(config-if-range)#`,
     subif: `${h}(config-subif)#`, vlan: `${h}(config-vlan)#`, line: `${h}(config-line)#`,
-    'nacl-std': `${h}(config-std-nacl)#`, 'nacl-ext': `${h}(config-ext-nacl)#`, dhcp: `${h}(dhcp-config)#`, router: `${h}(config-router)#`,
+    'nacl-std': `${h}(config-std-nacl)#`, 'nacl-ext': `${h}(config-ext-nacl)#`, dhcp: `${h}(dhcp-config)#`, router: `${h}(config-router)#`, router6: `${h}(config-rtr)#`,
   }[mode];
 }
 export const prompt = (st: SimState, s: Session) => {
   const d = st.devices[s.dev];
-  if (s.confirm === 'clear-ospf') return 'Reset ALL OSPF processes? [no]: ';
+  if (s.confirm) return 'Reset ALL OSPF processes? [no]: ';
   return d.kind === 'host' ? `${d.name}>` : promptOf(d, s.mode);
 };
 
@@ -350,11 +350,11 @@ const CMDS: Cmd[] = [
     },
   },
   {
-    p: ['end'], modes: ['config', 'if', 'ifrange', 'subif', 'vlan', 'line', 'nacl-std', 'nacl-ext', 'dhcp', 'router'],
+    p: ['end'], modes: ['config', 'if', 'ifrange', 'subif', 'vlan', 'line', 'nacl-std', 'nacl-ext', 'dhcp', 'router', 'router6'],
     h: (c) => leaveConfig(c),
   },
   {
-    p: ['exit'], modes: ['config', 'if', 'ifrange', 'subif', 'vlan', 'line', 'nacl-std', 'nacl-ext', 'dhcp', 'router'],
+    p: ['exit'], modes: ['config', 'if', 'ifrange', 'subif', 'vlan', 'line', 'nacl-std', 'nacl-ext', 'dhcp', 'router', 'router6'],
     h: (c) => {
       if (c.sess.mode === 'config') return leaveConfig(c);
       c.sess.mode = 'config';
@@ -363,7 +363,7 @@ const CMDS: Cmd[] = [
       c.sess.acl = c.sess.pool = undefined;
     },
   },
-  { p: ['do <line>'], modes: ['config', 'if', 'ifrange', 'subif', 'vlan', 'line', 'nacl-std', 'nacl-ext', 'dhcp', 'router'], h: (c) => doExec(c) },
+  { p: ['do <line>'], modes: ['config', 'if', 'ifrange', 'subif', 'vlan', 'line', 'nacl-std', 'nacl-ext', 'dhcp', 'router', 'router6'], h: (c) => doExec(c) },
 
   // --- vlan mode ---
   {
@@ -1834,7 +1834,7 @@ const ospfFrom = (c: Ctx, ip: string) => c.d.ospf?.nbrs?.find((n) => n.ip === ip
 const isArea = (a: string) => (/^\d+$/.test(a) && Number(a) <= 4294967295) || isIp(a);
 
 function needOspf(c: Ctx) {
-  const o = c.d.ospf;
+  const o = c.sess.mode === 'router6' ? c.d.ospf6 : c.d.ospf;
   if (!o) throw new Invalid(c.at(0));
   return o;
 }
@@ -1859,18 +1859,16 @@ CMDS.push(
     },
   },
   {
-    p: ['router-id <ip>'], noP: ['router-id', 'router-id <ip>'], modes: ['router'], kinds: L3,
+    p: ['router-id <ip>'], noP: ['router-id', 'router-id <ip>'], modes: ['router', 'router6'], kinds: L3,
     h: (c) => {
       const o = needOspf(c);
+      const fam = c.sess.mode === 'router6' ? 6 : 4;
       const want = c.no ? undefined : c.v[1];
       if (want === o.rid) return;
-      if (want && Object.values(c.st.devices).some((x) => x !== c.d && x.ospf?.ridActive === want && x.ospf.nbrs?.length)) {
-        // IOS accepts it; the duplicate shows up as a log on the neighbours
-      }
       o.rid = want;
-      if (!o.ridActive || o.ridActive === chooseRid(c.st, c.d)) return;
+      if (!o.ridActive || o.ridActive === chooseRid(c.st, c.d, fam)) return;
       // with no neighbours yet the new ID is used at once; otherwise the process has to be cleared
-      if ((o.nbrs ?? []).length) c.out.push('% OSPF: Reload or use "clear ip ospf process" command, for this to take effect');
+      if ((o.nbrs ?? []).length) c.out.push(`% OSPF${fam === 6 ? 'v3' : ''}: Reload or use "clear ip${fam === 6 ? 'v6' : ''} ospf process" command, for this to take effect`);
       else o.ridActive = undefined;
     },
   },
@@ -1887,7 +1885,7 @@ CMDS.push(
     },
   },
   {
-    p: ['passive-interface <if>', 'passive-interface default'], noP: ['passive-interface <if>', 'passive-interface default'], modes: ['router'], kinds: L3,
+    p: ['passive-interface <if>', 'passive-interface default'], noP: ['passive-interface <if>', 'passive-interface default'], modes: ['router', 'router6'], kinds: L3,
     h: (c) => {
       const o = needOspf(c);
       if (c.v[1] === 'default') {
@@ -1903,11 +1901,11 @@ CMDS.push(
     },
   },
   {
-    p: ['default-information originate', 'default-information originate always'], noP: ['default-information originate', 'default-information originate always'], modes: ['router'], kinds: L3,
+    p: ['default-information originate', 'default-information originate always'], noP: ['default-information originate', 'default-information originate always'], modes: ['router', 'router6'], kinds: L3,
     h: (c) => void (needOspf(c).defaultOrig = c.no ? undefined : c.v[2] === 'always' ? 'always' : 'on'),
   },
   {
-    p: ['auto-cost reference-bandwidth <n>'], noP: ['auto-cost reference-bandwidth', 'auto-cost reference-bandwidth <n>'], modes: ['router'], kinds: L3,
+    p: ['auto-cost reference-bandwidth <n>'], noP: ['auto-cost reference-bandwidth', 'auto-cost reference-bandwidth <n>'], modes: ['router', 'router6'], kinds: L3,
     h: (c) => {
       const o = needOspf(c);
       const n = Number(c.v[2]);
@@ -1917,7 +1915,7 @@ CMDS.push(
     },
   },
   {
-    p: ['maximum-paths <n>'], noP: ['maximum-paths', 'maximum-paths <n>'], modes: ['router'], kinds: L3,
+    p: ['maximum-paths <n>'], noP: ['maximum-paths', 'maximum-paths <n>'], modes: ['router', 'router6'], kinds: L3,
     h: (c) => {
       const n = Number(c.v[1]);
       if (!c.no && (n < 1 || n > 32)) throw new Invalid(c.at(1));
@@ -1972,12 +1970,210 @@ CMDS.push(
   { p: ['show ip ospf database'], modes: EXEC, kinds: L3, h: (c) => showOspfDb(c) },
 );
 
-const ifState = (c: Ctx, f: Iface, type: string) => {
+// ---------- OSPFv3 ----------
+
+const need6Routing = (c: Ctx) => {
+  if (c.d.v6Routing) return true;
+  c.out.push('% IPv6 routing not enabled');
+  return false;
+};
+
+CMDS.push(
+  {
+    p: ['ipv6 router ospf <n>'], noP: ['ipv6 router ospf <n>'], modes: CFG, kinds: L3,
+    h: (c) => {
+      const pid = Number(c.v[3]);
+      if (pid < 1 || pid > 65535) throw new Invalid(c.at(3));
+      if (c.no) {
+        if (c.d.ospf6?.pid === pid) {
+          clearOspf(c.st, c.d, c.now, 6);
+          c.d.ospf6 = undefined;
+          for (const f of c.d.ifaces) if (f.ospf6) f.ospf6.pid = f.ospf6.area = undefined;
+        }
+        return;
+      }
+      if (!need6Routing(c)) return;
+      if (c.d.ospf6 && c.d.ospf6.pid !== pid) return void c.out.push(`% Only one OSPFv3 process is supported in this simulator (ospf ${c.d.ospf6.pid} is running)`);
+      c.d.ospf6 ??= { pid, networks: [], passive: [] };
+      if (!chooseRid(c.st, c.d, 6)) c.out.push(`%OSPFv3-4-NORTRID: Process OSPFv3-${pid}-IPv6 could not pick a router-id, please configure manually`);
+      c.sess.mode = 'router6';
+    },
+  },
+  {
+    p: ['ipv6 ospf <n> area <word>'], noP: ['ipv6 ospf <n> area', 'ipv6 ospf <n> area <word>'], modes: IFM, kinds: L3,
+    h: (c) =>
+      eachIf(c, (f) => {
+        if (c.no) return void (f.ospf6 && (f.ospf6.pid = f.ospf6.area = undefined));
+        const area = c.v[4]!;
+        if (!isArea(area)) throw new Invalid(c.at(4));
+        if (!need6Routing(c)) return;
+        const pid = Number(c.v[2]);
+        if (c.d.ospf6 && c.d.ospf6.pid !== pid) return void c.out.push(`% Only one OSPFv3 process is supported in this simulator (ospf ${c.d.ospf6.pid} is running)`);
+        Object.assign((f.ospf6 ??= {}), { pid, area: areaStr(area) });
+        if (!c.d.ospf6) {
+          c.d.ospf6 = { pid, networks: [], passive: [] };
+          if (!chooseRid(c.st, c.d, 6)) c.out.push(`%OSPFv3-4-NORTRID: Process OSPFv3-${pid}-IPv6 could not pick a router-id, please configure manually`);
+        }
+      }),
+  },
+  {
+    p: ['ipv6 ospf cost <n>', 'ipv6 ospf priority <n>', 'ipv6 ospf hello-interval <n>', 'ipv6 ospf dead-interval <n>'],
+    noP: ['ipv6 ospf cost', 'ipv6 ospf priority', 'ipv6 ospf hello-interval', 'ipv6 ospf dead-interval', 'ipv6 ospf cost <n>', 'ipv6 ospf priority <n>', 'ipv6 ospf hello-interval <n>', 'ipv6 ospf dead-interval <n>'],
+    modes: IFM, kinds: L3,
+    h: (c) =>
+      eachIf(c, (f) => {
+        const key = ({ cost: 'cost', priority: 'prio', 'hello-interval': 'hello', 'dead-interval': 'dead' } as Record<string, 'cost' | 'prio' | 'hello' | 'dead'>)[c.v[2]!];
+        const n = Number(c.v[3]);
+        const max = key === 'prio' ? 255 : 65535;
+        if (!c.no && (n > max || (key !== 'prio' && n < 1))) throw new Invalid(c.at(3));
+        (f.ospf6 ??= {})[key] = c.no ? undefined : n;
+      }),
+  },
+  {
+    p: ['ipv6 ospf network {point-to-point|broadcast}'], noP: ['ipv6 ospf network', 'ipv6 ospf network {point-to-point|broadcast}'], modes: IFM, kinds: L3,
+    h: (c) => eachIf(c, (f) => void ((f.ospf6 ??= {}).net = c.no || c.v[3] === 'broadcast' ? undefined : 'point-to-point')),
+  },
+  {
+    p: ['clear ipv6 ospf process', 'clear ipv6 ospf <n> process'], modes: PRIV, kinds: L3,
+    h: (c) => {
+      if (c.d.ospf6) c.sess.confirm = 'clear-ospf6';
+    },
+  },
+  { p: ['show ipv6 ospf neighbor', 'show ipv6 ospf neighbor <if>'], modes: EXEC, kinds: L3, h: (c) => showOspf6Nbr(c) },
+  { p: ['show ipv6 ospf interface', 'show ipv6 ospf interface brief', 'show ipv6 ospf interface <if>'], modes: EXEC, kinds: L3, h: (c) => showOspf6If(c) },
+  { p: ['show ipv6 ospf'], modes: EXEC, kinds: L3, h: (c) => showOspf6(c) },
+  { p: ['show ipv6 protocols'], modes: EXEC, kinds: L3, h: (c) => showProtocols6(c) },
+);
+
+/** OSPFv3 interface ID: the interface's index on its router. */
+const intfId = (d: Device, ifn: string) => d.ifaces.findIndex((f) => f.name === ifn) + 1;
+const peerIntfId = (c: Ctx, rid: string, ll: string) => {
+  for (const x of Object.values(c.st.devices)) {
+    if (x.ospf6?.ridActive !== rid) continue;
+    const v = ospfIfaces(c.st, x, true, 6).find((y) => y.ip === ll);
+    if (v) return intfId(x, v.f.name);
+  }
+  return 0;
+};
+
+function showOspf6Nbr(c: Ctx) {
+  const o = c.d.ospf6;
+  if (!o) return;
+  const want = c.v[4];
+  if (want && !findIface(c.d, want)) throw new Invalid(c.at(4));
+  const views = ospfIfaces(c.st, c.d, true, 6);
+  c.out.push('', `            OSPFv3 Router with ID (${o.ridActive ?? '0.0.0.0'}) (Process ID ${o.pid})`, '', 'Neighbor ID     Pri   State           Dead Time   Interface ID    Interface');
+  for (const n of o.nbrs ?? []) {
+    if (want && n.iface !== want) continue;
+    const v = views.find((x) => x.f.name === n.iface);
+    const st = `${n.state}/${n.role === '-' ? '  -' : n.role}`;
+    c.out.push(`${pad(n.rid, 16)}${padL(n.role === '-' ? 0 : n.prio, 3)}   ${pad(st, 16)}${pad(deadTime({ dead: v?.dead ?? 40, age: Math.floor((c.now - n.at) / 1000) }), 12)}${pad(peerIntfId(c, n.rid, n.ip), 16)}${n.iface}`);
+  }
+}
+
+function showOspf6If(c: Ctx) {
+  const o = c.d.ospf6;
+  if (!o) return;
+  const views = ospfIfaces(c.st, c.d, false, 6);
+  if (c.v[4] === 'brief') {
+    c.out.push('Interface    PID   Area            Intf ID    Cost  State Nbrs F/C');
+    for (const v of views) {
+      const nb = (o.nbrs ?? []).filter((n) => n.iface === v.f.name);
+      const up = protoUp(c.st, c.d, v.f);
+      c.out.push(`${pad(shortIf(v.f.name), 13)}${pad(o.pid, 6)}${pad(v.area, 16)}${pad(intfId(c.d, v.f.name), 11)}${pad(v.cost, 6)}${pad((up ? ifState(c, v.f, v.type, 6) : 'DOWN').slice(0, 5), 6)}${nb.filter((n) => n.state === 'FULL').length}/${nb.length}`);
+    }
+    return;
+  }
+  const want = c.v[4];
+  if (want && !findIface(c.d, want)) throw new Invalid(c.at(4));
+  const rid = o.ridActive ?? '0.0.0.0';
+  for (const v of views) {
+    if (want && v.f.name !== want) continue;
+    const f = v.f;
+    const up = protoUp(c.st, c.d, f);
+    c.out.push(`${f.name} is ${lineStatus(c.st, c.d, f)}, line protocol is ${up ? 'up' : 'down'}`);
+    c.out.push(`  Link Local Address ${v.ip}, Interface ID ${intfId(c.d, f.name)}`, `  Area ${v.area}, Process ID ${o.pid}, Instance ID 0, Router ID ${rid}`, `  Network Type ${v.type}, Cost: ${v.cost}`);
+    if (v.type === 'LOOPBACK') {
+      c.out.push('  Loopback interface is treated as a stub Host');
+      continue;
+    }
+    const x = f.ospf6;
+    c.out.push(`  Transmit Delay is 1 sec, State ${up ? ifState(c, f, v.type, 6) : 'DOWN'}${v.type === 'BROADCAST' ? `, Priority ${v.prio}` : ''}`);
+    if (v.type === 'BROADCAST' && x?.dr) {
+      const llOf = (r?: string) => (r === rid ? v.ip : (o.nbrs ?? []).find((n) => n.rid === r && n.iface === f.name)?.ip);
+      c.out.push(`  Designated Router (ID) ${x.dr}, local address ${llOf(x.dr) ?? '::'}`);
+      c.out.push(x.bdr ? `  Backup Designated router (ID) ${x.bdr}, local address ${llOf(x.bdr) ?? '::'}` : '  No backup designated router on this network');
+    }
+    c.out.push(`  Timer intervals configured, Hello ${v.hello}, Dead ${v.dead}, Wait ${v.dead}, Retransmit 5`, v.passive ? '    No Hellos (Passive interface)' : '    Hello due in 00:00:04');
+    const nb = (o.nbrs ?? []).filter((n) => n.iface === f.name);
+    const adj = nb.filter((n) => n.state === 'FULL');
+    c.out.push(`  Neighbor Count is ${nb.length}, Adjacent neighbor count is ${adj.length}`);
+    for (const n of adj) c.out.push(`    Adjacent with neighbor ${n.rid}${n.role === 'DR' ? '  (Designated Router)' : n.role === 'BDR' ? '  (Backup Designated Router)' : ''}`);
+    c.out.push('  Suppress hello for 0 neighbor(s)');
+  }
+}
+
+function showOspf6(c: Ctx) {
+  const o = c.d.ospf6;
+  if (!o) return;
+  const views = ospfIfaces(c.st, c.d, false, 6);
+  const areas = [...new Set(views.map((v) => v.area))];
+  c.out.push(` OSPFv3 ${o.pid} address-family ipv6`, ` Router ID ${o.ridActive ?? '0.0.0.0'}`);
+  if (areas.length > 1) c.out.push(' It is an area border router');
+  if (o.defaultOrig) c.out.push(' It is an autonomous system boundary router', ' Redistribution:', '   None');
+  c.out.push(' Number of areas in this router is ' + areas.length + '. ' + areas.length + ' normal 0 stub 0 nssa', ` Reference bandwidth unit is ${o.refBw ?? 100} mbps`);
+  for (const a of areas) c.out.push(`    Area ${a === '0' ? 'BACKBONE(0)' : a}`, `        Number of interfaces in this area is ${views.filter((v) => v.area === a).length}`, '        SPF algorithm executed 3 times');
+}
+
+function showProtocols6(c: Ctx) {
+  c.out.push('IPv6 Routing Protocol is "connected"', 'IPv6 Routing Protocol is "application"', 'IPv6 Routing Protocol is "ND"');
+  const o = c.d.ospf6;
+  if (!o) return;
+  const views = ospfIfaces(c.st, c.d, false, 6);
+  const areas = [...new Set(views.map((v) => v.area))];
+  c.out.push(`IPv6 Routing Protocol is "ospf ${o.pid}"`, `  Router ID ${o.ridActive ?? '0.0.0.0'}`);
+  if (o.defaultOrig) c.out.push('  Autonomous system boundary router');
+  c.out.push(`  Number of areas: ${areas.length} normal, 0 stub, 0 nssa`);
+  for (const a of areas) c.out.push(`  Interfaces (Area ${a}):`, ...views.filter((v) => v.area === a).map((v) => `    ${v.f.name}`));
+  c.out.push('  Redistribution:', '    None');
+}
+
+function ospf6Running(d: Device): string[] {
+  const o = d.ospf6;
+  if (!o) return [];
+  const l = [`ipv6 router ospf ${o.pid}`];
+  if (o.rid) l.push(` router-id ${o.rid}`);
+  if (o.refBw) l.push(` auto-cost reference-bandwidth ${o.refBw}`);
+  if (o.passiveDefault) {
+    l.push(' passive-interface default');
+    for (const f of o.activeIfs ?? []) l.push(` no passive-interface ${f}`);
+  }
+  for (const f of o.passive) l.push(` passive-interface ${f}`);
+  if (o.defaultOrig) l.push(` default-information originate${o.defaultOrig === 'always' ? ' always' : ''}`);
+  if (o.maxPaths) l.push(` maximum-paths ${o.maxPaths}`);
+  l.push('!');
+  return l;
+}
+
+function ospf6IfLines(f: Iface): string[] {
+  const o = f.ospf6;
+  if (!o) return [];
+  const l: string[] = [];
+  if (o.net) l.push(` ipv6 ospf network ${o.net}`);
+  if (o.hello) l.push(` ipv6 ospf hello-interval ${o.hello}`);
+  if (o.dead) l.push(` ipv6 ospf dead-interval ${o.dead}`);
+  if (o.prio !== undefined) l.push(` ipv6 ospf priority ${o.prio}`);
+  if (o.pid && o.area !== undefined) l.push(` ipv6 ospf ${o.pid} area ${o.area}`);
+  if (o.cost) l.push(` ipv6 ospf cost ${o.cost}`);
+  return l;
+}
+
+const ifState = (c: Ctx, f: Iface, type: string, fam: Fam = 4) => {
   if (type === 'LOOPBACK') return 'LOOP';
   if (type === 'POINT_TO_POINT') return 'P2P';
-  const rid = c.d.ospf!.ridActive;
-  const o = f.ospf;
-  if (isPassiveIf(c.d, f)) return 'DR';
+  const rid = cfgOf(c.d, fam)!.ridActive;
+  const o = ifOf(f, fam);
+  if (isPassiveIf(c.d, f, fam)) return 'DR';
   if (!o?.dr) return 'WAIT';
   return o.dr === rid ? 'DR' : o.bdr === rid ? 'BDR' : 'DROTHER';
 };
@@ -1995,7 +2191,7 @@ function showOspfNbr(c: Ctx) {
     if (want && n.iface !== want) continue;
     const v = views.find((x) => x.f.name === n.iface);
     const st = `${n.state}/${n.role === '-' ? '  -' : n.role}`;
-    c.out.push(`${pad(n.rid, 16)}${padL(n.prio, 3)}   ${pad(st, 16)}${pad(deadTime({ dead: v?.dead ?? 40, age: Math.floor((c.now - n.at) / 1000) }), 12)}${pad(n.ip, 16)}${n.iface}`);
+    c.out.push(`${pad(n.rid, 16)}${padL(n.role === '-' ? 0 : n.prio, 3)}   ${pad(st, 16)}${pad(deadTime({ dead: v?.dead ?? 40, age: Math.floor((c.now - n.at) / 1000) }), 12)}${pad(n.ip, 16)}${n.iface}`);
   }
 }
 
@@ -2268,7 +2464,7 @@ CMDS.push(
   },
   { p: ['show ipv6 interface brief'], modes: EXEC, kinds: ALLDEV, h: (c) => showV6Brief(c) },
   { p: ['show ipv6 interface', 'show ipv6 interface <if>'], modes: EXEC, kinds: ALLDEV, h: (c) => showV6If(c) },
-  { p: ['show ipv6 route', 'show ipv6 route {static|connected|local}', 'show ipv6 route <ip6>'], modes: EXEC, kinds: ALLDEV, h: (c) => showV6Route(c) },
+  { p: ['show ipv6 route', 'show ipv6 route {static|connected|local|ospf}', 'show ipv6 route <ip6>'], modes: EXEC, kinds: ALLDEV, h: (c) => showV6Route(c) },
   { p: ['show ipv6 neighbors', 'show ipv6 neighbors <if>'], modes: EXEC, kinds: ALLDEV, h: (c) => showV6Nd(c) },
   { p: ['clear ipv6 neighbors'], modes: PRIV, kinds: ALLDEV, h: (c) => void (c.d.nd = []) },
 );
@@ -2343,7 +2539,8 @@ const V6CODES = `Codes: C - Connected, L - Local, S - Static, U - Per-user Stati
        a - Application`;
 
 function v6RouteLines(e: Route6): string[] {
-  const head = `${pad(e.code, 4)}${fmt6(e.net)}/${e.len} [${e.ad}/0]`;
+  const code = e.code === 'O' ? (e.ospf === 'IA' ? 'OI' : e.ospf === 'E2' ? 'OE2' : 'O') : e.code;
+  const head = `${pad(code, 4)}${fmt6(e.net)}/${e.len} [${e.ad}/${e.metric ?? 0}]`;
   if (e.code === 'C' || e.code === 'NDp') return [head, `     via ${e.iface}, directly connected`];
   if (e.code === 'L') return [head, `     via ${e.iface}, receive`];
   if (e.nh !== undefined) return [head, `     via ${fmt6(e.nh)}${e.iface ? ', ' + e.iface : ''}`];
@@ -2359,17 +2556,25 @@ function showV6Route(c: Ctx) {
     const a = parse6(filt)!;
     const hit = table.filter((e) => e.code !== 'L' || e.net === a).filter((e) => inPrefix6(a, e.net, e.len)).sort((x, y) => y.len - x.len)[0];
     if (!hit) return void c.out.push('% Route not found');
-    const how = hit.code === 'S' ? 'static' : hit.code === 'L' ? 'local' : hit.code === 'C' ? 'connected' : 'ND';
-    c.out.push(`Routing entry for ${fmt6(hit.net)}/${hit.len}`, `  Known via "${how}", distance ${hit.ad}, metric 0`, '  Route count is 1/1, share count 0', '  Routing paths:', `    ${hit.nh !== undefined ? fmt6(hit.nh) : 'directly connected'}${hit.iface ? ', ' + hit.iface : ''}`);
+    const how = hit.code === 'S' ? 'static' : hit.code === 'L' ? 'local' : hit.code === 'C' ? 'connected' : hit.code === 'O' ? `ospf ${c.d.ospf6?.pid ?? 1}` : 'ND';
+    c.out.push(`Routing entry for ${fmt6(hit.net)}/${hit.len}`, `  Known via "${how}", distance ${hit.ad}, metric ${hit.metric ?? 0}${hit.code === 'O' ? `, type ${hit.ospf === 'IA' ? 'inter area' : hit.ospf === 'E2' ? 'extern 2' : 'intra area'}` : ''}`, '  Route count is 1/1, share count 0', '  Routing paths:', `    ${hit.nh !== undefined ? fmt6(hit.nh) : 'directly connected'}${hit.iface ? ', ' + hit.iface : ''}`);
     return;
   }
   if (filt === 'static') table = table.filter((e) => e.code === 'S');
   else if (filt === 'connected') table = table.filter((e) => e.code === 'C');
   else if (filt === 'local') table = table.filter((e) => e.code === 'L');
+  else if (filt === 'ospf') table = table.filter((e) => e.code === 'O');
   const all = filt ? table : [...table, { code: 'L', net: 0xffn << 120n, len: 8, ad: 0, iface: 'Null0' } as Route6];
   all.sort((a, b) => (a.net < b.net ? -1 : a.net > b.net ? 1 : a.len - b.len));
   c.out.push(`IPv6 Routing Table - default - ${all.length} entries`, V6CODES);
-  for (const e of all) c.out.push(...v6RouteLines(e));
+  // equal-cost paths share one header, as IOS prints them
+  for (let i = 0; i < all.length; i++) {
+    const e = all[i];
+    const prev = all[i - 1];
+    const lines = v6RouteLines(e);
+    if (prev && prev.code === e.code && prev.net === e.net && prev.len === e.len && e.code !== 'L' && e.code !== 'C') c.out.push(...lines.slice(1));
+    else c.out.push(...lines);
+  }
 }
 
 function showV6Nd(c: Ctx) {
@@ -2712,7 +2917,7 @@ export function execLine(st: SimState, sess: Session, line: string, now = Date.n
   if (sess.confirm) {
     const what = sess.confirm;
     sess.confirm = undefined;
-    if (what === 'clear-ospf' && /^\s*y(es)?\s*$/i.test(line)) clearOspf(st, d, now);
+    if (/^\s*y(es)?\s*$/i.test(line)) clearOspf(st, d, now, what === 'clear-ospf6' ? 6 : 4);
     const logs = logChanges(st, before, now);
     const mine = logs[d.name] ?? [];
     delete logs[d.name];
@@ -3075,6 +3280,7 @@ function ifaceConfig(d: Device, f: Iface): string[] {
   if (f.bandwidth) l.push(` bandwidth ${f.bandwidth}`);
   if (l3able) l.push(f.ip ? ` ip address ${f.ip} ${f.mask}` : ' no ip address');
   l.push(...ospfIfLines(f));
+  l.push(...ospf6IfLines(f));
   if (f.v6) {
     if (f.v6.ll) l.push(` ipv6 address ${f.v6.ll} link-local`);
     if (f.v6.auto) l.push(` ipv6 address autoconfig${f.v6.autoDefault ? ' default' : ''}`);
@@ -3139,6 +3345,7 @@ export function runningConfig(st: SimState, d: Device, header: boolean): string 
     l.push(`interface ${f.name}`, ...ifaceConfig(d, f), '!');
   }
   l.push(...ospfRunning(d));
+  l.push(...ospf6Running(d));
   if (d.defaultGateway) l.push(`ip default-gateway ${d.defaultGateway}`);
   if (d.cdp === false) l.push('no cdp run');
   if (d.lldp) l.push('lldp run');

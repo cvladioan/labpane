@@ -681,6 +681,22 @@ const SOLUTIONS: Record<string, [string, string[]][]> = {
   'ch07-troubleshoot/sim2': [['R2', ['conf t', 'int g0/1', 'no ip ospf hello-interval', 'end']]],
   'ch07-troubleshoot/sim3': [['R2', ['conf t', 'router ospf 1', 'router-id 2.2.2.2', 'end', 'clear ip ospf process', 'yes']]],
   'ch07-troubleshoot/sim4': [['R3', ['conf t', 'router ospf 1', 'network 192.168.3.0 0.0.0.255 area 0', 'end']]],
+  // OSPFv3
+  'ch07-ospfv3/sim1': [],
+  'ch07-ospfv3/sim2': [['R1', ['conf t', 'int g0/2', 'ipv6 ospf cost 10', 'end']]],
+  'ch07-ospfv3/sim3': [['R1', ['conf t', 'int g0/1', 'ipv6 ospf network point-to-point', 'end']], ['R2', ['conf t', 'int g0/1', 'ipv6 ospf network point-to-point', 'end']]],
+  'ch07-ospfv3/sim4': [['R1', ['conf t', 'int g0/1', 'shutdown', 'end']]],
+  'ch07-ospfv3/sim5': [
+    ['R1', ['conf t', 'ipv6 router ospf 1', 'router-id 1.1.1.1', 'exit', 'int range g0/0 - 2', 'ipv6 ospf 1 area 0', 'end']],
+    ['R2', ['conf t', 'ipv6 router ospf 1', 'router-id 2.2.2.2', 'exit', 'int g0/1', 'ipv6 ospf 1 area 0', 'int g0/2', 'ipv6 ospf 1 area 0', 'end']],
+  ],
+  'ch07-ospfv3/sim6': [['R3', ['conf t', 'ipv6 unicast-routing', 'ipv6 router ospf 1', 'router-id 3.3.3.3', 'exit', 'int g0/0', 'ipv6 ospf 1 area 0', 'int g0/1', 'ipv6 ospf 1 area 0', 'int g0/2', 'ipv6 ospf 1 area 0', 'end']]],
+  'ch07-ospfv3/sim7': [['R1', ['conf t', 'ipv6 router ospf 1', 'passive-interface g0/0', 'end']], ['R3', ['conf t', 'ipv6 router ospf 1', 'passive-interface g0/0', 'end']]],
+  'ch07-ospfv3/sim8': [['R2', ['conf t', 'ipv6 router ospf 1', 'default-information originate', 'end']]],
+  'ch07-ospfv3/sim9': [['R1', ['conf t', 'int g0/2', 'ipv6 ospf 1 area 0', 'end']]],
+  'ch07-ospfv3/sim10': [['R2', ['conf t', 'int g0/1', 'no ipv6 ospf hello-interval', 'end']]],
+  'ch07-ospfv3/sim11': [['R2', ['conf t', 'ipv6 router ospf 1', 'no passive-interface g0/2', 'end']]],
+  'ch07-ospfv3/sim12': [['R3', ['conf t', 'int g0/0', 'ipv6 ospf 1 area 0', 'end']]],
 };
 
 test('every simulator lab builds from its definition', () => {
