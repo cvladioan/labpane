@@ -14,8 +14,11 @@ export function normalize(kind: AnswerKind | undefined, v: string): string {
       return s.replace(/\/\d+$/, '').split('.').map((o) => String(Number(o))).join('.');
     case 'number':
       return String(Number(s.replace(/[, ]/g, '')));
-    case 'prefix':
-      return String(Number(s.replace(/^\//, '')));
+    case 'prefix': {
+      // "/24" or "24" -> "24"; anything else (e.g. "172.16.0.0/22") is compared as written.
+      const m = s.match(/^\/?(\d{1,3})$/);
+      return m ? String(Number(m[1])) : s.toLowerCase().replace(/\s+/g, '');
+    }
     case 'ipv6':
       return expand6(s) ?? s.toLowerCase();
     case 'mac':
@@ -65,7 +68,8 @@ export function commandMatch(expected: string, got: string): boolean {
     const gt = g[i];
     if (gt === et) return true;
     // abbreviation: at least 2 letters, letters only, a prefix of the keyword
-    return /^[a-z][a-z-]+$/.test(et) && gt.length >= 2 && /^[a-z-]+$/.test(gt) && et.startsWith(gt);
+    // either side may be abbreviated (the stored answer can be short, e.g. "adj")
+    return /^[a-z][a-z-]+$/.test(et) && gt.length >= 2 && /^[a-z-]+$/.test(gt) && (et.startsWith(gt) || gt.startsWith(et));
   });
 }
 

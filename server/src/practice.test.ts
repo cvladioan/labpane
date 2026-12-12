@@ -147,3 +147,13 @@ test('mock exam: blueprint weights, no answers in the view, scoring per domain',
   assert.ok(res.review.every((r: any) => r.expected !== undefined));
   assert.equal(exam.listExams('ccna')[0].id, e.id);
 });
+
+test('grader: prefix items with a full prefix answer are not matched by junk; abbreviated stored commands accept the full word', () => {
+  const item = (answer: string[], kind?: string) => ({ id: 'x', type: 'short', kind, prompt: '', answer }) as never;
+  assert.ok(!checkAnswer(item(['172.16.0.0/22'], 'prefix'), 'hello')!.correct);
+  assert.ok(checkAnswer(item(['172.16.0.0/22'], 'prefix'), '172.16.0.0/22')!.correct);
+  assert.ok(checkAnswer(item(['/23'], 'prefix'), '23')!.correct);
+  assert.ok(!checkAnswer(item(['/23'], 'prefix'), 'abc')!.correct);
+  assert.ok(checkAnswer(item(['debug ip ospf adj']), 'debug ip ospf adjacency')!.correct);
+  assert.ok(!checkAnswer(item(['fe80::202:b3ff:fe1e:8329'], 'text'), 'fe80:0000:0000:0000:0202:b3ff:fe1e:8329')!.correct);
+});
