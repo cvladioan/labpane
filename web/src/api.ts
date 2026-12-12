@@ -6,6 +6,35 @@ export interface LabInfo {
   nodes: Record<string, string>;
 }
 
+export type FlashGrade = 'again' | 'hard' | 'good' | 'easy';
+export interface FlashCard {
+  id: string;
+  module: string;
+  moduleTitle: string;
+  front: string;
+  back: string;
+  isNew: boolean;
+  reps: number;
+  lapses: number;
+  intervals: Record<FlashGrade, string>;
+}
+export interface FlashStats {
+  total: number;
+  learned: number;
+  mature: number;
+  due: number;
+  reviewedToday: number;
+  againToday: number;
+  newToday: number;
+  newLeftToday: number;
+  perModule: Record<string, { total: number; learned: number }>;
+}
+export interface FlashQueue {
+  due: FlashCard[];
+  new: FlashCard[];
+  stats: FlashStats;
+}
+
 export interface SessionInfo {
   id: string;
   title: string;
@@ -75,6 +104,9 @@ export interface ExamState {
 export interface ExamSummary { id: string; size: number; startedAt: string; finishedAt: string | null; score?: number; domains?: ExamDomainResult[] }
 
 export const api = {
+  flashcards: (module?: string, track = 'ccna') => fetch(`/api/flashcards?track=${track}${module ? `&module=${encodeURIComponent(module)}` : ''}`).then(j<FlashQueue>),
+  flashStats: (track = 'ccna') => fetch(`/api/flashcards/stats?track=${track}`).then(j<FlashStats>),
+  flashGrade: (id: string, grade: FlashGrade, track = 'ccna') => fetch('/api/flashcards/grade', { method: 'POST', ...json({ track, id, grade }) }).then(j<{ id: string; due: string; intervalDays: number; stats: FlashStats; intervals: Record<FlashGrade, string> }>),
   exams: (track = 'ccna') => fetch(`/api/exams?track=${track}`).then(j<ExamSummary[]>),
   examStart: (size: number, track = 'ccna') => fetch('/api/exams', { method: 'POST', ...json({ track, size }) }).then(j<ExamState>),
   exam: (id: string) => fetch(`/api/exams/${id}`).then(j<ExamState>),

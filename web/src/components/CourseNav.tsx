@@ -22,8 +22,11 @@ export function CourseNav(props: {
   freeActive: boolean;
   onExam: () => void;
   examActive: boolean;
+  onCards: () => void;
+  cardsActive: boolean;
+  cardsDue: number;
 }) {
-  const { chapters, currentModule, open, onClose, onOpen, onFree, freeActive, onExam, examActive } = props;
+  const { chapters, currentModule, open, onClose, onOpen, onFree, freeActive, onExam, examActive, onCards, cardsActive, cardsDue } = props;
   const owner = chapters.find((c) => c.modules.some((m) => m.id === currentModule))?.id;
   const [expanded, setExpanded] = useState<Record<string, boolean>>(() => {
     try {
@@ -94,6 +97,9 @@ export function CourseNav(props: {
           </div>
         ))}
       </nav>
+      <button className={`free-btn exam-btn ${cardsActive ? 'on' : ''}`} onClick={onCards}>
+        🃏 Flashcards{cardsDue > 0 && <span className="nav-badge">{cardsDue}</span>}
+      </button>
       <button className={`free-btn exam-btn ${examActive ? 'on' : ''}`} onClick={onExam}>
         ⏱ Mock exam
       </button>

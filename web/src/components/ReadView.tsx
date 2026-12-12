@@ -21,6 +21,9 @@ export function ReadView(props: { pane: PaneState; busy: boolean; onAsk: (text: 
         <button className="btn ghost" disabled={busy} onClick={() => onAsk('Teach me this module from the reading, one idea at a time with an example on the map. Explain first, then ask me one easy question about what you just showed.')}>
           Walk me through it with the tutor
         </button>
+        <button className="btn ghost" onClick={() => window.dispatchEvent(new CustomEvent('labpane:cards', { detail: p.module }))}>
+          Learn its flashcards
+        </button>
         {p.topology && (
           <button className="btn ghost" onClick={() => onTab('topology')}>Open the map</button>
         )}

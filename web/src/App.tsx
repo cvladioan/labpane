@@ -5,12 +5,13 @@ import { Chat, type Activity } from './components/Chat';
 import { Pane } from './components/Pane';
 import { CourseNav } from './components/CourseNav';
 import { ExamView } from './components/ExamView';
+import { FlashcardView } from './components/FlashcardView';
 
 const emptyPane: PaneState = { activeTab: 'topology', diagrams: [] };
 
 export default function App() {
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
-  const [current, setCurrent] = useState<string | null>(() => (location.hash === '#exam' ? null : location.hash.slice(1) || null));
+  const [current, setCurrent] = useState<string | null>(() => (location.hash === '#exam' || location.hash === '#cards' ? null : location.hash.slice(1) || null));
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [pane, setPane] = useState<PaneState>(emptyPane);
   const [concepts, setConcepts] = useState<Concept[]>([]);
@@ -28,6 +29,23 @@ export default function App() {
   // Tutor column: auto (open once there is a conversation, or in free chat) unless the learner toggled it.
   const [chatPref, setChatPref] = useState<boolean | null>(null);
   const [examMode, setExamMode] = useState(() => location.hash === '#exam' || !!localStorage.getItem('labpane.exam'));
+  const [cardsMode, setCardsMode] = useState(() => location.hash === '#cards' && !localStorage.getItem('labpane.exam'));
+  const [cardsModule, setCardsModule] = useState<string | null>(null);
+  const [cardsDue, setCardsDue] = useState(0);
+  const refreshCards = useCallback(() => {
+    api.flashStats().then((st) => setCardsDue(st.due + st.newLeftToday)).catch(() => {});
+  }, []);
+  useEffect(refreshCards, [refreshCards]);
+  // The Read tab's "Learn the flashcards" button.
+  useEffect(() => {
+    const on = (e: Event) => {
+      setExamMode(false);
+      setCardsModule((e as CustomEvent<string | null>).detail ?? null);
+      setCardsMode(true);
+    };
+    window.addEventListener('labpane:cards', on);
+    return () => window.removeEventListener('labpane:cards', on);
+  }, []);
   // Desktop: remember open/closed. Phone: the menu overlays the app, so it starts closed.
   const [navOpen, setNavOpen] = useState(() => window.innerWidth > 900 && localStorage.getItem('labpane.nav') !== '0');
   useEffect(() => {
@@ -172,6 +190,7 @@ export default function App() {
 
   const openModule = async (m: CourseModule) => {
     setExamMode(false);
+    setCardsMode(false);
     if (window.innerWidth <= 900) toggleNav(false);
     if (m.session && sessions.some((s) => s.id === m.session)) return setCurrent(m.session);
     const s = await api.createModule(track, m.id);
@@ -181,6 +200,7 @@ export default function App() {
   };
   const openFree = async () => {
     setExamMode(false);
+    setCardsMode(false);
     if (window.innerWidth <= 900) toggleNav(false);
     const free = sessions.find((s) => !s.module);
     if (free) return setCurrent(free.id);
@@ -254,7 +274,7 @@ export default function App() {
   }, [split]);
 
   const chatOpen = chatPref ?? (messages.length > 0 || !!streaming || running || !currentModule);
-  const title = examMode ? 'Mock exam' : sessions.find((s) => s.id === current)?.title ?? 'Labpane';
+  const title = examMode ? 'Mock exam' : cardsMode ? 'Flashcards' : sessions.find((s) => s.id === current)?.title ?? 'Labpane';
   const mod = currentModule ? chapters.flatMap((c) => c.modules).find((m) => m.id === currentModule) : undefined;
   const moduleWelcome = mod && {
     title: mod.title,
@@ -308,20 +328,33 @@ export default function App() {
       {navOpen && (
         <CourseNav
           chapters={chapters}
-          currentModule={examMode ? null : currentModule}
+          currentModule={examMode || cardsMode ? null : currentModule}
           open={navOpen}
           onClose={() => toggleNav(false)}
           onOpen={openModule}
           onFree={openFree}
-          freeActive={!examMode && !!currentSession && !currentModule}
+          freeActive={!examMode && !cardsMode && !!currentSession && !currentModule}
           onExam={() => {
             if (window.innerWidth <= 900) toggleNav(false);
+            setCardsMode(false);
             setExamMode(true);
           }}
           examActive={examMode}
+          onCards={() => {
+            if (window.innerWidth <= 900) toggleNav(false);
+            setExamMode(false);
+            setCardsModule(null);
+            setCardsMode(true);
+          }}
+          cardsActive={cardsMode}
+          cardsDue={cardsDue}
         />
       )}
-      {examMode ? (
+      {cardsMode && !examMode ? (
+        <main className="exam-main">
+          <FlashcardView module={cardsModule} chapters={chapters} onModule={setCardsModule} onChanged={refreshCards} />
+        </main>
+      ) : examMode ? (
         <main className="exam-main">
           <ExamView
             onOpenModule={(id) => {

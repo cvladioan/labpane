@@ -12,6 +12,7 @@ import { emptyPane, type PaneState, type ServerEvent } from './types.js';
 import { publicPane, checkPrediction, predictionMessage } from './pane.js';
 import { loadCourse, findModule } from './practice/course.js';
 import { startExam, getExam, saveAnswers, submitExam, listExams, readiness } from './practice/exam.js';
+import { studyQueue, gradeCard, previewIntervals, stats as flashStats, type FlashGrade } from './practice/flashcards.js';
 import { moduleStats, allItems } from './practice/engine.js';
 import { PracticeError, practiceNext, practiceAnswer, checkLabItem, refreshStats, showPracticeTopology, topologyFor } from './practice/service.js';
 import { labsAvailable, listLabs, getLab, deployLab, destroyLab, openShell } from './labs.js';
@@ -119,6 +120,21 @@ app.post<{ Body: { track?: string; title?: string; module?: string } }>('/api/se
 });
 
 app.get<{ Querystring: { track?: string } }>('/api/readiness', async (req, reply) => readiness(req.query.track ?? 'ccna') ?? reply.code(404).send({ error: 'No course' }));
+
+// Flashcards (FSRS): due reviews plus today's new cards, optionally for one module.
+app.get<{ Querystring: { track?: string; module?: string } }>('/api/flashcards', async (req) => {
+  const track = req.query.track ?? 'ccna';
+  const q = studyQueue(track, { module: req.query.module || undefined });
+  const withIv = (c: (typeof q.due)[number]) => ({ ...c, intervals: previewIntervals(track, c.id) });
+  return { due: q.due.map(withIv), new: q.new.map(withIv), stats: q.stats };
+});
+app.get<{ Querystring: { track?: string } }>('/api/flashcards/stats', async (req) => flashStats(req.query.track ?? 'ccna'));
+app.post<{ Body: { track?: string; id?: string; grade?: FlashGrade } }>('/api/flashcards/grade', async (req, reply) => {
+  const track = req.body?.track ?? 'ccna';
+  const res = req.body?.id && req.body.grade ? gradeCard(track, req.body.id, req.body.grade) : undefined;
+  if (!res) return reply.code(400).send({ error: 'Unknown card or grade' });
+  return { ...res, intervals: previewIntervals(track, res.id) };
+});
 
 // Timed mock exams across the whole course.
 app.get<{ Querystring: { track?: string } }>('/api/exams', async (req) => listExams(req.query.track ?? 'ccna'));

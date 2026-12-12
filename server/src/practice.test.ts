@@ -157,3 +157,26 @@ test('grader: prefix items with a full prefix answer are not matched by junk; ab
   assert.ok(checkAnswer(item(['debug ip ospf adj']), 'debug ip ospf adjacency')!.correct);
   assert.ok(!checkAnswer(item(['fe80::202:b3ff:fe1e:8329'], 'text'), 'fe80:0000:0000:0000:0202:b3ff:fe1e:8329')!.correct);
 });
+
+test('flashcards: every non-capstone module has a deck, new cards are capped per day, grading schedules', async () => {
+  const fc = await import('./practice/flashcards.js');
+  const course = loadCourse('ccna')!;
+  const cards = fc.allCards('ccna');
+  const mods = course.chapters.flatMap((c) => c.modules).filter((m) => !m.id.startsWith('ch12'));
+  for (const m of mods) assert.ok(cards.filter((c) => c.module === m.id).length >= 8, `${m.id} has a deck`);
+  assert.equal(new Set(cards.map((c) => c.id)).size, cards.length, 'card ids are unique');
+  const q = fc.studyQueue('ccna');
+  assert.equal(q.due.length, 0);
+  assert.equal(q.new.length, fc.NEW_PER_DAY);
+  const first = q.new[0];
+  const r = fc.gradeCard('ccna', first.id, 'good')!;
+  assert.ok(new Date(r.due) > new Date());
+  const again = fc.gradeCard('ccna', q.new[1].id, 'again')!;
+  assert.ok(again.intervalDays < 1, 'a missed card comes back the same day');
+  const q2 = fc.studyQueue('ccna');
+  assert.equal(q2.new.length, fc.NEW_PER_DAY - 2, 'introduced cards count against the daily limit');
+  assert.equal(q2.stats.reviewedToday, 2);
+  assert.equal(fc.studyQueue('ccna', { module: 'ch01-cli' }).new.length >= 8 || first.module !== 'ch01-cli', true);
+  assert.deepEqual(Object.keys(fc.previewIntervals('ccna', first.id)), ['again', 'hard', 'good', 'easy']);
+  assert.equal(fc.parseDeck('# c\nA :: B\nbad line\nC :: D\\nE', 'm').length, 2);
+});
