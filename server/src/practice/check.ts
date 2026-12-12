@@ -37,7 +37,7 @@ const IOS_VERBS = new Set([
   'vlan', 'access-list', 'line', 'enable', 'username', 'service', 'logging', 'ntp', 'snmp-server', 'crypto',
   'transport', 'login', 'hostname', 'banner', 'description', 'shutdown', 'standby', 'vrrp', 'errdisable', 'debug',
   'copy', 'clock', 'cdp', 'lldp', 'passive-interface', 'default-information', 'auto-cost', 'redistribute', 'ping',
-  'traceroute', 'speed', 'duplex', 'encapsulation', 'wlan', 'aaa', 'radius', 'tacacs', 'exec-timeout', 'password',
+  'traceroute', 'speed', 'duplex', 'port-channel', 'access-class', 'encapsulation', 'wlan', 'aaa', 'radius', 'tacacs', 'exec-timeout', 'password',
   'clear', 'write', 'reload', 'terminal', 'storm-control', 'monitor', 'port-security', 'maximum-paths', 'distance',
 ]);
 const IF_TYPES: [string, string][] = [

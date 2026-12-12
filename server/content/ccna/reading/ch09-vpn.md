@@ -1,0 +1,38 @@
+### The idea
+A **VPN** builds a private, encrypted path across a public network like the Internet. **IPsec** is the standard way to do it between sites.
+
+### Two kinds of VPN
+| | Site-to-site | Remote access |
+|---|---|---|
+| Connects | Two **networks** | One **user device** to the company |
+| Built by | The two gateways (routers/firewalls) | The user's client, or a browser |
+| User needs | Nothing | A VPN client (or portal) and login, often with MFA |
+| Usual tech | IPsec | TLS/SSL or IPsec |
+
+### What IPsec provides
+- **Confidentiality**: encryption (e.g. AES)
+- **Integrity**: a hash proves the data was not changed
+- **Authentication**: the peers prove who they are (pre-shared key or certificates)
+- **Anti-replay**: old packets cannot be resent
+
+Pieces: **IKE** (UDP 500) negotiates keys and settings; **ESP** (IP protocol 50) encrypts and protects the data. **AH** (51) authenticates only, no encryption.
+
+### Tunnel mode: what the packet looks like
+PC1 (192.168.10.11) → server 10.20.0.5 at a branch, through R2 (203.0.113.1) and the branch router (198.51.100.9):
+
+| Part | Contents |
+|---|---|
+| **Outer IP** | src 203.0.113.1, dst 198.51.100.9, protocol 50 (ESP) |
+| ESP header | |
+| **Encrypted** | original IP header (192.168.10.11 → 10.20.0.5) + TCP/UDP + data |
+| ESP trailer + auth | |
+
+The Internet only sees the two gateways talking.
+
+### Things that go wrong
+- **NAT** translates the traffic before the VPN → it no longer matches the "interesting traffic" ACL. Exempt it from NAT.
+- A NAT device in the path breaks plain ESP → **NAT-T** wraps it in UDP 4500.
+- Extra headers make packets bigger → MTU problems with big transfers.
+- Plain IPsec carries no multicast, so routing protocols need **GRE over IPsec**.
+
+> Exam trap: ESP encrypts, AH does not.
