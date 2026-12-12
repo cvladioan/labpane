@@ -77,7 +77,7 @@ for (const m of modules()) {
           if (seen.has(key)) { p.dry++; continue; }
           seen.add(key);
           const { id: _id, ...rest } = it;
-          out.push({ ...rest, id: `b${out.length + 1}`, level: it.level ?? GEN_LEVEL[p.type] ?? 2, source: p.type });
+          out.push({ ...rest, id: `bank${out.length + 1}`, level: it.level ?? GEN_LEVEL[p.type] ?? 2, source: p.type });
           p.kept++; p.dry = 0; got = true;
         }
       }
