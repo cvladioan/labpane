@@ -14,12 +14,11 @@ import { buildit } from '../api';
 
 const TABS: { id: PaneState['activeTab']; label: string }[] = [
   { id: 'read', label: 'Read' },
-  { id: 'board', label: 'Board' },
   { id: 'practice', label: 'Practice' },
-  { id: 'build', label: 'Build it' },
-  { id: 'topology', label: 'Topology' },
-  { id: 'diagrams', label: 'Diagrams' },
   { id: 'lab', label: 'Lab' },
+  { id: 'topology', label: 'Topology' },
+  { id: 'board', label: 'Whiteboard' },
+  { id: 'diagrams', label: 'Diagrams' },
   { id: 'progress', label: 'Progress' },
 ];
 
@@ -49,15 +48,19 @@ export function Pane(props: {
     setDrillCount(0);
     if (module) buildit.list(module).then((r) => setDrillCount(r.drills.length), () => {});
   }, [module]);
+  // Same tabs in every module: Read, Practice (questions and Build it), Lab, Topology, Progress.
+  // The whiteboard and diagrams appear once the tutor made one.
   const tabs = TABS.filter(
     (t) =>
       (t.id !== 'practice' || pane.practice) &&
-      (t.id !== 'build' || drillCount > 0) &&
       (t.id !== 'read' || pane.practice?.reading) &&
-      (t.id !== 'board' || pane.board || pane.practice?.reading || pane.activeTab === 'board') &&
+      (t.id !== 'board' || pane.board || pane.activeTab === 'board') &&
       (t.id !== 'diagrams' || pane.diagrams.length > 0 || pane.activeTab === 'diagrams'),
   );
-  const tab = tabs.some((t) => t.id === pane.activeTab) ? pane.activeTab : tabs[0].id;
+  // Build it lives inside Practice; old sessions saved on the 'build' tab land there.
+  const sub = pane.activeTab === 'build' && module && drillCount > 0 ? 'build' : 'questions';
+  const active = pane.activeTab === 'build' ? 'practice' : pane.activeTab;
+  const tab = tabs.some((t) => t.id === active) ? active : tabs[0].id;
   const tabsRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     tabsRef.current?.querySelector('.tab.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -72,7 +75,7 @@ export function Pane(props: {
             {t.id === 'board' && pane.board && <span className="count">{pane.board.steps.length}</span>}
             {t.id === 'diagrams' && pane.diagrams.length > 0 && <span className="count">{pane.diagrams.length}</span>}
             {t.id === 'lab' && pane.lab && <span className="count live">live</span>}
-            {t.id === 'practice' && pane.practice?.stats && (
+            {t.id === 'practice' && pane.practice?.stats && sub === 'questions' && (
               <span className="count">
                 {Math.min(pane.practice.stats.done, pane.practice.stats.target)}/{pane.practice.stats.target}
               </span>
@@ -84,8 +87,28 @@ export function Pane(props: {
       <div className="pane-body">
         {tab === 'read' && <ReadView pane={pane} busy={busy} onAsk={onAsk} onTab={onTab} />}
         {tab === 'board' && <BoardView pane={pane} busy={busy} onAsk={onAsk} />}
-        {tab === 'practice' && <PracticeView sessionId={sessionId} pane={pane} busy={busy} onAsk={onAsk} onTab={onTab} />}
-        {tab === 'build' && module && <BuildItView module={module} />}
+        {tab === 'practice' && (
+          <div className="practice-wrap">
+            {drillCount > 0 && (
+              <div className="subtabs" role="tablist" aria-label="Practice">
+                <button role="tab" aria-selected={sub === 'questions'} className={sub === 'questions' ? 'on' : ''} onClick={() => onTab('practice')}>
+                  Questions
+                  {pane.practice?.stats && (
+                    <span className="count">
+                      {Math.min(pane.practice.stats.done, pane.practice.stats.target)}/{pane.practice.stats.target}
+                    </span>
+                  )}
+                </button>
+                <button role="tab" aria-selected={sub === 'build'} className={sub === 'build' ? 'on' : ''} onClick={() => onTab('build')} title="Type whole configs from memory">
+                  Build it <span className="count">{drillCount}</span>
+                </button>
+              </div>
+            )}
+            <div className="practice-sub">
+              {sub === 'build' && module ? <BuildItView module={module} /> : <PracticeView sessionId={sessionId} pane={pane} busy={busy} onAsk={onAsk} onTab={onTab} />}
+            </div>
+          </div>
+        )}
         {tab === 'topology' && (
           <TopologyView
             pane={pane}

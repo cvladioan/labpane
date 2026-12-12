@@ -9,6 +9,7 @@ const { loadCourse } = await import('./practice/course.js');
 const { generators, generate } = await import('./practice/generators.js');
 const { checkAnswer } = await import('./practice/check.js');
 const engine = await import('./practice/engine.js');
+const { levelOf } = await import('./practice/levels.js');
 
 test('the CCNA course loads, validates and has 12 chapters', () => {
   const c = loadCourse('ccna')!;
@@ -261,4 +262,21 @@ test('flashcards: every non-capstone module has a deck, new cards are capped per
   assert.equal(fc.studyQueue('ccna', { module: 'ch01-cli' }).new.length >= 8 || first.module !== 'ch01-cli', true);
   assert.deepEqual(Object.keys(fc.previewIntervals('ccna', first.id)), ['again', 'hard', 'good', 'easy']);
   assert.equal(fc.parseDeck('# c\nA :: B\nbad line\nC :: D\\nE', 'm').length, 2);
+});
+
+test('skipping ahead on the ladder serves the chosen level, and going back to 1 undoes it', () => {
+  const c = loadCourse('ccna')!;
+  const m = c.chapters.flatMap((ch) => ch.modules).find((x) => x.id === 'ch05-election')!;
+  assert.equal(engine.moduleStats(m).level, 1);
+  engine.setUnlockedLevel(m.id, 4);
+  const st = engine.moduleStats(m);
+  assert.equal(st.level, 4);
+  assert.ok(st.levels!.filter((l) => l.level < 4).every((l) => l.skipped));
+  for (let seed = 1; seed <= 20; seed++) {
+    const it = engine.nextItem('ccna', m, seed * 1000)!;
+    const lv = levelOf(it);
+    assert.ok(lv >= 3, `seed ${seed}: got level ${lv} item ${it.id}`);
+  }
+  engine.setUnlockedLevel(m.id, 1);
+  assert.equal(engine.moduleStats(m).level, 1);
 });

@@ -34,6 +34,14 @@ export function addCustomItem(track: string, moduleId: string, item: Omit<Practi
   db.prepare('INSERT INTO practice_custom (id, track, module, item) VALUES (?, ?, ?, ?)').run(full.id, track, moduleId, JSON.stringify(full));
   return full;
 }
+// Levels the learner chose to skip to (an experienced learner jumps past the easy rungs).
+db.exec(`CREATE TABLE IF NOT EXISTS level_unlocks (module TEXT PRIMARY KEY, level INTEGER NOT NULL)`);
+export const unlockedLevel = (moduleId: string) => (db.prepare('SELECT level FROM level_unlocks WHERE module = ?').get(moduleId) as { level: number } | undefined)?.level ?? 1;
+export function setUnlockedLevel(moduleId: string, level: number) {
+  if (level <= 1) db.prepare('DELETE FROM level_unlocks WHERE module = ?').run(moduleId);
+  else db.prepare('INSERT INTO level_unlocks (module, level) VALUES (?, ?) ON CONFLICT(module) DO UPDATE SET level = excluded.level').run(moduleId, level);
+}
+
 export const allItems = (m: ModuleDef) => [...m.items, ...customItems(m.id)];
 
 export const MASTERY = { window: 20, accuracy: 0.85 };
@@ -58,6 +66,7 @@ export interface LevelStats {
   attempts: number;
   recent: number | null; // accuracy over the last LEVEL_PASS.window attempts at this level
   passed: boolean;
+  skipped?: boolean; // below the level the learner jumped to, not passed
 }
 
 /** Ladder state for a module from its attempt rows. */
@@ -76,8 +85,10 @@ export function ladder(m: ModuleDef, rows: { item_id: string; correct: number }[
     const passed = at.length >= need && (recent ?? 0) >= LEVEL_PASS.accuracy;
     return { level: L.level, name: L.name, about: L.about, items: nItems, drills, attempts: at.length, recent, passed };
   });
+  const unlocked = unlockedLevel(m.id);
+  for (const l of levels) if (l.level < unlocked && !l.passed) l.skipped = true;
   const avail = levels.filter((l) => l.items || l.drills);
-  const level = (avail.find((l) => !l.passed) ?? avail[avail.length - 1] ?? levels[0]).level;
+  const level = (avail.find((l) => !l.passed && !l.skipped) ?? avail[avail.length - 1] ?? levels[0]).level;
   return { level, levels };
 }
 
@@ -174,7 +185,7 @@ export function nextItem(track: string, m: ModuleDef, seed = Date.now(), exclude
     if (it) return it;
   }
   // 2-4 follow the ladder: work at the current level, with lower levels as occasional review.
-  const { level: cur } = ladder(m, rows);
+  const { level: cur, levels: lvls } = ladder(m, rows);
   const lv = (it: PracticeItem) => levelOf(it);
   const gens = (pred: (l: number) => boolean) => m.generators.filter((g) => pred(GEN_LEVEL[g.type] ?? 2));
   const pickGen = (pool: ModuleDef['generators']) => {
@@ -186,7 +197,8 @@ export function nextItem(track: string, m: ModuleDef, seed = Date.now(), exclude
     }
     return generate(pool[0].type, seed);
   };
-  const review = cur > 1 && Math.floor(seed / 1000) % 5 === 0; // about 1 in 5
+  // About 1 in 5 is review from lower levels, once a few items at this level are in (not right after a skip).
+  const review = cur > 1 && (lvls.find((l) => l.level === cur)?.attempts ?? 0) >= 3 && Math.floor(seed / 1000) % 5 === 0;
   if (review) {
     const low = gens((l) => l < cur);
     if (low.length) return pickGen(low);
@@ -194,7 +206,9 @@ export function nextItem(track: string, m: ModuleDef, seed = Date.now(), exclude
     if (seenLow.length) return seenLow.sort((a, b) => (lastIdx.get(a.id) ?? -1) - (lastIdx.get(b.id) ?? -1))[0];
   }
   // 2. Unseen hand-written items up to the current level, easiest first. Lab tasks come every ~5th.
-  const unseen = items.filter((x) => !lastIdx.has(x.id) && x.id !== exclude && lv(x) <= cur).sort((a, b) => lv(a) - lv(b));
+  // Levels the learner skipped are not served as new work (they still come back as review above).
+  const floor = Math.min(unlockedLevel(m.id), cur);
+  const unseen = items.filter((x) => !lastIdx.has(x.id) && x.id !== exclude && lv(x) <= cur && lv(x) >= floor).sort((a, b) => lv(a) - lv(b));
   const unseenLab = unseen.filter((x) => x.type === 'lab');
   const unseenOther = unseen.filter((x) => x.type !== 'lab');
   const atCur = gens((l) => l === cur);
@@ -202,11 +216,14 @@ export function nextItem(track: string, m: ModuleDef, seed = Date.now(), exclude
   if (unseenOther.length && (lv(unseenOther[0]) < cur || !atCur.length || n % 2 === 0)) return unseenOther[0];
   // 3. Generated variants at the current level, else at any unlocked level.
   if (atCur.length) return pickGen(atCur);
-  const upTo = gens((l) => l <= cur);
+  const upTo = gens((l) => l <= cur && l >= floor);
+  const anyUpTo = gens((l) => l <= cur);
   if (upTo.length) return pickGen(upTo);
+  if (anyUpTo.length && !unseenOther.length) return pickGen(anyUpTo);
   if (unseenOther.length) return unseenOther[0];
   // 4. Written items up to the current level: least recently answered, not the one just asked.
-  const pool = items.filter((x) => x.id !== justAsked && x.id !== exclude && lv(x) <= cur);
+  const atFloor = items.filter((x) => x.id !== justAsked && x.id !== exclude && lv(x) <= cur && lv(x) >= floor);
+  const pool = atFloor.length ? atFloor : items.filter((x) => x.id !== justAsked && x.id !== exclude && lv(x) <= cur);
   const any = pool.length ? pool : items.filter((x) => x.id !== justAsked && x.id !== exclude);
   if (!any.length && m.generators.length) return pickGen(m.generators);
   return any.sort((a, b) => (lastIdx.get(a.id) ?? -1) - (lastIdx.get(b.id) ?? -1))[0] ?? items[0];

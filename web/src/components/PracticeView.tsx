@@ -17,7 +17,7 @@ const TYPE_LABEL: Record<PracticeItemView['type'], string> = {
 const md = (s: string) => <ReactMarkdown remarkPlugins={[remarkGfm]}>{s}</ReactMarkdown>;
 
 /** Module header: progress to the target, recent accuracy and mastery. */
-export function ModuleProgressBar({ pane }: { pane: PaneState }) {
+export function ModuleProgressBar({ pane, onLevel }: { pane: PaneState; onLevel?: (level: number) => void }) {
   const st = pane.practice?.stats;
   if (!st) return null;
   const pct = Math.min(100, Math.round((st.done / Math.max(1, st.target)) * 100));
@@ -38,16 +38,29 @@ export function ModuleProgressBar({ pane }: { pane: PaneState }) {
         <ol className="ladder" aria-label="Difficulty ladder">
           {st.levels
             .filter((l) => l.items || l.drills)
-            .map((l) => (
-              <li
-                key={l.level}
-                className={`rung ${l.passed ? 'passed' : ''} ${l.level === st.level ? 'cur' : ''} ${!l.passed && l.level > (st.level ?? 1) ? 'locked' : ''}`}
-                title={`${l.about}${l.attempts ? ` · ${l.attempts} answered${l.recent !== null ? `, ${Math.round(l.recent * 100)}% of the last 10` : ''}` : ''}${l.passed ? ' · passed' : l.level === st.level ? ' · reach 80% here to unlock the next level' : ''}`}
-              >
-                <span className="rung-n">{l.passed ? '✓' : l.level}</span>
-                {l.name}
-              </li>
-            ))}
+            .map((l) => {
+              const cur = l.level === st.level;
+              const locked = !l.passed && !l.skipped && l.level > (st.level ?? 1);
+              const tip = `${l.about}${l.attempts ? ` · ${l.attempts} answered${l.recent !== null ? `, ${Math.round(l.recent * 100)}% of the last 10` : ''}` : ''}${l.passed ? ' · passed' : l.skipped ? ' · skipped' : cur ? ' · reach 80% here to unlock the next level' : ''}`;
+              return (
+                <li key={l.level} className={`rung ${l.passed ? 'passed' : ''} ${l.skipped ? 'skipped' : ''} ${cur ? 'cur' : ''} ${locked ? 'locked' : ''}`}>
+                  <button
+                    type="button"
+                    disabled={!onLevel || cur}
+                    title={onLevel && !cur ? `${tip}\n\nClick to ${locked ? 'skip ahead to' : 'work at'} this level` : tip}
+                    onClick={() => {
+                      if (!onLevel) return;
+                      if (locked && !confirm(`Skip ahead to level ${l.level}, ${l.name}? The easier levels still come back now and then as review. You can come back down any time.`)) return;
+                      onLevel(l.level);
+                    }}
+                  >
+                    <span className="rung-n">{l.passed ? '✓' : l.level}</span>
+                    {l.name}
+                    {locked && onLevel && <span className="rung-skip">skip to</span>}
+                  </button>
+                </li>
+              );
+            })}
         </ol>
       )}
     </div>
@@ -120,7 +133,7 @@ export function PracticeView(props: { sessionId: string; pane: PaneState; busy: 
   return (
     <div className="practice">
       <StepBar pane={pane} at="practice" busy={busy} onTab={onTab} onAsk={onAsk} />
-      <ModuleProgressBar pane={pane} />
+      <ModuleProgressBar pane={pane} onLevel={(l) => run(() => api.practiceLevel(sessionId, l))} />
 
       {p.needsTutor && (
         <div className="practice-note">

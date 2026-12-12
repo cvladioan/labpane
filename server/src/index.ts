@@ -14,7 +14,7 @@ import { loadCourse, findModule } from './practice/course.js';
 import { startExam, getExam, saveAnswers, submitExam, listExams, readiness } from './practice/exam.js';
 import { studyQueue, gradeCard, previewIntervals, stats as flashStats, type FlashGrade } from './practice/flashcards.js';
 import { moduleStats, allItems } from './practice/engine.js';
-import { PracticeError, practiceNext, practiceAnswer, checkLabItem, refreshStats, showPracticeTopology, topologyFor, moduleLabTasks, pickItem } from './practice/service.js';
+import { PracticeError, practiceNext, practiceAnswer, checkLabItem, refreshStats, showPracticeTopology, topologyFor, moduleLabTasks, pickItem, chooseLevel } from './practice/service.js';
 import { labsAvailable, listLabs, getLab, deployLab, destroyLab, openShell } from './labs.js';
 import { drillsFor, drillById, drillMode, drillView, checkDrill, recordDrill, DEFAULT_TARGET, type Mode } from './practice/buildit.js';
 
@@ -233,6 +233,7 @@ app.get<{ Params: { id: string } }>('/api/sessions/:id/practice/labs', async (re
     throw e;
   }
 });
+app.post<{ Params: { id: string } }>('/api/sessions/:id/practice/level', practiceRoute((id, body) => chooseLevel(id, Number(body.level))));
 app.post<{ Params: { id: string } }>('/api/sessions/:id/practice/pick', practiceRoute((id, body) => {
   if (typeof body.itemId !== 'string') throw new PracticeError('itemId is required');
   const tabs = ['practice', 'lab'];

@@ -2,7 +2,7 @@
 import * as store from '../db.js';
 import { execLab, getLab } from '../labs.js';
 import { findModule } from './course.js';
-import { nextItem, itemById, publicItem, recordAttempt, moduleStats, checkAnswer, allItems } from './engine.js';
+import { nextItem, itemById, publicItem, recordAttempt, moduleStats, checkAnswer, allItems, setUnlockedLevel } from './engine.js';
 import { db } from '../db.js';
 import type { PaneState, PracticeItemView, PracticeResult } from '../types.js';
 import type { PracticeItem } from './types.js';
@@ -185,4 +185,12 @@ export function pickItem(sessionId: string, itemId: string, tab?: PaneState['act
     save(sessionId, r.pane);
   }
   return r;
+}
+
+/** Jump the module's ladder to a level (or back down to 1), then show the next item there. */
+export function chooseLevel(sessionId: string, level: number) {
+  const { module: m } = moduleOf(sessionId);
+  if (!Number.isInteger(level) || level < 1 || level > 4) throw new PracticeError('level must be 1 to 4');
+  setUnlockedLevel(m.id, level);
+  return practiceNext(sessionId);
 }

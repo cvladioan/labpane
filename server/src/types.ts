@@ -183,7 +183,7 @@ export interface ModuleProgress {
   recent: number | null;
   mastered: boolean;
   level?: number; // current rung of the easy-to-hard ladder
-  levels?: { level: number; name: string; about: string; items: number; drills: boolean; attempts: number; recent: number | null; passed: boolean }[];
+  levels?: { level: number; name: string; about: string; items: number; drills: boolean; attempts: number; recent: number | null; passed: boolean; skipped?: boolean }[];
 }
 export interface PracticePane {
   module: string;
