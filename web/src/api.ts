@@ -160,3 +160,44 @@ export function subscribe(id: string, onEvent: (ev: ServerEvent) => void) {
     ws?.close();
   };
 }
+
+// "Build it" config drills.
+export type DrillMode = 'hints' | 'recall' | 'timed';
+export interface DrillSummary { id: string; title: string; level: number; device?: string; mode: DrillMode; mastered: boolean; best?: number }
+export interface DrillDetail { id: string; module: string; title: string; level: number; device?: string; spec: string; mode: DrillMode; hints: string[]; target_seconds: number; mastered: boolean; best?: number }
+export interface DrillCheck {
+  correct: boolean;
+  results: { label: string; ok: boolean }[];
+  forbidden: string[];
+  solution: string;
+  mode: DrillMode;
+  seconds?: number;
+  target_seconds: number;
+  next: { mode: DrillMode; mastered: boolean; best?: number };
+}
+export const buildit = {
+  list: (module: string, track = 'ccna') => fetch(`/api/buildit?track=${track}&module=${encodeURIComponent(module)}`).then(j<{ drills: DrillSummary[] }>),
+  drill: (id: string, track = 'ccna') => fetch(`/api/buildit/drill/${encodeURIComponent(id)}?track=${track}`).then(j<DrillDetail>),
+  check: (id: string, body: { config: string; seconds?: number; mode?: DrillMode }, track = 'ccna') =>
+    fetch(`/api/buildit/drill/${encodeURIComponent(id)}/check`, { method: 'POST', ...json({ track, ...body }) }).then(j<DrillCheck>),
+};
+
+// --- Today's practice (daily mixed session) ---
+export type DailyEntry =
+  | { kind: 'item'; module: string; moduleTitle: string; item: import('./types').PracticeItemView }
+  | { kind: 'drill'; module: string; moduleTitle: string; drillId: string };
+export interface DailySession {
+  entries: DailyEntry[];
+  total: number;
+  counts: { due: number; fresh: number; drills: number };
+  nothingStudied: boolean;
+}
+export type DailyAnswer = { correct: boolean; expected: string; explain?: string } | { rubric: string };
+export const dailyApi = {
+  get: (track = 'ccna') => fetch(`/api/daily?track=${track}`).then(j<DailySession>),
+  count: (track = 'ccna') => fetch(`/api/daily/count?track=${track}`).then(j<{ due: number }>),
+  answer: (module: string, itemId: string, answer: string | number, track = 'ccna') =>
+    fetch('/api/daily/answer', { method: 'POST', ...json({ track, module, itemId, answer }) }).then(j<DailyAnswer>),
+  grade: (module: string, itemId: string, correct: boolean, track = 'ccna') =>
+    fetch('/api/daily/grade', { method: 'POST', ...json({ track, module, itemId, correct }) }).then(j<{ ok: true }>),
+};

@@ -6,12 +6,14 @@ import { Pane } from './components/Pane';
 import { CourseNav } from './components/CourseNav';
 import { ExamView } from './components/ExamView';
 import { FlashcardView } from './components/FlashcardView';
+import { DailyView } from './components/DailyView';
+import { dailyApi } from './api';
 
 const emptyPane: PaneState = { activeTab: 'topology', diagrams: [] };
 
 export default function App() {
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
-  const [current, setCurrent] = useState<string | null>(() => (location.hash === '#exam' || location.hash === '#cards' ? null : location.hash.slice(1) || null));
+  const [current, setCurrent] = useState<string | null>(() => (['#exam', '#cards', '#daily'].includes(location.hash) ? null : location.hash.slice(1) || null));
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [pane, setPane] = useState<PaneState>(emptyPane);
   const [concepts, setConcepts] = useState<Concept[]>([]);
@@ -36,10 +38,17 @@ export default function App() {
     api.flashStats().then((st) => setCardsDue(st.due + st.newLeftToday)).catch(() => {});
   }, []);
   useEffect(refreshCards, [refreshCards]);
+  const [dailyMode, setDailyMode] = useState(() => location.hash === '#daily' && !localStorage.getItem('labpane.exam'));
+  const [dailyDue, setDailyDue] = useState(0);
+  const refreshDaily = useCallback(() => {
+    dailyApi.count().then((r) => setDailyDue(r.due)).catch(() => {});
+  }, []);
+  useEffect(refreshDaily, [refreshDaily]);
   // The Read tab's "Learn the flashcards" button.
   useEffect(() => {
     const on = (e: Event) => {
       setExamMode(false);
+      setDailyMode(false);
       setCardsModule((e as CustomEvent<string | null>).detail ?? null);
       setCardsMode(true);
     };
@@ -191,6 +200,7 @@ export default function App() {
   const openModule = async (m: CourseModule) => {
     setExamMode(false);
     setCardsMode(false);
+    setDailyMode(false);
     if (window.innerWidth <= 900) toggleNav(false);
     if (m.session && sessions.some((s) => s.id === m.session)) return setCurrent(m.session);
     const s = await api.createModule(track, m.id);
@@ -201,6 +211,7 @@ export default function App() {
   const openFree = async () => {
     setExamMode(false);
     setCardsMode(false);
+    setDailyMode(false);
     if (window.innerWidth <= 900) toggleNav(false);
     const free = sessions.find((s) => !s.module);
     if (free) return setCurrent(free.id);
@@ -274,7 +285,7 @@ export default function App() {
   }, [split]);
 
   const chatOpen = chatPref ?? (messages.length > 0 || !!streaming || running || !currentModule);
-  const title = examMode ? 'Mock exam' : cardsMode ? 'Flashcards' : sessions.find((s) => s.id === current)?.title ?? 'Labpane';
+  const title = examMode ? 'Mock exam' : dailyMode ? "Today's practice" : cardsMode ? 'Flashcards' : sessions.find((s) => s.id === current)?.title ?? 'Labpane';
   const mod = currentModule ? chapters.flatMap((c) => c.modules).find((m) => m.id === currentModule) : undefined;
   const moduleWelcome = mod && {
     title: mod.title,
@@ -328,29 +339,52 @@ export default function App() {
       {navOpen && (
         <CourseNav
           chapters={chapters}
-          currentModule={examMode || cardsMode ? null : currentModule}
+          currentModule={examMode || cardsMode || dailyMode ? null : currentModule}
           open={navOpen}
           onClose={() => toggleNav(false)}
           onOpen={openModule}
           onFree={openFree}
-          freeActive={!examMode && !cardsMode && !!currentSession && !currentModule}
+          freeActive={!examMode && !cardsMode && !dailyMode && !!currentSession && !currentModule}
           onExam={() => {
             if (window.innerWidth <= 900) toggleNav(false);
             setCardsMode(false);
+            setDailyMode(false);
             setExamMode(true);
           }}
           examActive={examMode}
           onCards={() => {
             if (window.innerWidth <= 900) toggleNav(false);
             setExamMode(false);
+            setDailyMode(false);
             setCardsModule(null);
             setCardsMode(true);
           }}
           cardsActive={cardsMode}
           cardsDue={cardsDue}
+          onDaily={() => {
+            if (window.innerWidth <= 900) toggleNav(false);
+            setExamMode(false);
+            setCardsMode(false);
+            setDailyMode(true);
+            refreshDaily();
+          }}
+          dailyActive={dailyMode && !examMode}
+          dailyDue={dailyDue}
         />
       )}
-      {cardsMode && !examMode ? (
+      {dailyMode && !examMode ? (
+        <main className="exam-main">
+          <DailyView
+            cardsDue={cardsDue}
+            onCards={() => (setDailyMode(false), setCardsModule(null), setCardsMode(true))}
+            onOpenModule={(id) => {
+              const m = chapters.flatMap((c) => c.modules).find((x) => x.id === id);
+              if (m) openModule(m);
+            }}
+            onChanged={() => (refreshDaily(), refreshCourse())}
+          />
+        </main>
+      ) : cardsMode && !examMode ? (
         <main className="exam-main">
           <FlashcardView module={cardsModule} chapters={chapters} onModule={setCardsModule} onChanged={refreshCards} />
         </main>

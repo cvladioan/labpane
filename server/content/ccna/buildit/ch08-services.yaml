@@ -1,0 +1,1143 @@
+# Build it drills for chapter 8 (IP services).
+# Reference lab: R1 G0/0 192.168.10.1/24 (LAN), G0/1 10.0.12.1/30 to R2, G0/3 198.51.100.2/30 to ISP (.1).
+# SRV1 192.168.30.50 (DHCP, NTP, syslog, SNMP manager). Public block for NAT: 203.0.113.0/24.
+
+# --- ch08-dhcp-dns ---
+- id: ch08-dhcp-dns-b1
+  module: ch08-dhcp-dns
+  title: Reserve the low addresses
+  level: 2
+  device: R1
+  spec: |
+    On **R1**: stop the DHCP server from handing out **192.168.10.1** through **192.168.10.10**.
+  hints:
+  - ip dhcp excluded-address <first> <last>
+  solution: |
+    ip dhcp excluded-address 192.168.10.1 192.168.10.10
+  require:
+  - {line: ip dhcp excluded-address 192.168.10.1 192.168.10.10, label: .1 to .10 are excluded}
+  target_seconds: 30
+
+- id: ch08-dhcp-dns-b2
+  module: ch08-dhcp-dns
+  title: A basic DHCP pool
+  level: 2
+  device: R1
+  spec: |
+    On **R1**: create DHCP pool **LAN** for **192.168.10.0/24** with default gateway **192.168.10.1**.
+  hints:
+  - ip dhcp pool <name>
+  - ' network <address> <mask>'
+  - ' default-router <ip>'
+  solution: |
+    ip dhcp pool LAN
+     network 192.168.10.0 255.255.255.0
+     default-router 192.168.10.1
+  require:
+  - {line: network 192.168.10.0 255.255.255.0, under: ip dhcp pool LAN, label: Pool LAN serves 192.168.10.0/24}
+  - {line: default-router 192.168.10.1, under: ip dhcp pool LAN, label: Clients get gateway 192.168.10.1}
+  target_seconds: 50
+
+- id: ch08-dhcp-dns-b3
+  module: ch08-dhcp-dns
+  title: DHCP relay
+  level: 2
+  device: R1
+  spec: |
+    The DHCP server is **SRV1 (192.168.30.50)**, in another subnet. On **R1**, relay DHCP requests from the LAN on **Gi0/0** to it.
+  hints:
+  - interface g0/0
+  - ' ip helper-address <server>'
+  solution: |
+    interface g0/0
+     ip helper-address 192.168.30.50
+  require:
+  - {line: ip helper-address 192.168.30.50, under: interface g0/0, label: Gi0/0 relays DHCP to SRV1}
+  target_seconds: 35
+
+- id: ch08-dhcp-dns-b4
+  module: ch08-dhcp-dns
+  title: Get an address from the ISP
+  level: 2
+  device: R1
+  spec: |
+    On **R1**: **Gi0/3** must get its address from the ISP's DHCP server. Enable the interface.
+  hints:
+  - interface g0/3
+  - ' ip address dhcp'
+  - ' no shutdown'
+  solution: |
+    interface g0/3
+     ip address dhcp
+     no shutdown
+  require:
+  - {line: ip address dhcp, under: interface g0/3, label: Gi0/3 is a DHCP client}
+  - {line: no shutdown, under: interface g0/3, label: Gi0/3 is enabled}
+  target_seconds: 40
+
+- id: ch08-dhcp-dns-b5
+  module: ch08-dhcp-dns
+  title: Router as a DNS client
+  level: 2
+  device: R1
+  spec: |
+    On **R1**: turn on DNS name lookups and use the DNS server **192.168.30.53**.
+  hints:
+  - ip domain-lookup
+  - ip name-server <ip>
+  solution: |
+    ip domain-lookup
+    ip name-server 192.168.30.53
+  require:
+  - {line: [ip domain-lookup, ip domain lookup], label: DNS lookups are enabled}
+  - {line: ip name-server 192.168.30.53, label: DNS server is 192.168.30.53}
+  target_seconds: 40
+
+- id: ch08-dhcp-dns-b6
+  module: ch08-dhcp-dns
+  title: Full DHCP server for the LAN
+  level: 3
+  device: R1
+  spec: |
+    On **R1**:
+    - Exclude **192.168.10.1 - 192.168.10.10**.
+    - Pool **LAN**: network **192.168.10.0/24**, gateway **192.168.10.1**, DNS server **192.168.30.53**, domain name **lab.local**.
+  hints:
+  - ip dhcp excluded-address <first> <last>
+  - ip dhcp pool LAN
+  - ' network <address> <mask>'
+  - ' default-router <ip>'
+  - ' dns-server <ip>'
+  - ' domain-name <name>'
+  solution: |
+    ip dhcp excluded-address 192.168.10.1 192.168.10.10
+    ip dhcp pool LAN
+     network 192.168.10.0 255.255.255.0
+     default-router 192.168.10.1
+     dns-server 192.168.30.53
+     domain-name lab.local
+  require:
+  - {line: ip dhcp excluded-address 192.168.10.1 192.168.10.10, label: .1 to .10 are excluded}
+  - {line: network 192.168.10.0 255.255.255.0, under: ip dhcp pool LAN, label: Pool LAN serves 192.168.10.0/24}
+  - {line: default-router 192.168.10.1, under: ip dhcp pool LAN, label: Clients get gateway 192.168.10.1}
+  - {line: dns-server 192.168.30.53, under: ip dhcp pool LAN, label: Clients get DNS 192.168.30.53}
+  - {line: domain-name lab.local, under: ip dhcp pool LAN, label: Clients get domain lab.local}
+  target_seconds: 110
+
+- id: ch08-dhcp-dns-b7
+  module: ch08-dhcp-dns
+  title: Two pools for two VLANs
+  level: 3
+  device: R1
+  spec: |
+    **R1** routes VLAN 10 (192.168.10.0/24, gateway .1) and VLAN 20 (192.168.20.0/24, gateway .1). For each VLAN:
+    - Exclude **.1 - .10**.
+    - A pool named **V10** / **V20** with the network and gateway.
+  hints:
+  - ip dhcp excluded-address <first> <last>
+  - ip dhcp excluded-address <first> <last>
+  - ip dhcp pool V10
+  - ' network <address> <mask>'
+  - ' default-router <ip>'
+  - ip dhcp pool V20
+  - ' ...'
+  solution: |
+    ip dhcp excluded-address 192.168.10.1 192.168.10.10
+    ip dhcp excluded-address 192.168.20.1 192.168.20.10
+    ip dhcp pool V10
+     network 192.168.10.0 255.255.255.0
+     default-router 192.168.10.1
+    ip dhcp pool V20
+     network 192.168.20.0 255.255.255.0
+     default-router 192.168.20.1
+  require:
+  - {line: ip dhcp excluded-address 192.168.10.1 192.168.10.10, label: VLAN 10 .1 to .10 are excluded}
+  - {line: ip dhcp excluded-address 192.168.20.1 192.168.20.10, label: VLAN 20 .1 to .10 are excluded}
+  - {line: network 192.168.10.0 255.255.255.0, under: ip dhcp pool V10, label: Pool V10 serves 192.168.10.0/24}
+  - {line: default-router 192.168.10.1, under: ip dhcp pool V10, label: V10 gateway is 192.168.10.1}
+  - {line: network 192.168.20.0 255.255.255.0, under: ip dhcp pool V20, label: Pool V20 serves 192.168.20.0/24}
+  - {line: default-router 192.168.20.1, under: ip dhcp pool V20, label: V20 gateway is 192.168.20.1}
+  target_seconds: 140
+
+- id: ch08-dhcp-dns-b8
+  module: ch08-dhcp-dns
+  title: 'Fix it: helper on the wrong side'
+  level: 4
+  device: R1
+  spec: |
+    PCs on R1's LAN (**Gi0/0**) get no address. **R1** has:
+    ```
+    interface GigabitEthernet0/1
+     ip helper-address 192.168.30.50
+    ```
+    Gi0/1 faces the server, not the clients. Remove the helper from **Gi0/1** and put it on the client-facing interface.
+  hints:
+  - interface g0/1
+  - ' no ip helper-address <server>'
+  - interface g0/0
+  - ' ip helper-address <server>'
+  solution: |
+    interface g0/1
+     no ip helper-address 192.168.30.50
+    interface g0/0
+     ip helper-address 192.168.30.50
+  require:
+  - {line: no ip helper-address 192.168.30.50, under: interface g0/1, label: Helper removed from Gi0/1}
+  - {line: ip helper-address 192.168.30.50, under: interface g0/0, label: Gi0/0 relays DHCP to SRV1}
+  forbid:
+  - {line: ip helper-address 192.168.30.50, under: interface g0/1, label: Gi0/1 still has the helper}
+  target_seconds: 75
+
+- id: ch08-dhcp-dns-b9
+  module: ch08-dhcp-dns
+  title: 'Fix it: wrong gateway handed out'
+  level: 4
+  device: R1
+  spec: |
+    PCs get addresses but cannot leave the subnet, and one PC got **192.168.10.1** (R1's own address). **R1** has:
+    ```
+    ip dhcp pool LAN
+     network 192.168.10.0 255.255.255.0
+     default-router 192.168.10.254
+    ```
+    Fix it: exclude **192.168.10.1 - 192.168.10.10**, and in pool **LAN** replace the gateway with **192.168.10.1** (remove the old one).
+  hints:
+  - ip dhcp excluded-address <first> <last>
+  - ip dhcp pool LAN
+  - ' no default-router <ip>'
+  - ' default-router <ip>'
+  solution: |
+    ip dhcp excluded-address 192.168.10.1 192.168.10.10
+    ip dhcp pool LAN
+     no default-router 192.168.10.254
+     default-router 192.168.10.1
+  require:
+  - {line: ip dhcp excluded-address 192.168.10.1 192.168.10.10, label: .1 to .10 are excluded}
+  - {line: [no default-router 192.168.10.254, no default-router], under: ip dhcp pool LAN, label: Wrong gateway removed}
+  - {line: default-router 192.168.10.1, under: ip dhcp pool LAN, label: Clients get gateway 192.168.10.1}
+  forbid:
+  - {line: default-router 192.168.10.254, label: Clients still get 192.168.10.254}
+  target_seconds: 100
+
+- id: ch08-dhcp-dns-b10
+  module: ch08-dhcp-dns
+  title: Edge router with DHCP on both sides
+  level: 4
+  device: R1
+  spec: |
+    On **R1**:
+    - **Gi0/3** gets its address from the ISP by DHCP; enable it.
+    - DNS lookups on, DNS server **8.8.8.8**.
+    - Exclude **192.168.10.1 - 192.168.10.10**; pool **LAN** for **192.168.10.0/24** with gateway **192.168.10.1** and DNS server **8.8.8.8**.
+  hints:
+  - interface g0/3
+  - ' ip address dhcp'
+  - ' no shutdown'
+  - ip domain-lookup
+  - ip name-server <ip>
+  - ip dhcp excluded-address <first> <last>
+  - ip dhcp pool LAN
+  - ' network <address> <mask>'
+  - ' default-router <ip>'
+  - ' dns-server <ip>'
+  solution: |
+    interface g0/3
+     ip address dhcp
+     no shutdown
+    ip domain-lookup
+    ip name-server 8.8.8.8
+    ip dhcp excluded-address 192.168.10.1 192.168.10.10
+    ip dhcp pool LAN
+     network 192.168.10.0 255.255.255.0
+     default-router 192.168.10.1
+     dns-server 8.8.8.8
+  require:
+  - {line: ip address dhcp, under: interface g0/3, label: Gi0/3 is a DHCP client}
+  - {line: no shutdown, under: interface g0/3, label: Gi0/3 is enabled}
+  - {line: [ip domain-lookup, ip domain lookup], label: DNS lookups are enabled}
+  - {line: ip name-server 8.8.8.8, label: DNS server is 8.8.8.8}
+  - {line: ip dhcp excluded-address 192.168.10.1 192.168.10.10, label: .1 to .10 are excluded}
+  - {line: network 192.168.10.0 255.255.255.0, under: ip dhcp pool LAN, label: Pool LAN serves 192.168.10.0/24}
+  - {line: default-router 192.168.10.1, under: ip dhcp pool LAN, label: Clients get gateway 192.168.10.1}
+  - {line: dns-server 8.8.8.8, under: ip dhcp pool LAN, label: Clients get DNS 8.8.8.8}
+  target_seconds: 180
+
+# --- ch08-nat ---
+- id: ch08-nat-b1
+  module: ch08-nat
+  title: Mark inside and outside
+  level: 2
+  device: R1
+  spec: |
+    On **R1**: **Gi0/0** faces the LAN, **Gi0/3** faces the ISP. Mark them as NAT inside and outside.
+  hints:
+  - interface g0/0
+  - ' ip nat inside'
+  - interface g0/3
+  - ' ip nat outside'
+  solution: |
+    interface g0/0
+     ip nat inside
+    interface g0/3
+     ip nat outside
+  require:
+  - {line: ip nat inside, under: interface g0/0, label: Gi0/0 is NAT inside}
+  - {line: ip nat outside, under: interface g0/3, label: Gi0/3 is NAT outside}
+  target_seconds: 45
+
+- id: ch08-nat-b2
+  module: ch08-nat
+  title: One static translation
+  level: 2
+  device: R1
+  spec: |
+    On **R1**: publish the inside server **192.168.10.50** as **203.0.113.10** with static NAT. (Inside/outside are already set.)
+  hints:
+  - ip nat inside source static <inside-local> <inside-global>
+  solution: |
+    ip nat inside source static 192.168.10.50 203.0.113.10
+  require:
+  - {line: ip nat inside source static 192.168.10.50 203.0.113.10, label: 192.168.10.50 is statically 203.0.113.10}
+  target_seconds: 35
+
+- id: ch08-nat-b3
+  module: ch08-nat
+  title: PAT on the outside interface
+  level: 3
+  device: R1
+  spec: |
+    On **R1**: let the whole LAN **192.168.10.0/24** share the address of **Gi0/3** (PAT). Use standard ACL **1**. Gi0/0 is inside, Gi0/3 is outside.
+  hints:
+  - access-list 1 permit <network> <wildcard>
+  - ip nat inside source list 1 interface <interface> overload
+  - interface g0/0
+  - ' ip nat inside'
+  - interface g0/3
+  - ' ip nat outside'
+  solution: |
+    access-list 1 permit 192.168.10.0 0.0.0.255
+    ip nat inside source list 1 interface g0/3 overload
+    interface g0/0
+     ip nat inside
+    interface g0/3
+     ip nat outside
+  require:
+  - {line: access-list 1 permit 192.168.10.0 0.0.0.255, label: ACL 1 matches the LAN}
+  - {line: ip nat inside source list 1 interface g0/3 overload, label: PAT uses Gi0/3's address}
+  - {line: ip nat inside, under: interface g0/0, label: Gi0/0 is NAT inside}
+  - {line: ip nat outside, under: interface g0/3, label: Gi0/3 is NAT outside}
+  target_seconds: 100
+
+- id: ch08-nat-b4
+  module: ch08-nat
+  title: Static NAT end to end
+  level: 3
+  device: R1
+  spec: |
+    On **R1**: SRV1 at **192.168.10.50** must be reachable from the Internet as **203.0.113.10**. Configure the static translation and mark **Gi0/0** inside, **Gi0/3** outside.
+  hints:
+  - ip nat inside source static <inside-local> <inside-global>
+  - interface g0/0
+  - ' ip nat inside'
+  - interface g0/3
+  - ' ip nat outside'
+  solution: |
+    ip nat inside source static 192.168.10.50 203.0.113.10
+    interface g0/0
+     ip nat inside
+    interface g0/3
+     ip nat outside
+  require:
+  - {line: ip nat inside source static 192.168.10.50 203.0.113.10, label: 192.168.10.50 is statically 203.0.113.10}
+  - {line: ip nat inside, under: interface g0/0, label: Gi0/0 is NAT inside}
+  - {line: ip nat outside, under: interface g0/3, label: Gi0/3 is NAT outside}
+  target_seconds: 90
+
+- id: ch08-nat-b5
+  module: ch08-nat
+  title: Dynamic NAT from a pool
+  level: 3
+  device: R1
+  spec: |
+    On **R1**: translate the LAN **192.168.10.0/24** (ACL **1**) to public addresses from pool **PUB**: **203.0.113.10 - 203.0.113.20**, netmask **255.255.255.0**. One public address per host (no overload). Gi0/0 inside, Gi0/3 outside.
+  hints:
+  - ip nat pool PUB <first> <last> netmask <mask>
+  - access-list 1 permit <network> <wildcard>
+  - ip nat inside source list 1 pool PUB
+  - interface g0/0
+  - ' ip nat inside'
+  - interface g0/3
+  - ' ip nat outside'
+  solution: |
+    ip nat pool PUB 203.0.113.10 203.0.113.20 netmask 255.255.255.0
+    access-list 1 permit 192.168.10.0 0.0.0.255
+    ip nat inside source list 1 pool PUB
+    interface g0/0
+     ip nat inside
+    interface g0/3
+     ip nat outside
+  require:
+  - {line: ip nat pool PUB 203.0.113.10 203.0.113.20 netmask 255.255.255.0, label: Pool PUB is .10 to .20}
+  - {line: access-list 1 permit 192.168.10.0 0.0.0.255, label: ACL 1 matches the LAN}
+  - {line: ip nat inside source list 1 pool PUB, label: LAN is translated from pool PUB}
+  - {line: ip nat inside, under: interface g0/0, label: Gi0/0 is NAT inside}
+  - {line: ip nat outside, under: interface g0/3, label: Gi0/3 is NAT outside}
+  forbid:
+  - {line: ip nat inside source list 1 pool PUB overload, label: Overload was used}
+  target_seconds: 130
+
+- id: ch08-nat-b6
+  module: ch08-nat
+  title: PAT with a one-address pool
+  level: 3
+  device: R1
+  spec: |
+    On **R1**: the ISP gave you **203.0.113.10** only. Create pool **PUB** with just that address (netmask **255.255.255.0**) and overload it for the LAN **192.168.10.0/24** (ACL **1**). Gi0/0 inside, Gi0/3 outside.
+  hints:
+  - ip nat pool PUB <first> <last> netmask <mask>
+  - access-list 1 permit <network> <wildcard>
+  - ip nat inside source list 1 pool PUB overload
+  - interface g0/0
+  - ' ip nat inside'
+  - interface g0/3
+  - ' ip nat outside'
+  solution: |
+    ip nat pool PUB 203.0.113.10 203.0.113.10 netmask 255.255.255.0
+    access-list 1 permit 192.168.10.0 0.0.0.255
+    ip nat inside source list 1 pool PUB overload
+    interface g0/0
+     ip nat inside
+    interface g0/3
+     ip nat outside
+  require:
+  - {line: ip nat pool PUB 203.0.113.10 203.0.113.10 netmask 255.255.255.0, label: Pool PUB holds 203.0.113.10}
+  - {line: access-list 1 permit 192.168.10.0 0.0.0.255, label: ACL 1 matches the LAN}
+  - {line: ip nat inside source list 1 pool PUB overload, label: LAN is overloaded onto pool PUB}
+  - {line: ip nat inside, under: interface g0/0, label: Gi0/0 is NAT inside}
+  - {line: ip nat outside, under: interface g0/3, label: Gi0/3 is NAT outside}
+  target_seconds: 130
+
+- id: ch08-nat-b7
+  module: ch08-nat
+  title: Port forwarding for HTTPS
+  level: 3
+  device: R1
+  spec: |
+    On **R1**: forward **TCP 443** on **203.0.113.2** to the web server **192.168.10.80**, port **443** (static PAT). Mark **Gi0/0** inside and **Gi0/3** outside.
+  hints:
+  - ip nat inside source static tcp <inside-ip> <port> <outside-ip> <port>
+  - interface g0/0
+  - ' ip nat inside'
+  - interface g0/3
+  - ' ip nat outside'
+  solution: |
+    ip nat inside source static tcp 192.168.10.80 443 203.0.113.2 443
+    interface g0/0
+     ip nat inside
+    interface g0/3
+     ip nat outside
+  require:
+  - {line: ip nat inside source static tcp 192.168.10.80 443 203.0.113.2 443, label: TCP 443 on 203.0.113.2 goes to 192.168.10.80}
+  - {line: ip nat inside, under: interface g0/0, label: Gi0/0 is NAT inside}
+  - {line: ip nat outside, under: interface g0/3, label: Gi0/3 is NAT outside}
+  target_seconds: 100
+
+- id: ch08-nat-b8
+  module: ch08-nat
+  title: Server static NAT plus PAT for everyone else
+  level: 4
+  device: R1
+  spec: |
+    On **R1**:
+    - SRV1 **192.168.10.50** is always **203.0.113.10** (static NAT).
+    - The rest of **192.168.10.0/24** uses PAT on **Gi0/3**'s address, ACL **1**.
+    - Gi0/0 inside, Gi0/3 outside.
+  hints:
+  - ip nat inside source static <inside-local> <inside-global>
+  - access-list 1 permit <network> <wildcard>
+  - ip nat inside source list 1 interface g0/3 overload
+  - interface g0/0
+  - ' ip nat inside'
+  - interface g0/3
+  - ' ip nat outside'
+  solution: |
+    ip nat inside source static 192.168.10.50 203.0.113.10
+    access-list 1 permit 192.168.10.0 0.0.0.255
+    ip nat inside source list 1 interface g0/3 overload
+    interface g0/0
+     ip nat inside
+    interface g0/3
+     ip nat outside
+  require:
+  - {line: ip nat inside source static 192.168.10.50 203.0.113.10, label: SRV1 is statically 203.0.113.10}
+  - {line: access-list 1 permit 192.168.10.0 0.0.0.255, label: ACL 1 matches the LAN}
+  - {line: ip nat inside source list 1 interface g0/3 overload, label: PAT uses Gi0/3's address}
+  - {line: ip nat inside, under: interface g0/0, label: Gi0/0 is NAT inside}
+  - {line: ip nat outside, under: interface g0/3, label: Gi0/3 is NAT outside}
+  target_seconds: 150
+
+- id: ch08-nat-b9
+  module: ch08-nat
+  title: 'Fix it: inside and outside swapped'
+  level: 4
+  device: R1
+  spec: |
+    `show ip nat translations` on **R1** is empty. The config has:
+    ```
+    interface GigabitEthernet0/0
+     ip nat outside
+    interface GigabitEthernet0/3
+     ip nat inside
+    ```
+    Gi0/0 is the LAN, Gi0/3 the ISP. On each interface, remove the wrong command and enter the right one.
+  hints:
+  - interface g0/0
+  - ' no ip nat outside'
+  - ' ip nat inside'
+  - interface g0/3
+  - ' no ip nat inside'
+  - ' ip nat outside'
+  solution: |
+    interface g0/0
+     no ip nat outside
+     ip nat inside
+    interface g0/3
+     no ip nat inside
+     ip nat outside
+  require:
+  - {line: no ip nat outside, under: interface g0/0, label: Gi0/0 is no longer outside}
+  - {line: ip nat inside, under: interface g0/0, label: Gi0/0 is NAT inside}
+  - {line: no ip nat inside, under: interface g0/3, label: Gi0/3 is no longer inside}
+  - {line: ip nat outside, under: interface g0/3, label: Gi0/3 is NAT outside}
+  forbid:
+  - {line: ip nat outside, under: interface g0/0, label: Gi0/0 is still outside}
+  - {line: ip nat inside, under: interface g0/3, label: Gi0/3 is still inside}
+  target_seconds: 90
+
+- id: ch08-nat-b10
+  module: ch08-nat
+  title: 'Fix it: the ACL matches nobody'
+  level: 4
+  device: R1
+  spec: |
+    PAT is configured on **R1** but nothing is translated:
+    ```
+    access-list 1 permit 192.168.1.0 0.0.0.255
+    ip nat inside source list 1 interface GigabitEthernet0/3 overload
+    ```
+    The LAN is **192.168.10.0/24**. Delete ACL 1 and recreate it so it matches the LAN.
+  hints:
+  - no access-list 1
+  - access-list 1 permit <network> <wildcard>
+  solution: |
+    no access-list 1
+    access-list 1 permit 192.168.10.0 0.0.0.255
+  require:
+  - {line: no access-list 1, label: The old ACL 1 is deleted}
+  - {line: access-list 1 permit 192.168.10.0 0.0.0.255, label: ACL 1 matches 192.168.10.0/24}
+  forbid:
+  - {line: access-list 1 permit 192.168.1.0 0.0.0.255, label: ACL 1 still matches 192.168.1.0/24}
+  target_seconds: 60
+
+- id: ch08-nat-b11
+  module: ch08-nat
+  title: 'Fix it: only one host gets out'
+  level: 4
+  device: R1
+  spec: |
+    On **R1**, the first PC reaches the Internet but every other PC fails:
+    ```
+    access-list 1 permit 192.168.10.0 0.0.0.255
+    ip nat pool PUB 203.0.113.10 203.0.113.10 netmask 255.255.255.0
+    ip nat inside source list 1 pool PUB
+    ```
+    The pool has one address and is not shared. Remove the dynamic NAT rule and enter it again so all hosts share the address (PAT).
+  hints:
+  - no ip nat inside source list 1 pool PUB
+  - ip nat inside source list 1 pool PUB overload
+  solution: |
+    no ip nat inside source list 1 pool PUB
+    ip nat inside source list 1 pool PUB overload
+  require:
+  - {line: no ip nat inside source list 1 pool PUB, label: The non-overloaded rule is removed}
+  - {line: ip nat inside source list 1 pool PUB overload, label: LAN is overloaded onto pool PUB}
+  forbid:
+  - {line: ip nat inside source list 1 pool PUB, label: The rule without overload is still there}
+  target_seconds: 60
+
+# --- ch08-fhrp ---
+- id: ch08-fhrp-b1
+  module: ch08-fhrp
+  title: A virtual gateway
+  level: 2
+  device: R1
+  spec: |
+    On **R1 Gi0/0**: join HSRP group **1** with virtual IP **192.168.10.254**.
+  hints:
+  - interface g0/0
+  - ' standby <group> ip <virtual-ip>'
+  solution: |
+    interface g0/0
+     standby 1 ip 192.168.10.254
+  require:
+  - {line: standby 1 ip 192.168.10.254, under: interface g0/0, label: HSRP group 1 uses 192.168.10.254}
+  target_seconds: 35
+
+- id: ch08-fhrp-b2
+  module: ch08-fhrp
+  title: Win and take back the active role
+  level: 2
+  device: R1
+  spec: |
+    On **R1 Gi0/0** (HSRP group **1** already configured): set priority **110** and make R1 take over again when it comes back.
+  hints:
+  - interface g0/0
+  - ' standby 1 priority <value>'
+  - ' standby 1 preempt'
+  solution: |
+    interface g0/0
+     standby 1 priority 110
+     standby 1 preempt
+  require:
+  - {line: standby 1 priority 110, under: interface g0/0, label: Priority is 110}
+  - {line: standby 1 preempt, under: interface g0/0, label: Pre-emption is on}
+  target_seconds: 45
+
+- id: ch08-fhrp-b3
+  module: ch08-fhrp
+  title: HSRP version 2
+  level: 2
+  device: R1
+  spec: |
+    On **R1 Gi0/0**: use HSRP **version 2** and join group **10** with virtual IP **192.168.10.254**.
+  hints:
+  - interface g0/0
+  - ' standby version 2'
+  - ' standby <group> ip <virtual-ip>'
+  solution: |
+    interface g0/0
+     standby version 2
+     standby 10 ip 192.168.10.254
+  require:
+  - {line: standby version 2, under: interface g0/0, label: HSRP version 2}
+  - {line: standby 10 ip 192.168.10.254, under: interface g0/0, label: Group 10 uses 192.168.10.254}
+  target_seconds: 45
+
+- id: ch08-fhrp-b4
+  module: ch08-fhrp
+  title: VRRP basics (classic IOS)
+  level: 2
+  device: R1
+  spec: |
+    On **R1 Gi0/0**, with classic IOS VRRP syntax: join VRRP group **5** with virtual IP **192.168.10.254** and priority **120**.
+  hints:
+  - interface g0/0
+  - ' vrrp <group> ip <virtual-ip>'
+  - ' vrrp <group> priority <value>'
+  solution: |
+    interface g0/0
+     vrrp 5 ip 192.168.10.254
+     vrrp 5 priority 120
+  require:
+  - {line: vrrp 5 ip 192.168.10.254, under: interface g0/0, label: VRRP group 5 uses 192.168.10.254}
+  - {line: vrrp 5 priority 120, under: interface g0/0, label: VRRP priority is 120}
+  target_seconds: 45
+
+- id: ch08-fhrp-b5
+  module: ch08-fhrp
+  title: R1 as the active gateway
+  level: 3
+  device: R1
+  spec: |
+    R1 and R2 share the LAN; hosts use **192.168.10.1** as gateway. On **R1 Gi0/0**:
+    - Real address **192.168.10.2/24**.
+    - HSRP **version 2**, group **10**, virtual IP **192.168.10.1**.
+    - Priority **110** with pre-emption.
+  hints:
+  - interface g0/0
+  - ' ip address <ip> <mask>'
+  - ' standby version 2'
+  - ' standby 10 ip <virtual-ip>'
+  - ' standby 10 priority <value>'
+  - ' standby 10 preempt'
+  solution: |
+    interface g0/0
+     ip address 192.168.10.2 255.255.255.0
+     standby version 2
+     standby 10 ip 192.168.10.1
+     standby 10 priority 110
+     standby 10 preempt
+  require:
+  - {line: ip address 192.168.10.2 255.255.255.0, under: interface g0/0, label: Gi0/0 has 192.168.10.2/24}
+  - {line: standby version 2, under: interface g0/0, label: HSRP version 2}
+  - {line: standby 10 ip 192.168.10.1, under: interface g0/0, label: Group 10 virtual IP is 192.168.10.1}
+  - {line: standby 10 priority 110, under: interface g0/0, label: Priority is 110}
+  - {line: standby 10 preempt, under: interface g0/0, label: Pre-emption is on}
+  target_seconds: 100
+
+- id: ch08-fhrp-b6
+  module: ch08-fhrp
+  title: R2 as the standby gateway
+  level: 3
+  device: R2
+  spec: |
+    The partner of R1 (priority 110, group 10, version 2). On **R2 Gi0/0**:
+    - Real address **192.168.10.3/24**.
+    - HSRP **version 2**, group **10**, virtual IP **192.168.10.1**.
+    - Leave the default priority, but enable pre-emption.
+  hints:
+  - interface g0/0
+  - ' ip address <ip> <mask>'
+  - ' standby version 2'
+  - ' standby 10 ip <virtual-ip>'
+  - ' standby 10 preempt'
+  solution: |
+    interface g0/0
+     ip address 192.168.10.3 255.255.255.0
+     standby version 2
+     standby 10 ip 192.168.10.1
+     standby 10 preempt
+  require:
+  - {line: ip address 192.168.10.3 255.255.255.0, under: interface g0/0, label: Gi0/0 has 192.168.10.3/24}
+  - {line: standby version 2, under: interface g0/0, label: HSRP version 2}
+  - {line: standby 10 ip 192.168.10.1, under: interface g0/0, label: Group 10 virtual IP is 192.168.10.1}
+  - {line: standby 10 preempt, under: interface g0/0, label: Pre-emption is on}
+  forbid:
+  - {line: standby 10 priority 110, label: R2 has R1's priority}
+  target_seconds: 90
+
+- id: ch08-fhrp-b7
+  module: ch08-fhrp
+  title: HSRP per VLAN on subinterfaces
+  level: 3
+  device: R1
+  spec: |
+    **R1** routes VLANs 10 and 20 on **Gi0/0** subinterfaces (802.1Q). Configure:
+    - **Gi0/0.10**: dot1Q **10**, address **192.168.10.2/24**, HSRP group **10**, virtual IP **192.168.10.1**.
+    - **Gi0/0.20**: dot1Q **20**, address **192.168.20.2/24**, HSRP group **20**, virtual IP **192.168.20.1**.
+  hints:
+  - interface g0/0.10
+  - ' encapsulation dot1Q <vlan>'
+  - ' ip address <ip> <mask>'
+  - ' standby <group> ip <virtual-ip>'
+  - interface g0/0.20
+  - ' ...'
+  solution: |
+    interface g0/0.10
+     encapsulation dot1Q 10
+     ip address 192.168.10.2 255.255.255.0
+     standby 10 ip 192.168.10.1
+    interface g0/0.20
+     encapsulation dot1Q 20
+     ip address 192.168.20.2 255.255.255.0
+     standby 20 ip 192.168.20.1
+  require:
+  - {line: encapsulation dot1q 10, under: interface g0/0.10, label: Gi0/0.10 tags VLAN 10}
+  - {line: ip address 192.168.10.2 255.255.255.0, under: interface g0/0.10, label: Gi0/0.10 has 192.168.10.2/24}
+  - {line: standby 10 ip 192.168.10.1, under: interface g0/0.10, label: Group 10 virtual IP is 192.168.10.1}
+  - {line: encapsulation dot1q 20, under: interface g0/0.20, label: Gi0/0.20 tags VLAN 20}
+  - {line: ip address 192.168.20.2 255.255.255.0, under: interface g0/0.20, label: Gi0/0.20 has 192.168.20.2/24}
+  - {line: standby 20 ip 192.168.20.1, under: interface g0/0.20, label: Group 20 virtual IP is 192.168.20.1}
+  target_seconds: 140
+
+- id: ch08-fhrp-b8
+  module: ch08-fhrp
+  title: Fail over when the uplink dies
+  level: 4
+  device: R1
+  spec: |
+    On **R1**: HSRP group **1** on **Gi0/0** with virtual IP **192.168.10.254**, priority **110**, pre-emption. Create **track 1** for the **line protocol** of the uplink **Gi0/1**, and lower the HSRP priority by **30** when it goes down.
+  hints:
+  - track 1 interface <interface> line-protocol
+  - interface g0/0
+  - ' standby 1 ip <virtual-ip>'
+  - ' standby 1 priority <value>'
+  - ' standby 1 preempt'
+  - ' standby 1 track 1 decrement <value>'
+  solution: |
+    track 1 interface g0/1 line-protocol
+    interface g0/0
+     standby 1 ip 192.168.10.254
+     standby 1 priority 110
+     standby 1 preempt
+     standby 1 track 1 decrement 30
+  require:
+  - {line: track 1 interface g0/1 line-protocol, label: Track 1 follows Gi0/1's line protocol}
+  - {line: standby 1 ip 192.168.10.254, under: interface g0/0, label: Group 1 virtual IP is 192.168.10.254}
+  - {line: standby 1 priority 110, under: interface g0/0, label: Priority is 110}
+  - {line: standby 1 preempt, under: interface g0/0, label: Pre-emption is on}
+  - {line: standby 1 track 1 decrement 30, under: interface g0/0, label: Priority drops by 30 when Gi0/1 fails}
+  target_seconds: 150
+
+- id: ch08-fhrp-b9
+  module: ch08-fhrp
+  title: 'Fix it: R1 does not take back the role'
+  level: 4
+  device: R1
+  spec: |
+    After a reload, **R1** stays standby although it has the higher priority:
+    ```
+    R1#show standby brief
+    Interface   Grp  Pri P State    Active          Standby   Virtual IP
+    Gi0/0       1    110   Standby  192.168.10.3    local     192.168.10.1
+    ```
+    R2 runs HSRP **version 2**; R1 is still on version 1. On **R1 Gi0/0**: switch to **version 2** and enable **pre-emption** for group **1**.
+  hints:
+  - interface g0/0
+  - ' standby version 2'
+  - ' standby 1 preempt'
+  solution: |
+    interface g0/0
+     standby version 2
+     standby 1 preempt
+  require:
+  - {line: standby version 2, under: interface g0/0, label: HSRP version 2}
+  - {line: standby 1 preempt, under: interface g0/0, label: Pre-emption is on}
+  target_seconds: 60
+
+- id: ch08-fhrp-b10
+  module: ch08-fhrp
+  title: 'Fix it: wrong HSRP group'
+  level: 4
+  device: R2
+  spec: |
+    R1 and **R2** both claim to be active. R1 uses group **1**, virtual IP **192.168.10.1**. **R2 Gi0/0** has:
+    ```
+    standby 2 ip 192.168.10.1
+    ```
+    On **R2 Gi0/0**: remove group 2 completely and configure group **1** with virtual IP **192.168.10.1** and pre-emption.
+  hints:
+  - interface g0/0
+  - ' no standby 2'
+  - ' standby 1 ip <virtual-ip>'
+  - ' standby 1 preempt'
+  solution: |
+    interface g0/0
+     no standby 2
+     standby 1 ip 192.168.10.1
+     standby 1 preempt
+  require:
+  - {line: [no standby 2, no standby 2 ip 192.168.10.1, no standby 2 ip], under: interface g0/0, label: Group 2 is removed}
+  - {line: standby 1 ip 192.168.10.1, under: interface g0/0, label: Group 1 virtual IP is 192.168.10.1}
+  - {line: standby 1 preempt, under: interface g0/0, label: Pre-emption is on}
+  forbid:
+  - {line: standby 2 ip 192.168.10.1, label: Group 2 is still configured}
+  target_seconds: 80
+
+# --- ch08-ops ---
+- id: ch08-ops-b1
+  module: ch08-ops
+  title: NTP client
+  level: 2
+  device: R1
+  spec: |
+    On **R1**: synchronise the clock from the NTP server **192.168.30.50**.
+  hints:
+  - ntp server <ip>
+  solution: |
+    ntp server 192.168.30.50
+  require:
+  - {line: ntp server 192.168.30.50, label: NTP server is 192.168.30.50}
+  target_seconds: 25
+
+- id: ch08-ops-b2
+  module: ch08-ops
+  title: Router as the NTP source
+  level: 2
+  device: R3
+  spec: |
+    There is no Internet time source. Make **R3** an authoritative NTP master at **stratum 3**, and add Loopback0 **3.3.3.3/32** for clients to point at.
+  hints:
+  - ntp master <stratum>
+  - interface loopback0
+  - ' ip address <ip> <mask>'
+  solution: |
+    ntp master 3
+    interface loopback0
+     ip address 3.3.3.3 255.255.255.255
+  require:
+  - {line: ntp master 3, label: R3 is NTP master at stratum 3}
+  - {line: ip address 3.3.3.3 255.255.255.255, under: interface loopback0, label: Loopback0 has 3.3.3.3/32}
+  target_seconds: 50
+
+- id: ch08-ops-b3
+  module: ch08-ops
+  title: Send logs to a syslog server
+  level: 2
+  device: R1
+  spec: |
+    On **R1**: send syslog messages to **192.168.30.50**, severity **warnings (4)** and more severe.
+  hints:
+  - logging host <ip>
+  - logging trap <level>
+  solution: |
+    logging host 192.168.30.50
+    logging trap warnings
+  require:
+  - {line: [logging host 192.168.30.50, logging 192.168.30.50], label: Logs go to 192.168.30.50}
+  - {line: [logging trap warnings, logging trap 4], label: Trap level is warnings}
+  target_seconds: 40
+
+- id: ch08-ops-b4
+  module: ch08-ops
+  title: Timestamps that line up
+  level: 2
+  device: R1
+  spec: |
+    On **R1**: stamp log messages with the **date and time** including **milliseconds**, and point the clock at NTP server **192.168.30.50**.
+  hints:
+  - service timestamps log datetime msec
+  - ntp server <ip>
+  solution: |
+    service timestamps log datetime msec
+    ntp server 192.168.30.50
+  require:
+  - {line: service timestamps log datetime msec, label: Logs carry date/time and msec}
+  - {line: ntp server 192.168.30.50, label: NTP server is 192.168.30.50}
+  target_seconds: 40
+
+- id: ch08-ops-b5
+  module: ch08-ops
+  title: SNMPv2c read-only community
+  level: 2
+  device: R1
+  spec: |
+    On **R1**: allow SNMPv2c **read-only** polling with the community string **LABRO**.
+  hints:
+  - snmp-server community <string> ro
+  solution: |
+    snmp-server community LABRO ro
+  require:
+  - {line: snmp-server community LABRO ro, label: Community LABRO is read-only}
+  forbid:
+  - {line: snmp-server community LABRO rw, label: The community is read-write}
+  target_seconds: 30
+
+- id: ch08-ops-b6
+  module: ch08-ops
+  title: SNMPv2c limited to the NMS
+  level: 3
+  device: R1
+  spec: |
+    On **R1**: create standard ACL **10** that permits only the NMS **192.168.30.50** (use the `host` keyword), then a read-only community **LABRO** limited by ACL 10.
+  hints:
+  - access-list 10 permit host <ip>
+  - snmp-server community <string> ro <acl>
+  solution: |
+    access-list 10 permit host 192.168.30.50
+    snmp-server community LABRO ro 10
+  require:
+  - {line: access-list 10 permit host 192.168.30.50, label: ACL 10 permits only the NMS}
+  - {line: snmp-server community LABRO ro 10, label: Community LABRO is read-only and uses ACL 10}
+  target_seconds: 60
+
+- id: ch08-ops-b7
+  module: ch08-ops
+  title: SNMPv3 with authPriv
+  level: 3
+  device: R1
+  spec: |
+    On **R1**: create SNMPv3 group **ADMINS** at security level **priv** (authPriv), and user **NMSUSER** in that group with **SHA** authentication password **AuthPass1** and **AES 128** encryption password **PrivPass1**.
+  hints:
+  - snmp-server group <group> v3 priv
+  - snmp-server user <user> <group> v3 auth sha <pass> priv aes 128 <pass>
+  solution: |
+    snmp-server group ADMINS v3 priv
+    snmp-server user NMSUSER ADMINS v3 auth sha AuthPass1 priv aes 128 PrivPass1
+  require:
+  - {line: snmp-server group ADMINS v3 priv, label: Group ADMINS requires authPriv}
+  - {line: snmp-server user NMSUSER ADMINS v3 auth sha AuthPass1 priv aes 128 PrivPass1, label: User NMSUSER uses SHA and AES 128}
+  target_seconds: 90
+
+- id: ch08-ops-b8
+  module: ch08-ops
+  title: SSH only on the vty lines
+  level: 3
+  device: R1
+  spec: |
+    On **R1**, enable SSH version 2 access:
+    - Hostname **R1**, domain name **lab.local**.
+    - RSA keys with a **2048**-bit modulus.
+    - Local user **admin** with secret **Cisco123**.
+    - SSH version **2**.
+    - vty lines **0 4**: log in with local users, allow **SSH only**.
+  hints:
+  - hostname R1
+  - ip domain-name <name>
+  - crypto key generate rsa modulus 2048
+  - username <name> secret <password>
+  - ip ssh version 2
+  - line vty 0 4
+  - ' login local'
+  - ' transport input ssh'
+  solution: |
+    hostname R1
+    ip domain-name lab.local
+    crypto key generate rsa modulus 2048
+    username admin secret Cisco123
+    ip ssh version 2
+    line vty 0 4
+     login local
+     transport input ssh
+  require:
+  - {line: hostname R1, label: Hostname is R1}
+  - {line: [ip domain-name lab.local, ip domain name lab.local], label: Domain name is lab.local}
+  - {line: [crypto key generate rsa modulus 2048, crypto key generate rsa general-keys modulus 2048], label: 2048-bit RSA keys}
+  - {line: username admin secret Cisco123, label: Local user admin with a secret}
+  - {line: ip ssh version 2, label: SSH version 2}
+  - {line: login local, under: line vty 0 4, label: vty lines use local users}
+  - {line: transport input ssh, under: line vty 0 4, label: vty lines allow SSH only}
+  target_seconds: 150
+
+- id: ch08-ops-b9
+  module: ch08-ops
+  title: Logging baseline
+  level: 3
+  device: R1
+  spec: |
+    On **R1**:
+    - Log timestamps with date, time and milliseconds.
+    - Send logs to **192.168.30.50** at level **informational (6)**.
+    - Use NTP server **192.168.30.50**.
+    - On the console line (**line con 0**), keep log messages from breaking your typing.
+  hints:
+  - service timestamps log datetime msec
+  - logging host <ip>
+  - logging trap <level>
+  - ntp server <ip>
+  - line con 0
+  - ' logging synchronous'
+  solution: |
+    service timestamps log datetime msec
+    logging host 192.168.30.50
+    logging trap informational
+    ntp server 192.168.30.50
+    line con 0
+     logging synchronous
+  require:
+  - {line: service timestamps log datetime msec, label: Logs carry date/time and msec}
+  - {line: [logging host 192.168.30.50, logging 192.168.30.50], label: Logs go to 192.168.30.50}
+  - {line: [logging trap informational, logging trap 6], label: Trap level is informational}
+  - {line: ntp server 192.168.30.50, label: NTP server is 192.168.30.50}
+  - {line: logging synchronous, label: Console uses logging synchronous}
+  target_seconds: 120
+
+- id: ch08-ops-b10
+  module: ch08-ops
+  title: 'Fix it: SSH refused'
+  level: 4
+  device: R2
+  spec: |
+    SSH to **R2** fails. Its config:
+    ```
+    hostname R2
+    line vty 0 4
+     password cisco
+     login
+     transport input telnet
+    ```
+    `show ip ssh` says SSH is disabled. Fix it: domain name **lab.local**, **2048**-bit RSA keys, local user **admin** secret **Cisco123**, and on **vty 0 4** use local logins and allow **SSH only**.
+  hints:
+  - ip domain-name <name>
+  - crypto key generate rsa modulus 2048
+  - username <name> secret <password>
+  - line vty 0 4
+  - ' login local'
+  - ' transport input ssh'
+  solution: |
+    ip domain-name lab.local
+    crypto key generate rsa modulus 2048
+    username admin secret Cisco123
+    line vty 0 4
+     login local
+     transport input ssh
+  require:
+  - {line: [ip domain-name lab.local, ip domain name lab.local], label: Domain name is lab.local}
+  - {line: [crypto key generate rsa modulus 2048, crypto key generate rsa general-keys modulus 2048], label: 2048-bit RSA keys}
+  - {line: username admin secret Cisco123, label: Local user admin with a secret}
+  - {line: login local, under: line vty 0 4, label: vty lines use local users}
+  - {line: transport input ssh, under: line vty 0 4, label: vty lines allow SSH only}
+  forbid:
+  - {line: transport input telnet, label: Telnet is still allowed}
+  - {line: transport input telnet ssh, label: Telnet is still allowed}
+  - {line: transport input ssh telnet, label: Telnet is still allowed}
+  target_seconds: 150
+
+- id: ch08-ops-b11
+  module: ch08-ops
+  title: 'Fix it: logs go nowhere'
+  level: 4
+  device: R1
+  spec: |
+    The syslog server **192.168.30.50** receives nothing from **R1**, and the timestamps it did get months ago are uptime counters. R1 has:
+    ```
+    logging host 192.168.30.5
+    logging trap emergencies
+    ```
+    Remove the wrong host, send logs to **192.168.30.50** at level **warnings**, stamp logs with **date/time and msec**, and use NTP server **192.168.30.50**.
+  hints:
+  - no logging host <wrong-ip>
+  - logging host <ip>
+  - logging trap <level>
+  - service timestamps log datetime msec
+  - ntp server <ip>
+  solution: |
+    no logging host 192.168.30.5
+    logging host 192.168.30.50
+    logging trap warnings
+    service timestamps log datetime msec
+    ntp server 192.168.30.50
+  require:
+  - {line: [no logging host 192.168.30.5, no logging 192.168.30.5], label: Wrong syslog host removed}
+  - {line: [logging host 192.168.30.50, logging 192.168.30.50], label: Logs go to 192.168.30.50}
+  - {line: [logging trap warnings, logging trap 4], label: Trap level is warnings}
+  - {line: service timestamps log datetime msec, label: Logs carry date/time and msec}
+  - {line: ntp server 192.168.30.50, label: NTP server is 192.168.30.50}
+  forbid:
+  - {line: logging host 192.168.30.5, label: Logs still go to 192.168.30.5}
+  target_seconds: 150
+
+- id: ch08-ops-b12
+  module: ch08-ops
+  title: Management baseline
+  level: 4
+  device: R3
+  spec: |
+    On **R3**, in one go:
+    - NTP server **192.168.30.50**; log timestamps with date, time and msec.
+    - Syslog to **192.168.30.50** at level **notifications (5)**.
+    - ACL **10** permitting only host **192.168.30.50**; SNMPv2c read-only community **LABRO** using ACL 10.
+    - Local user **admin** secret **Cisco123**; vty **0 4** with local login and SSH only (keys and domain already exist).
+  hints:
+  - ntp server <ip>
+  - service timestamps log datetime msec
+  - logging host <ip>
+  - logging trap <level>
+  - access-list 10 permit host <ip>
+  - snmp-server community <string> ro 10
+  - username <name> secret <password>
+  - line vty 0 4
+  - ' login local'
+  - ' transport input ssh'
+  solution: |
+    ntp server 192.168.30.50
+    service timestamps log datetime msec
+    logging host 192.168.30.50
+    logging trap notifications
+    access-list 10 permit host 192.168.30.50
+    snmp-server community LABRO ro 10
+    username admin secret Cisco123
+    line vty 0 4
+     login local
+     transport input ssh
+  require:
+  - {line: ntp server 192.168.30.50, label: NTP server is 192.168.30.50}
+  - {line: service timestamps log datetime msec, label: Logs carry date/time and msec}
+  - {line: [logging host 192.168.30.50, logging 192.168.30.50], label: Logs go to 192.168.30.50}
+  - {line: [logging trap notifications, logging trap 5], label: Trap level is notifications}
+  - {line: access-list 10 permit host 192.168.30.50, label: ACL 10 permits only the NMS}
+  - {line: snmp-server community LABRO ro 10, label: Community LABRO is read-only with ACL 10}
+  - {line: username admin secret Cisco123, label: Local user admin with a secret}
+  - {line: login local, under: line vty 0 4, label: vty lines use local users}
+  - {line: transport input ssh, under: line vty 0 4, label: vty lines allow SSH only}
+  target_seconds: 220

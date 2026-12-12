@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import type { Concept, PaneState, TopoView } from '../types';
 import { TopologyView } from './TopologyView';
 import { DiagramsView } from './DiagramsView';
@@ -7,10 +8,13 @@ import { QuestionCard } from './QuestionCard';
 import { LabView } from './LabView';
 import { PracticeView } from './PracticeView';
 import { ReadView } from './ReadView';
+import { BuildItView } from './BuildItView';
+import { buildit } from '../api';
 
 const TABS: { id: PaneState['activeTab']; label: string }[] = [
   { id: 'read', label: 'Read' },
   { id: 'practice', label: 'Practice' },
+  { id: 'build', label: 'Build it' },
   { id: 'topology', label: 'Topology' },
   { id: 'diagrams', label: 'Diagrams' },
   { id: 'lab', label: 'Lab' },
@@ -35,10 +39,17 @@ export function Pane(props: {
   onAsk: (text: string) => void;
 }) {
   const { sessionId, onLabNode, pane, concepts, due, busy, onTab, onDiagram, onHop, onView, onPick, onPredict, onReview, onHint, onAsk } = props;
+  const module = pane.practice?.module;
+  const [drillCount, setDrillCount] = useState(0);
+  useEffect(() => {
+    setDrillCount(0);
+    if (module) buildit.list(module).then((r) => setDrillCount(r.drills.length), () => {});
+  }, [module]);
   const showLab = !pane.practice || !!pane.lab || !!pane.practice.lab || pane.practice.item?.type === 'lab';
   const tabs = TABS.filter(
     (t) =>
       (t.id !== 'practice' || pane.practice) &&
+      (t.id !== 'build' || drillCount > 0) &&
       (t.id !== 'read' || pane.practice?.reading) &&
       (t.id !== 'diagrams' || pane.diagrams.length > 0 || pane.activeTab === 'diagrams') &&
       (t.id !== 'lab' || showLab),
@@ -65,6 +76,7 @@ export function Pane(props: {
       <div className="pane-body">
         {tab === 'read' && <ReadView pane={pane} busy={busy} onAsk={onAsk} onTab={onTab} />}
         {tab === 'practice' && <PracticeView sessionId={sessionId} pane={pane} busy={busy} onAsk={onAsk} onTab={onTab} />}
+        {tab === 'build' && module && <BuildItView module={module} />}
         {tab === 'topology' && (
           <TopologyView
             pane={pane}

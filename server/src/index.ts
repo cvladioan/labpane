@@ -16,6 +16,7 @@ import { studyQueue, gradeCard, previewIntervals, stats as flashStats, type Flas
 import { moduleStats, allItems } from './practice/engine.js';
 import { PracticeError, practiceNext, practiceAnswer, checkLabItem, refreshStats, showPracticeTopology, topologyFor } from './practice/service.js';
 import { labsAvailable, listLabs, getLab, deployLab, destroyLab, openShell } from './labs.js';
+import { drillsFor, drillById, drillMode, drillView, checkDrill, recordDrill, DEFAULT_TARGET, type Mode } from './practice/buildit.js';
 
 const app = Fastify({ logger: { level: process.env.LOG_LEVEL ?? 'info' } });
 await app.register(websocket);
@@ -283,7 +284,7 @@ app.post<{ Params: { id: string } }>('/api/sessions/:id/stop', async (req) => {
 app.post<{ Params: { id: string }; Body: Partial<Pick<PaneState, 'activeTab' | 'activeDiagram' | 'hop' | 'view'>> & { labNode?: string } }>('/api/sessions/:id/pane', async (req, reply) => {
   if (!store.getSession(req.params.id)) return reply.code(404).send({ error: 'Not found' });
   const b = req.body ?? {};
-  const tabs = ['read', 'topology', 'diagrams', 'progress', 'lab', 'practice'];
+  const tabs = ['read', 'topology', 'diagrams', 'progress', 'lab', 'practice', 'build'];
   const views = ['physical', 'l2', 'l3', 'ospf'];
   if (b.activeTab !== undefined && !tabs.includes(b.activeTab)) return reply.code(400).send({ error: 'bad tab' });
   if (b.view !== undefined && !views.includes(b.view)) return reply.code(400).send({ error: 'bad view' });
@@ -297,6 +298,76 @@ app.post<{ Params: { id: string }; Body: Partial<Pick<PaneState, 'activeTab' | '
   store.savePane(req.params.id, pane);
   return { ok: true };
 });
+
+// --- Build it: type a whole config from memory, checked line by line (practice/buildit.ts) ---
+app.get<{ Querystring: { track?: string; module?: string } }>('/api/buildit', async (req) => ({
+  drills: drillsFor(req.query.track ?? 'ccna', req.query.module ?? '').map((d) => {
+    const m = drillMode(d.id);
+    return { id: d.id, title: d.title, level: d.level ?? 3, device: d.device, mode: m.mode, mastered: m.mastered, best: m.best };
+  }),
+}));
+app.get<{ Params: { id: string }; Querystring: { track?: string } }>('/api/buildit/drill/:id', async (req, reply) => {
+  const d = drillById(req.query.track ?? 'ccna', req.params.id);
+  if (!d) return reply.code(404).send({ error: 'Unknown drill' });
+  const m = drillMode(d.id);
+  return { ...drillView(d, m.mode), mastered: m.mastered, best: m.best };
+});
+app.post<{ Params: { id: string }; Body: { track?: string; config?: unknown; seconds?: unknown; mode?: unknown } }>('/api/buildit/drill/:id/check', async (req, reply) => {
+  const b = req.body ?? {};
+  const track = typeof b.track === 'string' ? b.track : 'ccna';
+  const d = drillById(track, req.params.id);
+  if (!d) return reply.code(404).send({ error: 'Unknown drill' });
+  if (typeof b.config !== 'string' || b.config.length > 20000) return reply.code(400).send({ error: 'config must be a string of at most 20000 characters' });
+  if (b.seconds !== undefined && !(typeof b.seconds === 'number' && Number.isFinite(b.seconds) && b.seconds >= 0 && b.seconds <= 36000))
+    return reply.code(400).send({ error: 'seconds must be a number from 0 to 36000' });
+  const mode: Mode = b.mode === 'hints' || b.mode === 'recall' || b.mode === 'timed' ? b.mode : drillMode(d.id).mode;
+  const seconds = b.seconds === undefined ? undefined : Math.round(b.seconds as number);
+  const r = checkDrill(d, b.config);
+  recordDrill(track, d.id, mode, r.correct, seconds);
+  return { ...r, solution: d.solution, mode, seconds, target_seconds: d.target_seconds ?? DEFAULT_TARGET, next: drillMode(d.id) };
+});
+// --- end Build it ---
+
+// --- Today's practice: a daily mixed session across started modules (practice/daily.ts) ---
+import { buildDaily, dueCount, dailyItem } from './practice/daily.js';
+import { recordAttempt, checkAnswer } from './practice/engine.js';
+const dailyTarget = (b: { track?: unknown; module?: unknown; itemId?: unknown }, reply: any) => {
+  const fail = (status: number, error: string) => void reply.code(status).send({ error });
+  const track = typeof b.track === 'string' ? b.track : 'ccna';
+  if (!TRACKS.includes(track)) return fail(400, `Unknown track ${track}`);
+  if (typeof b.module !== 'string' || typeof b.itemId !== 'string') return fail(400, 'module and itemId are required');
+  const m = findModule(track, b.module)?.module;
+  if (!m) return fail(404, 'Unknown module');
+  const item = allItems(m).find((i) => i.id === b.itemId);
+  if (!item) return fail(404, 'Unknown item');
+  if (!dailyItem(item)) return fail(400, 'This item is not part of the daily session');
+  return { track, m, item };
+};
+app.get<{ Querystring: { track?: string } }>('/api/daily', async (req) => {
+  const { newDrill: _, ...d } = buildDaily(req.query.track ?? 'ccna');
+  return d;
+});
+app.get<{ Querystring: { track?: string } }>('/api/daily/count', async (req) => ({ due: dueCount(req.query.track ?? 'ccna') }));
+app.post<{ Body: { track?: unknown; module?: unknown; itemId?: unknown; answer?: unknown } }>('/api/daily/answer', async (req, reply) => {
+  const t = dailyTarget(req.body ?? {}, reply);
+  if (!t) return reply;
+  const a = req.body.answer;
+  if ((typeof a !== 'string' && typeof a !== 'number') || String(a).length > 5000) return reply.code(400).send({ error: 'answer is required' });
+  // Free text: no tutor here; show the rubric and let the learner grade themselves via /api/daily/grade.
+  if (t.item.type === 'free') return { rubric: t.item.rubric };
+  const r = checkAnswer(t.item, a)!;
+  recordAttempt(t.track, t.m.id, t.item.id, t.item.type === 'mcq' ? t.item.options?.[Number(a)] ?? String(a) : String(a), r.correct);
+  return { correct: r.correct, expected: r.expected, explain: t.item.explain };
+});
+app.post<{ Body: { track?: unknown; module?: unknown; itemId?: unknown; correct?: unknown } }>('/api/daily/grade', async (req, reply) => {
+  const t = dailyTarget(req.body ?? {}, reply);
+  if (!t) return reply;
+  if (t.item.type !== 'free') return reply.code(400).send({ error: 'Only free-text items are self-graded' });
+  if (typeof req.body.correct !== 'boolean') return reply.code(400).send({ error: 'correct must be true or false' });
+  recordAttempt(t.track, t.m.id, t.item.id, 'self-graded in daily practice', req.body.correct);
+  return { ok: true };
+});
+// --- end Today's practice ---
 
 // Real labs (containerlab via the host helper). All of these report "unavailable" without the helper.
 app.get('/api/labs', async () => {
