@@ -369,6 +369,34 @@ app.post<{ Body: { track?: unknown; module?: unknown; itemId?: unknown; correct?
 });
 // --- end Today's practice ---
 
+// --- Speed drills: timed batches of subnetting arithmetic (practice/speed.ts) ---
+import { SPEED_KINDS, BATCH, speedBatch, speedCheck, speedResult, speedKinds, speedBest } from './practice/speed.js';
+const speedSeed = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v < 2 ** 31 ? v : null);
+app.get('/api/speed', async () => ({ kinds: speedKinds() }));
+app.get<{ Params: { kind: string } }>('/api/speed/:kind', async (req, reply) => {
+  const k = SPEED_KINDS[req.params.kind];
+  if (!k) return reply.code(404).send({ error: 'Unknown drill' });
+  const seed = Math.floor(Math.random() * 2 ** 31);
+  return { kind: req.params.kind, title: k.title, target: k.target, best: speedBest(req.params.kind), seed, items: speedBatch(req.params.kind, seed) };
+});
+app.post<{ Params: { kind: string }; Body: { seed?: unknown; i?: unknown; answer?: unknown } }>('/api/speed/:kind/check', async (req, reply) => {
+  const b = req.body ?? {};
+  if (!SPEED_KINDS[req.params.kind]) return reply.code(404).send({ error: 'Unknown drill' });
+  const seed = speedSeed(b.seed);
+  if (seed == null || typeof b.i !== 'number' || !Number.isInteger(b.i) || b.i < 0 || b.i >= BATCH || typeof b.answer !== 'string' || b.answer.length > 200)
+    return reply.code(400).send({ error: 'Need seed, i (0-19) and answer' });
+  return speedCheck(req.params.kind, seed, b.i, b.answer);
+});
+app.post<{ Params: { kind: string }; Body: { seed?: unknown; answers?: unknown; seconds?: unknown } }>('/api/speed/:kind/result', async (req, reply) => {
+  const b = req.body ?? {};
+  if (!SPEED_KINDS[req.params.kind]) return reply.code(404).send({ error: 'Unknown drill' });
+  const seed = speedSeed(b.seed);
+  if (seed == null || !Array.isArray(b.answers) || b.answers.length > BATCH || !b.answers.every((a) => typeof a === 'string' && a.length <= 200) || typeof b.seconds !== 'number' || !(b.seconds >= 0 && b.seconds <= 36000))
+    return reply.code(400).send({ error: 'Need seed, answers (up to 20 strings) and seconds' });
+  return speedResult(req.params.kind, seed, b.answers as string[], b.seconds);
+});
+// --- end Speed drills ---
+
 // Real labs (containerlab via the host helper). All of these report "unavailable" without the helper.
 app.get('/api/labs', async () => {
   if (!labsAvailable()) return { available: false, labs: [] };
