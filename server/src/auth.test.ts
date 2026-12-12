@@ -13,7 +13,8 @@ test('password is stored hashed, verified, and short ones are refused', () => {
   auth.setPassword('correct horse battery');
   const raw = readFileSync(path.join(dir, 'auth.json'), 'utf8');
   assert.ok(!raw.includes('correct horse'));
-  assert.equal(statSync(path.join(dir, 'auth.json')).mode & 0o777, 0o600);
+  // Windows has no POSIX file modes (it reports 0o666), so only check the mode where it means something.
+  if (process.platform !== 'win32') assert.equal(statSync(path.join(dir, 'auth.json')).mode & 0o777, 0o600);
   assert.equal(auth.verifyPassword('correct horse battery'), true);
   assert.equal(auth.verifyPassword('correct horse batterY'), false);
 });

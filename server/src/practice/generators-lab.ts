@@ -56,8 +56,10 @@ export const labGenerators: Record<string, { title: string; level: number; gen: 
     gen: (r) => {
       const p = pair(r);
       return lab(
-        `Give **${p.a}** a default route pointing at ${p.b} (next hop **${p.nh}**). Check it in the routing table as "Gateway of last resort" style entry 0.0.0.0/0.`,
-        [{ node: p.a, command: 'show ip route', expect: `S>\\* 0\\.0\\.0\\.0/0 \\[1/0\\] via ${esc(p.nh)}`, label: `${p.a} has 0.0.0.0/0 via ${p.nh}` }],
+        `Give **${p.a}** a default route pointing at ${p.b} (next hop **${p.nh}**). Check it with **show ip route static**. Note: this lab's routers also have a management default learned from the kernel (K, AD 0), so your static default (AD 1) is listed but not selected: a nice live example of administrative distance.`,
+        // The lab routers also learn a kernel default (AD 0) from the management network, so the static one is
+        // installed but not selected: look for it in the static table instead of requiring S>*.
+        [{ node: p.a, command: 'show ip route static', expect: `S\\S{0,2} +0\\.0\\.0\\.0/0 \\[1/0\\] via ${esc(p.nh)}`, label: `${p.a} has a static 0.0.0.0/0 via ${p.nh}` }],
         [`${p.a}: configure terminal / ip route 0.0.0.0/0 ${p.nh}`, 'IOS writes the same thing as ip route 0.0.0.0 0.0.0.0 ' + p.nh],
         3,
         ['static', 'default-route'],

@@ -141,9 +141,11 @@ def allowed_exec(kind, argv):
     if kind == "router":
         # One vtysh show/ping/traceroute command, e.g. ["show ip route"].
         line = " ".join(argv).strip()
-        if re.match(r"^(show|sh) [a-z0-9 ._:/-]+$", line) or re.match(r"^(ping|traceroute) [0-9a-f.:]+$", line):
+        if re.match(r"^(show|sh) [a-z0-9 ._:/-]+$", line):
             return ["vtysh", "-c", line]
-        return None
+        # vtysh "ping" never stops (no count), so run a bounded ping/traceroute in the router's namespace.
+        if not re.match(r"^(ping|traceroute) [0-9a-f.:]+$", line):
+            return None
     words = " ".join(argv).split()
     if words[:1] == ["ping"] and len(words) == 2 and re.match(r"^[0-9a-f.:]+$", words[1]):
         return ["ping", "-c", "3", "-W", "1", words[1]]

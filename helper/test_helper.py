@@ -9,7 +9,7 @@ import labpane_helper as h  # noqa: E402
 class AllowList(unittest.TestCase):
     def test_router_show_only(self):
         self.assertEqual(h.allowed_exec("router", ["show ip route"]), ["vtysh", "-c", "show ip route"])
-        self.assertEqual(h.allowed_exec("router", ["ping 10.0.12.2"]), ["vtysh", "-c", "ping 10.0.12.2"])
+        self.assertEqual(h.allowed_exec("router", ["ping 10.0.12.2"]), ["ping", "-c", "3", "-W", "1", "10.0.12.2"])
         for bad in ["configure terminal", "show ip route; reboot", "write memory", "start-shell", "show $(id)", ""]:
             self.assertIsNone(h.allowed_exec("router", [bad]), bad)
 
