@@ -56,6 +56,13 @@ export interface CourseModule {
   stats: ModuleProgress;
   session?: string;
 }
+export interface CourseSearchHit {
+  module: string;
+  title: string;
+  chapter: string;
+  snippet: string;
+  where: 'title' | 'objective' | 'reading' | 'card';
+}
 export interface CourseChapter {
   id: string;
   title: string;
@@ -138,6 +145,8 @@ export const api = {
   sessions: () => fetch('/api/sessions').then(j<SessionInfo[]>),
   create: (track = 'ccna') => fetch('/api/sessions', { method: 'POST', ...json({ track }) }).then(j<SessionInfo>),
   createModule: (track: string, module: string) => fetch('/api/sessions', { method: 'POST', ...json({ track, module }) }).then(j<SessionInfo>),
+  searchCourse: (q: string, track = 'ccna') =>
+    fetch(`/api/course/search?track=${track}&q=${encodeURIComponent(q)}`).then(j<{ hits: CourseSearchHit[] }>),
   course: (track: string) => fetch(`/api/course?track=${track}`).then(j<{ track: string; chapters: CourseChapter[] }>),
   practiceNext: (id: string, skip = false) => fetch(`/api/sessions/${id}/practice/next`, { method: 'POST', ...json({ skip }) }).then(j<{ pane: PaneState }>),
   practiceAnswer: (id: string, itemId: string, answer: string | number) =>

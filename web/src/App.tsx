@@ -1,4 +1,5 @@
 import { TutorSettingsButton } from './components/TutorSettings';
+import { DisplaySettingsButton } from './components/DisplaySettings';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, subscribe, type CourseChapter, type CourseModule, type SessionInfo } from './api';
 import type { ChatMessage, Concept, PaneState, ServerEvent, TopoView } from './types';
@@ -367,6 +368,7 @@ export default function App() {
             Review · {due} due
           </button>
         )}
+        <DisplaySettingsButton />
         <TutorSettingsButton />
         <button className="btn small ghost" onClick={() => api.logout()} title="Sign out">Sign out</button>
       </header>

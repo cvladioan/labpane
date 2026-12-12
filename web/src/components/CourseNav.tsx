@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { View } from '../App';
-import type { CourseChapter, CourseModule } from '../api';
+import { api, type CourseChapter, type CourseModule, type CourseSearchHit } from '../api';
 
 const pct = (m: CourseModule) => Math.min(100, Math.round((m.stats.done / Math.max(1, m.stats.target)) * 100));
 
@@ -33,6 +33,47 @@ export function CourseNav(props: {
     setTools(!tools);
   };
   const toolsDue = dailyDue + cardsDue;
+  const [q, setQ] = useState('');
+  const [hits, setHits] = useState<CourseSearchHit[] | null>(null);
+  const searchBox = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const term = q.trim();
+    if (term.length < 2) {
+      setHits(null);
+      return;
+    }
+    const t = setTimeout(
+      () =>
+        api
+          .searchCourse(term)
+          .then((r) => setHits(r.hits))
+          .catch(() => setHits([])),
+      150,
+    );
+    return () => clearTimeout(t);
+  }, [q]);
+  // "/" focuses the topic search from anywhere except a text field.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement;
+      if (e.key !== '/' || e.ctrlKey || e.metaKey || el.closest('input, textarea, [contenteditable], .xterm')) return;
+      e.preventDefault();
+      searchBox.current?.focus();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+  const pick = (m: CourseModule) => {
+    setQ('');
+    onOpen(m);
+  };
+  const byId = new Map(chapters.flatMap((c) => c.modules).map((m) => [m.id, m]));
+  const WHERE: Record<CourseSearchHit['where'], string> = {
+    title: 'Module',
+    objective: 'Objective',
+    reading: 'Reading',
+    card: 'Flashcard',
+  };
   const owner = chapters.find((c) => c.modules.some((m) => m.id === currentModule))?.id;
   const [expanded, setExpanded] = useState<Record<string, boolean>>(() => {
     try {
@@ -56,7 +97,9 @@ export function CourseNav(props: {
     <aside className={`course-nav ${open ? 'open' : ''}`} aria-label="Course">
       <div className="course-head">
         <div>
-          <div className="course-title">CCNA course <span className="muted small">v2.0</span></div>
+          <div className="course-title">
+            CCNA course <span className="muted small">v2.0</span>
+          </div>
           <div className="muted small">
             {totalDone}/{total} modules mastered
           </div>
@@ -68,7 +111,44 @@ export function CourseNav(props: {
       <button className={`home-btn ${view === 'home' ? 'on' : ''}`} onClick={() => onShow('home')}>
         ⌂ Home
       </button>
-      <nav className="chapters">
+      <div className="nav-search" role="search">
+        <input
+          ref={searchBox}
+          type="search"
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setQ('');
+            if (e.key === 'Enter' && hits?.[0]) {
+              const m = byId.get(hits[0].module);
+              if (m) pick(m);
+            }
+          }}
+          placeholder="Find a topic…  ( / )"
+          aria-label="Find a topic in the course"
+        />
+      </div>
+      {hits && (
+        <nav className="search-hits" aria-label="Search results" aria-live="polite">
+          {hits.length === 0 && <div className="muted small search-none">Nothing found for “{q.trim()}”.</div>}
+          {hits.map((h) => {
+            const m = byId.get(h.module);
+            return (
+              <button key={h.module} className={`search-hit ${h.module === currentModule ? 'on' : ''}`} onClick={() => m && pick(m)}>
+                <span className="search-title">
+                  {m && <span className={`mastery ${m.stats.mastered ? 'mastered' : m.stats.attempts ? 'started' : ''}`} aria-hidden />}
+                  {h.title}
+                </span>
+                <span className="search-where">
+                  {WHERE[h.where]} · {h.chapter}
+                </span>
+                {h.where !== 'title' && <span className="search-snippet">{h.snippet}</span>}
+              </button>
+            );
+          })}
+        </nav>
+      )}
+      <nav className="chapters" hidden={!!hits}>
         {chapters.map((ch, i) => (
           <div key={ch.id} className="chapter">
             <button className="chapter-btn" onClick={() => toggle(ch.id)} aria-expanded={isOpen(ch.id)} title={ch.summary}>
@@ -113,13 +193,23 @@ export function CourseNav(props: {
         </button>
         {tools && (
           <div className="tools-list">
-            <button className={`tool-btn ${view === 'daily' ? 'on' : ''}`} onClick={() => onShow('daily')} title="A mixed set from the modules you started, about 15 minutes">
-              ☀ Today's practice{dailyDue > 0 && <span className="nav-badge">{dailyDue}</span>}
+            <button
+              className={`tool-btn ${view === 'daily' ? 'on' : ''}`}
+              onClick={() => onShow('daily')}
+              title="A mixed set from the modules you started, about 15 minutes"
+            >
+              ☀ Today's practice
+              {dailyDue > 0 && <span className="nav-badge">{dailyDue}</span>}
             </button>
             <button className={`tool-btn ${view === 'cards' ? 'on' : ''}`} onClick={() => onShow('cards')} title="Spaced-repetition cards for facts">
-              🃏 Flashcards{cardsDue > 0 && <span className="nav-badge">{cardsDue}</span>}
+              🃏 Flashcards
+              {cardsDue > 0 && <span className="nav-badge">{cardsDue}</span>}
             </button>
-            <button className={`tool-btn ${view === 'speed' ? 'on' : ''}`} onClick={() => onShow('speed')} title="Subnetting and number drills against the clock">
+            <button
+              className={`tool-btn ${view === 'speed' ? 'on' : ''}`}
+              onClick={() => onShow('speed')}
+              title="Subnetting and number drills against the clock"
+            >
               ⚡ Speed drills
             </button>
             <button className={`tool-btn ${view === 'exam' ? 'on' : ''}`} onClick={() => onShow('exam')} title="Timed exam across the whole course">

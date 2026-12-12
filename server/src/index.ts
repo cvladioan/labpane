@@ -11,6 +11,7 @@ import { runTurn, stopTurn, isRunning } from './tutor.js';
 import { emptyPane, type PaneState, type ServerEvent } from './types.js';
 import { publicPane, checkPrediction, predictionMessage } from './pane.js';
 import { loadCourse, findModule } from './practice/course.js';
+import { searchCourse } from './practice/search.js';
 import { startExam, getExam, saveAnswers, submitExam, listExams, readiness } from './practice/exam.js';
 import { studyQueue, gradeCard, previewIntervals, stats as flashStats, type FlashGrade } from './practice/flashcards.js';
 import { moduleStats, allItems } from './practice/engine.js';
@@ -202,6 +203,8 @@ app.get<{ Querystring: { track?: string } }>('/api/course', async (req, reply) =
     })),
   };
 });
+
+app.get<{ Querystring: { q?: string; track?: string } }>('/api/course/search', async (req) => ({ hits: searchCourse(req.query.track ?? 'ccna', String(req.query.q ?? '').slice(0, 80)) }));
 
 const practiceRoute = (fn: (id: string, body: any) => Promise<any> | any) => async (req: any, reply: any) => {
   const { id } = req.params;

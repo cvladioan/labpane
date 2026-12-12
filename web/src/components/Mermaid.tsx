@@ -1,14 +1,37 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import mermaid from 'mermaid';
 
-mermaid.initialize({
-  startOnLoad: false,
-  theme: 'dark',
-  securityLevel: 'strict',
-  fontFamily: 'Inter, system-ui, sans-serif',
-  themeVariables: { background: 'transparent', primaryColor: '#1e293b', primaryBorderColor: '#38bdf8', lineColor: '#94a3b8', fontSize: '15px' },
-  sequence: { messageFontSize: 15, actorFontSize: 15, noteFontSize: 14, useMaxWidth: false, wrap: true },
-});
+const setup = () =>
+  mermaid.initialize({
+    startOnLoad: false,
+    theme: document.documentElement.dataset.theme === 'light' ? 'default' : 'dark',
+    securityLevel: 'strict',
+    fontFamily: 'Inter, system-ui, sans-serif',
+    themeVariables:
+      document.documentElement.dataset.theme === 'light'
+        ? {
+            background: 'transparent',
+            primaryColor: '#e2f1fb',
+            primaryBorderColor: '#0369a1',
+            lineColor: '#475569',
+            fontSize: '15px',
+          }
+        : {
+            background: 'transparent',
+            primaryColor: '#1e293b',
+            primaryBorderColor: '#38bdf8',
+            lineColor: '#94a3b8',
+            fontSize: '15px',
+          },
+    sequence: {
+      messageFontSize: 15,
+      actorFontSize: 15,
+      noteFontSize: 14,
+      useMaxWidth: false,
+      wrap: true,
+    },
+  });
+setup();
 
 /** Renders mermaid. For sequence diagrams, `messageHops[i]` (1-based, 0 = none) makes arrow i clickable. */
 export function Mermaid({ source, messageHops, onMessage }: { source: string; messageHops?: number[]; onMessage?: (hop: number) => void }) {
@@ -16,8 +39,15 @@ export function Mermaid({ source, messageHops, onMessage }: { source: string; me
   const box = useRef<HTMLDivElement>(null);
   const [svg, setSvg] = useState('');
   const [error, setError] = useState('');
+  const [theme, setTheme] = useState(() => document.documentElement.dataset.theme);
+  useEffect(() => {
+    const on = () => setTheme(document.documentElement.dataset.theme);
+    window.addEventListener('labpane:theme', on);
+    return () => window.removeEventListener('labpane:theme', on);
+  }, []);
   useEffect(() => {
     let alive = true;
+    setup();
     mermaid
       .render(id, source)
       .then((r) => {
@@ -35,7 +65,7 @@ export function Mermaid({ source, messageHops, onMessage }: { source: string; me
     return () => {
       alive = false;
     };
-  }, [id, source]);
+  }, [id, source, theme]);
 
   useEffect(() => {
     if (!svg || !messageHops?.length || !onMessage || !box.current) return;

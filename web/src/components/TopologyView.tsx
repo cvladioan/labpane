@@ -1,3 +1,4 @@
+import { useTheme } from '../display';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ReactFlow,
@@ -231,6 +232,7 @@ export function TopologyView(props: {
   onAsk: (text: string) => void;
   busy: boolean;
 }) {
+  const theme = useTheme();
   const { pane, hop: hopIdx, onHop, onView, onPredict, onGuessFault, onAsk, busy } = props;
   const canvasRef = useRef<HTMLDivElement>(null);
   const [bannerMin, setBannerMin] = useState(false);
@@ -329,7 +331,7 @@ export function TopologyView(props: {
           minZoom={0.3}
           proOptions={{ hideAttribution: true }}
           nodesConnectable={false}
-          forceColorMode="dark"
+          forceColorMode={theme}
         >
           <AutoFit target={canvasRef} keys={[topo.id, view, topo.nodes.length]} />
           <Background gap={24} size={1} />
@@ -441,6 +443,7 @@ export function TopologyView(props: {
 
 /** Read-only map for the Practice tab: the topology that goes with the current item. */
 export function MiniMap({ topo, onOpen }: { topo: import('../types').Topology; onOpen?: () => void }) {
+  const theme = useTheme();
   const ref = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<TopoView>(topo.view ?? 'physical');
   const hasL2 = topo.links.some((l) => l.vlans?.length);
@@ -506,7 +509,7 @@ export function MiniMap({ topo, onOpen }: { topo: import('../types').Topology; o
         panOnScroll={false}
         zoomOnScroll={false}
         preventScrolling={false}
-        forceColorMode="dark"
+        forceColorMode={theme}
       >
         <AutoFit target={ref} keys={[topo.id, view]} />
       </ReactFlow>

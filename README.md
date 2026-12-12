@@ -26,8 +26,8 @@ Settings (environment in `compose.yaml`):
 
 | Variable | Default | |
 |---|---|---|
-| `LABPANE_MODEL` | Claude Code's default | e.g. `claude-opus-5-5` |
-| `LABPANE_EFFORT` | Claude Code's default | `low` to `max` |
+| `LABPANE_MODEL` | `sonnet` (the in-app Tutor menu overrides it) | e.g. `claude-opus-5-5` |
+| `LABPANE_EFFORT` | `low` (the in-app Tutor menu overrides it) | `low` to `max` |
 | `LABPANE_PASSWORD` | unset | one-time bootstrap of the login password if none is set (prefer `labpane-passwd`) |
 | `LABPANE_AUTH` | on | `off` disables login (local development only) |
 | `LABPANE_BIND` | `127.0.0.1` | compose: address the port is published on |

@@ -12,6 +12,9 @@ export const MODELS = [
   { id: 'haiku', label: 'Haiku', note: 'Fastest and lightest: fine for quick drills' },
 ] as const;
 export const EFFORTS = ['', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+/** Out of the box the tutor runs on Sonnet at low effort: replies in a few seconds instead of 15-30 s. */
+export const DEFAULT_MODEL = 'sonnet';
+export const DEFAULT_EFFORT = 'low';
 export type Effort = Exclude<(typeof EFFORTS)[number], ''>;
 
 export interface TutorSettings {
@@ -24,7 +27,7 @@ const get = (k: string) => (db.prepare('SELECT value FROM settings WHERE key = ?
 const set = (k: string, v: string) => db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(k, v);
 
 export function tutorSettings(): TutorSettings {
-  return { model: get('tutor.model') ?? process.env.LABPANE_MODEL ?? '', effort: get('tutor.effort') ?? process.env.LABPANE_EFFORT ?? '', classmate: (get('tutor.classmate') ?? '1') === '1' };
+  return { model: get('tutor.model') ?? process.env.LABPANE_MODEL ?? DEFAULT_MODEL, effort: get('tutor.effort') ?? process.env.LABPANE_EFFORT ?? DEFAULT_EFFORT, classmate: (get('tutor.classmate') ?? '1') === '1' };
 }
 
 export function saveTutorSettings(s: Partial<TutorSettings>): TutorSettings {
