@@ -280,3 +280,15 @@ test('skipping ahead on the ladder serves the chosen level, and going back to 1 
   engine.setUnlockedLevel(m.id, 1);
   assert.equal(engine.moduleStats(m).level, 1);
 });
+
+test('stored generator families are spread out: no two questions of one family back to back while others are left', () => {
+  const m = loadCourse('ccna')!.chapters.flatMap((c) => c.modules).find((x) => x.id === 'ch04-access')!;
+  const fams: string[] = [];
+  for (let i = 0; i < 30; i++) {
+    const it = engine.nextItem('ccna', m, 7000 + i * 13)!;
+    if (it.type !== 'lab') fams.push(engine.familyOf(it));
+    engine.recordAttempt('ccna', m.id, it.id, 'ok', true);
+  }
+  for (let i = 1; i < fams.length; i++) assert.notEqual(fams[i], fams[i - 1], `question ${i + 1} repeats the family of the one before: ${fams[i]}`);
+  assert.ok(new Set(fams).size >= 20, `only ${new Set(fams).size} families in 30 questions`);
+});

@@ -151,6 +151,20 @@ export type PublicItem = ReturnType<typeof publicItem>;
  * items (lab tasks spread through them), then fresh generated variants. A missed generated item is
  * retried as a new variant of the same kind.
  */
+/** Items that differ only in their numbers (addresses, masks, counts) belong to one family. */
+export function familyOf(it: PracticeItem): string {
+  const src = (it as { source?: string }).source;
+  const skel = it.prompt
+    .toLowerCase()
+    .replace(/[0-9a-f]{1,4}(:[0-9a-f]{0,4}){2,}(\/\d+)?/g, '#') // IPv6
+    .replace(/\d+(\.\d+){0,3}(\/\d+)?/g, '#')
+    .replace(/\b(fa|gi|g|f|s|eth)#(\/#)*/g, 'if#')
+    .replace(/[`*_]/g, '')
+    .replace(/\s+/g, ' ')
+    .slice(0, 90);
+  return `${src ?? ''}|${skel}`;
+}
+
 export function nextItem(track: string, m: ModuleDef, seed = Date.now(), exclude?: string): PracticeItem | undefined {
   const items = allItems(m);
   const rows = db.prepare('SELECT item_id, correct FROM practice_attempts WHERE module = ? ORDER BY id').all(m.id) as { item_id: string; correct: number }[];
@@ -208,9 +222,26 @@ export function nextItem(track: string, m: ModuleDef, seed = Date.now(), exclude
   // 2. Unseen hand-written items up to the current level, easiest first. Lab tasks come every ~5th.
   // Levels the learner skipped are not served as new work (they still come back as review above).
   const floor = Math.min(unlockedLevel(m.id), cur);
-  const unseen = items.filter((x) => !lastIdx.has(x.id) && x.id !== exclude && lv(x) <= cur && lv(x) >= floor).sort((a, b) => lv(a) - lv(b));
+  // Stored generator output comes in families that differ only in numbers: spread them out. Prefer families
+  // answered right least often, and never the family of one of the last 3 questions while another is left.
+  const byId = new Map(items.map((x) => [x.id, x]));
+  const famRight = new Map<string, number>();
+  for (const r of rows) {
+    const it = byId.get(r.item_id);
+    if (it && r.correct) famRight.set(familyOf(it), (famRight.get(familyOf(it)) ?? 0) + 1);
+  }
+  const recentFam = new Set(rows.slice(-3).map((r) => byId.get(r.item_id)).filter((x): x is PracticeItem => !!x).map(familyOf));
+  const unseen = items
+    .filter((x) => !lastIdx.has(x.id) && x.id !== exclude && lv(x) <= cur && lv(x) >= floor)
+    .map((x, i) => ({ x, i, fam: famRight.get(familyOf(x)) ?? 0 }))
+    .sort((a, b) => lv(a.x) - lv(b.x) || Math.min(a.fam, 2) - Math.min(b.fam, 2) || a.i - b.i)
+    .map((e) => e.x);
+  const freshFirst = (list: PracticeItem[]) => {
+    const k = list.findIndex((x) => !recentFam.has(familyOf(x)));
+    return k > 0 ? [list[k], ...list.slice(0, k), ...list.slice(k + 1)] : list;
+  };
   const unseenLab = unseen.filter((x) => x.type === 'lab');
-  const unseenOther = unseen.filter((x) => x.type !== 'lab');
+  const unseenOther = freshFirst(unseen.filter((x) => x.type !== 'lab'));
   const atCur = gens((l) => l === cur);
   if (unseenLab.length && (n % 5 === 4 || !unseenOther.length)) return unseenLab[0];
   if (unseenOther.length && (lv(unseenOther[0]) < cur || !atCur.length || n % 2 === 0)) return unseenOther[0];
