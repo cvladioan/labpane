@@ -25,3 +25,8 @@ The source and destination **IP stay the same** the whole way (unless NAT). The 
 PC1 (192.168.10.10) → SRV1 (192.168.30.50): PC1 → R1 (gateway) → R3 → SRV1. If R3 has no route back to 192.168.10.0/24, the ping reaches SRV1 but the replies die at R3.
 
 > Exam trap: "traceroute stops at hop 2" usually means look at hop 2's routing table (or the return path to the source).
+
+### Also on the exam
+- Every Ethernet link has an **MTU** (1500 bytes by default). A packet larger than the next link's MTU is fragmented by IPv4 routers, or dropped if the **DF** (don't fragment) bit is set; the router then sends ICMP "fragmentation needed", which **PMTUD** uses to find the path MTU. IPv6 routers never fragment.
+- TCP starts with the **SYN, SYN-ACK, ACK** handshake; **RTT** (round-trip time) is what ping measures.
+- MACs change per hop, IPs stay; TTL drops by 1 at each router.

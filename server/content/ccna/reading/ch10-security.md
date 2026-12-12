@@ -27,4 +27,12 @@ Wi-Fi traffic travels through the air, so it must be authenticated and encrypted
 ### Client cannot connect – check
 Wrong PSK, wrong security type (WPA3-only vs an old client), RADIUS unreachable or rejecting, WLAN mapped to the wrong VLAN/no DHCP, weak signal.
 
+
+### Also on the exam
+- **EAP methods**: **EAP-TLS** needs certificates on both client and server; **PEAP** uses only a server certificate and the user's password inside a TLS tunnel. The AP/WLC is the authenticator, the **RADIUS** server checks credentials.
+- **WEP** (RC4, weak IVs) and **WPA/TKIP** (also RC4) are broken. WPA2 uses AES-CCMP. WPA3 requires AES-CCMP (**CCMP-128**) and PMF; **GCMP-256** is only for WPA3-Enterprise 192-bit mode.
+- A captured WPA2-PSK handshake allows an **offline dictionary attack**; long random passphrases or **WPA3-SAE** stop it.
+- A client that associates but gets 169.254.x.x has a VLAN/DHCP problem behind the WLC, not a radio problem. Weak signal: check **RSSI** and **SNR**.
+- Guest WLANs: separate VLAN, ACL or firewall allowing only DHCP/DNS/Internet, client isolation (peer-to-peer blocking).
+
 > Exam traps: hiding the SSID and MAC filtering are not real security. WPA3-Personal = SAE.

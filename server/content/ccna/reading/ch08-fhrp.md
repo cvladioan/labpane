@@ -26,4 +26,10 @@ One virtual IP, but **load balances** across several routers by answering ARP wi
 
 Check: `show standby brief`, `show vrrp brief`.
 
+
+### Also on the exam
+- Config: HSRP `standby 10 ip 192.168.10.254`, `standby 10 priority 110`, `standby 10 preempt`. VRRP (classic IOS) `vrrp 5 ip 10.1.5.254`; IOS XE uses `vrrp 5 address-family ipv4`.
+- HSRP v1 virtual MAC **0000.0c07.acXX** (XX = group in hex), v2 0000.0c9f.fXXX; VRRP 0000.5e00.01XX.
+- **GLBP** (Cisco) load-balances: the **AVG** hands out different virtual MACs (one per forwarder) to different hosts, all for one virtual IP.
+
 > Exam traps: hosts use the **virtual** IP as gateway, never the routers' real IPs. HSRP needs `preempt` to fail back.

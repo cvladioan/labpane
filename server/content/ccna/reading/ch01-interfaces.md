@@ -25,4 +25,10 @@ Straight-through cable for PC↔switch. Crossover used to be needed for switch�
 
 Status lines: `up/up` fine · `up/down` layer 1 OK, layer 2 problem · `down/down` cable or far end · `administratively down` someone typed `shutdown`.
 
+
+### Also on the exam
+- Fibre: **multimode (MMF)** for short runs inside a building (e.g. 1000BASE-**SX**), **single-mode (SMF)** for long runs (1000BASE-**LX**, 10GBASE-LR). Common connector **LC**; modules are **SFP** (1G) and **SFP+** (10G).
+- Copper UTP reaches 100 m. Auto-MDIX lets straight cables work between like devices.
+- Error counters: **runts** (too short), **giants** (too long), **CRC/input errors** (bad cable, noise, duplex mismatch), **late collisions** (duplex mismatch on the half-duplex side).
+
 > Exam traps: CRC errors without collisions = check the cable first. Output drops are a capacity problem, not a cable problem.

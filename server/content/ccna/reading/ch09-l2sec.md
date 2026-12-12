@@ -39,3 +39,10 @@ Stops **ARP spoofing** by checking ARP messages on untrusted ports against the D
 - Rogue IPv6 RAs → **RA guard**.
 
 > Exam trap: the default violation mode is shutdown.
+
+### Also on the exam
+- **MAC flooding** fills the switch's MAC (**CAM**) table with fake source MACs, so the switch floods unknown unicast and an attacker can see it. Port security (maximum MACs) stops it.
+- **DHCP starvation** sends many DISCOVERs with fake MACs to empty the pool; stop it with port security and `ip dhcp snooping limit rate`.
+- **Storm control** drops broadcast, multicast or unknown unicast above a threshold: `storm-control broadcast level 5`; add `storm-control action shutdown` (err-disable) or `trap`.
+- Static-IP hosts have no snooping binding, so DAI drops their ARPs unless you add an ARP ACL or a static binding.
+- BPDU guard (on PortFast ports) err-disables a port that receives a BPDU.

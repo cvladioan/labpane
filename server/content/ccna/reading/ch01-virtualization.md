@@ -21,4 +21,10 @@ Each VM has a **virtual NIC (vNIC)** with its own MAC. vNICs plug into a **virtu
 - **VRF**: separate routing tables on one router (virtualization of routing).
 - **Cloud**: the provider runs the hypervisors. Your VM's network is controlled by security groups and virtual networks, not your switches.
 
+
+### Also on the exam
+- **VRF** (virtual routing and forwarding) splits one router into several routing tables. The same IP ranges can be reused in different VRFs (common at service providers).
+- Network functions also run as VMs (**NFV**): a virtual router (e.g. Catalyst 8000V, formerly CSR 1000v) or a virtual firewall (FTDv).
+- A hypervisor's **virtual switch** connects VMs to each other and to the physical NIC; each VM has its own MAC address (often with the hypervisor vendor's OUI).
+
 > Exam traps: containers do not have their own kernel. A VM's MAC is not the server's MAC. Many VLANs on one host means a trunk.

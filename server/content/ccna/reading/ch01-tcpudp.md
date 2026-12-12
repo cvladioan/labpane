@@ -40,4 +40,9 @@ A client uses a random high **source** port; the **destination** is the server's
 
 IP protocol numbers to know: **1** ICMP, **6** TCP, **17** UDP, **50** ESP, **89** OSPF.
 
+
+### Also on the exam
+- Layers in one line: **L1** bits on the wire, **L2** frames and MACs, **L3** packets and IP addresses, **L4** segments and ports (TCP/UDP), then the application.
+- The PC picks a random **ephemeral source port** (49152-65535 on most systems) for each connection; the server listens on the well-known port.
+
 > Exam traps: DNS is normally UDP 53 but uses TCP 53 for large answers. In an ACL, the port goes after the address it belongs to (`eq 443` after the destination).

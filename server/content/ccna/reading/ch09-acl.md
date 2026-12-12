@@ -36,4 +36,9 @@ Named ACLs let you insert lines by sequence number (`15 permit ...`) and delete 
 ### Predicting a result
 Take the packet (protocol, source, destination, port), read the lines top down, stop at the first match. No match → denied.
 
+
+### Also on the exam
+- Standard ACLs match source only: place them close to the destination. Extended ACLs match source, destination, protocol and ports: place them close to the source.
+- Common ports in ACLs: HTTP 80, **HTTPS 443**, SSH 22, DNS 53, DHCP 67/68.
+
 > Exam traps: the implicit deny also drops routing protocol traffic (e.g. OSPF hellos) if you forget to permit it. DNS is UDP 53.

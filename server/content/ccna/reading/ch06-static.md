@@ -30,3 +30,8 @@ Shut the R1–R3 link and the backup appears in `show ip route`.
 The far router also needs a route **back**. A ping fails if only one direction is routed.
 
 > Exam trap: a floating static needs an AD **higher** than the main route.
+
+### Also on the exam
+- A static route to an **exit interface only** on Ethernet makes the router ARP for every destination; give a next hop (or both).
+- A static route is only installed if its next hop is reachable (recursive lookup).
+- **IP SLA** with `track` can remove a static route when a probe fails, so a floating backup takes over.

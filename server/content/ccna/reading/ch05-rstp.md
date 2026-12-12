@@ -28,4 +28,10 @@ spanning-tree mode rapid-pvst
 show spanning-tree vlan 10
 ```
 
+
+### Also on the exam
+- **PVST+ / Rapid PVST+** run one tree per VLAN. **MST (802.1s)** maps many VLANs to a few instances, which scales better with hundreds of VLANs.
+- RSTP link types: **point-to-point** (full duplex, fast proposal/agreement) and **shared** (half duplex, falls back to timers). Edge ports skip both.
+- RSTP sends BPDUs from every switch every hello (2 s); 3 missed hellos = neighbour lost.
+
 > Exam traps: RSTP has 3 states, not 5. Rapid PVST+ still works with an old PVST+ switch, but that part falls back to slow timers.

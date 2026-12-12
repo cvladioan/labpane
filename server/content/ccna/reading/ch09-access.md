@@ -39,3 +39,9 @@ Use **SSH**, never Telnet (clear text).
 - **Remote access**: one user's device to the company (client or browser, SSL/TLS or IPsec).
 
 > Exam trap: TACACS+ is TCP and encrypts everything; RADIUS is UDP and encrypts only the password.
+
+### Also on the exam
+- Restrict VTY access with a standard ACL: `access-list 10 permit 10.1.99.0 0.0.0.255`, then `line vty 0 15` / `access-class 10 in` and `transport input ssh`.
+- SSH needs: `hostname`, `ip domain-name`, `crypto key generate rsa modulus 2048`, `ip ssh version 2`, a local user (`username admin secret ...`) and `login local` on the VTYs.
+- Turn off unused services: `no ip http server`, `no cdp run` on edge ports, keep NTP authenticated.
+- **IPsec** in brief (more in the VPN module): **ESP** (IP protocol 50) encrypts and authenticates; **AH** (51) only authenticates and breaks with NAT; **IKE** negotiates the keys. In **tunnel mode** the whole original packet is encrypted and a new outer IP header goes gateway to gateway. **GRE** tunnels without encryption.

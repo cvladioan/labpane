@@ -21,3 +21,6 @@ This is exam practice: questions from **every** chapter, mixed together, against
 | DHCP | Discover, Offer, Request, Ack; helper on the client side |
 
 When you miss something here, go back to that module's Read tab and redo a few of its practice items.
+
+### Also on the exam
+This module mixes every chapter. If a question feels new, open the reading of the module it comes from: the explanation after each answer names the topic.

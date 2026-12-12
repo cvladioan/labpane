@@ -21,4 +21,11 @@ Example: PC1 is 192.168.10.11/24.
 ### On the map
 PC1's ARP cache is empty and it wants PC3 (same VLAN, same subnet). It broadcasts an ARP request; SW1 floods it, PC3 answers with a unicast reply, then the real packet can go.
 
+
+### Also on the exam
+- **Gratuitous ARP (GARP)**: a host or router announces its own IP-to-MAC mapping without being asked. Used after an address change and by FHRPs (HSRP, VRRP) when a new router takes over the virtual MAC, so switches relearn the port.
+- **Proxy ARP**: a router answers ARP for a remote address with its own MAC. It hides a wrong mask, so many designs turn it off (`no ip proxy-arp`).
+- **Dynamic ARP Inspection (DAI)** drops ARP replies that do not match the DHCP snooping table (stops ARP spoofing). Covered in Layer 2 security.
+- An ACL on a router never filters ARP: ARP is not IP. `show ip arp` (router) and `arp -a` (PC) show the cache.
+
 > Exam traps: you never ARP for a remote host. The first ping to a new host often loses one packet while ARP resolves. A wrong mask changes the local/remote decision.

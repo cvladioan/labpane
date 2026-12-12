@@ -29,3 +29,7 @@ Down → Init → **2-Way** → ExStart → Exchange → Loading → **Full**.
 On a router-to-router Ethernet link, point-to-point is cleaner: no election, faster adjacency.
 
 `show ip ospf neighbor` → `FULL/DR` means the **neighbour** is the DR.
+
+### Also on the exam
+- Only router (type 1) and network (type 2) LSAs exist in a single area; the DR creates the type 2 LSA for its segment.
+- DR/BDR elections happen on broadcast and NBMA networks only, not on point-to-point links.

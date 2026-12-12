@@ -37,3 +37,8 @@ ipv6 route ::/0 2001:db8:0:12::2
 Without `ipv6 unicast-routing` the router sends no RAs and does not route IPv6.
 
 > Exam trap: a static route to a **link-local** next hop must also name the exit interface: `ipv6 route ::/0 g0/1 fe80::2`.
+
+### Also on the exam
+- **EUI-64** flips the **U/L bit** (7th bit of the first byte) when building the interface ID from the MAC, and inserts FFFE in the middle.
+- The RA carries two flags: **M** (managed: get the address from DHCPv6, stateful) and **O** (other: get DNS and other options from DHCPv6, stateless). M=0, O=0 = SLAAC only.
+- Hosts often use random (privacy) interface IDs instead of EUI-64 (RFC 4941/7217).

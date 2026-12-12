@@ -32,4 +32,10 @@ O    10.1.0.0/16 [110/20] via 10.0.0.2, 00:05:12, GigabitEthernet0/1
 | RIP | 120 |
 | iBGP | 200 |
 
+
+### Also on the exam
+- Selection order: **longest prefix** first, then the lowest **administrative distance (AD)** between protocols, then the lowest **metric** inside one protocol. Equal metrics = **ECMP**: the router load-shares over several next hops (OSPF up to 4 by default on IOS).
+- Floating static routes and tracked objects (**IP SLA**) or **BFD** let a router react faster to a failed path.
+- The router keeps the IP header (only the TTL drops by 1) and builds a new L2 header for the next hop, using ARP.
+
 > Exam traps: AD only compares routes to the **same prefix**. A /24 static never loses to a /16 because of AD – they are different prefixes and the longest match wins.

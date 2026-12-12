@@ -24,4 +24,9 @@ And `255.255.240.0` = 8 + 8 + 4 → **/20**.
 ### Wildcard masks (used later in ACLs and OSPF)
 Wildcard = 255 minus each mask octet. /24 → `0.0.0.255`, /30 → `0.0.0.3`.
 
+
+### Also on the exam
+- **Private ranges (RFC 1918)**: 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16. They are not routed on the Internet; NAT translates them.
+- **APIPA** 169.254.0.0/16: a host gives itself one of these when DHCP fails. Seeing 169.254.x.x means "no DHCP answer".
+
 > Exam traps: a value like 250 can never be in a mask (its 1s are not contiguous). Count the 1s, not the octets.

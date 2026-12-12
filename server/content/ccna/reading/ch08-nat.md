@@ -32,3 +32,9 @@ interface g0/1
 Forgetting `ip nat inside` / `ip nat outside` on the interfaces, or an ACL that does not match the inside hosts → nothing gets translated.
 
 > Exam trap: PAT = "overload".
+
+### Also on the exam
+- Pool syntax: `ip nat pool PUB 203.0.113.10 203.0.113.20 netmask 255.255.255.0`, then `ip nat inside source list 1 pool PUB` (add `overload` for PAT). PAT on the interface: `ip nat inside source list 1 interface g0/1 overload`.
+- **Static PAT** (port forwarding) publishes one inside server: `ip nat inside source static tcp 10.1.1.80 443 203.0.113.2 443`.
+- When a dynamic pool is exhausted, new hosts are not translated and their traffic is dropped.
+- NAT breaks protocols that carry IPs inside the payload (FTP, SIP) unless the router has an **ALG**, and it breaks IPsec **AH**. IPv6 removes the need for NAT.

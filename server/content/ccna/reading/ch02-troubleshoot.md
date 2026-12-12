@@ -27,3 +27,8 @@ The first step that fails tells you the layer to fix.
 PC: 10.1.1.50/16, gateway 10.1.1.1, but the LAN is 10.1.1.0/24 and other sites are 10.1.x.0/24. The /16 makes 10.1.2.20 look local, so the PC ARPs for it and gets no answer. Fix: /24.
 
 > Exam trap: the gateway must be inside the host's own subnet.
+
+### Also on the exam
+- A **wrong mask that is too short** makes remote hosts look local: the PC ARPs for them directly and fails (unless the router does proxy ARP). Too long: some local hosts look remote and go via the gateway.
+- **169.254.x.x (APIPA)** means DHCP failed: check the VLAN, the port, and the relay (`ip helper-address`).
+- Work bottom-up: link and VLAN, then IP/mask/gateway, then ARP (`arp -a`), then ping the gateway, then beyond. A NIC that is down or a port in the wrong VLAN fails before IP matters.

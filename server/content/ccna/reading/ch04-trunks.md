@@ -34,3 +34,8 @@ Two `dynamic auto` ports never form a trunk. Best practice: hard-code `switchpor
 - **Mode mismatch**: one side access, other side trunk → no trunk.
 
 > Exam trap: the native VLAN is untagged, all others are tagged.
+
+### Also on the exam
+- **ISL** was Cisco's old trunk protocol (encapsulates the whole frame); modern switches only do **802.1Q** (IEEE, 4-byte tag).
+- **VTP** can copy the VLAN list between switches; a switch with a higher revision number can wipe VLANs, so many networks use VTP transparent or off.
+- A native VLAN mismatch is logged by CDP (`%CDP-4-NATIVE_VLAN_MISMATCH`) and leaks traffic between the two VLANs. STP also runs per VLAN across trunks.

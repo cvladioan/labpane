@@ -23,4 +23,9 @@ Count the groups you see, the `::` stands for the missing ones to make 8. `2001:
 Almost every LAN is a **/64**: the first 4 groups are the network (prefix), the last 4 groups are the **interface ID** (the host part).
 `2001:db8:acad:10::25/64` → prefix `2001:db8:acad:10::/64`, interface ID `::25`.
 
+
+### Also on the exam
+- The **/64** split: the first 64 bits are the prefix (from the ISP and the site), the last 64 are the interface ID, filled in by hand, by **SLAAC** (random or **EUI-64**) or by DHCPv6.
+- Allocation: a **RIR** gives ISPs large blocks, the ISP gives a site a /48 or /56, and the site cuts /64s for each LAN.
+
 > Exam traps: never remove zeros at the **end** of a group (`2001:db8:a00::` is not `2001:db8:a::`). Only one `::`.

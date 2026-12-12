@@ -24,4 +24,9 @@ A port that is neither root nor designated is **blocking** (RSTP calls it *alter
 ### Example on the triangle
 SW1 has the lowest bridge ID → root. SW2 and SW3 each pick their direct link to SW1 as root port (cost 4). On the SW2–SW3 link both have cost 4 to root; SW2 has the lower bridge ID, so SW2's port is designated and **SW3's port blocks**.
 
+
+### Also on the exam
+- **Bridge ID (BID)** = priority (default 32768) + VLAN number (sys-id-ext) + MAC. Lowest BID wins root. Priority changes in steps of 4096.
+- Port role tie-breakers, in order: lowest root path cost, lowest neighbour BID, lowest neighbour port priority, lowest neighbour port number.
+
 > Exam traps: lowest wins everywhere. The root has no root port. Put the root on a core switch, not at the edge.

@@ -35,3 +35,8 @@ Records: **A** (IPv4), **AAAA** (IPv6), **CNAME** (alias), **MX** (mail), **PTR*
 Test with `nslookup www.example.com`. "Works by IP, not by name" = DNS problem.
 
 > Exam trap: the helper address goes on the client-facing interface, not on the server side.
+
+### Also on the exam
+- DHCP uses **UDP 67** (server) and **68** (client); DNS uses **UDP 53** for queries and TCP 53 for large answers and zone transfers. ACLs must allow these.
+- A DNS record has a **TTL**: how long resolvers cache it.
+- A DHCP server checks an address is free (ping) before offering it; a client may ARP for it (gratuitous ARP) to detect a duplicate.

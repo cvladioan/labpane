@@ -27,3 +27,6 @@ Bad: "Fix my network." Good: "R1 (IOS XE) shows neighbour R2 stuck in EXSTART on
 
 ### Check the output
 AI can be confidently wrong. Reject dangerous suggestions (e.g. disabling STP), test in a lab, and verify the result before closing a ticket. Never paste secrets into a public AI service.
+
+### Also on the exam
+- **RAG** (retrieval-augmented generation): index your own documents (configs, runbooks), retrieve the relevant pieces for each question and put them into the prompt, so the AI answers from your data and can cite it.

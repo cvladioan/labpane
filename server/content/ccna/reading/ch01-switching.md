@@ -25,4 +25,10 @@ Vlan  Mac Address     Type     Ports
 ```
 Many MACs on one port (like Gi0/1) = another switch is behind that port.
 
+
+### Also on the exam
+- Static MAC entries (`mac address-table static`) never age out and override learning.
+- A switch also uses CPU-bound protocols (CDP, LLDP, STP BPDUs, DTP) that it consumes instead of forwarding. A frame with a bad **FCS** is dropped, never flooded.
+- Each VLAN is a separate MAC table and a separate flooding domain. Without **STP**, a loop makes broadcasts circulate forever (frames have no TTL at L2).
+
 > Exam traps: switches learn from the **source**, never the destination. A switch does not touch the IP header. Flooding stays **inside the VLAN**.

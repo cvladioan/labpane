@@ -23,4 +23,10 @@ IPv6 has no broadcast. Instead there are a few address types, and you can recogn
 
 Example solicited-node: for `2001:db8::12:3456:789a`, the last 24 bits are `56:789a` → `ff02::1:ff56:789a`.
 
+
+### Also on the exam
+- **Unique local (ULA)** fc00::/7 (in practice fd00::/8): private addresses, like RFC 1918, not routed on the Internet.
+- Multicast you must know: ff02::1 all nodes, ff02::2 all routers, **ff02::5 / ff02::6** OSPFv3 routers / DR-BDR, ff02::a EIGRP, ff02::1:ffXX:XXXX **solicited-node** (used by NDP).
+- **NDP** replaces ARP: **NS/NA** (neighbour solicitation/advertisement) resolve MACs; **RS/RA** find routers. **DAD** sends an NS for its own address before using it, to catch duplicates.
+
 > Exam traps: link-local is `fe80`, not `fd`. `fd` is unique local. An interface normally has several IPv6 addresses at once (link-local + global).

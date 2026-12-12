@@ -32,3 +32,8 @@ Discover directly connected neighbours (name, platform, port, IP).
 - **LLDP**: IEEE standard, often off by default. `lldp run`, then `show lldp neighbors`.
 
 > Exam trap: two passive (or two auto) sides never bundle.
+
+### Also on the exam
+- Load balancing is per flow, by a hash of **MAC, IP or L4 port** fields (`port-channel load-balance src-dst-ip`). One flow always uses one link, so one big transfer cannot exceed one link's speed.
+- A **Layer 3 EtherChannel** (`no switchport` on the port-channel) gets an IP address and routes, instead of trunking.
+- **CDP** (Cisco) and **LLDP** (IEEE 802.1AB) both show neighbours: `show cdp neighbors`, `show lldp neighbors` (LLDP must be enabled with `lldp run`).

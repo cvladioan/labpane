@@ -36,3 +36,8 @@ The Internet only sees the two gateways talking.
 - Plain IPsec carries no multicast, so routing protocols need **GRE over IPsec**.
 
 > Exam trap: ESP encrypts, AH does not.
+
+### Also on the exam
+- Plain IPsec carries only unicast IP, so routing protocols such as OSPF run over **GRE over IPsec** (or a VTI).
+- Remote-access VPNs usually use **SSL/TLS** (e.g. Cisco AnyConnect/Secure Client) to an ASA/FTD; site-to-site VPNs use IPsec between routers or firewalls.
+- Tunnel headers add bytes, so lower the MTU / TCP **MSS** on tunnel interfaces to avoid fragmentation.

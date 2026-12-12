@@ -31,3 +31,9 @@ Use **Wireshark** on a PC, or a **SPAN** (port mirror) on the switch to copy a p
 | What exactly is sent? | capture |
 
 > Exam trap: traceroute relies on TTL and ICMP time exceeded.
+
+### Also on the exam
+- **SPAN** copies a port's or VLAN's traffic to another port on the same switch for a capture tool. **RSPAN** carries the copy to another switch over a dedicated RSPAN VLAN. **ERSPAN** carries it over an IP network in **GRE**.
+- **NetFlow** records flows (who talked to whom, ports, bytes) and exports them to a collector: traffic statistics without full captures.
+- Capture filters use **BPF** syntax: `host 10.1.1.5 and port 53`. In a capture, many retransmissions and duplicate ACKs point to packet loss.
+- If ping fails but traceroute reaches the last router, check that router's LAN side: the ARP entry for the host, the host's gateway/mask, host firewalls, and ACLs.

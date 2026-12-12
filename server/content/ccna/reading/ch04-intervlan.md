@@ -31,4 +31,10 @@ A **routed port** is a switch port with `no switchport` and an IP: used for link
 2. R1 routes: new src MAC = R1, dst MAC = PC2, tag 20. TTL − 1.
 3. The **IP addresses never change**; MACs and the VLAN tag do.
 
+
+### Also on the exam
+- A **Layer 3 switch** routes between its SVIs in hardware after `ip routing`; it can also run OSPF, ACLs and (on some models) NAT, like a router.
+- SVI state: VLAN missing → **down/down**; VLAN exists but no up port in it → **up/down**; `shutdown` → administratively down.
+- Each VLAN's hosts use the SVI (or subinterface) IP as their default gateway; inter-VLAN traffic needs the hosts' ARP for that gateway.
+
 > Exam traps: the subinterface VLAN must match the tag (`encapsulation dot1Q 20` for VLAN 20). Hosts use the subinterface or SVI IP as their gateway.

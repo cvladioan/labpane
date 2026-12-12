@@ -24,4 +24,12 @@ Memory hook: **"To, From, Type, Data, Check."** Minimum frame 64 bytes, maximum 
 PC1 sends an ARP request to find PC3. The frame on the PC1–SW1 link is:
 `Dst ffff.ffff.ffff · Src PC1's MAC · EtherType 0x0806 (ARP) · ARP payload · FCS`.
 
+
+### Also on the exam
+- **Frame fields in order**: preamble + SFD, destination MAC, source MAC, (802.1Q tag), Type/Length, data (46-1500 bytes), **FCS** (a CRC over the frame; a bad FCS means the frame is dropped and counted as a CRC error).
+- The **I/G bit** (lowest bit of the first byte) says unicast (0) or group (1). The **U/L bit** next to it says universally or locally administered. The first 3 bytes are the **OUI** (vendor).
+- An **802.1Q tag** is 4 bytes inserted after the source MAC: **TPID 0x8100**, then **PCP** (3-bit priority, used by QoS), **DEI** (1 bit, drop eligible) and the 12-bit **VLAN ID**.
+- Old hubs and half duplex share one collision domain and use **CSMA/CD** (listen, send, back off after a collision). Switches with full duplex have no collisions.
+- A switch never changes the IP header or the TTL; a router rewrites the L2 header and decrements the TTL at each hop.
+
 > Exam traps: the **destination** comes before the source; the preamble is not part of the 64-byte minimum; a router rewrites both MACs at every hop, but the IP addresses stay the same.

@@ -32,3 +32,7 @@ Ideas to know: **infrastructure as code** (config in version-controlled files), 
 - **Predictive AI**: forecasts from telemetry ("this link will saturate next week", anomaly detection).
 - **Generative AI**: creates content (draft configs, summarise logs, explain output).
 Always verify AI output before applying it.
+
+### Also on the exam
+- **XML** wraps data in tags: `<vlan>10</vlan>`. JSON uses objects `{}` and arrays `[]`. YAML uses indentation.
+- **Ansible**: agentless, pushes over SSH, YAML playbooks. **Puppet**: agent, pulls from a server, its own declarative DSL. **Chef**: agent, Ruby-based recipes.

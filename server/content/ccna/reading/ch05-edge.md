@@ -32,3 +32,6 @@ Stops sending and ignores BPDUs. On an interface it effectively turns STP off fo
 | Loop guard | Root/alternate ports | BPDUs stop | Block (loop-inconsistent) |
 
 > Exam trap: BPDU guard err-disables, root guard only blocks while the problem lasts.
+
+### Also on the exam
+- A port that goes up or down normally sends a **TCN** (topology change), which flushes MAC tables. PortFast (edge) ports do not cause TCNs.

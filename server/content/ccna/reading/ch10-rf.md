@@ -32,3 +32,11 @@ CAPWAP: control (UDP 5246, encrypted) and data (UDP 5247) between AP and WLC.
 ### Switch port for an AP
 Lightweight AP in local mode → **access port** in the management VLAN. FlexConnect or autonomous AP serving several VLANs → **trunk**.
 WLC ports: service port (out-of-band), distribution ports (data, often a LAG), console.
+
+### Also on the exam
+- **Wi-Fi generations**: 802.11b (2.4 GHz, 11 Mb/s), a (5 GHz, 54), g (2.4, 54), n = Wi-Fi 4 (both bands), ac = Wi-Fi 5 (5 GHz), ax = Wi-Fi 6/6E (2.4/5, and 6 GHz for 6E).
+- 2.4 GHz channels are **20-22 MHz** wide and 5 MHz apart, so only **1, 6, 11** do not overlap. 5 GHz has many more non-overlapping channels.
+- **BSS** = one AP and its clients; **ESS** = several BSSs with one SSID; **IBSS** = ad hoc, no AP. **SSID** is the network name, **BSSID** the AP radio's MAC for it.
+- Wi-Fi is half duplex and cannot detect collisions while sending, so it uses **CSMA/CA** (wait, then send, expect an ACK).
+- Signal quality: **RSSI** (received strength, e.g. -67 dBm is good for voice) and **SNR** (signal above noise; higher is better).
+- Roaming with 802.1X is slow unless fast roaming (**802.11r** or **OKC**) is on. A WLC's **service port** is for out-of-band management; its distribution ports usually form a LAG (static, no LACP).

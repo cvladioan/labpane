@@ -33,3 +33,11 @@ Route cost = sum of the **outgoing** interface costs along the path.
 Process IDs do **not** need to match.
 
 > Exam trap: OSPF is not "hop count". A 2-hop path of cost 2 beats a 1-hop path of cost 10.
+
+### Also on the exam
+- **Packet types**: 1 Hello (find and keep neighbours), 2 **DBD** (database summary), 3 **LSR** (request), 4 **LSU** (update, carries LSAs), 5 LSAck. OSPF is **IP protocol 89** (not TCP/UDP).
+- **Neighbour states**: Down → Init → 2-Way → ExStart → Exchange → Loading → Full. Stuck in ExStart/Exchange = MTU mismatch. On a broadcast LAN, **DROTHERs** stay 2-Way with each other and go Full only with the DR and BDR. Hellos go to **224.0.0.5** (all OSPF routers); updates to the DR/BDR use **224.0.0.6**.
+- Timers: hello/dead **10/40** s on broadcast and point-to-point, **30/120** on NBMA. Changing hello alone makes IOS set dead = 4 × hello.
+- **LSA types**: 1 router (every router, its own links), 2 network (the DR, for a multi-access segment), 3 summary (from an ABR), 5 external (from an ASBR).
+- **Areas**: an **ABR** has interfaces in area 0 and another area; an **ASBR** injects external routes. Areas keep LSDBs small and limit SPF runs.
+- Failure detection waits for the dead timer when a switch sits between routers; **BFD** or lower timers detect it faster.

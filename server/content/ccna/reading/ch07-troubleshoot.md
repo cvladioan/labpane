@@ -28,3 +28,8 @@ Check `show ip ospf database` (is the LSA there?) and `show ip route` on the far
 `%OSPF-5-ADJCHG: Process 1, Nbr 2.2.2.2 on Gi0/1 from LOADING to FULL, Loading Done` – adjacency came up.
 
 > Exam trap: if one router is passive on a link, there is no neighbour on that link, even though the subnet is still advertised.
+
+### Also on the exam
+- Neighbour checklist: same subnet and mask, same **area**, same hello/dead timers, same authentication, unique **router IDs**, matching MTU, interface not passive, L1/L2 up.
+- `%OSPF-4-ERRRCV` messages log mismatched hellos (e.g. wrong area or mask).
+- Route missing but neighbours Full: check the `network` statements, the LSDB (`show ip ospf database`), a passive LAN interface or ACLs.
