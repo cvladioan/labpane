@@ -111,7 +111,14 @@ export interface TutorSettingsInfo {
   efforts: string[];
 }
 
+export interface StudyProfile {
+  examDate: string;
+  experience: '' | 'new' | 'some' | 'working';
+}
+
 export const api = {
+  profile: () => fetch('/api/profile').then(j<StudyProfile>),
+  saveProfile: (p: Partial<StudyProfile>) => fetch('/api/profile', { method: 'PUT', ...json(p) }).then(j<StudyProfile>),
   flashcards: (module?: string, track = 'ccna') => fetch(`/api/flashcards?track=${track}${module ? `&module=${encodeURIComponent(module)}` : ''}`).then(j<FlashQueue>),
   flashStats: (track = 'ccna') => fetch(`/api/flashcards/stats?track=${track}`).then(j<FlashStats>),
   flashGrade: (id: string, grade: FlashGrade, track = 'ccna') => fetch('/api/flashcards/grade', { method: 'POST', ...json({ track, id, grade }) }).then(j<{ id: string; due: string; intervalDays: number; stats: FlashStats; intervals: Record<FlashGrade, string> }>),

@@ -10,6 +10,7 @@ import { FlashcardView } from './components/FlashcardView';
 import { DailyView } from './components/DailyView';
 import { SpeedDrillView } from './components/SpeedDrillView';
 import { dailyApi } from './api';
+import { Home } from './components/Home';
 
 function useIsPhone() {
   const [phone, setPhone] = useState(() => window.matchMedia('(max-width: 900px)').matches);
@@ -22,11 +23,25 @@ function useIsPhone() {
   return phone;
 }
 
+const VIEWS = ['home', 'exam', 'cards', 'daily', 'speed'] as const;
+export type View = (typeof VIEWS)[number] | 'session';
+const VIEW_TITLE: Record<Exclude<View, 'session'>, string> = { home: 'Home', exam: 'Mock exam', cards: 'Flashcards', daily: "Today's practice", speed: 'Speed drills' };
+
 const emptyPane: PaneState = { activeTab: 'topology', diagrams: [] };
 
 export default function App() {
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
-  const [current, setCurrent] = useState<string | null>(() => (['#exam', '#cards', '#daily', '#speed'].includes(location.hash) ? null : location.hash.slice(1) || null));
+  // Which screen is in front: Home, a session (module or free chat), or one of the study tools.
+  const [view, setView] = useState<View>(() => {
+    if (localStorage.getItem('labpane.exam')) return 'exam';
+    const h = location.hash.slice(1);
+    if ((VIEWS as readonly string[]).includes(h)) return h as View;
+    return h ? 'session' : 'home';
+  });
+  const [current, setCurrent] = useState<string | null>(() => {
+    const h = location.hash.slice(1);
+    return h && !(VIEWS as readonly string[]).includes(h) ? h : null;
+  });
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [pane, setPane] = useState<PaneState>(emptyPane);
   const [concepts, setConcepts] = useState<Concept[]>([]);
@@ -55,17 +70,13 @@ export default function App() {
   const [chapters, setChapters] = useState<CourseChapter[]>([]);
   // Tutor column: auto (open once there is a conversation, or in free chat) unless the learner toggled it.
   const [chatPref, setChatPref] = useState<boolean | null>(null);
-  const [examMode, setExamMode] = useState(() => location.hash === '#exam' || !!localStorage.getItem('labpane.exam'));
-  const [cardsMode, setCardsMode] = useState(() => location.hash === '#cards' && !localStorage.getItem('labpane.exam'));
   const [cardsModule, setCardsModule] = useState<string | null>(null);
   const [cardsDue, setCardsDue] = useState(0);
   const refreshCards = useCallback(() => {
     api.flashStats().then((st) => setCardsDue(st.due + st.newLeftToday)).catch(() => {});
   }, []);
   useEffect(refreshCards, [refreshCards]);
-  const [dailyMode, setDailyMode] = useState(() => location.hash === '#daily' && !localStorage.getItem('labpane.exam'));
   const [dailyDue, setDailyDue] = useState(0);
-  const [speedMode, setSpeedMode] = useState(() => location.hash === '#speed' && !localStorage.getItem('labpane.exam'));
   const refreshDaily = useCallback(() => {
     dailyApi.count().then((r) => setDailyDue(r.due)).catch(() => {});
   }, []);
@@ -73,11 +84,8 @@ export default function App() {
   // The Read tab's "Learn the flashcards" button.
   useEffect(() => {
     const on = (e: Event) => {
-      setExamMode(false);
-      setDailyMode(false);
-      setSpeedMode(false);
       setCardsModule((e as CustomEvent<string | null>).detail ?? null);
-      setCardsMode(true);
+      setView('cards');
     };
     window.addEventListener('labpane:cards', on);
     return () => window.removeEventListener('labpane:cards', on);
@@ -111,15 +119,9 @@ export default function App() {
     api.sessions().then(async (list) => {
       setSessions(list);
       if (current && list.some((s) => s.id === current)) return;
-      if (list.length) setCurrent(list[0].id);
-      else {
-        // First visit: open the first module of the course.
-        const c = await api.course('ccna').catch(() => null);
-        const first = c?.chapters[0]?.modules[0];
-        const s = first ? await api.createModule('ccna', first.id) : await api.create('ccna');
-        setSessions([s]);
-        setCurrent(s.id);
-      }
+      // An unknown or deleted session in the address: go Home, keep the latest session ready behind it.
+      if (current) setView('home');
+      setCurrent(list[0]?.id ?? null);
     });
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -127,7 +129,6 @@ export default function App() {
   useEffect(() => {
     if (!current) return;
     setChatPref(null);
-    location.hash = current;
     let cancelled = false;
     setStreaming('');
     setActivity([]);
@@ -224,29 +225,37 @@ export default function App() {
     const s = await api.create(track);
     await refreshSessions();
     setCurrent(s.id);
+    setView('session');
     setMenu(false);
   };
-
-  const openModule = async (m: CourseModule) => {
-    setExamMode(false);
-    setCardsMode(false);
-    setDailyMode(false);
-      setSpeedMode(false);
+  // The address bar follows the screen, so reload and Back land in the same place.
+  useEffect(() => {
+    const h = view === 'session' ? current ?? '' : view;
+    if (location.hash.slice(1) !== h) history.replaceState(null, '', h ? `#${h}` : location.pathname);
+  }, [view, current]);
+  const show = (v: View) => {
     if (window.innerWidth <= 900) toggleNav(false);
-    if (m.session && sessions.some((s) => s.id === m.session)) return setCurrent(m.session);
-    const s = await api.createModule(track, m.id);
-    await refreshSessions();
-    refreshCourse();
-    setCurrent(s.id);
+    setView(v);
+  };
+
+  /** Open a module's session (made on first visit), optionally on a given tab. */
+  const openModule = async (m: CourseModule, tab?: PaneState['activeTab']) => {
+    if (window.innerWidth <= 900) toggleNav(false);
+    let id = m.session && sessions.some((s) => s.id === m.session) ? m.session : null;
+    if (!id) {
+      id = (await api.createModule(track, m.id)).id;
+      await refreshSessions();
+      refreshCourse();
+    }
+    if (tab) await api.setPane(id, { activeTab: tab }).catch(() => {});
+    if (id === current && tab) setPane((p) => ({ ...p, activeTab: tab }));
+    setCurrent(id);
+    setView('session');
   };
   const openFree = async () => {
-    setExamMode(false);
-    setCardsMode(false);
-    setDailyMode(false);
-      setSpeedMode(false);
     if (window.innerWidth <= 900) toggleNav(false);
     const free = sessions.find((s) => !s.module);
-    if (free) return setCurrent(free.id);
+    if (free) return setCurrent(free.id), setView('session');
     await newSession();
   };
 
@@ -255,7 +264,10 @@ export default function App() {
     await api.remove(id);
     const list = await api.sessions();
     setSessions(list);
-    if (id === current) setCurrent(list[0]?.id ?? (await api.create('ccna')).id);
+    if (id === current) {
+      setCurrent(list[0]?.id ?? null);
+      if (!list.length) setView('home');
+    }
     refreshCourse();
   };
 
@@ -278,7 +290,7 @@ export default function App() {
     setPane((p) => (p.lab ? { ...p, lab: { ...p.lab, node } } : p));
     if (current) api.setPane(current, { labNode: node });
   };
-  const setView = (view: TopoView) => {
+  const setTopoView = (view: TopoView) => {
     setPane((p) => ({ ...p, view }));
     if (current) api.setPane(current, { view });
   };
@@ -318,7 +330,7 @@ export default function App() {
 
   const phone = useIsPhone();
   const chatOpen = chatPref ?? ((messages.length > 0 || !!streaming || running || !currentModule) && !(phone && pane.activeTab === 'lab'));
-  const title = examMode ? 'Mock exam' : speedMode ? 'Speed drills' : dailyMode ? "Today's practice" : cardsMode ? 'Flashcards' : sessions.find((s) => s.id === current)?.title ?? 'Labpane';
+  const title = view === 'session' ? currentSession?.title ?? 'Labpane' : VIEW_TITLE[view];
   const mod = currentModule ? chapters.flatMap((c) => c.modules).find((m) => m.id === currentModule) : undefined;
   const moduleWelcome = mod && {
     title: mod.title,
@@ -348,10 +360,11 @@ export default function App() {
           </button>
           {menu && (
             <div className="session-menu">
+              <button className="session-item new" onClick={() => (setView('home'), setMenu(false))}>⌂ Home</button>
               <button className="session-item new" onClick={newSession}>+ New free session</button>
               {sessions.map((s) => (
                 <div key={s.id} className={`session-item ${s.id === current ? 'on' : ''}`}>
-                  <button onClick={() => (setCurrent(s.id), setMenu(false))}>
+                  <button onClick={() => (setCurrent(s.id), setView('session'), setMenu(false))}>
                     {s.module && <span className="session-kind">module</span>}
                     {s.title}
                   </button>
@@ -361,7 +374,7 @@ export default function App() {
             </div>
           )}
         </div>
-        {due > 0 && (
+        {due > 0 && view === 'session' && (
           <button className="btn small review-btn" disabled={running} onClick={() => sendText('Start my spaced review: quiz me on what is due, mixed together.')}>
             Review · {due} due
           </button>
@@ -373,59 +386,39 @@ export default function App() {
       {navOpen && (
         <CourseNav
           chapters={chapters}
-          currentModule={examMode || cardsMode || dailyMode || speedMode ? null : currentModule}
+          currentModule={view === 'session' ? currentModule : null}
           open={navOpen}
           onClose={() => toggleNav(false)}
-          onOpen={openModule}
+          onOpen={(m) => openModule(m)}
           onFree={openFree}
-          freeActive={!examMode && !cardsMode && !dailyMode && !speedMode && !!currentSession && !currentModule}
-          onExam={() => {
-            if (window.innerWidth <= 900) toggleNav(false);
-            setCardsMode(false);
-            setDailyMode(false);
-      setSpeedMode(false);
-            setExamMode(true);
-          }}
-          examActive={examMode}
-          onCards={() => {
-            if (window.innerWidth <= 900) toggleNav(false);
-            setExamMode(false);
-            setDailyMode(false);
-      setSpeedMode(false);
-            setCardsModule(null);
-            setCardsMode(true);
-          }}
-          cardsActive={cardsMode}
+          freeActive={view === 'session' && !!currentSession && !currentModule}
+          view={view}
+          onShow={(v) => (v === 'daily' && refreshDaily(), v === 'cards' && setCardsModule(null), show(v))}
           cardsDue={cardsDue}
-          onDaily={() => {
-            if (window.innerWidth <= 900) toggleNav(false);
-            setExamMode(false);
-            setCardsMode(false);
-            setDailyMode(true);
-            setSpeedMode(false);
-            refreshDaily();
-          }}
-          dailyActive={dailyMode && !speedMode && !examMode}
-          onSpeed={() => {
-            if (window.innerWidth <= 900) toggleNav(false);
-            setExamMode(false);
-            setCardsMode(false);
-            setDailyMode(false);
-            setSpeedMode(true);
-          }}
-          speedActive={speedMode && !examMode}
           dailyDue={dailyDue}
         />
       )}
-      {speedMode && !examMode ? (
+      {view === 'home' || (view === 'session' && !current) ? (
+        <main className="exam-main">
+          <Home
+            chapters={chapters}
+            sessions={sessions}
+            cardsDue={cardsDue}
+            dailyDue={dailyDue}
+            onOpenModule={openModule}
+            onShow={show}
+            onFree={openFree}
+          />
+        </main>
+      ) : view === 'speed' ? (
         <main className="exam-main">
           <SpeedDrillView />
         </main>
-      ) : dailyMode && !examMode ? (
+      ) : view === 'daily' ? (
         <main className="exam-main">
           <DailyView
             cardsDue={cardsDue}
-            onCards={() => (setDailyMode(false), setCardsModule(null), setCardsMode(true))}
+            onCards={() => (setCardsModule(null), setView('cards'))}
             onOpenModule={(id) => {
               const m = chapters.flatMap((c) => c.modules).find((x) => x.id === id);
               if (m) openModule(m);
@@ -433,11 +426,11 @@ export default function App() {
             onChanged={() => (refreshDaily(), refreshCourse())}
           />
         </main>
-      ) : cardsMode && !examMode ? (
+      ) : view === 'cards' ? (
         <main className="exam-main">
           <FlashcardView module={cardsModule} chapters={chapters} onModule={setCardsModule} onChanged={refreshCards} />
         </main>
-      ) : examMode ? (
+      ) : view === 'exam' ? (
         <main className="exam-main">
           <ExamView
             onOpenModule={(id) => {
@@ -489,7 +482,7 @@ export default function App() {
           onTab={setTab}
           onDiagram={setDiagram}
           onHop={setHop}
-          onView={setView}
+          onView={setTopoView}
           onPick={(t) => setDraft(t)}
           onPredict={predict}
           onReview={() => sendText('Start my spaced review: quiz me on what is due, mixed together.')}

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import type { View } from '../App';
 import type { CourseChapter, CourseModule } from '../api';
 
 const pct = (m: CourseModule) => Math.min(100, Math.round((m.stats.done / Math.max(1, m.stats.target)) * 100));
@@ -20,18 +21,18 @@ export function CourseNav(props: {
   onOpen: (m: CourseModule) => void;
   onFree: () => void;
   freeActive: boolean;
-  onExam: () => void;
-  examActive: boolean;
-  onCards: () => void;
-  cardsActive: boolean;
+  view: View;
+  onShow: (v: Exclude<View, 'session'>) => void;
   cardsDue: number;
-  onDaily: () => void;
-  dailyActive: boolean;
   dailyDue: number;
-  onSpeed: () => void;
-  speedActive: boolean;
 }) {
-  const { chapters, currentModule, open, onClose, onOpen, onFree, freeActive, onExam, examActive, onCards, cardsActive, cardsDue, onDaily, dailyActive, dailyDue, onSpeed, speedActive } = props;
+  const { chapters, currentModule, open, onClose, onOpen, onFree, freeActive, view, onShow, cardsDue, dailyDue } = props;
+  const [tools, setTools] = useState(() => localStorage.getItem('labpane.tools') === '1');
+  const toggleTools = () => {
+    localStorage.setItem('labpane.tools', tools ? '0' : '1');
+    setTools(!tools);
+  };
+  const toolsDue = dailyDue + cardsDue;
   const owner = chapters.find((c) => c.modules.some((m) => m.id === currentModule))?.id;
   const [expanded, setExpanded] = useState<Record<string, boolean>>(() => {
     try {
@@ -64,6 +65,9 @@ export function CourseNav(props: {
           «
         </button>
       </div>
+      <button className={`home-btn ${view === 'home' ? 'on' : ''}`} onClick={() => onShow('home')}>
+        ⌂ Home
+      </button>
       <nav className="chapters">
         {chapters.map((ch, i) => (
           <div key={ch.id} className="chapter">
@@ -102,21 +106,31 @@ export function CourseNav(props: {
           </div>
         ))}
       </nav>
-      <button className={`free-btn exam-btn ${dailyActive ? 'on' : ''}`} onClick={onDaily}>
-        ☀ Today's practice{dailyDue > 0 && <span className="nav-badge">{dailyDue}</span>}
-      </button>
-      <button className={`free-btn exam-btn ${speedActive ? 'on' : ''}`} onClick={onSpeed}>
-        ⚡ Speed drills
-      </button>
-      <button className={`free-btn exam-btn ${cardsActive ? 'on' : ''}`} onClick={onCards}>
-        🃏 Flashcards{cardsDue > 0 && <span className="nav-badge">{cardsDue}</span>}
-      </button>
-      <button className={`free-btn exam-btn ${examActive ? 'on' : ''}`} onClick={onExam}>
-        ⏱ Mock exam
-      </button>
-      <button className={`free-btn ${freeActive ? 'on' : ''}`} onClick={onFree}>
-        Free chat with the tutor
-      </button>
+      <div className={`tools ${tools ? 'open' : ''}`}>
+        <button className="tools-head" onClick={toggleTools} aria-expanded={tools}>
+          <span>{tools ? '▾' : '▸'} Study tools</span>
+          {!tools && toolsDue > 0 && <span className="nav-badge">{toolsDue}</span>}
+        </button>
+        {tools && (
+          <div className="tools-list">
+            <button className={`tool-btn ${view === 'daily' ? 'on' : ''}`} onClick={() => onShow('daily')} title="A mixed set from the modules you started, about 15 minutes">
+              ☀ Today's practice{dailyDue > 0 && <span className="nav-badge">{dailyDue}</span>}
+            </button>
+            <button className={`tool-btn ${view === 'cards' ? 'on' : ''}`} onClick={() => onShow('cards')} title="Spaced-repetition cards for facts">
+              🃏 Flashcards{cardsDue > 0 && <span className="nav-badge">{cardsDue}</span>}
+            </button>
+            <button className={`tool-btn ${view === 'speed' ? 'on' : ''}`} onClick={() => onShow('speed')} title="Subnetting and number drills against the clock">
+              ⚡ Speed drills
+            </button>
+            <button className={`tool-btn ${view === 'exam' ? 'on' : ''}`} onClick={() => onShow('exam')} title="Timed exam across the whole course">
+              ⏱ Mock exam
+            </button>
+            <button className={`tool-btn ${freeActive ? 'on' : ''}`} onClick={onFree} title="Ask the tutor anything, outside a module">
+              💬 Free chat with the tutor
+            </button>
+          </div>
+        )}
+      </div>
     </aside>
   );
 }

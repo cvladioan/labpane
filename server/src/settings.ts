@@ -39,3 +39,26 @@ export function saveTutorSettings(s: Partial<TutorSettings>): TutorSettings {
   if (s.classmate !== undefined) set('tutor.classmate', s.classmate ? '1' : '0');
   return tutorSettings();
 }
+
+/** The learner's study profile, set on the welcome screen and editable on Home. */
+export interface StudyProfile {
+  examDate: string; // YYYY-MM-DD or ''
+  experience: '' | 'new' | 'some' | 'working'; // '' = not answered yet (shows the welcome)
+}
+export const EXPERIENCE = ['', 'new', 'some', 'working'] as const;
+
+export function studyProfile(): StudyProfile {
+  return { examDate: get('profile.examDate') ?? '', experience: (get('profile.experience') as StudyProfile['experience']) ?? '' };
+}
+
+export function saveStudyProfile(p: Partial<StudyProfile>): StudyProfile {
+  if (p.examDate !== undefined) {
+    if (p.examDate !== '' && !/^\d{4}-\d{2}-\d{2}$/.test(p.examDate)) throw new Error('examDate must be YYYY-MM-DD');
+    set('profile.examDate', p.examDate);
+  }
+  if (p.experience !== undefined) {
+    if (!(EXPERIENCE as readonly string[]).includes(p.experience)) throw new Error(`Unknown experience ${p.experience}`);
+    set('profile.experience', p.experience);
+  }
+  return studyProfile();
+}

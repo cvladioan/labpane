@@ -84,7 +84,7 @@ const broadcast = (sessionId: string) => (ev: ServerEvent) => {
   for (const ws of subs.get(sessionId) ?? []) if (ws.readyState === ws.OPEN) ws.send(data);
 };
 
-import { EFFORTS, MODELS, saveTutorSettings, tutorSettings, type TutorSettings } from './settings.js';
+import { EFFORTS, MODELS, saveStudyProfile, saveTutorSettings, studyProfile, tutorSettings, type StudyProfile, type TutorSettings } from './settings.js';
 
 const TRACKS = ['ccna'];
 
@@ -94,6 +94,15 @@ app.get('/api/settings/tutor', async () => ({ ...tutorSettings(), models: MODELS
 app.put<{ Body: Partial<TutorSettings> }>('/api/settings/tutor', async (req, reply) => {
   try {
     return saveTutorSettings({ model: req.body?.model, effort: req.body?.effort, classmate: typeof req.body?.classmate === 'boolean' ? req.body.classmate : undefined });
+  } catch (e: any) {
+    return reply.code(400).send({ error: e.message });
+  }
+});
+
+app.get('/api/profile', async () => studyProfile());
+app.put<{ Body: Partial<StudyProfile> }>('/api/profile', async (req, reply) => {
+  try {
+    return saveStudyProfile({ examDate: req.body?.examDate, experience: req.body?.experience });
   } catch (e: any) {
     return reply.code(400).send({ error: e.message });
   }
