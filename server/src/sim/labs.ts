@@ -6,6 +6,8 @@ import { EventEmitter } from 'node:events';
 import { db } from '../db.js';
 import type { Topology } from '../types.js';
 import { newDevice, parseIfName, findIface, type SimState, type DeviceKind } from './model.js';
+import { ospfUpdate } from './ospf.js';
+import { drainLogs } from './net.js';
 import { execLine, newSession, prompt, help, complete, type Session } from './cli.js';
 
 export interface SimLabDef {
@@ -69,6 +71,18 @@ export function buildLab(def: SimLabDef, now = Date.now()): SimState {
       const r = execLine(st, s, line, now);
       if (/% |Command rejected/.test(r.out)) throw new Error(`lab ${def.id}: ${name}: "${line}" -> ${r.out.trim()}`);
     }
+  }
+  // Routers in a lab file come up together: forget the election their one-by-one configuration produced
+  // and elect afresh (highest priority, then highest router ID), quietly.
+  if (Object.values(st.devices).some((x) => x.ospf)) {
+    for (const x of Object.values(st.devices)) {
+      for (const f of x.ifaces) if (f.ospf) f.ospf.dr = f.ospf.bdr = f.ospf.since = undefined;
+      if (x.ospf) x.ospf.nbrs = [];
+    }
+    ospfUpdate(st, now);
+    drainLogs(st);
+    // standing warnings (area mismatch, duplicate router ID) show up on the learner's first command
+    for (const x of Object.values(st.devices)) if (x.ospf) x.ospf.warned = [];
   }
   const runSess = new Map<string, Session>();
   for (const [name, line] of def.run ?? []) {

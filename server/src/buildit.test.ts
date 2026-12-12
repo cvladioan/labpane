@@ -43,7 +43,7 @@ test('build-it API: list, safe view, check validation and recording', async (t) 
   const base = `http://127.0.0.1:${port}/api`;
   for (let i = 0; ; i++) {
     try { if ((await fetch(`${base}/health`)).ok) break; } catch { /* not up yet */ }
-    if (i > 100) throw new Error('server did not start');
+    if (i > 300) throw new Error('server did not start'); // 60 s: slow when the simulator tests run in parallel
     await new Promise((r) => setTimeout(r, 200));
   }
   const d = loadDrills('ccna')[0];

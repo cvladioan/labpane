@@ -5,6 +5,7 @@ modules:
 - id: ch07-concepts
   title: Link state, cost and neighbours
   topology: ccna-routing-triangle
+  lab: ospf-lab
   exam: ['3.3']
   lesson: 7
   objectives: ['Explain LSAs, the LSDB and SPF', Compute OSPF cost from bandwidth, List what must match for neighbours to form]
@@ -453,9 +454,54 @@ modules:
     options: [224.0.0.6 (DR and BDR), 224.0.0.5 (all OSPF routers), 255.255.255.255 (broadcast), The DR's unicast IP only]
     answer: 0
     explain: The DR then floods to 224.0.0.5.
+  - id: sim1
+    type: lab
+    lab: ospf-lab
+    level: 1
+    prompt: 'OSPF lab: OSPF is already running. On R1, find its two neighbours, the interface each one is on, and the cost of the route to R3''s loopback 3.3.3.3. No changes needed: the check reads the same outputs.'
+    hints: ['`show ip ospf neighbor` lists neighbours by router ID.', '`show ip route ospf`: the second number in [110/2] is the cost.']
+    checks:
+    - {node: R1, command: show ip ospf neighbor, expect: ^2\.2\.2\.2\s+\d+\s+FULL/.*GigabitEthernet0/1$, label: R2 is a FULL neighbour on G0/1}
+    - {node: R1, command: show ip ospf neighbor, expect: ^3\.3\.3\.3\s+\d+\s+FULL/.*GigabitEthernet0/2$, label: R3 is a FULL neighbour on G0/2}
+    - {node: R1, command: show ip route ospf, expect: '3\.3\.3\.3 \[110/2\] via 10\.0\.13\.2', label: 3.3.3.3 costs 2 via R3}
+    explain: 'Cost adds up along the path: G0/2 (cost 1) plus R3''s loopback (cost 1) = 2. A neighbour is known by its router ID, but routes point at the neighbour''s interface address.'
+  - id: sim2
+    type: lab
+    lab: ospf-lab
+    level: 3
+    prompt: Make R1 send traffic for 192.168.3.0/24 (PC3's LAN) through R2 instead of straight to R3, by changing one OSPF cost on R1. Keep the direct link up.
+    hints: [The direct path costs 1 (R1 G0/2) + 1 (R3 G0/0). Through R2 it costs 1 + 1 + 1 = 3., '`ip ospf cost 10` on R1 G0/2 makes the direct path cost 11.']
+    checks:
+    - {node: R1, command: show ip route 192.168.3.0, expect: '^  \* 10\.0\.12\.2, from 3\.3\.3\.3', label: R1 now reaches 192.168.3.0/24 via R2}
+    - {node: R1, command: show ip route 192.168.3.0, expect: 'metric 3, type intra area', label: The route costs 3}
+    - {node: PC1, command: tracert 192.168.3.10, expect: ^  2 .*  10\.0\.12\.2$, label: The trace goes through R2}
+    explain: OSPF picks the lowest total cost to the destination. The cost of an interface counts on the way out, so only R1's G0/2 had to change, not R3's.
+  - id: sim3
+    type: lab
+    lab: ospf-lab
+    level: 3
+    prompt: Now make R1 use both paths to 192.168.3.0/24 at the same time (equal-cost load balancing), again by changing only R1 G0/2's cost.
+    hints: ['Through R2 the path costs 3. What cost on G0/2 gives the direct path 3 as well?']
+    checks:
+    - {node: R1, command: show ip route 192.168.3.0, expect: '^  \* 10\.0\.1[23]\.2, from 3\.3\.3\.3, .*\n.*\n    10\.0\.1[23]\.2, from 3\.3\.3\.3', label: Two equal paths are installed}
+    - {node: R1, command: show ip ospf interface brief, expect: ^Gi0/2\s+1\s+0\s+10\.0\.13\.1/30\s+2\s, label: G0/2 costs 2}
+    explain: With `ip ospf cost 2` on G0/2 both paths cost 3, and IOS installs up to 4 equal-cost OSPF paths by default (maximum-paths). Traffic is shared between them.
+  - id: sim4
+    type: lab
+    lab: ospf-lab
+    level: 3
+    prompt: With the default reference bandwidth (100 Mb/s) a 1 Gb/s and a 10 Gb/s link would both cost 1. Set the reference bandwidth to 10000 Mb/s on all three routers so faster links win.
+    hints: ['In `router ospf 1` on R1, R2 and R3: `auto-cost reference-bandwidth 10000`.', Gigabit interfaces then cost 10000 / 1000 = 10. A manually set `ip ospf cost` (G0/2 on R1) stays as it is.]
+    checks:
+    - {node: R1, command: show ip ospf, expect: Reference bandwidth unit is 10000 mbps, label: R1 uses 10000}
+    - {node: R2, command: show ip ospf, expect: Reference bandwidth unit is 10000 mbps, label: R2 uses 10000}
+    - {node: R3, command: show ip ospf, expect: Reference bandwidth unit is 10000 mbps, label: R3 uses 10000}
+    - {node: R1, command: show ip ospf interface brief, expect: ^Gi0/1\s+1\s+0\s+10\.0\.12\.1/30\s+10\s, label: R1 G0/1 now costs 10}
+    explain: Cost = reference bandwidth / interface bandwidth, rounded down, at least 1. Change it on every router, or each router measures paths with a different ruler.
 - id: ch07-rid-dr
   title: Router ID, DR and BDR
   topology: ccna-ospf-dr
+  lab: ospf-dr
   exam: ['3.3']
   lesson: 7
   objectives: [Predict the router ID, Predict DR/BDR election and know when it re-runs, Know network types (broadcast vs point-to-point)]
@@ -623,6 +669,37 @@ modules:
     options: [They may reach FULL but routes can be missing, They never see each other at all, They form FULL with no side effects, They elect two DRs and load balance]
     answer: 0
     explain: Mismatched network types confuse the LSA view of the link.
+  - id: sim1
+    type: lab
+    lab: ospf-lab
+    level: 2
+    prompt: 'OSPF lab: change R1''s router ID to 11.11.11.11 and make it take effect. R2 and R3 must see R1 as 11.11.11.11.'
+    hints: ['In `router ospf 1`: `router-id 11.11.11.11`. IOS tells you what else is needed.', '`clear ip ospf process` (answer yes) restarts OSPF with the new ID.']
+    checks:
+    - {node: R1, command: show ip protocols, expect: Router ID 11\.11\.11\.11, label: R1 uses 11.11.11.11}
+    - {node: R2, command: show ip ospf neighbor, expect: ^11\.11\.11\.11\s+\d+\s+FULL/, label: R2 sees R1 as 11.11.11.11}
+    - {node: R3, command: show ip ospf neighbor, expect: ^11\.11\.11\.11\s+\d+\s+FULL/, label: R3 sees R1 as 11.11.11.11}
+    explain: 'The router ID is chosen once, when the process starts: router-id command, else the highest loopback address, else the highest up interface address. Changing it later needs a restart of the process, which drops every adjacency for a moment.'
+  - id: sim2
+    type: lab
+    lab: ospf-dr
+    level: 2
+    prompt: 'DR/BDR lab: four routers share one segment. Find the DR and BDR. Then make sure R1 can never become DR or BDR.'
+    hints: ['`show ip ospf neighbor` on any router shows the roles.', '`ip ospf priority 0` on R1 G0/0.']
+    checks:
+    - {node: R4, command: show ip ospf neighbor, expect: ^1\.1\.1\.1\s+0\s+FULL/DROTHER, label: R1 has priority 0 (seen from the DR)}
+    - {node: R1, command: show ip ospf interface brief, expect: ^Gi0/0\s+1\s+0\s+10\.0\.0\.1/24\s+1\s+DROTH\s, label: R1 is a DROTHER}
+    explain: 'They came up together, so the highest priority, then the highest router ID won: R4 is DR, R3 is BDR. Priority 0 makes a router ineligible. DROTHERs stay in 2WAY with each other and go FULL only with the DR and BDR.'
+  - id: sim3
+    type: lab
+    lab: ospf-dr
+    level: 3
+    prompt: 'Make R2 the DR. Give it priority 200, then restart OSPF on as few routers as you need. (The election is not pre-emptive: a higher priority alone changes nothing.)'
+    hints: ['After `ip ospf priority 200` on R2 G0/0, nothing moves. Clear the process on the DR (R4): the BDR becomes DR and R2 becomes BDR.', 'Then clear the process on the new DR (R3): R2, the BDR, takes over.']
+    checks:
+    - {node: R2, command: show ip ospf interface brief, expect: ^Gi0/0\s+1\s+0\s+10\.0\.0\.2/24\s+1\s+DR\s, label: R2 is the DR}
+    - {node: R1, command: show ip ospf neighbor, expect: ^2\.2\.2\.2\s+200\s+FULL/DR, label: R1 sees R2 as DR with priority 200}
+    explain: When the DR goes away the BDR is promoted and a new BDR is elected; nobody else takes over just for having a higher priority. That is why you restart the current DR and then the BDR, and why `clear ip ospf process` on R2 itself would not help.
 - id: ch07-config
   title: Configure single-area OSPF
   topology: ccna-routing-triangle
@@ -811,6 +888,51 @@ modules:
     answer: 0
     explain: Area, subnet, timers etc. must match - not the process ID.
   - {id: m20, type: free, level: 4, prompt: 'Write the config to make R2 advertise its LAN 10.2.0.0/24 and link 10.0.12.0/30 in area 0 using interface commands instead of network statements, with G0/1 (LAN) passive.', rubric: 'interface g0/0: ip ospf 1 area 0; interface g0/1: ip ospf 1 area 0; router ospf 1: passive-interface g0/1 (router-id optional).'}
+  - id: sim1
+    type: lab
+    lab: ospf-config
+    level: 2
+    prompt: 'OSPF configuration lab: run OSPF process 1 in area 0 on R1, R2 and R3 for all the 10.x.x.x links and the two LANs (192.168.1.0/24 on R1, 192.168.3.0/24 on R3). PC1 must reach PC3.'
+    hints: ['`router ospf 1`, then `network 10.0.0.0 0.255.255.255 area 0` covers every link.', 'R1: `network 192.168.1.0 0.0.0.255 area 0`. R3: `network 192.168.3.0 0.0.0.255 area 0`.']
+    checks:
+    - {node: R1, command: show ip ospf neighbor, expect: ^2\.2\.2\.2\s+\d+\s+FULL/, label: R1 and R2 are neighbours}
+    - {node: R1, command: show ip ospf neighbor, expect: ^3\.3\.3\.3\s+\d+\s+FULL/, label: R1 and R3 are neighbours}
+    - {node: R2, command: show ip ospf neighbor, expect: ^3\.3\.3\.3\s+\d+\s+FULL/, label: R2 and R3 are neighbours}
+    - {node: PC1, command: ping 192.168.3.10, expect: 'Reply from 192\.168\.3\.10: bytes', label: PC1 reaches PC3}
+    explain: A network statement enables OSPF on every interface whose address matches it (wildcard 0 bits must match). Each router took its loopback address as router ID even though the loopbacks are not advertised yet.
+  - id: sim2
+    type: lab
+    lab: ospf-config
+    level: 2
+    prompt: 'Stop sending OSPF hellos to the PCs: make the LAN interfaces passive (R1 G0/0 and R3 G0/0). The LANs must still be advertised.'
+    hints: ['In `router ospf 1`: `passive-interface g0/0` on R1 and R3.']
+    checks:
+    - {node: R1, command: show ip protocols, expect: 'Passive Interface\(s\):\n    GigabitEthernet0/0', label: R1 G0/0 is passive}
+    - {node: R3, command: show ip protocols, expect: 'Passive Interface\(s\):\n    GigabitEthernet0/0', label: R3 G0/0 is passive}
+    - {node: R2, command: show ip route ospf, expect: '192\.168\.1\.0/24 \[110/2\]', label: R2 still learns 192.168.1.0/24}
+    explain: A passive interface sends no hellos and forms no neighbours, but its network is still advertised. Use it on every interface that faces hosts.
+  - id: sim3
+    type: lab
+    lab: ospf-config
+    level: 3
+    prompt: Advertise each router's loopback (1.1.1.1, 2.2.2.2, 3.3.3.3) by enabling OSPF directly on the Loopback0 interfaces, without network statements.
+    hints: ['In `interface lo0`: `ip ospf 1 area 0`.']
+    checks:
+    - {node: R1, command: show ip route ospf, expect: '2\.2\.2\.2 \[110/2\]', label: R1 learns 2.2.2.2/32}
+    - {node: R1, command: show ip route ospf, expect: '3\.3\.3\.3 \[110/2\]', label: R1 learns 3.3.3.3/32}
+    - {node: R2, command: show ip ospf interface brief, expect: ^Lo0\s+1\s+0\s+2\.2\.2\.2/32\s+1\s+LOOP, label: R2 runs OSPF on Lo0}
+    explain: Interface configuration (`ip ospf <process> area <area>`) is the alternative to network statements. Loopbacks are always advertised as /32 host routes, whatever their mask.
+  - id: sim4
+    type: lab
+    lab: ospf-config
+    level: 3
+    prompt: R2 has a static default route to the ISP. Make OSPF advertise it so that R1 and R3 learn a default route, then ping 8.8.8.8 from PC1.
+    hints: ['In `router ospf 1` on R2: `default-information originate`.']
+    checks:
+    - {node: R1, command: show ip route, expect: '^O\*E2  0\.0\.0\.0/0 \[110/1\] via 10\.0\.12\.2', label: R1 has an O*E2 default via R2}
+    - {node: R3, command: show ip route, expect: '^O\*E2  0\.0\.0\.0/0 \[110/1\] via 10\.0\.23\.1', label: R3 has an O*E2 default via R2}
+    - {node: PC1, command: ping 8.8.8.8, expect: 'Reply from 8\.8\.8\.8: bytes', label: PC1 reaches 8.8.8.8}
+    explain: 'default-information originate advertises a default route only while the router has one itself (add `always` to send it anyway). It arrives as an external type 2 route: its metric stays 1 however far away you are.'
 - id: ch07-troubleshoot
   title: Troubleshooting OSPF
   topology: ccna-routing-triangle
@@ -980,6 +1102,44 @@ modules:
     prompt: Command that shows only the OSPF routes in the routing table?
     answer: [show ip route ospf]
     explain: O routes only.
+  - id: sim1
+    type: lab
+    lab: ospf-broken
+    level: 4
+    prompt: 'OSPF troubleshooting lab: R1 and R3 are directly connected but not neighbours. Read the log message, find the mismatch and fix it on R3.'
+    hints: ['`show ip ospf interface brief` on both routers: compare the Area column for the 10.0.13.0/30 link.', 'On R3: `no network 10.0.13.0 0.0.0.3 area 1`, then `network 10.0.13.0 0.0.0.3 area 0`.']
+    checks:
+    - {node: R1, command: show ip ospf neighbor, expect: ^3\.3\.3\.3\s+\d+\s+FULL/.*GigabitEthernet0/2$, label: R1 and R3 are neighbours on G0/2}
+    explain: Both ends of a link must be in the same area. A mismatch is logged as an invalid packet and no neighbour forms.
+  - id: sim2
+    type: lab
+    lab: ospf-broken
+    level: 4
+    prompt: R1 and R2 are not neighbours either, and there is no log message this time. Compare the timers on the 10.0.12.0/30 link and fix R2.
+    hints: ['`show ip ospf interface g0/1` on R1 and R2: look at Hello and Dead.', 'On R2 G0/1: `no ip ospf hello-interval`.']
+    checks:
+    - {node: R1, command: show ip ospf neighbor, expect: ^\S+\s+\d+\s+FULL/\S*\s+\S+\s+10\.0\.12\.2\s, label: R1 and R2 are neighbours on G0/1}
+    explain: Hello and dead intervals must match exactly. Changing the hello interval also changes the default dead interval (4 x hello), so both were different.
+  - id: sim3
+    type: lab
+    lab: ospf-broken
+    level: 4
+    prompt: R2 and R3 still will not become neighbours, and R3 keeps logging a duplicate router ID. Fix it on R2.
+    hints: ['`show ip protocols` on R2 and R3: which router ID does each use?', 'On R2: `router ospf 1`, `router-id 2.2.2.2`, then `clear ip ospf process`.']
+    checks:
+    - {node: R3, command: show ip ospf neighbor, expect: ^2\.2\.2\.2\s+\d+\s+FULL/, label: R3 sees R2 as 2.2.2.2}
+    - {node: R2, command: show ip protocols, expect: Router ID 2\.2\.2\.2, label: R2 uses 2.2.2.2}
+    explain: 'Router IDs must be unique: two routers with the same ID refuse each other''s hellos. A new router-id needs `clear ip ospf process` once the process has neighbours.'
+  - id: sim4
+    type: lab
+    lab: ospf-broken
+    level: 4
+    prompt: All neighbours are up, yet PC1 still cannot reach PC3 (192.168.3.10). Find out what R3 is not advertising and fix it.
+    hints: ['`show ip route ospf` on R1: is 192.168.3.0/24 there?', '`show ip protocols` on R3 lists the networks it routes for.']
+    checks:
+    - {node: R1, command: show ip route ospf, expect: '192\.168\.3\.0/24 \[110/\d+\]', label: R1 learns 192.168.3.0/24}
+    - {node: PC1, command: ping 192.168.3.10, expect: 'Reply from 192\.168\.3\.10: bytes', label: PC1 reaches PC3}
+    explain: 'R3 had no network statement for its LAN, so the subnet was never advertised. passive-interface alone does not advertise anything: the interface must also be enabled for OSPF.'
 - id: ch07-ospfv3
   title: OSPFv3 and IPv6 routing
   topology: ccna-ipv6

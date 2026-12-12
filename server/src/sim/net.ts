@@ -5,6 +5,7 @@ import {
 } from './model.js';
 import { aclCheck } from './sec.js';
 import { activeVips, forwardSyslog, hsrpUpdate, natIn, natOut } from './svc.js';
+import { ospfUpdate } from './ospf.js';
 import { ALL_NODES, ALL_ROUTERS, fmt6, inPrefix6, isIp6, isLinkLocal, isMcastMac, isMulticast6, linkLocalOf, mcastMac, net6, norm6, parse6, solicited, withEui } from './v6.js';
 
 export const BCAST = 'ffff.ffff.ffff';
@@ -426,6 +427,7 @@ export function logChanges(st: SimState, beforeSnap: Snapshot, now = Date.now())
     if (d.log.length > 200) d.log.splice(0, d.log.length - 200);
   }
   hsrpUpdate(st, now); // interface changes above can move the active router
+  ospfUpdate(st, now);
   for (const { dev, line } of drainLogs(st)) {
     (out[dev] ??= []).push(line);
     st.devices[dev].log.push(line);
@@ -485,7 +487,9 @@ export function l3Ifaces(st: SimState, d: Device, upOnly = true): L3If[] {
 }
 
 export interface RouteEntry {
-  code: 'C' | 'L' | 'S';
+  code: 'C' | 'L' | 'S' | 'O';
+  ospf?: 'O' | 'IA' | 'E2';
+  adv?: string; // OSPF: the router that advertised it
   net: string;
   len: number;
   ad: number;
@@ -516,6 +520,17 @@ export function routingTable(st: SimState, d: Device): RouteEntry[] {
     if (!cur || cur[0].ad > r.ad) best.set(key, [r]);
     else if (cur[0].ad === r.ad) cur.push(r);
   }
+  // OSPF (distance 110): beaten by a static route with a lower distance, beats a floating static
+  const ospfOut: RouteEntry[] = [];
+  for (const r of d.ospf?.routes ?? []) {
+    const key = `${r.net}/${r.len}`;
+    const sr = best.get(key);
+    if (sr && sr[0].ad <= 110) continue;
+    best.delete(key);
+    if (out.some((e) => e.code === 'C' && e.net === r.net && e.len === r.len)) continue;
+    for (const h of r.nhs) ospfOut.push({ code: 'O', ospf: r.kind, adv: r.adv, net: r.net, len: r.len, ad: 110, metric: r.kind === 'E2' ? 1 : r.cost, nh: h.ip, iface: h.iface, candidateDefault: r.len === 0 });
+  }
+  out.push(...ospfOut);
   for (const [key, rs] of best) {
     const [net, len] = key.split('/');
     // A connected route for the same prefix always wins (AD 0).
@@ -676,7 +691,8 @@ export interface Pkt6 {
   nd?: { target?: string; mac?: string; prefixes?: { a: string; len: number }[] };
   oif?: string; // output interface for a link-local destination
 }
-interface Frame { src: string; dst: string; vlan?: number; arp?: Arp; ip?: Pkt; ip6?: Pkt6 }
+export interface OspfHello { dev: string; iface: string; rid: string; ip: string; mask: string; area: string; hello: number; dead: number; prio: number; type: string }
+interface Frame { src: string; dst: string; vlan?: number; arp?: Arp; ip?: Pkt; ip6?: Pkt6; ospf?: OspfHello }
 interface Delivery { dev: string; iface: string; frame: Frame }
 
 export interface PingEvent { dev: string; id: number; type: IcmpType | 'syn-ack' | 'rst' | 'dhcp' | 'ra'; from: string; ttl: number; code?: number; dhcp?: Dhcp; ra?: { prefixes: { a: string; len: number }[]; iface: string } }
@@ -705,6 +721,7 @@ export class DataPlane {
   events: PingEvent[] = [];
   pending: { dev: string; nh: string; pkt: Pkt; out: string }[] = [];
   pending6: { dev: string; nh: string; pkt: Pkt6; out: string }[] = [];
+  hellos: { dev: string; iface: string; h: OspfHello }[] = [];
   steps = 0;
   storm = false;
   constructor(private st: SimState, private now = Date.now()) {}
@@ -761,6 +778,7 @@ export class DataPlane {
       target = d.ifaces.find((s) => s.kind === 'subif' && s.name.startsWith(f.name + '.') && s.dot1q?.vlan === frame.vlan && !s.dot1q?.native);
     }
     if (frame.ip6) return target && this.at6(d, target, { ...frame, vlan: undefined });
+    if (frame.ospf) return target && target.ip && protoUp(this.st, d, target) && this.ospfRx(d, target, frame.ospf);
     if (!target || !target.ip || !protoUp(this.st, d, target)) return;
     this.l3Receive(d, { iface: target, ip: target.ip, mask: target.mask!, mac: f.mac }, { ...frame, vlan: undefined });
   }
@@ -851,6 +869,7 @@ export class DataPlane {
     const svi = findIface(d, `Vlan${vlan}`);
     const sviUp = svi && svi.ip && protoUp(this.st, d, svi);
     const toSvi = () => sviUp && this.l3Receive(d, { iface: svi!, ip: svi!.ip!, mask: svi!.mask!, mac: baseMac(d) }, frame);
+    if (frame.ospf && sviUp && from !== svi!.name) this.ospfRx(d, svi!, frame.ospf);
     if (frame.ip6 && svi && from !== svi.name && (isMcastMac(frame.dst) || frame.dst === baseMac(d))) {
       this.at6(d, svi, frame);
       if (frame.dst === baseMac(d)) return;
@@ -1093,6 +1112,18 @@ export class DataPlane {
     if (d.kind === 'host') this.pending.push({ dev: d.name, nh, pkt, out: out.iface.name });
     this.l3Send(d, out.iface, { src: out.mac, dst: BCAST, arp: { op: 'req', sip: out.ip, smac: out.mac, tip: nh, tmac: '0000.0000.0000' } });
     return 'arp';
+  }
+
+  // --- OSPF hellos (224.0.0.5, flooded by switches like any multicast) ---
+  ospfHello(d: Device, f: Iface, h: OspfHello) {
+    const mac = f.kind === 'subif' ? parentOf(d, f)!.mac : f.kind === 'svi' ? baseMac(d) : f.mac;
+    this.l3Send(d, f, { src: mac, dst: '0100.5e00.0005', ospf: h });
+  }
+
+  private ospfRx(d: Device, f: Iface, h: OspfHello) {
+    if (d.kind === 'host') return;
+    if (f.aclIn && !aclCheck(d.acls?.[f.aclIn], { src: h.ip, dst: '224.0.0.5', proto: 'ospf' as 'icmp' })) return;
+    this.hellos.push({ dev: d.name, iface: f.name, h });
   }
 
   // --- IPv6 ---

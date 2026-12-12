@@ -512,6 +512,82 @@ test('IPv6: formats, EUI-64, SLAAC, ND, static routes, errors', () => {
   assert.doesNotMatch(run(st, 'PC1', ['ipconfig']).out, /IPv6 Address\./);
 });
 
+test('OSPF: adjacency rules, DR election, SPF, defaults, distance, running-config', () => {
+  const st = labOf('ospf-config');
+  const ospf = (r: string, lines: string[]) => cfg(st, r, ['router ospf 1', ...lines]);
+  ospf('R1', ['network 10.0.0.0 0.255.255.255 area 0', 'network 192.168.1.0 0.0.0.255 area 0', 'passive-interface g0/0']);
+  ospf('R2', ['network 10.0.0.0 0.255.255.255 area 0']);
+  ospf('R3', ['network 10.0.0.0 0.255.255.255 area 0', 'network 192.168.3.0 0.0.0.255 area 0']);
+  assert.match(run(st, 'R1', ['show ip ospf neighbor']).out, /^2\.2\.2\.2\s+1\s+FULL\/(DR|BDR)\s/m);
+  // a passive interface forms no neighbour but its network is advertised
+  assert.match(run(st, 'R1', ['show ip ospf interface g0/0']).out, /No Hellos \(Passive interface\)/);
+  assert.match(run(st, 'R3', ['show ip route ospf']).out, /192\.168\.1\.0\/24 \[110\/2\] via 10\.0\.13\.1/);
+  // ECMP to the far link, and its display
+  assert.match(run(st, 'R1', ['show ip route ospf']).out, /10\.0\.23\.0 \[110\/2\] via 10\.0\.1[23]\.2, 00:00:15, GigabitEthernet0\/[12]\n {19}\[110\/2\] via/);
+  // hello mismatch: the neighbour goes down, with a log on both sides
+  const s2 = newSession('R2', 'config');
+  execLine(st, s2, 'interface g0/1');
+  const r = execLine(st, s2, 'ip ospf hello-interval 5');
+  assert.match(r.out + Object.values(r.logs).flat().join('\n'), /Nbr 1\.1\.1\.1 on GigabitEthernet0\/1 from FULL to DOWN/);
+  execLine(st, s2, 'no ip ospf hello-interval');
+  // an inbound ACL that denies everything also drops OSPF hellos
+  cfg(st, 'R1', ['access-list 99 deny any', 'int g0/1', 'ip access-group 99 in']);
+  assert.doesNotMatch(run(st, 'R1', ['show ip ospf neighbor']).out, /^2\.2\.2\.2/m);
+  cfg(st, 'R1', ['int g0/1', 'no ip access-group 99 in']);
+  assert.match(run(st, 'R1', ['show ip ospf neighbor']).out, /^2\.2\.2\.2/m);
+  // default-information originate needs a default route unless "always"
+  ospf('R3', ['default-information originate']);
+  assert.doesNotMatch(run(st, 'R1', ['show ip route']).out, /O\*E2.*via 10\.0\.13\.2/);
+  ospf('R3', ['default-information originate always']);
+  ospf('R2', ['default-information originate']);
+  assert.match(run(st, 'R1', ['show ip route']).out, /^O\*E2  0\.0\.0\.0\/0 \[110\/1\] via 10\.0\.1[23]\.2/m);
+  // a static route (distance 1) beats OSPF; a floating static (distance 120) does not
+  cfg(st, 'R1', ['ip route 192.168.3.0 255.255.255.0 10.0.12.2 120']);
+  assert.match(run(st, 'R1', ['show ip route 192.168.3.0']).out, /Known via "ospf 1"/);
+  cfg(st, 'R1', ['int g0/2', 'shutdown']);
+  assert.match(run(st, 'R1', ['show ip route 192.168.3.0']).out, /Known via "ospf 1".*\n.*\n  \* 10\.0\.12\.2, from 3\.3\.3\.3/);
+  cfg(st, 'R2', ['router ospf 1', 'no network 10.0.0.0 0.255.255.255 area 0']);
+  assert.match(run(st, 'R1', ['show ip route 192.168.3.0']).out, /Known via "static", distance 120/);
+  cfg(st, 'R2', ['router ospf 1', 'network 10.0.0.0 0.255.255.255 area 0']);
+  cfg(st, 'R1', ['int g0/2', 'no shutdown']);
+  // area mismatch is logged once and blocks the adjacency
+  const s3 = newSession('R3', 'config');
+  execLine(st, s3, 'router ospf 1');
+  execLine(st, s3, 'no network 10.0.0.0 0.255.255.255 area 0');
+  execLine(st, s3, 'network 10.0.23.0 0.0.0.3 area 0');
+  const m = execLine(st, s3, 'network 10.0.13.0 0.0.0.3 area 1');
+  assert.match(Object.values(m.logs).flat().join('\n') + m.out, /mismatched area ID/);
+  assert.doesNotMatch(JSON.stringify(execLine(st, s3, 'no network 192.168.3.0 0.0.0.255 area 0').logs), /mismatched area ID/);
+  execLine(st, s3, 'network 192.168.3.0 0.0.0.255 area 1');
+  assert.match(run(st, 'R1', ['show ip route']).out, /^O IA  192\.168\.3\.0\/24 \[110\/3\] via 10\.0\.12\.2/m);
+  // running-config
+  const rc = run(st, 'R1', ['show running-config']).out;
+  assert.match(rc, /^router ospf 1\n passive-interface GigabitEthernet0\/0\n network 10\.0\.0\.0 0\.255\.255\.255 area 0\n network 192\.168\.1\.0 0\.0\.0\.255 area 0\n!$/m);
+  assert.match(run(st, 'R3', ['show running-config']).out, /^ default-information originate always$/m);
+  // DR election: highest priority, then router ID; not pre-emptive; clear ip ospf process
+  const dr = labOf('ospf-dr');
+  const nb0 = run(dr, 'R1', ['show ip ospf neighbor']).out;
+  assert.match(nb0, /^4\.4\.4\.4\s+1\s+FULL\/DR /m);
+  assert.match(nb0, /^3\.3\.3\.3\s+1\s+FULL\/BDR /m);
+  cfg(dr, 'R1', ['int g0/0', 'ip ospf priority 100']);
+  assert.match(run(dr, 'R2', ['show ip ospf neighbor']).out, /^1\.1\.1\.1\s+100\s+2WAY\/DROTHER/m);
+  assert.match(run(dr, 'R4', ['clear ip ospf process']).out, /^$/);
+  const s4 = newSession('R4', 'priv');
+  execLine(dr, s4, 'clear ip ospf process');
+  assert.equal(prompt(dr, s4), 'Reset ALL OSPF processes? [no]: ');
+  execLine(dr, s4, 'no');
+  assert.match(run(dr, 'R2', ['show ip ospf neighbor']).out, /^4\.4\.4\.4\s+1\s+FULL\/DR/m);
+  run(dr, 'R4', ['clear ip ospf process', 'yes']);
+  const nb = run(dr, 'R2', ['show ip ospf neighbor']).out;
+  assert.match(nb, /^3\.3\.3\.3\s+1\s+FULL\/DR/m);
+  assert.match(nb, /^1\.1\.1\.1\s+100\s+FULL\/BDR/m);
+  // router-id: immediate without neighbours, needs a clear with them
+  assert.match(cfg(dr, 'R2', ['router ospf 1', 'router-id 22.22.22.22']), /clear ip ospf process/);
+  assert.match(run(dr, 'R2', ['show ip protocols']).out, /Router ID 2\.2\.2\.2/);
+  run(dr, 'R2', ['clear ip ospf process', 'yes']);
+  assert.match(run(dr, 'R1', ['show ip ospf neighbor']).out, /^22\.22\.22\.22\s/m);
+});
+
 const SOLUTIONS: Record<string, [string, string[]][]> = {
   'ch04-access/sim1': [['SW1', ['conf t', 'vlan 10', 'name SALES', 'vlan 20', 'name HR', 'end']]],
   'ch04-access/sim2': [['SW1', ['conf t', 'int range fa0/1 - 2', 'sw mode access', 'sw access vlan 10', 'int range fa0/3 - 4', 'sw mode access', 'sw access vlan 20', 'end']]],
@@ -586,6 +662,25 @@ const SOLUTIONS: Record<string, [string, string[]][]> = {
   'ch06-static/sim1': [['R1', ['conf t', 'ipv6 route 2001:db8:3:3::/64 g0/1 fe80::2', 'end']]],
   'ch06-static/sim2': [['R2', ['conf t', 'no ipv6 route 2001:db8:1:2::/64 2001:db8:12::1', 'ipv6 route 2001:db8:1:1::/64 2001:db8:12::1', 'end']]],
   'ch06-tools/sim1': [['PC1', ['tracert 2001:db8:3:3::100']]],
+  'ch07-concepts/sim1': [],
+  'ch07-concepts/sim2': [['R1', ['conf t', 'int g0/2', 'ip ospf cost 10', 'end']]],
+  'ch07-concepts/sim3': [['R1', ['conf t', 'int g0/2', 'ip ospf cost 2', 'end']]],
+  'ch07-concepts/sim4': ['R1', 'R2', 'R3'].map((r) => [r, ['conf t', 'router ospf 1', 'auto-cost reference-bandwidth 10000', 'end']] as [string, string[]]),
+  'ch07-rid-dr/sim1': [['R1', ['conf t', 'router ospf 1', 'router-id 11.11.11.11', 'end', 'clear ip ospf process', 'yes']]],
+  'ch07-rid-dr/sim2': [['R1', ['conf t', 'int g0/0', 'ip ospf priority 0', 'end']]],
+  'ch07-rid-dr/sim3': [['R2', ['conf t', 'int g0/0', 'ip ospf priority 200', 'end']], ['R4', ['clear ip ospf process', 'yes']], ['R3', ['clear ip ospf process', 'yes']]],
+  'ch07-config/sim1': [
+    ['R1', ['conf t', 'router ospf 1', 'network 10.0.0.0 0.255.255.255 area 0', 'network 192.168.1.0 0.0.0.255 area 0', 'end']],
+    ['R2', ['conf t', 'router ospf 1', 'network 10.0.0.0 0.255.255.255 area 0', 'end']],
+    ['R3', ['conf t', 'router ospf 1', 'network 10.0.0.0 0.255.255.255 area 0', 'network 192.168.3.0 0.0.0.255 area 0', 'end']],
+  ],
+  'ch07-config/sim2': [['R1', ['conf t', 'router ospf 1', 'passive-interface g0/0', 'end']], ['R3', ['conf t', 'router ospf 1', 'passive-interface g0/0', 'end']]],
+  'ch07-config/sim3': ['R1', 'R2', 'R3'].map((r) => [r, ['conf t', 'int lo0', 'ip ospf 1 area 0', 'end']] as [string, string[]]),
+  'ch07-config/sim4': [['R2', ['conf t', 'router ospf 1', 'default-information originate', 'end']]],
+  'ch07-troubleshoot/sim1': [['R3', ['conf t', 'router ospf 1', 'no network 10.0.13.0 0.0.0.3 area 1', 'network 10.0.13.0 0.0.0.3 area 0', 'end']]],
+  'ch07-troubleshoot/sim2': [['R2', ['conf t', 'int g0/1', 'no ip ospf hello-interval', 'end']]],
+  'ch07-troubleshoot/sim3': [['R2', ['conf t', 'router ospf 1', 'router-id 2.2.2.2', 'end', 'clear ip ospf process', 'yes']]],
+  'ch07-troubleshoot/sim4': [['R3', ['conf t', 'router ospf 1', 'network 192.168.3.0 0.0.0.255 area 0', 'end']]],
 };
 
 test('every simulator lab builds from its definition', () => {

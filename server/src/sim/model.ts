@@ -43,8 +43,41 @@ export interface Iface {
   hsrp?: Record<string, HsrpGroup>; // by group number
   hsrpVer?: 2;
   v6?: V6If;
+  bandwidth?: number; // kbps (bandwidth command)
+  ospf?: OspfIf;
 }
 
+export interface OspfIf {
+  pid?: number; // ip ospf <pid> area <a>
+  area?: string;
+  cost?: number;
+  prio?: number;
+  hello?: number;
+  dead?: number;
+  net?: 'point-to-point' | 'broadcast';
+  // election state (router IDs), kept across commands: the DR is not pre-empted
+  dr?: string;
+  bdr?: string;
+  since?: number; // when OSPF came up on this interface (40 s wait timer before electing alone)
+}
+export interface OspfNbr { rid: string; ip: string; iface: string; prio: number; state: 'FULL' | '2WAY' | 'INIT'; role: 'DR' | 'BDR' | 'DROTHER' | '-'; at: number }
+export interface OspfRoute { net: string; len: number; cost: number; kind: 'O' | 'IA' | 'E2'; adv: string; nhs: { ip: string; iface: string; from: string }[] }
+export interface OspfConfig {
+  pid: number;
+  rid?: string; // router-id command
+  ridActive?: string; // router ID in use (changes only with clear ip ospf process)
+  networks: { ip: string; wc: string; area: string }[];
+  passive: string[];
+  passiveDefault?: boolean;
+  activeIfs?: string[]; // no passive-interface X (with passive-interface default)
+  defaultOrig?: 'on' | 'always';
+  refBw?: number; // Mbps
+  maxPaths?: number;
+  // computed by ospfUpdate
+  warned?: string[]; // warnings currently logged (duplicate router ID, area mismatch), so each is logged once
+  nbrs?: OspfNbr[];
+  routes?: OspfRoute[];
+}
 /** IPv6 on an interface. Addresses are stored as IOS prints them (FE80::1, 2001:DB8::1). */
 export interface V6If {
   addrs: { a: string; len: number; eui?: boolean }[]; // configured global/unique-local addresses (eui: typed with eui-64)
@@ -156,6 +189,7 @@ export interface Device {
   v6Routing?: boolean; // ipv6 unicast-routing
   routes6?: StaticRoute6[];
   nd?: NdEntry[]; // IPv6 neighbour cache
+  ospf?: OspfConfig;
   enableSecret?: string;
   domainLookup: boolean;
   extra: string[]; // accepted global lines we do not model, kept in running-config
