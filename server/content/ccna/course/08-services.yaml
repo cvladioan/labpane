@@ -5,6 +5,7 @@ modules:
 - id: ch08-dhcp-dns
   title: DHCP, relay and DNS
   topology: ccna-reference
+  lab: dhcp-lab
   exam: ['1.7', '4.4']
   lesson: 9
   objectives: [Walk the DORA exchange and know which messages are broadcast, Configure a DHCP pool and a relay (ip helper-address), Explain DNS resolution and check it from a host]
@@ -565,6 +566,47 @@ modules:
     options: [MX, A, NS, CNAME]
     answer: 0
     explain: Lower preference is tried first.
+  - id: sim1
+    type: lab
+    lab: dhcp-lab
+    level: 2
+    prompt: 'DHCP lab: make R1 the DHCP server for LAN 10. Pool name LAN10, network 192.168.10.0/24, gateway 192.168.10.1, DNS server 8.8.8.8, and keep 192.168.10.1 to .10 out of the pool. Then run `ipconfig /renew` on PC1.'
+    hints: ['Globally: `ip dhcp excluded-address 192.168.10.1 192.168.10.10`. Then `ip dhcp pool LAN10` and, inside it, `network 192.168.10.0 255.255.255.0`, `default-router 192.168.10.1`, `dns-server 8.8.8.8`.']
+    checks:
+    - {node: R1, command: show running-config | include excluded, expect: ^ip dhcp excluded-address 192\.168\.10\.1 192\.168\.10\.10$, label: .1 to .10 are excluded}
+    - {node: PC1, command: ipconfig /renew, expect: 'IPv4 Address[ .]*: 192\.168\.10\.(1[1-9]|[2-9]\d|1\d\d|2[0-4]\d|25[0-4])$', label: PC1 gets an address from the pool}
+    - {node: PC1, command: ipconfig /all, expect: 'DNS Servers[ .]*: 8\.8\.8\.8$', label: PC1 learned the DNS server}
+    explain: Exclude addresses before clients ask. The pool whose network contains the receiving interface (or the relay address) is the one that answers.
+  - id: sim2
+    type: lab
+    lab: dhcp-lab
+    level: 1
+    prompt: Renew PC2 as well, then check on R1 which address each PC got and how many addresses are leased.
+    hints: ['`ipconfig /renew` on PC2; on R1, `show ip dhcp binding` and `show ip dhcp pool`.']
+    checks:
+    - {node: R1, command: show ip dhcp pool LAN10, expect: 'Leased addresses\s+: 2$', label: Two addresses are leased}
+    - {node: R1, command: show ip dhcp binding, expect: 0100\.5079\.6602\.02, label: PC2's lease is in the binding table}
+    explain: The client ID is 01 (Ethernet) followed by the client's MAC. The binding table maps it to the leased address and the lease expiry.
+  - id: sim3
+    type: lab
+    lab: dhcp-lab
+    level: 3
+    prompt: 'PC3 on R2''s LAN gets no address. Keep R1 as the only DHCP server: add a pool LAN20 on R1 (192.168.20.0/24, gateway 192.168.20.1) and make R2 relay the requests.'
+    hints: [DISCOVER is a broadcast and routers do not forward broadcasts. `ip helper-address 10.0.0.1` on R2 G0/0 (the LAN side) turns it into a unicast to R1., 'R1 picks the pool from the relay address in the request (giaddr 192.168.20.1), so LAN20 must cover 192.168.20.0/24.']
+    checks:
+    - {node: R2, command: show ip interface g0/0, expect: Helper address is 10\.0\.0\.1$, label: R2 relays to R1}
+    - {node: PC3, command: ipconfig /renew, expect: 'Default Gateway[ .]*: 192\.168\.20\.1$', label: PC3 gets a LAN 20 address}
+    explain: The helper goes on the interface where the clients are, not the one facing the server. R1 needs a route back to 192.168.20.0/24 to answer the relay.
+  - id: sim4
+    type: lab
+    lab: dhcp-lab
+    level: 4
+    prompt: Printers need 192.168.20.2 to .20 on LAN 20. Exclude them on R1 and make sure PC3 ends up outside that range.
+    hints: ['`ip dhcp excluded-address 192.168.20.2 192.168.20.20` stops new leases from the range, but PC3 keeps renewing the address it already has.', 'Clear the old lease on R1 (`clear ip dhcp binding *`, or just that address), then `ipconfig /renew` on PC3.']
+    checks:
+    - {node: PC3, command: ipconfig /renew, expect: 'IPv4 Address[ .]*: 192\.168\.20\.(2[1-9]|[3-9]\d|1\d\d|2[0-4]\d|25[0-4])$', label: PC3 is outside the printer range}
+    - {node: R1, command: show running-config | include excluded, expect: 192\.168\.20\.2 192\.168\.20\.20$, label: The printer range is excluded}
+    explain: 'An exclusion only affects new leases: an existing binding is renewed as it is. Clearing it forces the client through DORA again.'
 - id: ch08-nat
   title: NAT and PAT
   topology: ccna-reference

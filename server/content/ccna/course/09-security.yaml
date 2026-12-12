@@ -5,6 +5,7 @@ modules:
 - id: ch09-acl
   title: Access control lists
   topology: ccna-reference
+  lab: acl-lab
   exam: ['4.6']
   lesson: 11
   objectives: ['Predict whether an ACL permits or denies a packet (top-down, first match, implicit deny)', Write standard and extended ACLs with correct wildcards, 'Place ACLs (standard near destination, extended near source)']
@@ -156,9 +157,65 @@ modules:
     options: ['All traffic is permitted: a missing ACL filters nothing', All traffic is denied by the implicit deny, The interface shuts down until you remove the reference, IOS refuses to delete an ACL that is in use]
     answer: 0
     explain: Still, remove the access-group first to be safe.
+  - id: sim1
+    type: lab
+    lab: acl-lab
+    level: 2
+    prompt: 'ACL lab: PC1 (192.168.10.11) must not reach the server LAN 10.0.0.0/24; everyone else may. Use standard ACL 10 on R1, placed close to the destination.'
+    hints: ['`access-list 10 deny host 192.168.10.11`, then `access-list 10 permit any` (without it the implicit deny blocks everyone).', 'Standard ACLs only look at the source, so apply it outbound on the interface facing the server: `interface g0/2`, `ip access-group 10 out`.']
+    checks:
+    - {node: R1, command: show ip interface g0/2, expect: ^\s+Outgoing access list is 10$, label: ACL 10 is outbound on G0/2}
+    - {node: PC1, command: ping 10.0.0.10, expect: Reply from 10\.0\.0\.10, label: PC1 cannot reach the server, absent: true}
+    - {node: PC2, command: ping 10.0.0.10, expect: 'Reply from 10\.0\.0\.10: bytes', label: PC2 still reaches the server}
+    explain: Near the source (G0/0 in), ACL 10 would also cut PC1 off from LAN 20 and from R1. Near the destination it blocks only what it should.
+  - id: sim2
+    type: lab
+    lab: acl-lab
+    level: 3
+    prompt: 'Extended named ACL: PC3''s LAN (192.168.20.0/24) may not use the web server (TCP 80 on 10.0.0.10) but may still ping it. Call the ACL NO-WEB and place it close to the source.'
+    hints: ['`ip access-list extended NO-WEB`, then `deny tcp 192.168.20.0 0.0.0.255 host 10.0.0.10 eq www` and `permit ip any any`.', 'Extended ACLs go near the source: `interface g0/1`, `ip access-group NO-WEB in`.']
+    checks:
+    - {node: R1, command: show ip interface g0/1, expect: ^\s+Inbound  access list is NO-WEB$, label: NO-WEB is inbound on G0/1}
+    - {node: PC3, command: curl 10.0.0.10, expect: Failed to connect, label: PC3 cannot open the web page}
+    - {node: PC3, command: ping 10.0.0.10, expect: 'Reply from 10\.0\.0\.10: bytes', label: PC3 can still ping the server}
+    - {node: PC2, command: curl 10.0.0.10, expect: It works, label: PC2 still opens the web page}
+    explain: An extended ACL can match the protocol and port, so it can sit near the source without blocking more than intended. `eq www` is port 80; IOS shows the name.
+  - id: sim3
+    type: lab
+    lab: acl-lab
+    level: 3
+    prompt: PC2 (192.168.10.12) must now be blocked from the server LAN too. Add the line to ACL 10 with sequence number 15, without deleting the ACL.
+    hints: ['Numbered ACLs can be edited like named ones: `ip access-list standard 10`, then `15 deny host 192.168.10.12`.', '`show access-lists 10` lists the sequence numbers: 10, 15, 20.']
+    checks:
+    - {node: R1, command: show access-lists 10, expect: ^\s+15 deny\s+192\.168\.10\.12, label: Line 15 denies PC2}
+    - {node: PC2, command: ping 10.0.0.10, expect: Reply from 10\.0\.0\.10, label: PC2 cannot reach the server, absent: true}
+    explain: 'Without a sequence number the line would go to the end, after permit any, where it never matches. Order is everything: the first match wins.'
+  - id: sim4
+    type: lab
+    lab: acl-broken
+    level: 4
+    prompt: 'ACL troubleshooting lab: since ACL 100 went on, nobody on LAN 10 reaches anything beyond R1. The intent was only that PC1 must not use the web server. Fix ACL 100 so that intent holds and everything else works.'
+    hints: ['Read it first: `show access-lists 100`. Which hosts does `any` match? What happens to traffic that matches no line?', 'Rebuild it: `no access-list 100`, `access-list 100 deny tcp host 192.168.10.11 host 10.0.0.10 eq www`, `access-list 100 permit ip any any`. Or edit it by sequence number under `ip access-list extended 100`.']
+    checks:
+    - {node: PC1, command: curl 10.0.0.10, expect: Failed to connect, label: PC1 cannot open the web page}
+    - {node: PC2, command: curl 10.0.0.10, expect: It works, label: PC2 opens the web page}
+    - {node: PC1, command: ping 10.0.0.10, expect: 'Reply from 10\.0\.0\.10: bytes', label: PC1 can still ping the server}
+    explain: 'Two bugs: the source was any instead of host 192.168.10.11, and with no permit at the end the implicit deny dropped everything else, even pings to R1 itself.'
+  - id: sim5
+    type: lab
+    lab: acl-broken
+    level: 4
+    prompt: ACL 20 is meant to stop LAN 20 (PC3) reaching the server LAN, but PC3 still pings 10.0.0.10. Fix it.
+    hints: ['Which way do PC3''s packets cross G0/2? Inbound on G0/2 only sees traffic coming from the server.', 'Move it: on G0/2, `no ip access-group 20 in`, then `ip access-group 20 out`.']
+    checks:
+    - {node: PC3, command: ping 10.0.0.10, expect: Reply from 10\.0\.0\.10, label: PC3 cannot reach the server, absent: true}
+    - {node: R1, command: show ip interface g0/2, expect: ^\s+Outgoing access list is 20$, label: ACL 20 is outbound on G0/2}
+    - {node: PC1, command: ping 10.0.0.10, expect: 'Reply from 10\.0\.0\.10: bytes', label: PC1 still reaches the server}
+    explain: 'Direction is from the router''s point of view: in filters packets arriving on the interface, out filters packets leaving it. A standard ACL belongs near the destination, outbound.'
 - id: ch09-l2sec
   title: Layer 2 security
   topology: ccna-l2-security
+  lab: l2sec-psec
   exam: ['4.7']
   lesson: 13
   objectives: [Configure port security and know the violation modes, Explain DHCP snooping and Dynamic ARP Inspection]
@@ -340,9 +397,104 @@ modules:
     prompt: 'Interface command: limit broadcast traffic to 5%.'
     answer: [storm-control broadcast level 5, storm-control broadcast level 5.00]
     explain: storm-control broadcast level 5.
+  - id: sim1
+    type: lab
+    lab: l2sec-psec
+    level: 2
+    prompt: 'Port security lab: secure SW1 Fa0/1 (PC1''s port) so it learns PC1''s MAC as a sticky address, keeping the default maximum of one MAC. Then ping R1 (192.168.10.1) from PC1 so the switch learns it.'
+    hints: ['Two interface commands on Fa0/1: `switchport port-security`, then `switchport port-security mac-address sticky`. Port security needs a static access port, which Fa0/1 already is.', 'Sticky addresses are written into the running-config, so `copy running-config startup-config` keeps them across a reload.']
+    checks:
+    - {node: SW1, command: show port-security interface fa0/1, expect: '^Port Security\s+: Enabled', label: Port security is on for Fa0/1}
+    - {node: PC1, command: ping 192.168.10.1, expect: 'Reply from 192\.168\.10\.1: bytes', label: PC1 still reaches its gateway}
+    - {node: SW1, command: show port-security address, expect: 0050\.7966\.0001\s+SecureSticky\s+Fa0/1, label: PC1's MAC is a sticky secure address}
+    explain: A sticky address is learned like a dynamic one but saved as `switchport port-security mac-address sticky 0050.7966.0001` in the running-config. Plain dynamic secure addresses are forgotten when the port goes down.
+  - id: sim2
+    type: lab
+    lab: l2sec-psec
+    level: 2
+    prompt: Allow up to two MAC addresses on Fa0/2 (PC2's port, as for a PC behind an IP phone), and make violations drop and log the frames instead of shutting the port.
+    hints: ['`switchport port-security`, `switchport port-security maximum 2` and `switchport port-security violation restrict` on Fa0/2.']
+    checks:
+    - {node: SW1, command: show port-security interface fa0/2, expect: '^Port Security\s+: Enabled', label: Port security is on for Fa0/2}
+    - {node: SW1, command: show port-security interface fa0/2, expect: '^Maximum MAC Addresses\s+: 2$', label: Up to two MACs are allowed}
+    - {node: SW1, command: show port-security interface fa0/2, expect: '^Violation Mode\s+: Restrict$', label: Violation mode is restrict}
+    explain: restrict drops the offending frames, logs %PORT_SECURITY-2-PSECURE_VIOLATION and counts violations. protect drops them silently. shutdown (the default) err-disables the whole port.
+  - id: sim3
+    type: lab
+    lab: l2sec-psec
+    level: 3
+    prompt: 'Play the intruder: on PC1 type `macaddress 0050.7966.00bb`, then ping 192.168.10.1. Look at SW1 Fa0/1 afterwards: what state is it in, and why?'
+    hints: ['`show interfaces status err-disabled` and `show port-security interface fa0/1` on SW1 tell the story; so do the log lines on the SW1 console.']
+    checks:
+    - {node: SW1, command: show interfaces status err-disabled, expect: ^Fa0/1\s+err-disabled, label: Fa0/1 is err-disabled}
+    - {node: SW1, command: show port-security interface fa0/1, expect: '^Port Status\s+: Secure-shutdown', label: Port security shut the port down}
+    explain: The sticky address is still 0050.7966.0001 and the maximum is 1, so any other source MAC is a violation. In shutdown mode the port goes err-disabled (%PM-4-ERR_DISABLE) and stays down until shutdown / no shutdown or errdisable recovery.
+  - id: sim4
+    type: lab
+    lab: l2sec-psec
+    level: 4
+    prompt: 'Troubleshoot: PC3''s port Fa0/3 was err-disabled before you arrived. Find out why, then fix it so PC3 reaches 192.168.10.1 while Fa0/3 keeps port security on.'
+    hints: ['`show port-security interface fa0/3` and `show port-security address` show what the port expects; `ipconfig /all` on PC3 shows its real MAC.', 'Remove the wrong address with `no switchport port-security mac-address ...`, add PC3''s (or use sticky), then bounce the port: `shutdown`, `no shutdown`.']
+    checks:
+    - {node: PC3, command: ping 192.168.10.1, expect: 'Reply from 192\.168\.10\.1: bytes', label: PC3 reaches its gateway}
+    - {node: SW1, command: show port-security interface fa0/3, expect: '^Port Status\s+: Secure-up', label: Fa0/3 is up with port security on}
+    explain: 'The port was locked to 0050.7966.00aa but PC3 is 0050.7966.0003. Fixing the address is not enough on its own: an err-disabled port only comes back with shutdown / no shutdown or errdisable recovery.'
+  - id: sim5
+    type: lab
+    lab: l2sec-psec
+    level: 3
+    prompt: Make SW1 bring back ports that port security err-disabled by itself, after 30 seconds.
+    hints: ['Two global commands: `errdisable recovery cause psecure-violation` and `errdisable recovery interval 30`.']
+    checks:
+    - {node: SW1, command: show errdisable recovery, expect: ^psecure-violation\s+Enabled, label: Recovery is on for psecure-violation}
+    - {node: SW1, command: show errdisable recovery, expect: '^Timer interval: 30 seconds', label: The timer is 30 seconds}
+    explain: Recovery only re-enables the port. If the intruder is still plugged in, the next frame trips port security again. The default interval is 300 seconds.
+  - id: sim6
+    type: lab
+    lab: l2sec-snoop
+    level: 2
+    prompt: 'DHCP snooping lab: PC1 took its address from the rogue router (run `ipconfig` on PC1 and look at the gateway). On SW1, turn on DHCP snooping for VLAN 10 and trust only Gi0/1, the port towards the real server R1.'
+    hints: ['Globally: `ip dhcp snooping` and `ip dhcp snooping vlan 10`. On Gi0/1: `ip dhcp snooping trust`.', 'Every port is untrusted by default, so once snooping is on, server messages (OFFER, ACK) arriving on Fa0/3 are dropped.']
+    checks:
+    - {node: SW1, command: show ip dhcp snooping, expect: ^Switch DHCP snooping is enabled, label: Snooping is enabled}
+    - {node: SW1, command: show ip dhcp snooping, expect: 'operational on following VLANs:\n10$', label: Snooping runs on VLAN 10}
+    - {node: SW1, command: show ip dhcp snooping, expect: ^GigabitEthernet0/1\s+yes, label: Gi0/1 is trusted}
+    explain: 'Both global commands are needed: `ip dhcp snooping` alone does nothing until a VLAN is listed. Trust the ports that lead to real DHCP servers (uplinks), nothing else.'
+  - id: sim7
+    type: lab
+    lab: l2sec-snoop
+    level: 4
+    prompt: 'Troubleshoot: with snooping on, run `ipconfig /renew` on PC1. Now it gets no address at all, not even from R1. Find out why and fix it without turning snooping off.'
+    hints: ['Snooping inserts option 82 into requests from untrusted ports, with giaddr 0.0.0.0. What does an IOS DHCP server do with such a request?', Either stop SW1 inserting it (`no ip dhcp snooping information option`) or tell R1 to accept it (`ip dhcp relay information trust-all`).]
+    checks:
+    - {node: PC1, command: ipconfig /renew, expect: 'Default Gateway[ .]*: 192\.168\.10\.1$', label: PC1 gets its address from R1}
+    - {node: SW1, command: show ip dhcp snooping binding, expect: 192\.168\.10\.\d+\s+\d+\s+dhcp-snooping\s+10\s+FastEthernet0/1, label: SW1 has a binding for PC1}
+    explain: 'A classic: an IOS DHCP server drops requests that carry option 82 with giaddr 0. The binding table snooping builds (MAC, IP, VLAN, port) is what DAI and IP Source Guard check against.'
+  - id: sim8
+    type: lab
+    lab: l2sec-snoop
+    level: 3
+    prompt: Turn on Dynamic ARP Inspection for VLAN 10 on SW1 without cutting PC1 off from R1.
+    hints: ['`ip arp inspection vlan 10` globally. DAI checks every ARP on untrusted ports against the snooping binding table.', 'R1 has a static address, so it has no binding: its ARP replies arrive on Gi0/1, so trust that port with `ip arp inspection trust`.']
+    checks:
+    - {node: SW1, command: show ip arp inspection, expect: ^\s+10\s+Enabled\s+Active, label: DAI is active on VLAN 10}
+    - {node: SW1, command: show ip arp inspection interfaces, expect: Gi0/1\s+Trusted, label: Gi0/1 is trusted for DAI}
+    - {node: PC1, command: ping 192.168.10.1, expect: 'Reply from 192\.168\.10\.1: bytes', label: PC1 still reaches R1}
+    explain: Without the trusted uplink, R1's ARP replies would be dropped (no binding for 192.168.10.1) and PC1 could not reach its gateway. Trust the same ports you trust for snooping.
+  - id: sim9
+    type: lab
+    lab: l2sec-snoop
+    level: 3
+    prompt: The rogue router keeps its static address 192.168.10.254. From ROGUE, ping 192.168.10.1, then read the DAI counters on SW1. Why does the ping fail?
+    hints: ['`show ip arp inspection` on SW1: look at the Dropped column for VLAN 10, and at the %SW_DAI log lines.']
+    checks:
+    - {node: ROGUE, command: ping 192.168.10.1, expect: Success rate is 0 percent, label: ROGUE cannot reach R1}
+    - {node: SW1, command: show ip arp inspection, expect: '^\s+10\s+\d+\s+[1-9]\d*\s+[1-9]', label: SW1 counted dropped ARPs on VLAN 10}
+    explain: ROGUE's ARP requests arrive on untrusted Fa0/3 and no snooping binding matches 192.168.10.254 with its MAC, so SW1 drops them. A host with a static address on an untrusted port needs an ARP ACL or a trusted port.
 - id: ch09-access
   title: Device access, AAA, passwords and VPNs
   topology: ccna-reference
+  lab: acl-lab
   exam: ['4.1', '4.5']
   lesson: 14
   objectives: ['Define threats, vulnerabilities, exploits and mitigations', 'Secure device access (passwords, SSH, AAA with TACACS+/RADIUS)', Compare site-to-site and remote access VPNs and WPA versions]
@@ -677,6 +829,17 @@ modules:
     options: [A router still using its default password, A hacker group scanning the Internet, A phishing e-mail sent to staff, A patch installed last week]
     answer: 0
     explain: A weakness waiting to be used.
+  - id: sim1
+    type: lab
+    lab: acl-lab
+    level: 3
+    prompt: 'Device access: allow telnet to R1 only from PC3''s LAN (192.168.20.0/24). Use standard ACL 5 on the vty lines, and protect them with the password cisco.'
+    hints: ['`access-list 5 permit 192.168.20.0 0.0.0.255`, then `line vty 0 4`, `access-class 5 in`, `password cisco`, `login`.', access-class filters who may open a session to the router itself; ip access-group filters traffic passing through it.]
+    checks:
+    - {node: R1, command: show running-config | section line vty, expect: ^ access-class 5 in$, label: ACL 5 guards the vty lines}
+    - {node: PC3, command: telnet 192.168.20.1, expect: accepted the connection, label: PC3 can telnet to R1}
+    - {node: PC2, command: telnet 192.168.10.1, expect: Connect failed, label: PC2 is refused}
+    explain: Telnet is refused before the password prompt when access-class denies the source. On the exam, prefer SSH (`transport input ssh`); the access-class works the same for both.
 - id: ch09-vpn
   title: IPsec VPNs
   topology: ccna-reference

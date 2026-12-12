@@ -14,8 +14,9 @@ export interface SimLabDef {
   title: string;
   description: string;
   cli?: string;
-  devices: Record<string, { kind: DeviceKind; model?: string; config?: string[]; ip?: string; mask?: string; gw?: string }>;
+  devices: Record<string, { kind: DeviceKind; model?: string; config?: string[]; ip?: string; mask?: string; gw?: string; dhcp?: boolean; services?: number[]; mac?: string }>;
   links: [string, string, string, string][]; // devA, ifA, devB, ifB (short names are fine)
+  run?: [string, string][]; // [device, exec command] run after the configs, e.g. a PC pinging to leave a port err-disabled
   topology?: Topology;
 }
 
@@ -42,7 +43,10 @@ export function buildLab(def: SimLabDef, now = Date.now()): SimState {
   const st: SimState = { devices: {}, links: [] };
   for (const [name, d] of Object.entries(def.devices)) {
     const dev = newDevice(name, d.kind, { model: d.model });
-    if (d.kind === 'host') dev.host = { ip: d.ip, mask: d.mask, gw: d.gw };
+    if (d.kind === 'host') {
+      dev.host = { ip: d.ip, mask: d.mask, gw: d.gw, dhcp: d.dhcp || undefined, services: d.services };
+      if (d.mac) dev.ifaces[0].mac = d.mac;
+    }
     st.devices[name] = dev;
   }
   const full = (dev: string, ifn: string) => {
@@ -61,6 +65,10 @@ export function buildLab(def: SimLabDef, now = Date.now()): SimState {
       const r = execLine(st, s, line, now);
       if (/% |Command rejected/.test(r.out)) throw new Error(`lab ${def.id}: ${name}: "${line}" -> ${r.out.trim()}`);
     }
+  }
+  for (const [name, line] of def.run ?? []) {
+    if (!st.devices[name]) throw new Error(`lab ${def.id}: no device ${name}`);
+    execLine(st, newSession(name, 'priv'), line, now);
   }
   for (const dev of Object.values(st.devices)) dev.log = [];
   return st;

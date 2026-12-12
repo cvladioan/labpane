@@ -1,8 +1,9 @@
 // The simulator's data plane: link and protocol state, DTP, EtherChannel, spanning tree, VLAN switching, ARP and IPv4 forwarding.
 import {
-  allowedSet, findIface, ipToInt, maskToLen, network, sameNet, shortIf,
+  allowedSet, findIface, ipToInt, intToIp, maskToLen, network, sameNet, shortIf,
   type Device, type Iface, type SimState, type StaticRoute, type ChannelMode,
 } from './model.js';
+import { aclCheck } from './sec.js';
 
 export const BCAST = 'ffff.ffff.ffff';
 const MAC_AGE_MS = 300_000;
@@ -337,7 +338,7 @@ function stpSignature(st: SimState): Map<number, string> {
   return out;
 }
 
-function guards(st: SimState, stamp: string, out: Record<string, string[]>) {
+function guards(st: SimState, stamp: string, out: Record<string, string[]>, now: number) {
   const say = (d: Device, l: string) => (out[d.name] ??= []).push(`*${stamp}: ${l}`);
   for (const d of Object.values(st.devices)) {
     if (!isSw(d)) continue;
@@ -346,6 +347,7 @@ function guards(st: SimState, stamp: string, out: Record<string, string[]>) {
       const p = peerOf(st, d, f);
       if (!p || !isSw(p[0]) || !p[1].switchport) continue; // BPDUs come only from a switch port
       f.errDisabled = 'bpduguard';
+      f.errAt = now;
       say(d, `%SPANTREE-2-BLOCK_BPDUGUARD: Received BPDU on port ${f.name} with BPDU Guard enabled. Disabling port.`);
       say(d, `%PM-4-ERR_DISABLE: bpduguard error detected on ${shortIf(f.name)}, putting ${shortIf(f.name)} in err-disable state`);
     }
@@ -383,7 +385,8 @@ function guards(st: SimState, stamp: string, out: Record<string, string[]>) {
 export function logChanges(st: SimState, beforeSnap: Snapshot, now = Date.now()): Record<string, string[]> {
   const out: Record<string, string[]> = {};
   const stamp = timestamp(now);
-  guards(st, stamp, out);
+  guards(st, stamp, out, now);
+  for (const { dev, line } of drainLogs(st)) (out[dev] ??= []).push(line);
   const afterSnap = snapshot(st);
   // A topology change (TCN) makes every switch age out its MAC entries for that VLAN.
   for (const [v, sig] of afterSnap.stp) {
@@ -409,6 +412,8 @@ export function logChanges(st: SimState, beforeSnap: Snapshot, now = Date.now())
     if (!a.proto && b.proto) {
       d.mac = d.mac.filter((e) => e.port !== f.name);
       d.arp = d.arp.filter((e) => e.iface !== f.name);
+      // Dynamic secure addresses are forgotten when the port goes down (static and sticky stay).
+      if (f.psec) f.psec.macs = f.psec.macs.filter((m) => m.type !== 'dynamic');
     }
     if (lines.length) (out[dn] ??= []).push(...lines);
   }
@@ -418,6 +423,23 @@ export function logChanges(st: SimState, beforeSnap: Snapshot, now = Date.now())
     if (d.log.length > 200) d.log.splice(0, d.log.length - 200);
   }
   return out;
+}
+
+/** errdisable recovery: bring ports back once the interval has passed (IOS checks every interval; we check on each command). */
+export function errRecover(st: SimState, now = Date.now()) {
+  for (const d of Object.values(st.devices)) {
+    const er = d.errRecovery;
+    if (!er?.causes.length) continue;
+    const ms = (er.interval ?? 300) * 1000;
+    for (const f of d.ifaces) {
+      if (!f.errDisabled || f.errAt === undefined) continue;
+      if (!er.causes.includes('all') && !er.causes.includes(f.errDisabled)) continue;
+      if (now - f.errAt < ms) continue;
+      emitLog(st, d.name, `*${timestamp(now)}: %PM-4-ERR_RECOVER: Attempting to recover from ${f.errDisabled} err-disable state on ${shortIf(f.name)}`);
+      f.errDisabled = undefined;
+      f.errAt = undefined;
+    }
+  }
 }
 
 export function timestamp(now = Date.now()) {
@@ -518,11 +540,50 @@ export function lookup(table: RouteEntry[], dst: string): RouteEntry[] {
 
 interface Arp { op: 'req' | 'rep'; sip: string; smac: string; tip: string; tmac: string }
 type IcmpType = 'echo' | 'echo-reply' | 'unreach' | 'ttl-exceeded';
-interface Pkt { src: string; dst: string; ttl: number; icmp: { type: IcmpType; id: number } }
+export interface Dhcp {
+  op: 'discover' | 'offer' | 'request' | 'ack' | 'nak';
+  xid: number;
+  chaddr: string;
+  yiaddr?: string;
+  giaddr: string;
+  server?: string;
+  mask?: string;
+  gw?: string;
+  dns?: string;
+  opt82?: boolean;
+}
+export interface Pkt {
+  src: string;
+  dst: string;
+  ttl: number;
+  proto: 'icmp' | 'tcp' | 'udp';
+  id: number;
+  icmp?: { type: IcmpType; code?: number };
+  l4?: { sport: number; dport: number; flags?: 'S' | 'SA' | 'R' };
+  dhcp?: Dhcp;
+}
 interface Frame { src: string; dst: string; vlan?: number; arp?: Arp; ip?: Pkt }
 interface Delivery { dev: string; iface: string; frame: Frame }
 
-export interface PingEvent { dev: string; id: number; type: IcmpType; from: string; ttl: number }
+export interface PingEvent { dev: string; id: number; type: IcmpType | 'syn-ack' | 'rst' | 'dhcp'; from: string; ttl: number; code?: number; dhcp?: Dhcp }
+
+const isRouting = (d: Device) => d.kind === 'router' || (d.kind === 'l3switch' && d.ipRouting);
+export const isServerMsg = (op: Dhcp['op']) => op === 'offer' || op === 'ack' || op === 'nak';
+
+/** Log lines produced while packets flow (port security, DAI, snooping); logChanges picks them up. */
+const pendingLogs = new WeakMap<SimState, { dev: string; line: string }[]>();
+export function emitLog(st: SimState, dev: string, line: string) {
+  const l = pendingLogs.get(st) ?? [];
+  l.push({ dev, line });
+  pendingLogs.set(st, l);
+}
+export function drainLogs(st: SimState) {
+  const l = pendingLogs.get(st) ?? [];
+  pendingLogs.delete(st);
+  return l;
+}
+
+const unreachRate = new WeakMap<Device, { now: number; n: number }>();
 
 /** One run of the data plane. Events go in a queue and are processed until quiet (bounded, in case of loops). */
 export class DataPlane {
@@ -531,7 +592,6 @@ export class DataPlane {
   pending: { dev: string; nh: string; pkt: Pkt; out: string }[] = [];
   steps = 0;
   storm = false;
-  hops: { dev: string; iface: string; dir: 'in' | 'out'; vlan?: number; frame: string }[] = [];
   constructor(private st: SimState, private now = Date.now()) {}
 
   run() {
@@ -563,12 +623,16 @@ export class DataPlane {
     if (p) this.queue.push({ dev: p[0].name, iface: p[1].name, frame });
   }
 
+  private log(d: Device, line: string) {
+    emitLog(this.st, d.name, `*${timestamp(this.now)}: ${line}`);
+  }
+
   private receive(d: Device, f: Iface, frame: Frame) {
     if (f.kind === 'phys' && f.switchport) {
       const l = logicalOf(this.st, d, f);
-      return l && this.switchIngress(d, l, frame);
+      return l && this.switchIngress(d, l, frame, f);
     }
-    if (f.kind === 'nic') return frame.vlan === undefined && this.l3Receive(d, { iface: f, ip: d.host?.ip ?? '', mask: d.host?.mask ?? '', mac: f.mac }, frame);
+    if (f.kind === 'nic') return frame.vlan === undefined && this.hostReceive(d, f, frame);
     // Routed port: untagged to the main interface (or the native subinterface), tagged to the matching subinterface.
     let target: Iface | undefined;
     if (frame.vlan === undefined) {
@@ -581,7 +645,7 @@ export class DataPlane {
   }
 
   // --- layer 2 switching (on logical ports: a bundled EtherChannel is one port) ---
-  private switchIngress(d: Device, port: Iface, frame: Frame) {
+  private switchIngress(d: Device, port: Iface, frame: Frame, phys: Iface) {
     let vlan: number;
     if (opMode(this.st, d, port) === 'access') {
       if (frame.vlan !== undefined) return; // tagged frames are dropped on access ports
@@ -590,11 +654,76 @@ export class DataPlane {
       vlan = frame.vlan ?? port.nativeVlan;
     }
     if (!carries(this.st, d, port, vlan) || !this.fwd(d, port, vlan)) return;
-    if (frame.src !== BCAST) {
+    if (!this.portSecurity(d, port, frame.src, vlan)) return;
+    if (!this.snoop(d, port, vlan, frame)) return;
+    if (frame.arp && !this.dai(d, port, vlan, frame.arp)) return;
+    void phys;
+    if (frame.src !== BCAST && !port.psec?.on) {
       d.mac = d.mac.filter((e) => !(e.vlan === vlan && e.mac === frame.src));
       d.mac.push({ vlan, mac: frame.src, port: port.name, at: this.now });
     }
     this.switchForward(d, vlan, { ...frame, vlan: undefined }, port.name);
+  }
+
+  /** Port security: true when the frame may enter. */
+  private portSecurity(d: Device, port: Iface, mac: string, vlan: number): boolean {
+    const ps = port.psec;
+    if (!ps?.on || port.kind !== 'phys') return true;
+    ps.last = `${mac}:${vlan}`;
+    if (ps.macs.some((m) => m.mac === mac)) return true;
+    if (ps.macs.length < ps.max) {
+      ps.macs.push({ mac, vlan, type: ps.sticky ? 'sticky' : 'dynamic' });
+      return true;
+    }
+    ps.count++;
+    if (ps.violation === 'protect') return false;
+    this.log(d, `%PORT_SECURITY-2-PSECURE_VIOLATION: Security violation occurred, caused by MAC address ${mac} on port ${port.name}.`);
+    if (ps.violation === 'shutdown') {
+      port.errDisabled = 'psecure-violation';
+      port.errAt = this.now;
+      this.log(d, `%PM-4-ERR_DISABLE: psecure-violation error detected on ${shortIf(port.name)}, putting ${shortIf(port.name)} in err-disable state`);
+    }
+    return false;
+  }
+
+  /** DHCP snooping: drop server messages from untrusted ports, add option 82, build the binding table. */
+  private snoop(d: Device, port: Iface, vlan: number, frame: Frame): boolean {
+    const sn = d.snoop;
+    const dh = frame.ip?.dhcp;
+    if (!sn?.on || !sn.vlans.includes(vlan) || !dh) return true;
+    if (isServerMsg(dh.op)) {
+      if (!port.snoopTrust) {
+        this.log(d, `%DHCP_SNOOPING-5-DHCP_SNOOPING_UNTRUSTED_PORT: DHCP_SNOOPING drop message on untrusted port, message type: DHCP${dh.op.toUpperCase()}, MAC sa: ${frame.src}`);
+        return false;
+      }
+      if (dh.op === 'ack' && dh.yiaddr) {
+        const where = d.mac.find((e) => e.vlan === vlan && e.mac === dh.chaddr)?.port ?? d.ifaces.find((f) => f.psec?.macs.some((m) => m.mac === dh.chaddr))?.name;
+        sn.bindings = sn.bindings.filter((b) => b.mac !== dh.chaddr);
+        if (where) sn.bindings.push({ mac: dh.chaddr, ip: dh.yiaddr, vlan, port: where, at: this.now });
+      }
+      return true;
+    }
+    if (!port.snoopTrust) {
+      if (dh.chaddr !== frame.src) return false; // MAC address verification
+      if (!sn.noOpt82 && !dh.opt82) frame.ip = { ...frame.ip!, dhcp: { ...dh, opt82: true } };
+    }
+    return true;
+  }
+
+  /** Dynamic ARP inspection: ARP from untrusted ports must match a DHCP snooping binding. */
+  private dai(d: Device, port: Iface, vlan: number, a: Arp): boolean {
+    if (!d.dai?.vlans.includes(vlan) || port.daiTrust) return true;
+    const ok = (d.snoop?.bindings ?? []).some((b) => b.vlan === vlan && b.mac === a.smac && b.ip === a.sip);
+    if (ok) {
+      const fw = (d.dai.fwd ??= {});
+      fw[String(vlan)] = (fw[String(vlan)] ?? 0) + 1;
+      return true;
+    }
+    d.dai.drops[String(vlan)] = (d.dai.drops[String(vlan)] ?? 0) + 1;
+    const t = new Date(this.now);
+    const hhmmss = t.toISOString().slice(11, 19);
+    this.log(d, `%SW_DAI-4-DHCP_SNOOPING_DENY: 1 Invalid ARPs (${a.op === 'req' ? 'Req' : 'Res'}) on ${shortIf(port.name)}, vlan ${vlan}.([${a.smac}/${a.sip}/${a.tmac}/${a.tip}/${hhmmss} UTC ${t.toUTCString().slice(0, 16).replace(',', '')}])`);
+    return false;
   }
 
   private switchForward(d: Device, vlan: number, frame: Frame, from: string) {
@@ -606,7 +735,8 @@ export class DataPlane {
       return this.flood(d, vlan, frame, from);
     }
     if (frame.dst === baseMac(d) && from !== svi?.name) return toSvi();
-    const e = d.mac.find((m) => m.vlan === vlan && m.mac === frame.dst && this.now - m.at < MAC_AGE_MS);
+    const secure = d.ifaces.find((f) => f.psec?.on && f.psec.macs.some((m) => m.mac === frame.dst && m.vlan === vlan));
+    const e = secure ? { port: secure.name } : d.mac.find((m) => m.vlan === vlan && m.mac === frame.dst && this.now - m.at < MAC_AGE_MS);
     if (e) {
       if (e.port === from) return;
       const p = findIface(d, e.port);
@@ -633,6 +763,24 @@ export class DataPlane {
     this.wire(d, p, out);
   }
 
+  // --- end hosts ---
+  private hostReceive(d: Device, f: Iface, frame: Frame) {
+    const h = d.host ?? {};
+    const dh = frame.ip?.dhcp;
+    if (dh && isServerMsg(dh.op) && dh.chaddr === f.mac) {
+      this.events.push({ dev: d.name, id: dh.xid, type: 'dhcp', from: frame.ip!.src, ttl: frame.ip!.ttl, dhcp: dh });
+      return;
+    }
+    if (!h.ip) return;
+    this.l3Receive(d, { iface: f, ip: h.ip, mask: h.mask ?? '255.255.255.255', mac: f.mac }, frame);
+  }
+
+  /** A DHCP client message (broadcast from a host with no address yet). */
+  dhcpClient(d: Device, dh: Dhcp) {
+    const f = d.ifaces[0];
+    this.wire(d, f, { src: f.mac, dst: BCAST, ip: { src: '0.0.0.0', dst: '255.255.255.255', ttl: 128, proto: 'udp', id: dh.xid, l4: { sport: 68, dport: 67 }, dhcp: dh } });
+  }
+
   // --- layer 3 ---
   private ownIps(d: Device) {
     return l3Ifaces(this.st, d).map((x) => x.ip);
@@ -651,6 +799,25 @@ export class DataPlane {
     return f.kind === 'subif' ? parentOf(d, f)!.mac : f.kind === 'svi' ? baseMac(d) : f.mac;
   }
 
+  private view(p: Pkt) {
+    return {
+      src: p.src, dst: p.dst, proto: p.proto,
+      icmpType: p.icmp ? ({ echo: 'echo', 'echo-reply': 'echo-reply', unreach: 'unreachable', 'ttl-exceeded': 'time-exceeded' } as const)[p.icmp.type] : undefined,
+      sport: p.l4?.sport, dport: p.l4?.dport, ackOrRst: p.l4?.flags === 'SA' || p.l4?.flags === 'R',
+    };
+  }
+
+  private unreach(d: Device, from: string, pkt: Pkt, code: number) {
+    if (pkt.icmp && pkt.icmp.type !== 'echo') return; // never answer an ICMP error with another
+    // IOS rate-limits unreachables (one per 500 ms), which is why a blocked ping shows U.U.U
+    const r = unreachRate.get(d);
+    if (r && r.now === this.now) {
+      r.n++;
+      if (r.n % 2 === 1) return;
+    } else unreachRate.set(d, { now: this.now, n: 0 });
+    this.sendIp(d, { src: from, dst: pkt.src, ttl: 255, proto: 'icmp', id: pkt.id, icmp: { type: 'unreach', code } });
+  }
+
   private l3Receive(d: Device, me: L3If, frame: Frame) {
     if (frame.dst !== BCAST && frame.dst !== me.mac) return;
     if (!me.ip) return;
@@ -663,23 +830,78 @@ export class DataPlane {
     }
     const pkt = frame.ip;
     if (!pkt) return;
-    if (this.ownIps(d).includes(pkt.dst) || (d.kind === 'host' && pkt.dst === d.host?.ip)) {
-      if (pkt.icmp.type === 'echo') this.sendIp(d, { src: pkt.dst, dst: pkt.src, ttl: d.kind === 'host' ? 128 : 255, icmp: { type: 'echo-reply', id: pkt.icmp.id } });
-      else this.events.push({ dev: d.name, id: pkt.icmp.id, type: pkt.icmp.type, from: pkt.src, ttl: pkt.ttl });
-      return;
+    // Inbound access list (applies to everything entering the interface)
+    if (d.kind !== 'host' && me.iface.aclIn && !(pkt.dhcp && pkt.dst === '255.255.255.255' && false)) {
+      if (!aclCheck(d.acls?.[me.iface.aclIn], this.view(pkt))) return this.unreach(d, me.ip, pkt, 13);
     }
-    const routing = d.kind === 'router' || (d.kind === 'l3switch' && d.ipRouting);
-    if (!routing) return;
+    if (pkt.dhcp) return this.dhcpAtL3(d, me, pkt);
+    if (pkt.dst === '255.255.255.255') return;
+    if (this.ownIps(d).includes(pkt.dst) || (d.kind === 'host' && pkt.dst === d.host?.ip)) return this.local(d, pkt);
+    if (!isRouting(d)) return;
     if (pkt.ttl <= 1) {
-      if (pkt.icmp.type === 'echo') this.sendIp(d, { src: me.ip, dst: pkt.src, ttl: 255, icmp: { type: 'ttl-exceeded', id: pkt.icmp.id } });
+      if (pkt.icmp?.type === 'echo' || pkt.proto !== 'icmp') this.sendIp(d, { src: me.ip, dst: pkt.src, ttl: 255, proto: 'icmp', id: pkt.id, icmp: { type: 'ttl-exceeded' } });
       return;
     }
-    const ok = this.sendIp(d, { ...pkt, ttl: pkt.ttl - 1 }, me.ip);
-    if (ok === 'no-route' && pkt.icmp.type === 'echo') this.sendIp(d, { src: me.ip, dst: pkt.src, ttl: 255, icmp: { type: 'unreach', id: pkt.icmp.id } });
+    const ok = this.sendIp(d, { ...pkt, ttl: pkt.ttl - 1 }, me);
+    if (ok === 'no-route') this.unreach(d, me.ip, pkt, 0);
+    if (ok === 'denied') this.unreach(d, me.ip, pkt, 13);
   }
 
-  /** Route and send a packet. `via` is set when forwarding (not originating). */
-  sendIp(d: Device, pkt: Pkt, via?: string): 'sent' | 'no-route' | 'arp' {
+  /** A packet addressed to this device. */
+  private local(d: Device, pkt: Pkt) {
+    const ttl0 = d.kind === 'host' ? 128 : 255;
+    if (pkt.proto === 'icmp') {
+      if (pkt.icmp!.type === 'echo') this.sendIp(d, { src: pkt.dst, dst: pkt.src, ttl: ttl0, proto: 'icmp', id: pkt.id, icmp: { type: 'echo-reply' } });
+      else this.events.push({ dev: d.name, id: pkt.id, type: pkt.icmp!.type, from: pkt.src, ttl: pkt.ttl, code: pkt.icmp!.code });
+      return;
+    }
+    if (pkt.proto === 'tcp' && pkt.l4) {
+      const { sport, dport, flags } = pkt.l4;
+      if (flags === 'S') {
+        const ti = d.lines.vty.find((l) => l.startsWith('transport input'));
+        const can = (p: string) => !ti || ti.includes(p) || ti.includes('all');
+        const listening = d.kind === 'host' ? (d.host?.services ?? []).includes(dport) : (dport === 23 && can('telnet')) || (dport === 22 && can('ssh') && !!(d as any).ssh?.on);
+        const allowed = d.kind === 'host' || (dport !== 23 && dport !== 22) || vtyAllows(d, pkt.src);
+        this.sendIp(d, { src: pkt.dst, dst: pkt.src, ttl: ttl0, proto: 'tcp', id: pkt.id, l4: { sport: dport, dport: sport, flags: listening && allowed ? 'SA' : 'R' } });
+      } else this.events.push({ dev: d.name, id: pkt.id, type: flags === 'SA' ? 'syn-ack' : 'rst', from: pkt.src, ttl: pkt.ttl });
+    }
+  }
+
+  /** DHCP at a router or layer 3 switch interface: serve it, relay it, or pass a relayed reply back to the client. */
+  private dhcpAtL3(d: Device, me: L3If, pkt: Pkt) {
+    const dh = pkt.dhcp!;
+    if (d.kind === 'host') return;
+    if (isServerMsg(dh.op)) {
+      // A reply coming back to us as the relay agent: broadcast it on the client's interface.
+      const out = l3Ifaces(this.st, d).find((x) => x.ip === dh.giaddr);
+      if (!out || pkt.dst !== out.ip && pkt.dst !== me.ip) return;
+      this.l3Send(d, out.iface, { src: out.mac, dst: BCAST, ip: { ...pkt, src: out.ip, dst: '255.255.255.255', ttl: 255 } });
+      return;
+    }
+    const server = d.dhcp && !d.dhcp.off && Object.keys(d.dhcp.pools).length > 0;
+    if (server) {
+      // IOS drops option-82 packets with giaddr 0 (inserted by a snooping switch) unless told to trust them.
+      if (dh.opt82 && dh.giaddr === '0.0.0.0' && !d.dhcp!.trustAll && !me.iface.relayTrusted) return;
+      const pick = dh.giaddr !== '0.0.0.0' ? dh.giaddr : me.ip;
+      const reply = dhcpServe(this.st, d, dh, pick, this.now);
+      if (reply) {
+        const r: Pkt = { src: me.ip, dst: dh.giaddr !== '0.0.0.0' ? dh.giaddr : '255.255.255.255', ttl: 255, proto: 'udp', id: pkt.id, l4: { sport: 67, dport: dh.giaddr !== '0.0.0.0' ? 67 : 68 }, dhcp: reply };
+        if (dh.giaddr !== '0.0.0.0') this.sendIp(d, r);
+        else this.l3Send(d, me.iface, { src: me.mac, dst: BCAST, ip: r });
+        return;
+      }
+    }
+    if (me.iface.helper?.length && pkt.dst === '255.255.255.255') {
+      // A relay agent drops requests that carry option 82 with giaddr 0 (added by a snooping switch) unless trusted.
+      if (dh.opt82 && dh.giaddr === '0.0.0.0' && !d.dhcp?.trustAll && !me.iface.relayTrusted) return;
+      for (const h of me.iface.helper) {
+        this.sendIp(d, { ...pkt, src: me.ip, dst: h, ttl: 255, l4: { sport: 67, dport: 67 }, dhcp: { ...dh, giaddr: dh.giaddr === '0.0.0.0' ? me.ip : dh.giaddr } });
+      }
+    }
+  }
+
+  /** Route and send a packet. `via` is the interface it came in on when forwarding. */
+  sendIp(d: Device, pkt: Pkt, via?: L3If): 'sent' | 'no-route' | 'arp' | 'denied' {
     let out: L3If | undefined;
     let nh: string | undefined;
     const l3 = l3Ifaces(this.st, d);
@@ -689,7 +911,7 @@ export class DataPlane {
       out = l3[0];
       nh = local ? pkt.dst : d.host?.gw;
       if (!nh) return 'no-route';
-    } else if (d.kind === 'switch' || (d.kind === 'l3switch' && !d.ipRouting)) {
+    } else if (!isRouting(d)) {
       if (local) {
         out = local;
         nh = pkt.dst;
@@ -701,7 +923,7 @@ export class DataPlane {
     } else {
       const hits = lookup(routingTable(this.st, d), pkt.dst);
       if (!hits.length) return 'no-route';
-      const r = hits[pkt.icmp.id % hits.length];
+      const r = hits[pkt.id % hits.length];
       if (r.code === 'C' || r.code === 'L') {
         out = l3.find((x) => x.iface.name === r.iface);
         nh = pkt.dst;
@@ -714,12 +936,13 @@ export class DataPlane {
       }
       if (!out) return 'no-route';
     }
-    if (out.ip === pkt.dst) {
+    if (out.ip === pkt.dst || (d.kind !== 'host' && l3.some((x) => x.ip === pkt.dst))) {
       // To ourselves (e.g. ping our own address)
-      this.events.push({ dev: d.name, id: pkt.icmp.id, type: pkt.icmp.type === 'echo' ? 'echo-reply' : pkt.icmp.type, from: pkt.dst, ttl: pkt.ttl });
+      this.local(d, { ...pkt, src: pkt.src || pkt.dst });
       return 'sent';
     }
-    void via;
+    // Outbound access list: only for packets being routed through, never the router's own traffic
+    if (via && out.iface.aclOut && !aclCheck(d.acls?.[out.iface.aclOut], this.view(pkt))) return 'denied';
     const e = d.arp.find((a) => a.ip === nh && a.iface === out!.iface.name);
     if (e) {
       this.l3Send(d, out.iface, { src: out.mac, dst: e.mac, ip: pkt });
@@ -741,17 +964,96 @@ export class DataPlane {
   }
 }
 
+/** Does the vty access-class (if any) let this source in? */
+function vtyAllows(d: Device, src: string) {
+  const ac = d.lines.vty.find((l) => /^access-class \S+ in$/.test(l));
+  if (!ac) return true;
+  const name = ac.split(' ')[1];
+  return aclCheck(d.acls?.[name], { src, dst: '0.0.0.0', proto: 'tcp', dport: 23 });
+}
+
+/** The DHCP server: pick the pool for the relay/interface address, offer the lowest free address, bind on request. */
+export function dhcpServe(st: SimState, d: Device, dh: Dhcp, scope: string, now: number): Dhcp | undefined {
+  const srv = d.dhcp!;
+  const entry = Object.entries(srv.pools).find(([, p]) => p.network && p.mask && sameNet(scope, p.network, p.mask));
+  if (!entry) return undefined;
+  const [name, pool] = entry;
+  const own = new Set(Object.values(st.devices).flatMap((x) => x.ifaces.map((f) => f.ip).filter(Boolean) as string[]));
+  const excluded = (ip: string) => srv.excluded.some(([a, b]) => ipToInt(ip) >= ipToInt(a) && ipToInt(ip) <= ipToInt(b));
+  let ip = srv.bindings.find((b) => b.mac === dh.chaddr && b.pool === name)?.ip;
+  if (!ip) {
+    const base = ipToInt(pool.network!);
+    const size = 2 ** (32 - maskToLen(pool.mask!));
+    for (let i = 1; i < size - 1; i++) {
+      const cand = intToIp((base + i) >>> 0);
+      if (excluded(cand) || own.has(cand) || srv.bindings.some((b) => b.ip === cand) || (pool.gw ?? []).includes(cand)) continue;
+      ip = cand;
+      break;
+    }
+  }
+  if (!ip) return undefined;
+  const base = { xid: dh.xid, chaddr: dh.chaddr, giaddr: dh.giaddr, yiaddr: ip, mask: pool.mask, gw: pool.gw?.[0], dns: pool.dns?.[0], opt82: dh.opt82 };
+  if (dh.op === 'discover') return { ...base, op: 'offer' };
+  if (dh.op === 'request') {
+    if (dh.yiaddr && dh.yiaddr !== ip) return { ...base, op: 'nak' };
+    srv.bindings = srv.bindings.filter((b) => b.mac !== dh.chaddr);
+    srv.bindings.push({ ip, mac: dh.chaddr, pool: name, at: now });
+    return { ...base, op: 'ack' };
+  }
+  return undefined;
+}
+
 let probeSeq = 1;
+const nextId = () => (probeSeq = (probeSeq * 48271) % 2147483647);
+
 /** Send one ICMP echo from a device and run the network until quiet. */
 export function probe(st: SimState, d: Device, dst: string, opts: { ttl?: number; src?: string; now?: number } = {}): PingEvent | undefined {
   const dp = new DataPlane(st, opts.now ?? Date.now());
-  const id = (probeSeq = (probeSeq * 48271) % 2147483647);
-  const r = dp.sendIp(d, { src: '', dst, ttl: opts.ttl ?? (d.kind === 'host' ? 128 : 255), icmp: { type: 'echo', id } });
+  const id = nextId();
+  const r = dp.sendIp(d, { src: '', dst, ttl: opts.ttl ?? (d.kind === 'host' ? 128 : 255), proto: 'icmp', id, icmp: { type: 'echo' } });
   // The source address is the outgoing interface's (or the one asked for): fill it in on what was queued.
   fixSource(st, d, dp, dst, opts.src);
   if (r === 'no-route') return undefined;
   dp.run();
   return dp.events.find((e) => e.dev === d.name && e.id === id);
+}
+
+/** One TCP connection attempt: 'open', 'refused', 'timeout' or 'unreachable'.
+ *  The SYN is retransmitted like real TCP, so a first packet dropped while a router resolves ARP does not matter. */
+export function tcpConnect(st: SimState, d: Device, dst: string, port: number, now = Date.now()): 'open' | 'refused' | 'timeout' | 'unreachable' {
+  const id = nextId();
+  const pkt: Pkt = { src: '', dst, ttl: d.kind === 'host' ? 128 : 255, proto: 'tcp', id, l4: { sport: 49152 + (id % 16000), dport: port, flags: 'S' } };
+  for (let i = 0; i < 3; i++) {
+    const dp = new DataPlane(st, now);
+    const r = dp.sendIp(d, { ...pkt, src: '' });
+    fixSource(st, d, dp, dst);
+    if (r === 'no-route') return 'unreachable';
+    dp.run();
+    const ev = dp.events.find((e) => e.dev === d.name && e.id === id);
+    if (ev) return ev.type === 'syn-ack' ? 'open' : ev.type === 'rst' ? 'refused' : 'unreachable';
+  }
+  return 'timeout';
+}
+
+/** Full DHCP exchange for a host: discover, offer, request, ack. Returns the ack or undefined.
+ *  Like a real client it retransmits, so a first packet lost to ARP on a relay path does not matter. */
+export function dhcpRenew(st: SimState, d: Device, now = Date.now()): Dhcp | undefined {
+  const mac = d.ifaces[0].mac;
+  const xid = nextId();
+  const exchange = (msg: Dhcp, want: Dhcp['op'][]) => {
+    for (let i = 0; i < 4; i++) {
+      const dp = new DataPlane(st, now);
+      dp.dhcpClient(d, msg);
+      dp.run();
+      const got = dp.events.find((e) => e.dev === d.name && e.type === 'dhcp' && want.includes(e.dhcp!.op))?.dhcp;
+      if (got) return got;
+    }
+    return undefined;
+  };
+  const offer = exchange({ op: 'discover', xid, chaddr: mac, giaddr: '0.0.0.0' }, ['offer']);
+  if (!offer) return undefined;
+  const ack = exchange({ op: 'request', xid, chaddr: mac, giaddr: '0.0.0.0', yiaddr: offer.yiaddr }, ['ack', 'nak']);
+  return ack?.op === 'ack' ? ack : undefined;
 }
 
 /** ping from a device: one mark per echo ('!' reply, '.' timeout, 'U' unreachable). */
@@ -771,7 +1073,7 @@ function fixSource(st: SimState, d: Device, dp: DataPlane, dst: string, forced?:
   if (!src) {
     const local = l3.find((x) => sameNet(dst, x.ip, x.mask));
     if (local) src = local.ip;
-    else if (d.kind === 'switch' || (d.kind === 'l3switch' && !d.ipRouting)) src = l3.find((x) => d.defaultGateway && sameNet(d.defaultGateway, x.ip, x.mask))?.ip;
+    else if (!isRouting(d)) src = l3.find((x) => d.defaultGateway && sameNet(d.defaultGateway, x.ip, x.mask))?.ip;
     else {
       const r = lookup(routingTable(st, d), dst)[0];
       if (r) src = (r.nh ? l3.find((x) => sameNet(r.nh!, x.ip, x.mask)) : l3.find((x) => x.iface.name === r.iface))?.ip;

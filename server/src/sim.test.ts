@@ -261,6 +261,131 @@ test('CDP and LLDP neighbours, and the CDP native VLAN mismatch warning', () => 
 });
 
 // Every lab definition must build, and every simulator lab item's checks must fail on the fresh lab and pass after the model answer.
+test('port security: sticky learning, violation modes, err-disable and recovery', () => {
+  const st = lab([['SW1', 'switch'], ['R1', 'router'], ['PC1', 'host'], ['PC2', 'host']], [['R1', 'GigabitEthernet0/0', 'SW1', 'GigabitEthernet0/1'], ['PC1', 'eth0', 'SW1', 'FastEthernet0/1'], ['PC2', 'eth0', 'SW1', 'FastEthernet0/2']]);
+  st.devices.PC1.host = { ip: '192.168.1.11', mask: '255.255.255.0', gw: '192.168.1.1' };
+  st.devices.PC2.host = { ip: '192.168.1.12', mask: '255.255.255.0', gw: '192.168.1.1' };
+  cfg(st, 'R1', ['int g0/0', 'ip address 192.168.1.1 255.255.255.0', 'no shut']);
+  // a dynamic port refuses port security
+  assert.match(cfg(st, 'SW1', ['int fa0/1', 'switchport port-security']), /Command rejected: FastEthernet0\/1 is a dynamic port\./);
+  cfg(st, 'SW1', ['int fa0/1', 'sw mode access', 'sw port-security', 'sw port-security mac-address sticky', 'int fa0/2', 'sw mode access', 'sw port-security', 'sw port-security violation protect']);
+  assert.match(run(st, 'PC1', ['ping 192.168.1.1']).out, /Reply from 192\.168\.1\.1: bytes/);
+  const mac1 = st.devices.PC1.ifaces[0].mac;
+  assert.match(run(st, 'SW1', ['show running-config interface fa0/1']).out, new RegExp(`switchport port-security mac-address sticky ${mac1.replace(/\./g, '\\.')}`));
+  assert.match(run(st, 'SW1', ['show mac address-table']).out, new RegExp(`${mac1.replace(/\./g, '\\.')}\\s+STATIC\\s+Fa0/1`));
+  // protect: frames dropped silently, port stays up, no log
+  run(st, 'PC2', ['ping 192.168.1.1 -n 1']);
+  const r = execLine(st, newSession('PC2', 'priv'), 'macaddress 0000.0000.0bad');
+  assert.match(r.out, /0000\.0000\.0bad/);
+  const p2 = execLine(st, newSession('PC2', 'priv'), 'ping 192.168.1.1 -n 2');
+  assert.doesNotMatch(p2.out, /Reply from 192\.168\.1\.1: bytes/);
+  assert.equal(p2.logs.SW1, undefined);
+  assert.match(run(st, 'SW1', ['show port-security interface fa0/2']).out, /Port Status\s+: Secure-up[\s\S]*Security Violation Count\s+: [1-9]/);
+  // shutdown (default): a new MAC err-disables the port and logs it on SW1
+  run(st, 'PC1', ['macaddress 0000.0000.0bee']);
+  const t0 = Date.now();
+  const v = execLine(st, newSession('PC1', 'priv'), 'ping 192.168.1.1 -n 1', t0);
+  assert.match(v.logs.SW1.join('\n'), /PSECURE_VIOLATION[\s\S]*%PM-4-ERR_DISABLE: psecure-violation error detected on Fa0\/1/);
+  assert.match(run(st, 'SW1', ['show interfaces status err-disabled']).out, /^Fa0\/1\s+err-disabled/m);
+  // errdisable recovery brings it back after the interval
+  cfg(st, 'SW1', ['errdisable recovery cause psecure-violation', 'errdisable recovery interval 30']);
+  assert.match(execLine(st, newSession('SW1', 'priv'), 'show errdisable recovery', t0 + 1000).out, /^Fa0\/1\s+psecure-violation\s+29$/m);
+  const back = execLine(st, newSession('SW1', 'priv'), 'show clock', t0 + 31_000);
+  assert.match(back.out, /%PM-4-ERR_RECOVER: Attempting to recover from psecure-violation err-disable state on Fa0\/1[\s\S]*FastEthernet0\/1, changed state to up/);
+  // the intruder is still there: the next frame trips it again
+  const again = execLine(st, newSession('PC1', 'priv'), 'ping 192.168.1.1 -n 1', t0 + 32_000);
+  assert.match(again.logs.SW1.join('\n'), /ERR_DISABLE/);
+  // maximum cannot drop below what is already secured
+  cfg(st, 'SW1', ['int fa0/3', 'sw mode access', 'sw port-security maximum 2', 'sw port-security mac-address 0000.0000.0001', 'sw port-security mac-address 0000.0000.0002']);
+  assert.match(cfg(st, 'SW1', ['int fa0/3', 'sw port-security maximum 1']), /Maximum is less than number of currently secured mac-addresses/);
+  assert.match(cfg(st, 'SW1', ['int fa0/3', 'sw port-security mac-address 0000.0000.0003']), /has reached maximum limit/);
+});
+
+test('ACLs: parsing with carets, sequence numbers, implicit deny, direction, counters and vty access-class', () => {
+  const st = lab([['R1', 'router'], ['PC1', 'host'], ['SRV', 'host']], [['PC1', 'eth0', 'R1', 'GigabitEthernet0/0'], ['SRV', 'eth0', 'R1', 'GigabitEthernet0/1']]);
+  st.devices.PC1.host = { ip: '192.168.1.11', mask: '255.255.255.0', gw: '192.168.1.1' };
+  st.devices.SRV.host = { ip: '10.0.0.10', mask: '255.255.255.0', gw: '10.0.0.1', services: [80] };
+  cfg(st, 'R1', ['hostname R1', 'int g0/0', 'ip address 192.168.1.1 255.255.255.0', 'no shut', 'int g0/1', 'ip address 10.0.0.1 255.255.255.0', 'no shut']);
+  // errors point at the bad word
+  const bad = run(st, 'R1', ['conf t', 'access-list 100 permit tcp any host 10.0.0.10 eq 70000']).out;
+  assert.equal(bad.split('\n').find((l) => l.includes('^'))!.indexOf('^'), 'R1(config)#access-list 100 permit tcp any host 10.0.0.10 eq '.length);
+  assert.match(run(st, 'R1', ['conf t', 'access-list 300 permit any']).out, /Invalid input/);
+  assert.match(run(st, 'R1', ['conf t', 'access-list 100 permit any']).out, /Invalid input/); // extended needs a protocol
+  // the wildcard clears host bits, like IOS
+  cfg(st, 'R1', ['access-list 1 permit 192.168.1.77 0.0.0.255']);
+  assert.match(run(st, 'R1', ['show access-lists 1']).out, /10 permit 192\.168\.1\.0, wildcard bits 0\.0\.0\.255/);
+  // an applied ACL with only a deny blocks everything (implicit deny); counters count matches
+  assert.match(run(st, 'PC1', ['curl 10.0.0.10']).out, /It works/);
+  cfg(st, 'R1', ['ip access-list extended WEB', 'deny tcp any host 10.0.0.10 eq 80', 'int g0/0', 'ip access-group WEB in']);
+  assert.match(run(st, 'PC1', ['curl 10.0.0.10']).out, /Failed to connect/);
+  assert.doesNotMatch(run(st, 'PC1', ['ping 10.0.0.10']).out, /Reply from 10\.0\.0\.10/);
+  assert.match(run(st, 'R1', ['show ip access-lists WEB']).out, /10 deny tcp any host 10\.0\.0\.10 eq www \(\d+ match(es)?\)/);
+  // insert by sequence number, delete by sequence number
+  cfg(st, 'R1', ['ip access-list extended WEB', '5 permit icmp any any', '20 permit ip any any', 'no 10']);
+  const sh = run(st, 'R1', ['show access-lists WEB']).out;
+  assert.match(sh, /^\s+5 permit icmp any any\n\s+20 permit ip any any/m);
+  assert.match(run(st, 'PC1', ['ping 10.0.0.10']).out, /Reply from 10\.0\.0\.10: bytes/);
+  // the router's own traffic is not filtered outbound
+  cfg(st, 'R1', ['access-list 2 deny any', 'int g0/1', 'ip access-group 2 out']);
+  assert.match(run(st, 'R1', ['ping 10.0.0.10']).out, /!!!!/);
+  assert.match(run(st, 'PC1', ['ping 10.0.0.10']).out, /Destination host unreachable/);
+  cfg(st, 'R1', ['int g0/1', 'no ip access-group 2 out']);
+  // running-config: numbered lines, named block, interface lines
+  const rc = run(st, 'R1', ['show running-config']).out;
+  assert.match(rc, /^access-list 1 permit 192\.168\.1\.0 0\.0\.0\.255$/m);
+  assert.match(rc, /^ip access-list extended WEB\n permit icmp any any\n permit ip any any$/m);
+  assert.match(rc, /^ ip access-group WEB in$/m);
+  // vty access-class decides who may telnet in
+  cfg(st, 'R1', ['access-list 5 permit host 10.0.0.10', 'line vty 0 4', 'access-class 5 in', 'password cisco', 'login']);
+  assert.match(run(st, 'PC1', ['telnet 192.168.1.1']).out, /Connect failed/);
+  assert.match(run(st, 'SRV', ['telnet 10.0.0.1']).out, /accepted the connection/);
+  cfg(st, 'R1', ['line vty 0 4', 'transport input ssh']);
+  assert.match(run(st, 'SRV', ['telnet 10.0.0.1']).out, /Connect failed/);
+  assert.match(run(st, 'R1', ['telnet 10.0.0.10 80']).out, /Trying 10\.0\.0\.10, 80 \.\.\. Open/);
+  assert.match(run(st, 'R1', ['telnet 10.0.0.10']).out, /% Connection refused by remote host/);
+});
+
+test('DHCP: server, exclusions, relay, option 82, snooping drops a rogue server, DAI', () => {
+  const st = lab([['R1', 'router'], ['R2', 'router'], ['SW1', 'switch'], ['PC1', 'host'], ['ROGUE', 'router']],
+    [['R1', 'GigabitEthernet0/0', 'R2', 'GigabitEthernet0/1'], ['R2', 'GigabitEthernet0/0', 'SW1', 'GigabitEthernet0/1'], ['PC1', 'eth0', 'SW1', 'FastEthernet0/1'], ['ROGUE', 'GigabitEthernet0/0', 'SW1', 'FastEthernet0/2']]);
+  st.devices.PC1.host = { dhcp: true };
+  cfg(st, 'R1', ['int g0/0', 'ip address 10.0.0.1 255.255.255.252', 'no shut', 'exit', 'ip route 192.168.20.0 255.255.255.0 10.0.0.2',
+    'ip dhcp excluded-address 192.168.20.1 192.168.20.9', 'ip dhcp pool V20', 'network 192.168.20.0 255.255.255.0', 'default-router 192.168.20.1', 'dns-server 10.0.0.1']);
+  cfg(st, 'R2', ['int g0/1', 'ip address 10.0.0.2 255.255.255.252', 'no shut', 'int g0/0', 'ip address 192.168.20.1 255.255.255.0', 'no shut']);
+  // no server reachable: APIPA
+  assert.match(run(st, 'PC1', ['ipconfig /renew']).out, /unable to contact your DHCP server/);
+  assert.match(run(st, 'PC1', ['ipconfig']).out, /Autoconfiguration IPv4 Address[ .]*: 169\.254\./);
+  // relay: the broadcast becomes a unicast to R1, which picks the pool from giaddr and skips the exclusions
+  cfg(st, 'R2', ['int g0/0', 'ip helper-address 10.0.0.1']);
+  assert.match(run(st, 'PC1', ['ipconfig /renew']).out, /IPv4 Address[ .]*: 192\.168\.20\.10$[\s\S]*Default Gateway[ .]*: 192\.168\.20\.1$/m);
+  assert.match(run(st, 'R1', ['show ip dhcp binding']).out, /^192\.168\.20\.10\s+01/m);
+  // a rogue server on the same LAN answers first
+  cfg(st, 'ROGUE', ['int g0/0', 'ip address 192.168.20.254 255.255.255.0', 'no shut', 'exit', 'ip dhcp pool EVIL', 'network 192.168.20.0 255.255.255.0', 'default-router 192.168.20.254', 'exit', 'ip dhcp relay information trust-all']);
+  assert.match(run(st, 'PC1', ['ipconfig /release', 'ipconfig /renew']).out, /Default Gateway[ .]*: 192\.168\.20\.254$/m);
+  // snooping drops the rogue; option 82 with giaddr 0 is then dropped by the relay until trusted
+  cfg(st, 'SW1', ['ip dhcp snooping', 'ip dhcp snooping vlan 1', 'int g0/1', 'ip dhcp snooping trust']);
+  const r = execLine(st, newSession('PC1', 'priv'), 'ipconfig /renew');
+  assert.match(r.out, /unable to contact your DHCP server/);
+  assert.match(r.logs.SW1.join('\n'), /DHCP_SNOOPING_UNTRUSTED_PORT: DHCP_SNOOPING drop message on untrusted port, message type: DHCPOFFER/);
+  cfg(st, 'R2', ['int g0/0', 'ip dhcp relay information trusted']);
+  assert.match(run(st, 'PC1', ['ipconfig /renew']).out, /Default Gateway[ .]*: 192\.168\.20\.1$/m);
+  assert.match(run(st, 'SW1', ['show ip dhcp snooping binding']).out, /192\.168\.20\.\d+\s+\d+\s+dhcp-snooping\s+1\s+FastEthernet0\/1/);
+  // DAI: the untrusted uplink drops R2's replies until trusted; the static rogue is always dropped
+  cfg(st, 'SW1', ['ip arp inspection vlan 1']);
+  assert.doesNotMatch(run(st, 'PC1', ['arp -d', 'ping 192.168.20.1']).out, /Reply from 192\.168\.20\.1: bytes/);
+  cfg(st, 'SW1', ['int g0/1', 'ip arp inspection trust']);
+  assert.match(run(st, 'PC1', ['ping 192.168.20.1']).out, /Reply from 192\.168\.20\.1: bytes/);
+  assert.match(run(st, 'ROGUE', ['ping 192.168.20.1']).out, /Success rate is 0 percent/);
+  assert.match(run(st, 'SW1', ['show ip arp inspection']).out, /^\s+1\s+\d+\s+[1-9]\d*\s+/m);
+  // running-config keeps it all
+  const rc = run(st, 'R1', ['show running-config']).out;
+  assert.match(rc, /^ip dhcp excluded-address 192\.168\.20\.1 192\.168\.20\.9$\n[\s\S]*^ip dhcp pool V20\n network 192\.168\.20\.0 255\.255\.255\.0\n default-router 192\.168\.20\.1 \n dns-server 10\.0\.0\.1 $/m);
+  assert.match(run(st, 'SW1', ['show running-config']).out, /^ip dhcp snooping vlan 1\nip dhcp snooping\nip arp inspection vlan 1$/m);
+  // release frees the binding on the server
+  run(st, 'PC1', ['ipconfig /release']);
+  assert.doesNotMatch(run(st, 'R1', ['show ip dhcp binding']).out, /^192\.168\.20\./m);
+});
+
 const SOLUTIONS: Record<string, [string, string[]][]> = {
   'ch04-access/sim1': [['SW1', ['conf t', 'vlan 10', 'name SALES', 'vlan 20', 'name HR', 'end']]],
   'ch04-access/sim2': [['SW1', ['conf t', 'int range fa0/1 - 2', 'sw mode access', 'sw access vlan 10', 'int range fa0/3 - 4', 'sw mode access', 'sw access vlan 20', 'end']]],
@@ -293,6 +418,25 @@ const SOLUTIONS: Record<string, [string, string[]][]> = {
   'ch05-edge/sim3': [['SW1', ['conf t', 'int range g0/1 - 2', 'spanning-tree guard root', 'end']], ['SW3', ['conf t', 'spanning-tree vlan 10 priority 0', 'end']]],
   'ch05-edge/sim4': [['SW3', ['conf t', 'int g0/2', 'no spanning-tree bpduguard enable', 'shutdown', 'no shutdown', 'end']]],
   'ch04-intervlan/sim6': [['DSW1', ['conf t', 'int g0/1', 'no switchport', 'ip address 10.0.0.1 255.255.255.252', 'exit', 'ip route 0.0.0.0 0.0.0.0 10.0.0.2', 'end']], ['R1', ['conf t', 'ip route 192.168.0.0 255.255.224.0 10.0.0.1', 'end']], ['PC1', ['ping 8.8.8.8']]],
+  'ch09-l2sec/sim1': [['SW1', ['conf t', 'int fa0/1', 'sw port-security', 'sw port-security mac-address sticky', 'end']], ['PC1', ['ping 192.168.10.1']]],
+  'ch09-l2sec/sim2': [['SW1', ['conf t', 'int fa0/2', 'switchport port-security', 'switchport port-security maximum 2', 'switchport port-security violation restrict', 'end']]],
+  'ch09-l2sec/sim3': [['PC1', ['macaddress 0050.7966.00bb', 'ping 192.168.10.1']]],
+  'ch09-l2sec/sim4': [['SW1', ['conf t', 'int fa0/3', 'no switchport port-security mac-address 0050.7966.00aa', 'switchport port-security mac-address 0050.7966.0003', 'shutdown', 'no shutdown', 'end']]],
+  'ch09-l2sec/sim5': [['SW1', ['conf t', 'errdisable recovery cause psecure-violation', 'errdisable recovery interval 30', 'end']]],
+  'ch09-l2sec/sim6': [['SW1', ['conf t', 'ip dhcp snooping', 'ip dhcp snooping vlan 10', 'int g0/1', 'ip dhcp snooping trust', 'end']]],
+  'ch09-l2sec/sim7': [['SW1', ['conf t', 'no ip dhcp snooping information option', 'end']]],
+  'ch09-l2sec/sim8': [['SW1', ['conf t', 'ip arp inspection vlan 10', 'int g0/1', 'ip arp inspection trust', 'end']]],
+  'ch09-l2sec/sim9': [],
+  'ch09-acl/sim1': [['R1', ['conf t', 'access-list 10 deny host 192.168.10.11', 'access-list 10 permit any', 'int g0/2', 'ip access-group 10 out', 'end']]],
+  'ch09-acl/sim2': [['R1', ['conf t', 'ip access-list extended NO-WEB', 'deny tcp 192.168.20.0 0.0.0.255 host 10.0.0.10 eq www', 'permit ip any any', 'int g0/1', 'ip access-group NO-WEB in', 'end']]],
+  'ch09-acl/sim3': [['R1', ['conf t', 'ip access-list standard 10', '15 deny host 192.168.10.12', 'end']]],
+  'ch09-acl/sim4': [['R1', ['conf t', 'no access-list 100', 'access-list 100 deny tcp host 192.168.10.11 host 10.0.0.10 eq www', 'access-list 100 permit ip any any', 'end']]],
+  'ch09-acl/sim5': [['R1', ['conf t', 'int g0/2', 'no ip access-group 20 in', 'ip access-group 20 out', 'end']]],
+  'ch09-access/sim1': [['R1', ['conf t', 'access-list 5 permit 192.168.20.0 0.0.0.255', 'line vty 0 4', 'access-class 5 in', 'password cisco', 'login', 'end']]],
+  'ch08-dhcp-dns/sim1': [['R1', ['conf t', 'ip dhcp excluded-address 192.168.10.1 192.168.10.10', 'ip dhcp pool LAN10', 'network 192.168.10.0 255.255.255.0', 'default-router 192.168.10.1', 'dns-server 8.8.8.8', 'end']], ['PC1', ['ipconfig /renew']]],
+  'ch08-dhcp-dns/sim2': [['PC2', ['ipconfig /renew']]],
+  'ch08-dhcp-dns/sim3': [['R1', ['conf t', 'ip dhcp pool LAN20', 'network 192.168.20.0 255.255.255.0', 'default-router 192.168.20.1', 'end']], ['R2', ['conf t', 'int g0/0', 'ip helper-address 10.0.0.1', 'end']], ['PC3', ['ipconfig /renew']]],
+  'ch08-dhcp-dns/sim4': [['R1', ['conf t', 'ip dhcp excluded-address 192.168.20.2 192.168.20.20', 'end', 'clear ip dhcp binding *']], ['PC3', ['ipconfig /renew']]],
 };
 
 test('every simulator lab builds from its definition', () => {

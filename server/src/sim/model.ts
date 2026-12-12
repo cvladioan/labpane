@@ -30,7 +30,48 @@ export interface Iface {
   cdp?: boolean; // undefined = enabled
   lldpTx?: boolean; // undefined = enabled
   lldpRx?: boolean;
+  errAt?: number; // when it was err-disabled (for errdisable recovery)
+  aclIn?: string;
+  aclOut?: string;
+  helper?: string[]; // ip helper-address (DHCP relay)
+  relayTrusted?: boolean; // ip dhcp relay information trusted
+  psec?: PortSecurity;
+  snoopTrust?: boolean;
+  snoopRate?: number;
+  daiTrust?: boolean;
 }
+
+export interface PortSecurity {
+  on: boolean;
+  max: number;
+  violation: 'shutdown' | 'restrict' | 'protect';
+  sticky: boolean;
+  macs: { mac: string; vlan: number; type: 'static' | 'sticky' | 'dynamic' }[];
+  count: number; // violations
+  last?: string; // last source mac:vlan
+  aging?: number;
+}
+
+export interface AddrSpec { ip: string; wc: string } // any = 0.0.0.0 255.255.255.255
+export interface PortSpec { op: 'eq' | 'neq' | 'gt' | 'lt' | 'range'; ports: number[] }
+export interface AclEntry {
+  seq: number;
+  action: 'permit' | 'deny' | 'remark';
+  text?: string; // remark text
+  proto?: 'ip' | 'icmp' | 'tcp' | 'udp';
+  src?: AddrSpec;
+  sport?: PortSpec;
+  dst?: AddrSpec;
+  dport?: PortSpec;
+  icmpType?: string;
+  established?: boolean;
+  log?: boolean;
+  matches: number;
+}
+export interface Acl { kind: 'standard' | 'extended'; named: boolean; entries: AclEntry[] }
+export interface DhcpPool { network?: string; mask?: string; gw?: string[]; dns?: string[]; domain?: string; lease?: string }
+export interface DhcpBinding { ip: string; mac: string; pool: string; at: number }
+export interface SnoopBinding { mac: string; ip: string; vlan: number; port: string; at: number }
 
 export type ChannelMode = 'on' | 'active' | 'passive' | 'desirable' | 'auto';
 
@@ -70,7 +111,7 @@ export interface Device {
   domainLookup: boolean;
   extra: string[]; // accepted global lines we do not model, kept in running-config
   lines: { con: string[]; vty: string[] };
-  host?: { ip?: string; mask?: string; gw?: string; dns?: string };
+  host?: { ip?: string; mask?: string; gw?: string; dns?: string; dhcp?: boolean; services?: number[] };
   arp: ArpEntry[];
   mac: MacEntry[];
   startup?: string; // saved running-config text
@@ -80,6 +121,11 @@ export interface Device {
   lldp?: boolean; // lldp run (off by default)
   lb?: string; // port-channel load-balance method
   seen?: string[]; // warnings already logged (e.g. CDP native VLAN mismatch), so they are logged once
+  acls?: Record<string, Acl>;
+  dhcp?: { pools: Record<string, DhcpPool>; excluded: [string, string][]; bindings: DhcpBinding[]; off?: boolean; trustAll?: boolean };
+  snoop?: { on: boolean; vlans: number[]; noOpt82?: boolean; bindings: SnoopBinding[] };
+  dai?: { vlans: number[]; drops: Record<string, number>; fwd?: Record<string, number> };
+  errRecovery?: { causes: string[]; interval?: number };
 }
 
 export interface Link {

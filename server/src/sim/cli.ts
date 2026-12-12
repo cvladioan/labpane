@@ -1,22 +1,25 @@
 // The simulator's IOS command line: modes, keyword abbreviation, '?', Tab, error messages and show output.
 import {
   allowedSet, findIface, formatVlanList, isIp, isMask, lenToMask, maskToLen, network, newIface, parseIfName, parseVlanList,
-  shortIf, sortIfaces, broadcastOf, ipToInt, sameNet,
-  type Device, type Iface, type SimState,
+  shortIf, sortIfaces, broadcastOf, ipToInt, sameNet, intToIp,
+  type Device, type Iface, type SimState, type Acl, type PortSecurity,
 } from './model.js';
 import {
   baseMac, carries, l3Ifaces, lineStatus, linkUp, logChanges, opMode, peerOf, ping, probe, protoUp, routingTable,
   snapshot, timestamp, vlanExists, type RouteEntry, l2Ports, physUp, logicalOf, bundleState, members, poOf, channelProto,
-  stpVlan, stpForwarding, L2_FIELDS, isSw, type StpBridge,
+  stpVlan, stpForwarding, L2_FIELDS, isSw, type StpBridge, tcpConnect, dhcpRenew, errRecover,
 } from './net.js';
+import { addEntry, cfgAce, fmtAce, isExtNumber, isStdNumber, parseAce } from './sec.js';
 
-export type Mode = 'user' | 'priv' | 'config' | 'if' | 'ifrange' | 'subif' | 'vlan' | 'line';
+export type Mode = 'user' | 'priv' | 'config' | 'if' | 'ifrange' | 'subif' | 'vlan' | 'line' | 'nacl-std' | 'nacl-ext' | 'dhcp';
 export interface Session {
   dev: string;
   mode: Mode;
   ifs: string[]; // interfaces being configured
   vlans: number[]; // VLANs being configured
   line?: 'con' | 'vty';
+  acl?: string; // named ACL being edited
+  pool?: string; // DHCP pool being edited
 }
 export interface Result {
   out: string; // text to print after the command (each line ends with \n)
@@ -131,6 +134,7 @@ function promptOf(d: Device, mode: Mode) {
   return {
     user: `${h}>`, priv: `${h}#`, config: `${h}(config)#`, if: `${h}(config-if)#`, ifrange: `${h}(config-if-range)#`,
     subif: `${h}(config-subif)#`, vlan: `${h}(config-vlan)#`, line: `${h}(config-line)#`,
+    'nacl-std': `${h}(config-std-nacl)#`, 'nacl-ext': `${h}(config-ext-nacl)#`, dhcp: `${h}(dhcp-config)#`,
   }[mode];
 }
 export const prompt = (st: SimState, s: Session) => {
@@ -336,19 +340,20 @@ const CMDS: Cmd[] = [
     },
   },
   {
-    p: ['end'], modes: ['config', 'if', 'ifrange', 'subif', 'vlan', 'line'],
+    p: ['end'], modes: ['config', 'if', 'ifrange', 'subif', 'vlan', 'line', 'nacl-std', 'nacl-ext', 'dhcp'],
     h: (c) => leaveConfig(c),
   },
   {
-    p: ['exit'], modes: ['config', 'if', 'ifrange', 'subif', 'vlan', 'line'],
+    p: ['exit'], modes: ['config', 'if', 'ifrange', 'subif', 'vlan', 'line', 'nacl-std', 'nacl-ext', 'dhcp'],
     h: (c) => {
       if (c.sess.mode === 'config') return leaveConfig(c);
       c.sess.mode = 'config';
       c.sess.ifs = [];
       c.sess.vlans = [];
+      c.sess.acl = c.sess.pool = undefined;
     },
   },
-  { p: ['do <line>'], modes: ['config', 'if', 'ifrange', 'subif', 'vlan', 'line'], h: (c) => doExec(c) },
+  { p: ['do <line>'], modes: ['config', 'if', 'ifrange', 'subif', 'vlan', 'line', 'nacl-std', 'nacl-ext', 'dhcp'], h: (c) => doExec(c) },
 
   // --- vlan mode ---
   {
@@ -937,6 +942,632 @@ function showLldp(c: Ctx) {
   c.out.push('', `Total entries displayed: ${ns.length}`, '');
 }
 
+// ---------- stage 3: port security, errdisable recovery, ACLs, DHCP, DHCP snooping, DAI, telnet ----------
+
+const NACL: Mode[] = ['nacl-std', 'nacl-ext'];
+const IF2: Mode[] = ['if', 'ifrange'];
+const MAC_RE = /^[0-9a-f]{4}\.[0-9a-f]{4}\.[0-9a-f]{4}$/i;
+const psecOf = (f: Iface) => (f.psec ??= { on: false, max: 1, violation: 'shutdown', sticky: false, macs: [], count: 0 });
+const dhcpOf = (d: Device) => (d.dhcp ??= { pools: {}, excluded: [], bindings: [] });
+const snoopOf = (d: Device) => (d.snoop ??= { on: false, vlans: [], bindings: [] });
+const daiOf = (d: Device) => (d.dai ??= { vlans: [], drops: {} });
+const poolOf = (c: Ctx) => dhcpOf(c.d).pools[c.sess.pool!] ?? (dhcpOf(c.d).pools[c.sess.pool!] = {});
+
+function setVlans(cur: number[], add: number[], no: boolean) {
+  const s = new Set(cur);
+  for (const v of add) no ? s.delete(v) : s.add(v);
+  return [...s].sort((a, b) => a - b);
+}
+
+/** Parse and add one ACE; a bad word gets the '^' under it like IOS. */
+function aceInto(c: Ctx, acl: Acl, action: 'permit' | 'deny', text: string, tok0: number, seq?: number) {
+  const words = text.split(/\s+/).filter(Boolean);
+  const r = parseAce(acl.kind, action, words);
+  if (!r.e) {
+    if (r.msg) return void c.out.push(`% ${r.msg}`);
+    throw new Invalid(tok0 + r.bad!);
+  }
+  const err = addEntry(acl, r.e, seq);
+  if (err) c.out.push(err);
+}
+
+CMDS.push(
+  // --- access lists ---
+  {
+    p: ['access-list <n> {permit|deny} <line>', 'access-list <n> remark <line>'], noP: ['access-list <n>'], modes: CFG, kinds: ALLDEV,
+    h: (c) => {
+      const n = Number(c.v[1]);
+      const kind = isStdNumber(n) ? 'standard' : isExtNumber(n) ? 'extended' : undefined;
+      if (!kind) throw new Invalid(c.at(1));
+      const acls = (c.d.acls ??= {});
+      if (c.no) return void delete acls[String(n)];
+      if (acls[String(n)] && acls[String(n)].kind !== kind) throw new Invalid(c.at(1));
+      const acl: Acl = acls[String(n)] ?? { kind, named: false, entries: [] };
+      if (c.v[2] === 'remark') addEntry(acl, { action: 'remark', text: c.v[3]!.slice(0, 100) });
+      else aceInto(c, acl, c.v[2] as 'permit' | 'deny', c.v[3]!, c.at(3));
+      if (acl.entries.length) acls[String(n)] = acl;
+    },
+  },
+  {
+    p: ['ip access-list {standard|extended} <word>'], noP: ['ip access-list {standard|extended} <word>'], modes: CFG, kinds: ALLDEV,
+    h: (c) => {
+      const kind = c.v[2] as 'standard' | 'extended';
+      const name = c.v[3]!;
+      if (/^\d+$/.test(name) && !(kind === 'standard' ? isStdNumber(+name) : isExtNumber(+name))) throw new Invalid(c.at(3));
+      const acls = (c.d.acls ??= {});
+      if (c.no) return void delete acls[name];
+      const ex = acls[name];
+      if (ex && ex.kind !== kind) return void c.out.push(`% A named ${ex.kind} IP access list with this name already exists`);
+      acls[name] ??= { kind, named: !/^\d+$/.test(name), entries: [] };
+      c.sess.acl = name;
+      c.sess.mode = kind === 'standard' ? 'nacl-std' : 'nacl-ext';
+    },
+  },
+  {
+    p: ['{permit|deny} <line>', '<n> {permit|deny} <line>', 'remark <line>'], noP: ['<n>', '{permit|deny} <line>', 'remark <line>'], modes: NACL, kinds: ALLDEV,
+    h: (c) => {
+      const acl = c.d.acls?.[c.sess.acl ?? ''];
+      if (!acl) return;
+      if (c.v[0] === 'remark') {
+        if (c.no) acl.entries = acl.entries.filter((e) => !(e.action === 'remark' && e.text === c.v[1]));
+        else addEntry(acl, { action: 'remark', text: c.v[1]!.slice(0, 100) });
+        return;
+      }
+      if (/^\d+$/.test(c.v[0]!)) {
+        const seq = Number(c.v[0]);
+        if (seq < 1 || seq > 2147483647) throw new Invalid(c.at(0));
+        if (c.no) return void (acl.entries = acl.entries.filter((e) => e.seq !== seq));
+        return aceInto(c, acl, c.v[1] as 'permit' | 'deny', c.v[2]!, c.at(2), seq);
+      }
+      if (c.no) {
+        const r = parseAce(acl.kind, c.v[0] as 'permit' | 'deny', c.v[1]!.split(/\s+/));
+        if (!r.e) throw new Invalid(c.at(1) + (r.bad ?? 0));
+        const want = fmtAce(acl, { ...r.e, seq: 0, matches: 0 });
+        acl.entries = acl.entries.filter((e) => fmtAce(acl, e) !== want);
+        return;
+      }
+      aceInto(c, acl, c.v[0] as 'permit' | 'deny', c.v[1]!, c.at(1));
+    },
+  },
+  {
+    p: ['ip access-group <word> {in|out}'], noP: ['ip access-group <word> {in|out}', 'ip access-group {in|out}'], modes: IFM, kinds: ALLDEV,
+    h: (c) =>
+      eachIf(c, (f) => {
+        if (isL2(f)) return void c.out.push('% Port ACLs on switch ports are not modelled in this simulator: apply the ACL to a routed interface, subinterface or SVI.');
+        const dir = c.v[3] ?? c.v[2];
+        const name = c.v[3] ? c.v[2] : undefined;
+        if (dir === 'in') f.aclIn = c.no ? undefined : name;
+        else f.aclOut = c.no ? undefined : name;
+      }),
+  },
+  {
+    p: ['access-class <word> {in|out}'], noP: ['access-class <word> {in|out}'], modes: ['line'], kinds: ALLDEV,
+    h: (c) => lineSet(c, 'access-class', c.no ? undefined : `access-class ${c.v[1]} ${c.v[2]}`),
+  },
+  { p: ['show access-lists [<word>]', 'show ip access-lists [<word>]'], modes: EXEC, kinds: ALLDEV, h: (c) => showAcl(c) },
+  { p: ['show ip interface', 'show ip interface <if>'], modes: EXEC, kinds: ALLDEV, h: (c) => showIpInterface(c) },
+
+  // --- port security ---
+  {
+    p: ['switchport port-security'], noP: ['switchport port-security'], modes: IF2, kinds: SW,
+    h: (c) =>
+      eachIf(c, (f) => {
+        needSwitchport(c, f);
+        if (c.no) {
+          if (f.psec) {
+            f.psec.on = false;
+            f.psec.macs = f.psec.macs.filter((m) => m.type !== 'dynamic');
+            f.psec.count = 0;
+          }
+          return;
+        }
+        if (f.mode !== 'access' && f.mode !== 'trunk') return void c.out.push(`Command rejected: ${f.name} is a dynamic port.`);
+        psecOf(f).on = true;
+        c.d.mac = c.d.mac.filter((e) => e.port !== f.name);
+      }),
+  },
+  {
+    p: ['switchport port-security maximum <n>'], noP: ['switchport port-security maximum', 'switchport port-security maximum <n>'], modes: IF2, kinds: SW,
+    h: (c) => {
+      const n = c.no ? 1 : Number(c.v[3]);
+      if (n < 1 || n > 8192) throw new Invalid(c.at(3));
+      eachIf(c, (f) => {
+        needSwitchport(c, f);
+        const ps = psecOf(f);
+        if (ps.macs.length > n) return void c.out.push('Maximum is less than number of currently secured mac-addresses.');
+        ps.max = n;
+      });
+    },
+  },
+  {
+    p: ['switchport port-security mac-address sticky', 'switchport port-security mac-address sticky <word>', 'switchport port-security mac-address <word>'],
+    noP: ['switchport port-security mac-address sticky', 'switchport port-security mac-address sticky <word>', 'switchport port-security mac-address <word>'],
+    modes: IF2, kinds: SW,
+    h: (c) => {
+      const sticky = c.v[3] === 'sticky';
+      const mac = (sticky ? c.v[4] : c.v[3])?.toLowerCase();
+      if (mac !== undefined && !MAC_RE.test(mac)) throw new Invalid(c.at(sticky ? 4 : 3));
+      eachIf(c, (f) => {
+        needSwitchport(c, f);
+        const ps = psecOf(f);
+        if (sticky && !mac) {
+          ps.sticky = !c.no;
+          // turning sticky on converts what was learned; turning it off makes sticky entries dynamic again
+          for (const m of ps.macs) if (m.type === (c.no ? 'sticky' : 'dynamic')) m.type = c.no ? 'dynamic' : 'sticky';
+          return;
+        }
+        if (c.no) return void (ps.macs = ps.macs.filter((m) => m.mac !== mac));
+        const have = ps.macs.find((m) => m.mac === mac);
+        if (have) return void (have.type = sticky ? 'sticky' : 'static');
+        if (ps.macs.length >= ps.max) return void c.out.push(`Total secure mac-addresses on interface ${f.name} has reached maximum limit.`);
+        ps.macs.push({ mac: mac!, vlan: f.accessVlan, type: sticky ? 'sticky' : 'static' });
+      });
+    },
+  },
+  {
+    p: ['switchport port-security violation {protect|restrict|shutdown}'], noP: ['switchport port-security violation', 'switchport port-security violation {protect|restrict|shutdown}'], modes: IF2, kinds: SW,
+    h: (c) => eachIf(c, (f) => needSwitchport(c, f) && void (psecOf(f).violation = c.no ? 'shutdown' : (c.v[3] as PortSecurity['violation']))),
+  },
+  {
+    p: ['switchport port-security aging time <n>'], noP: ['switchport port-security aging time', 'switchport port-security aging time <n>'], modes: IF2, kinds: SW,
+    h: (c) => eachIf(c, (f) => needSwitchport(c, f) && void (psecOf(f).aging = c.no ? undefined : Number(c.v[4]))),
+  },
+  { p: ['show port-security', 'show port-security interface <if>', 'show port-security address'], modes: EXEC, kinds: SW, h: (c) => showPsec(c) },
+  {
+    p: ['clear port-security {all|dynamic|sticky}', 'clear port-security {all|dynamic|sticky} interface <if>'], modes: PRIV, kinds: SW,
+    h: (c) => {
+      const which = c.v[2]!;
+      for (const f of c.d.ifaces) {
+        if (!f.psec || (c.v[4] && f.name !== c.v[4])) continue;
+        f.psec.macs = f.psec.macs.filter((m) => !(which === 'all' ? m.type !== 'static' : m.type === which));
+      }
+    },
+  },
+
+  // --- errdisable recovery ---
+  {
+    p: ['errdisable recovery cause {all|bpduguard|psecure-violation|dhcp-rate-limit|arp-inspection}'], noP: ['errdisable recovery cause {all|bpduguard|psecure-violation|dhcp-rate-limit|arp-inspection}'], modes: CFG, kinds: SW,
+    h: (c) => {
+      const er = (c.d.errRecovery ??= { causes: [] });
+      er.causes = er.causes.filter((x) => x !== c.v[3]);
+      if (!c.no) er.causes.push(c.v[3]!);
+    },
+  },
+  {
+    p: ['errdisable recovery interval <n>'], noP: ['errdisable recovery interval', 'errdisable recovery interval <n>'], modes: CFG, kinds: SW,
+    h: (c) => {
+      const n = Number(c.v[3] ?? 300);
+      if (!c.no && (n < 30 || n > 86400)) throw new Invalid(c.at(3));
+      (c.d.errRecovery ??= { causes: [] }).interval = c.no ? undefined : n;
+    },
+  },
+  { p: ['show errdisable recovery'], modes: EXEC, kinds: SW, h: (c) => showErrRecovery(c) },
+
+  // --- DHCP server and relay ---
+  {
+    p: ['ip dhcp pool <word>'], noP: ['ip dhcp pool <word>'], modes: CFG, kinds: ALLDEV,
+    h: (c) => {
+      const dh = dhcpOf(c.d);
+      const name = c.v[3]!;
+      if (c.no) {
+        delete dh.pools[name];
+        dh.bindings = dh.bindings.filter((b) => b.pool !== name);
+        return;
+      }
+      dh.pools[name] ??= {};
+      c.sess.pool = name;
+      c.sess.mode = 'dhcp';
+    },
+  },
+  {
+    p: ['network <ip> <mask>'], noP: ['network', 'network <ip> <mask>'], modes: ['dhcp'], kinds: ALLDEV,
+    h: (c) => {
+      const p = poolOf(c);
+      if (c.no) return void (p.network = p.mask = undefined);
+      if (!isMask(c.v[2]!)) throw new Invalid(c.at(2));
+      p.network = network(c.v[1]!, c.v[2]!);
+      p.mask = c.v[2];
+    },
+  },
+  {
+    p: ['default-router <line>', 'dns-server <line>'], noP: ['default-router', 'dns-server', 'default-router <line>', 'dns-server <line>'], modes: ['dhcp'], kinds: ALLDEV,
+    h: (c) => {
+      const p = poolOf(c);
+      const key = c.v[0] === 'default-router' ? 'gw' : 'dns';
+      if (c.no) return void (p[key] = undefined);
+      const ips = c.v[1]!.split(/\s+/).filter(Boolean);
+      const bad = ips.findIndex((x) => !isIp(x));
+      if (bad >= 0 || ips.length > 8) throw new Invalid(c.at(1) + (bad >= 0 ? bad : 8));
+      p[key] = ips;
+    },
+  },
+  { p: ['domain-name <word>'], noP: ['domain-name', 'domain-name <word>'], modes: ['dhcp'], kinds: ALLDEV, h: (c) => void (poolOf(c).domain = c.no ? undefined : c.v[1]) },
+  {
+    p: ['lease <n> [<n>] [<n>]', 'lease infinite'], noP: ['lease', 'lease <n> [<n>] [<n>]', 'lease infinite'], modes: ['dhcp'], kinds: ALLDEV,
+    h: (c) => void (poolOf(c).lease = c.no ? undefined : c.v.slice(1).filter((x) => x !== undefined).join(' ')),
+  },
+  {
+    p: ['ip dhcp excluded-address <ip> [<ip>]'], noP: ['ip dhcp excluded-address <ip> [<ip>]'], modes: CFG, kinds: ALLDEV,
+    h: (c) => {
+      const a = c.v[3]!;
+      const b = c.v[4] ?? a;
+      if (ipToInt(b) < ipToInt(a)) throw new Invalid(c.at(4));
+      const dh = dhcpOf(c.d);
+      dh.excluded = dh.excluded.filter(([x, y]) => !(x === a && y === b));
+      if (!c.no) dh.excluded.push([a, b]);
+    },
+  },
+  { p: ['service dhcp'], noP: ['service dhcp'], modes: CFG, kinds: ALLDEV, h: (c) => void (dhcpOf(c.d).off = c.no || undefined) },
+  { p: ['ip dhcp relay information trust-all'], noP: ['ip dhcp relay information trust-all'], modes: CFG, kinds: ALLDEV, h: (c) => void (dhcpOf(c.d).trustAll = !c.no || undefined) },
+  {
+    p: ['ip helper-address <ip>'], noP: ['ip helper-address', 'ip helper-address <ip>'], modes: IFM, kinds: L3,
+    h: (c) =>
+      eachIf(c, (f) => {
+        if (isL2(f)) throw new Invalid(c.at(0));
+        const ip = c.v[2];
+        const next = c.no ? (ip ? (f.helper ?? []).filter((x) => x !== ip) : []) : [...new Set([...(f.helper ?? []), ip!])];
+        f.helper = next.length ? next : undefined;
+      }),
+  },
+  { p: ['ip dhcp relay information trusted'], noP: ['ip dhcp relay information trusted'], modes: IFM, kinds: L3, h: (c) => eachIf(c, (f) => void (f.relayTrusted = !c.no || undefined)) },
+  { p: ['show ip dhcp binding', 'show ip dhcp binding <ip>'], modes: EXEC, kinds: ALLDEV, h: (c) => showDhcpBinding(c) },
+  { p: ['show ip dhcp pool', 'show ip dhcp pool <word>'], modes: EXEC, kinds: ALLDEV, h: (c) => showDhcpPool(c) },
+  {
+    p: ['clear ip dhcp binding *', 'clear ip dhcp binding <ip>'], modes: PRIV, kinds: ALLDEV,
+    h: (c) => {
+      const dh = dhcpOf(c.d);
+      dh.bindings = c.v[4] === '*' ? [] : dh.bindings.filter((b) => b.ip !== c.v[4]);
+    },
+  },
+
+  // --- DHCP snooping and dynamic ARP inspection ---
+  { p: ['ip dhcp snooping'], noP: ['ip dhcp snooping'], modes: CFG, kinds: SW, h: (c) => void (snoopOf(c.d).on = !c.no) },
+  {
+    p: ['ip dhcp snooping vlan <vlans>'], noP: ['ip dhcp snooping vlan <vlans>'], modes: CFG, kinds: SW,
+    h: (c) => void (snoopOf(c.d).vlans = setVlans(snoopOf(c.d).vlans, parseVlanList(c.v[4]!)!, c.no)),
+  },
+  { p: ['ip dhcp snooping information option'], noP: ['ip dhcp snooping information option'], modes: CFG, kinds: SW, h: (c) => void (snoopOf(c.d).noOpt82 = c.no || undefined) },
+  { p: ['ip dhcp snooping trust'], noP: ['ip dhcp snooping trust'], modes: IF2, kinds: SW, h: (c) => eachIf(c, (f) => needSwitchport(c, f) && void (f.snoopTrust = !c.no || undefined)) },
+  {
+    p: ['ip dhcp snooping limit rate <n>'], noP: ['ip dhcp snooping limit rate', 'ip dhcp snooping limit rate <n>'], modes: IF2, kinds: SW,
+    h: (c) => eachIf(c, (f) => needSwitchport(c, f) && void (f.snoopRate = c.no ? undefined : Number(c.v[5]))),
+  },
+  {
+    p: ['ip arp inspection vlan <vlans>'], noP: ['ip arp inspection vlan <vlans>'], modes: CFG, kinds: SW,
+    h: (c) => void (daiOf(c.d).vlans = setVlans(daiOf(c.d).vlans, parseVlanList(c.v[4]!)!, c.no)),
+  },
+  { p: ['ip arp inspection trust'], noP: ['ip arp inspection trust'], modes: IF2, kinds: SW, h: (c) => eachIf(c, (f) => needSwitchport(c, f) && void (f.daiTrust = !c.no || undefined)) },
+  { p: ['show ip dhcp snooping'], modes: EXEC, kinds: SW, h: (c) => showSnoop(c) },
+  { p: ['show ip dhcp snooping binding'], modes: EXEC, kinds: SW, h: (c) => showSnoopBinding(c) },
+  { p: ['show ip arp inspection', 'show ip arp inspection vlan <vlans>'], modes: EXEC, kinds: SW, h: (c) => showDai(c) },
+  { p: ['show ip arp inspection interfaces'], modes: EXEC, kinds: SW, h: (c) => showDaiIfs(c) },
+  { p: ['clear ip dhcp snooping binding *', 'clear ip dhcp snooping binding'], modes: PRIV, kinds: SW, h: (c) => void (snoopOf(c.d).bindings = []) },
+  { p: ['clear ip arp inspection statistics'], modes: PRIV, kinds: SW, h: (c) => void (c.d.dai && ((c.d.dai.drops = {}), (c.d.dai.fwd = {}))) },
+
+  // --- telnet (a connection test: the simulator does not open remote sessions) ---
+  {
+    p: ['telnet <ip> [<n>]'], modes: EXEC, kinds: ALLDEV,
+    h: (c) => {
+      const ip = c.v[1]!;
+      const port = c.v[2] ? Number(c.v[2]) : 23;
+      const r = tcpConnect(c.st, c.d, ip, port, c.now);
+      const head = `Trying ${ip}${port !== 23 ? `, ${port}` : ''} ...`;
+      if (r === 'refused') return void c.out.push(head, '% Connection refused by remote host', '');
+      if (r === 'timeout') return void c.out.push(head, '% Connection timed out; remote host not responding', '');
+      if (r === 'unreachable') return void c.out.push(head, '% Destination unreachable; gateway or host down', '');
+      c.out.push(`${head} Open`, '');
+      const target = Object.values(c.st.devices).find((d) => d.ifaces.some((f) => f.ip === ip));
+      const vty = target?.lines.vty ?? [];
+      const login = vty.find((l) => l.startsWith('login')) ?? 'login';
+      if (target && target.kind !== 'host' && login === 'login' && !vty.some((l) => l.startsWith('password'))) c.out.push('', 'Password required, but none set', '');
+      else c.out.push(`[Connected: TCP ${port} on ${target?.hostname ?? ip} accepted the connection. The simulator does not log in to remote devices: use their console.]`, '');
+      c.out.push(`[Connection to ${ip} closed by foreign host]`);
+    },
+  },
+);
+
+// ---------- stage 3 show output ----------
+
+function aclOrder(a: string, b: string) {
+  const na = /^\d+$/.test(a);
+  const nb = /^\d+$/.test(b);
+  if (na && nb) return Number(a) - Number(b);
+  if (na !== nb) return na ? -1 : 1;
+  return a.localeCompare(b);
+}
+
+function showAcl(c: Ctx) {
+  const name = c.v[1] === 'ip' ? c.v[3] : c.v[2];
+  for (const k of Object.keys(c.d.acls ?? {}).sort(aclOrder)) {
+    if (name && k !== name) continue;
+    const acl = c.d.acls![k];
+    c.out.push(`${acl.kind === 'standard' ? 'Standard' : 'Extended'} IP access list ${k}`);
+    for (const e of acl.entries) {
+      if (e.action === 'remark') continue;
+      c.out.push(`    ${e.seq} ${fmtAce(acl, e)}${e.matches ? ` (${e.matches} match${e.matches === 1 ? '' : 'es'})` : ''}`);
+    }
+  }
+}
+
+function showIpInterface(c: Ctx) {
+  const name = c.v[3];
+  const list = name ? [findIface(c.d, name)] : c.d.ifaces;
+  if (name && !list[0]) throw new Invalid(c.at(3));
+  for (const f of list as Iface[]) {
+    c.out.push(`${f.name} is ${lineStatus(c.st, c.d, f)}, line protocol is ${protoUp(c.st, c.d, f) ? 'up' : 'down'}`);
+    if (isL2(f) || !f.ip || !f.mask) {
+      c.out.push('  Internet protocol processing disabled');
+      continue;
+    }
+    c.out.push(`  Internet address is ${f.ip}/${maskToLen(f.mask)}`, '  Broadcast address is 255.255.255.255', '  Address determined by setup command', '  MTU is 1500 bytes');
+    const hs = f.helper ?? [];
+    if (!hs.length) c.out.push('  Helper address is not set');
+    else if (hs.length === 1) c.out.push(`  Helper address is ${hs[0]}`);
+    else c.out.push(`  Helper addresses are ${hs[0]}`, ...hs.slice(1).map((h) => `                       ${h}`));
+    c.out.push(
+      '  Directed broadcast forwarding is disabled',
+      '  Outgoing Common access list is not set ',
+      `  Outgoing access list is ${f.aclOut ?? 'not set'}`,
+      '  Inbound Common access list is not set ',
+      `  Inbound  access list is ${f.aclIn ?? 'not set'}`,
+      '  Proxy ARP is enabled',
+      '  Local Proxy ARP is disabled',
+      '  Security level is default',
+      '  Split horizon is enabled',
+      '  ICMP redirects are always sent',
+      '  ICMP unreachables are always sent',
+      '  ICMP mask replies are never sent',
+    );
+  }
+}
+
+const VIOL = { shutdown: 'Shutdown', restrict: 'Restrict', protect: 'Protect' } as const;
+const PSEC_TAIL = ['Total Addresses in System (excluding one mac per port)     : ', 'Max Addresses limit in System (excluding one mac per port) : 4096'];
+
+function showPsec(c: Ctx) {
+  const ports = c.d.ifaces.filter((f) => f.psec?.on);
+  const extra = ports.reduce((n, f) => n + Math.max(0, f.psec!.macs.length - 1), 0);
+  if (c.v[2] === 'interface') {
+    const f = findIface(c.d, c.v[3]!);
+    if (!f) throw new Invalid(c.at(3));
+    const ps = f.psec;
+    const on = !!ps?.on;
+    const status = !on ? 'Secure-down' : f.errDisabled === 'psecure-violation' ? 'Secure-shutdown' : linkUp(c.st, c.d, f) ? 'Secure-up' : 'Secure-down';
+    const p = ps ?? { max: 1, violation: 'shutdown', macs: [], count: 0, sticky: false, on: false };
+    c.out.push(
+      `Port Security              : ${on ? 'Enabled' : 'Disabled'}`,
+      `Port Status                : ${status}`,
+      `Violation Mode             : ${VIOL[p.violation]}`,
+      `Aging Time                 : ${ps?.aging ?? 0} mins`,
+      'Aging Type                 : Absolute',
+      'SecureStatic Address Aging : Disabled',
+      `Maximum MAC Addresses      : ${p.max}`,
+      `Total MAC Addresses        : ${p.macs.length}`,
+      `Configured MAC Addresses   : ${p.macs.filter((m) => m.type === 'static').length}`,
+      `Sticky MAC Addresses       : ${p.macs.filter((m) => m.type === 'sticky').length}`,
+      `Last Source Address:Vlan   : ${ps?.last ?? '0000.0000.0000:0'}`,
+      `Security Violation Count   : ${p.count}`,
+      '',
+    );
+    return;
+  }
+  if (c.v[2] === 'address') {
+    c.out.push(
+      '               Secure Mac Address Table',
+      '-----------------------------------------------------------------------------',
+      'Vlan    Mac Address       Type                          Ports   Remaining Age',
+      '                                                                   (mins)    ',
+      '----    -----------       ----                          -----   -------------',
+    );
+    for (const f of ports) {
+      for (const m of f.psec!.macs) {
+        const type = m.type === 'static' ? 'SecureConfigured' : m.type === 'sticky' ? 'SecureSticky' : 'SecureDynamic';
+        c.out.push(`${padL(m.vlan, 4)}    ${pad(m.mac, 18)}${pad(type, 30)}${pad(shortIf(f.name), 8)}    -`);
+      }
+    }
+    c.out.push('-----------------------------------------------------------------------------', PSEC_TAIL[0] + extra, PSEC_TAIL[1], '');
+    return;
+  }
+  c.out.push(
+    'Secure Port  MaxSecureAddr  CurrentAddr  SecurityViolation  Security Action',
+    '                (Count)       (Count)          (Count)',
+    '---------------------------------------------------------------------------',
+  );
+  for (const f of ports) {
+    const p = f.psec!;
+    c.out.push(`${padL(shortIf(f.name), 11)}${padL(p.max, 15)}${padL(p.macs.length, 13)}${padL(p.count, 19)}${padL(VIOL[p.violation], 17)}`);
+  }
+  c.out.push('---------------------------------------------------------------------------', PSEC_TAIL[0] + extra, PSEC_TAIL[1], '');
+}
+
+const ERR_CAUSES = ['arp-inspection', 'bpduguard', 'channel-misconfig', 'dhcp-rate-limit', 'link-flap', 'psecure-violation', 'security-violation', 'udld'];
+function showErrRecovery(c: Ctx) {
+  const er = c.d.errRecovery ?? { causes: [] };
+  const on = (k: string) => er.causes.includes('all') || er.causes.includes(k);
+  c.out.push('ErrDisable Reason            Timer Status', '-----------------            --------------');
+  for (const k of ERR_CAUSES) c.out.push(`${pad(k, 29)}${on(k) ? 'Enabled' : 'Disabled'}`);
+  const iv = er.interval ?? 300;
+  c.out.push('', `Timer interval: ${iv} seconds`, '', 'Interfaces that will be enabled at the next timeout:', '');
+  const due = c.d.ifaces.filter((f) => f.errDisabled && on(f.errDisabled));
+  if (due.length) {
+    c.out.push('Interface       Errdisable reason       Time left(sec)', '---------       -----------------       --------------');
+    for (const f of due) c.out.push(`${pad(shortIf(f.name), 16)}${pad(f.errDisabled!, 24)}${padL(Math.max(0, Math.ceil((iv * 1000 - (c.now - (f.errAt ?? c.now))) / 1000)), 14)}`);
+    c.out.push('');
+  }
+}
+
+const clientId = (mac: string) => ('01' + mac.replace(/\./g, '')).replace(/(.{4})(?=.)/g, '$1.');
+function leaseEnd(c: Ctx, at: number, lease?: string) {
+  if (lease === 'infinite') return 'Infinite';
+  const [d = '1', h = '0', m = '0'] = (lease ?? '1').split(' ');
+  const t = new Date(at + ((+d * 24 + +h) * 60 + +m) * 60000);
+  const mon = t.toUTCString().slice(8, 11);
+  const hh = t.getUTCHours() % 12 || 12;
+  return `${mon} ${String(t.getUTCDate()).padStart(2, '0')} ${t.getUTCFullYear()} ${String(hh).padStart(2, '0')}:${String(t.getUTCMinutes()).padStart(2, '0')} ${t.getUTCHours() < 12 ? 'AM' : 'PM'}`;
+}
+
+function showDhcpBinding(c: Ctx) {
+  const dh = c.d.dhcp;
+  c.out.push('Bindings from all pools not associated with VRF:', 'IP address          Client-ID/              Lease expiration        Type', '                    Hardware address/', '                    User name');
+  for (const b of [...(dh?.bindings ?? [])].sort((x, y) => ipToInt(x.ip) - ipToInt(y.ip))) {
+    if (c.v[4] && b.ip !== c.v[4]) continue;
+    c.out.push(`${pad(b.ip, 20)}${pad(clientId(b.mac), 24)}${pad(leaseEnd(c, b.at, dh!.pools[b.pool]?.lease), 24)}Automatic`);
+  }
+}
+
+function showDhcpPool(c: Ctx) {
+  const dh = c.d.dhcp;
+  for (const [name, p] of Object.entries(dh?.pools ?? {})) {
+    if (c.v[4] && name !== c.v[4]) continue;
+    const leased = dh!.bindings.filter((b) => b.pool === name);
+    c.out.push('', `Pool ${name} :`, ' Utilization mark (high/low)    : 100 / 0', ' Subnet size (first/next)       : 0 / 0 ');
+    if (!p.network || !p.mask) {
+      c.out.push(' Total addresses                : 0', ` Leased addresses               : ${leased.length}`, ' Pending event                  : none', ' 0 subnet is currently in the pool');
+      continue;
+    }
+    const size = 2 ** (32 - maskToLen(p.mask));
+    const first = intToIp(ipToInt(p.network) + 1);
+    const last = intToIp(ipToInt(p.network) + size - 2);
+    const next = leased.length ? intToIp(Math.max(...leased.map((b) => ipToInt(b.ip))) + 1) : first;
+    c.out.push(
+      ` Total addresses                : ${size - 2}`,
+      ` Leased addresses               : ${leased.length}`,
+      ' Pending event                  : none',
+      ' 1 subnet is currently in the pool :',
+      ' Current index        IP address range                    Leased addresses',
+      ` ${pad(next, 21)}${pad(first, 17)}- ${pad(last, 18)}${leased.length}`,
+    );
+  }
+}
+
+function showSnoop(c: Ctx) {
+  const sn = c.d.snoop;
+  const on = !!sn?.on;
+  const vl = sn?.vlans ?? [];
+  c.out.push(
+    `Switch DHCP snooping is ${on ? 'enabled' : 'disabled'}`,
+    'Switch DHCP gleaning is disabled',
+    'DHCP snooping is configured on following VLANs:',
+    vl.length ? formatVlanList(vl) : 'none',
+    'DHCP snooping is operational on following VLANs:',
+    on && vl.length ? formatVlanList(vl.filter((v) => vlanExists(c.d, v))) || 'none' : 'none',
+    'DHCP snooping is configured on the following L3 Interfaces:',
+    '',
+    `Insertion of option 82 is ${sn?.noOpt82 ? 'disabled' : 'enabled'}`,
+    '   circuit-id default format: vlan-mod-port',
+    `   remote-id: ${baseMac(c.d)} (MAC)`,
+    'Option 82 on untrusted port is not allowed',
+    'Verification of hwaddr field is enabled',
+    'Verification of giaddr field is enabled',
+    'DHCP snooping trust/rate is configured on the following Interfaces:',
+    '',
+    'Interface                  Trusted    Allow option    Rate limit (pps)',
+    '-----------------------    -------    ------------    ----------------   ',
+  );
+  for (const f of c.d.ifaces.filter((x) => x.snoopTrust || x.snoopRate)) {
+    c.out.push(`${pad(f.name, 27)}${pad(f.snoopTrust ? 'yes' : 'no', 11)}${pad(f.snoopTrust ? 'yes' : 'no', 16)}${f.snoopRate ?? 'unlimited'}`, '  Custom circuit-ids:');
+  }
+}
+
+function showSnoopBinding(c: Ctx) {
+  const bs = c.d.snoop?.bindings ?? [];
+  c.out.push('MacAddress          IpAddress        Lease(sec)  Type           VLAN  Interface', '------------------  ---------------  ----------  -------------  ----  --------------------');
+  for (const b of bs) {
+    const mac = b.mac.replace(/\./g, '').replace(/(..)(?=.)/g, '$1:').toUpperCase();
+    c.out.push(`${pad(mac, 20)}${pad(b.ip, 17)}${pad(Math.max(0, 86400 - Math.floor((c.now - b.at) / 1000)), 12)}${pad('dhcp-snooping', 15)}${pad(b.vlan, 6)}${b.port}`);
+  }
+  c.out.push(`Total number of bindings: ${bs.length}`, '');
+}
+
+function showDai(c: Ctx) {
+  const dai = c.d.dai ?? { vlans: [], drops: {} };
+  const want = c.v[4] ? parseVlanList(c.v[4])! : dai.vlans;
+  c.out.push('', 'Source Mac Validation      : Disabled', 'Destination Mac Validation : Disabled', 'IP Address Validation      : Disabled', '');
+  c.out.push(' Vlan     Configuration    Operation   ACL Match          Static ACL', ' ----     -------------    ---------   ---------          ----------');
+  for (const v of want) {
+    const conf = dai.vlans.includes(v);
+    c.out.push(`${padL(v, 5)}     ${pad(conf ? 'Enabled' : 'Disabled', 17)}${conf && vlanExists(c.d, v) ? 'Active' : 'Inactive'}`);
+  }
+  c.out.push('', ' Vlan     ACL Logging      DHCP Logging      Probe Logging', ' ----     -----------      ------------      -------------');
+  for (const v of want) c.out.push(`${padL(v, 5)}     ${pad('Deny', 17)}${pad('Deny', 18)}Off`);
+  c.out.push('', ' Vlan      Forwarded        Dropped     DHCP Drops      ACL Drops', ' ----      ---------        -------     ----------      ---------');
+  for (const v of want) {
+    const dr = dai.drops[String(v)] ?? 0;
+    c.out.push(`${padL(v, 5)}${padL(dai.fwd?.[String(v)] ?? 0, 15)}${padL(dr, 15)}${padL(dr, 15)}${padL(0, 15)}`);
+  }
+  c.out.push('');
+}
+
+function showDaiIfs(c: Ctx) {
+  c.out.push('', ' Interface        Trust State     Rate (pps)    Burst Interval', ' ---------------  -----------     ----------    --------------');
+  for (const f of c.d.ifaces.filter((x) => x.kind === 'phys' && x.switchport)) {
+    c.out.push(` ${pad(shortIf(f.name), 17)}${pad(f.daiTrust ? 'Trusted' : 'Untrusted', 16)}${padL(f.daiTrust ? 'None' : 15, 10)}${padL(f.daiTrust ? 'N/A' : 1, 18)}`);
+  }
+  c.out.push('');
+}
+
+/** Global running-config lines for stage 3 features. */
+function stage3Global(d: Device): string[] {
+  const l: string[] = [];
+  const dh = d.dhcp;
+  if (dh?.off) l.push('no service dhcp');
+  for (const [a, b] of dh?.excluded ?? []) l.push(`ip dhcp excluded-address ${a}${b !== a ? ' ' + b : ''}`);
+  if (dh?.trustAll) l.push('ip dhcp relay information trust-all');
+  for (const [name, p] of Object.entries(dh?.pools ?? {})) {
+    l.push('!', `ip dhcp pool ${name}`);
+    if (p.network) l.push(` network ${p.network} ${p.mask}`);
+    if (p.gw) l.push(` default-router ${p.gw.join(' ')} `);
+    if (p.dns) l.push(` dns-server ${p.dns.join(' ')} `);
+    if (p.domain) l.push(` domain-name ${p.domain}`);
+    if (p.lease) l.push(` lease ${p.lease}`);
+  }
+  if (dh && (dh.excluded.length || Object.keys(dh.pools).length)) l.push('!');
+  const sn = d.snoop;
+  if (sn?.vlans.length) l.push(`ip dhcp snooping vlan ${formatVlanList(sn.vlans)}`);
+  if (sn?.noOpt82) l.push('no ip dhcp snooping information option');
+  if (sn?.on) l.push('ip dhcp snooping');
+  if (d.dai?.vlans.length) l.push(`ip arp inspection vlan ${formatVlanList(d.dai.vlans)}`);
+  for (const k of d.errRecovery?.causes ?? []) l.push(`errdisable recovery cause ${k}`);
+  if (d.errRecovery?.interval) l.push(`errdisable recovery interval ${d.errRecovery.interval}`);
+  return l;
+}
+
+function stage3Acls(d: Device): string[] {
+  const l: string[] = [];
+  const acls = d.acls ?? {};
+  const keys = Object.keys(acls).sort(aclOrder);
+  for (const k of keys.filter((x) => !acls[x].named)) for (const e of acls[k].entries) l.push(`access-list ${k} ${cfgAce(acls[k], e)}`);
+  for (const k of keys.filter((x) => acls[x].named)) {
+    l.push(`ip access-list ${acls[k].kind} ${k}`);
+    for (const e of acls[k].entries) l.push(` ${cfgAce(acls[k], e)}`);
+  }
+  if (keys.length) l.push('!');
+  return l;
+}
+
+function stage3If(d: Device, f: Iface): string[] {
+  const l: string[] = [];
+  const ps = f.psec;
+  if (ps) {
+    if (ps.max !== 1) l.push(` switchport port-security maximum ${ps.max}`);
+    if (ps.violation !== 'shutdown') l.push(` switchport port-security violation ${ps.violation}`);
+    if (ps.aging) l.push(` switchport port-security aging time ${ps.aging}`);
+    if (ps.sticky) l.push(' switchport port-security mac-address sticky');
+    for (const m of ps.macs) if (m.type === 'sticky') l.push(` switchport port-security mac-address sticky ${m.mac}`);
+    for (const m of ps.macs) if (m.type === 'static') l.push(` switchport port-security mac-address ${m.mac}`);
+    if (ps.on) l.push(' switchport port-security');
+  }
+  if (f.aclIn) l.push(` ip access-group ${f.aclIn} in`);
+  if (f.aclOut) l.push(` ip access-group ${f.aclOut} out`);
+  for (const h of f.helper ?? []) l.push(` ip helper-address ${h}`);
+  if (f.relayTrusted) l.push(' ip dhcp relay information trusted');
+  if (f.daiTrust) l.push(' ip arp inspection trust');
+  if (f.snoopRate) l.push(` ip dhcp snooping limit rate ${f.snoopRate}`);
+  if (f.snoopTrust) l.push(' ip dhcp snooping trust');
+  void d;
+  return l;
+}
+
 interface Pat {
   cmd: Cmd;
   specs: Spec[];
@@ -1044,8 +1675,14 @@ const PIPE = ['include', 'exclude', 'begin', 'section'];
 
 export function execLine(st: SimState, sess: Session, line: string, now = Date.now()): Result {
   const d = st.devices[sess.dev];
-  if (d.kind === 'host') return { out: hostLine(st, d, line, now), logs: {} };
+  if (d.kind === 'host') {
+    const before = snapshot(st);
+    errRecover(st, now);
+    const out = hostLine(st, d, line, now);
+    return { out, logs: logChanges(st, before, now) };
+  }
   const before = snapshot(st);
+  errRecover(st, now);
   const pr = promptOf(d, sess.mode);
   const out: string[] = [];
   let cmdText = line;
@@ -1409,6 +2046,7 @@ function ifaceConfig(d: Device, f: Iface): string[] {
   if (s?.prio !== undefined) l.push(` spanning-tree port-priority ${s.prio}`);
   for (const [v, n] of Object.entries(s?.vlanCost ?? {})) l.push(` spanning-tree vlan ${v} cost ${n}`);
   for (const [v, n] of Object.entries(s?.vlanPrio ?? {})) l.push(` spanning-tree vlan ${v} port-priority ${n}`);
+  l.push(...stage3If(d, f));
   if (f.cdp === false) l.push(' no cdp enable');
   if (f.lldpTx === false) l.push(' no lldp transmit');
   if (f.lldpRx === false) l.push(' no lldp receive');
@@ -1450,6 +2088,7 @@ export function runningConfig(st: SimState, d: Device, header: boolean): string 
     if (d.lb) l.push(`port-channel load-balance ${d.lb}`);
     l.push('!', 'vlan internal allocation policy ascending', '!');
   }
+  l.push(...stage3Global(d));
   for (const f of d.ifaces) {
     l.push(`interface ${f.name}`, ...ifaceConfig(d, f), '!');
   }
@@ -1459,6 +2098,7 @@ export function runningConfig(st: SimState, d: Device, header: boolean): string 
   l.push('ip forward-protocol nd', 'ip http server', 'ip http secure-server', '!');
   for (const r of d.routes) l.push(`ip route ${r.net} ${r.mask}${r.iface ? ' ' + r.iface : ''}${r.nh ? ' ' + r.nh : ''}${r.ad !== 1 ? ' ' + r.ad : ''}`);
   if (d.routes.length) l.push('!');
+  l.push(...stage3Acls(d));
   const banner = d.extra.find((x) => x.startsWith('banner motd'));
   if (banner) l.push(banner, '!');
   l.push('line con 0', ...d.lines.con.map((x) => ' ' + x), 'line vty 0 4', ...(d.lines.vty.length ? d.lines.vty : ['login']).map((x) => ' ' + x));
@@ -1745,7 +2385,8 @@ function showMac(c: Ctx) {
   const vals = c.v.slice(3);
   if (vals[0] === 'count') {
     const n = c.d.mac.filter((e) => c.now - e.at < 300_000).length;
-    c.out.push('', 'Mac Entries for Vlan All:', '---------------------------', `Dynamic Address Count  : ${n}`, `Static  Address Count  : 0`, `Total Mac Addresses    : ${n}`, '');
+    const s = c.d.ifaces.reduce((k, f) => k + (f.psec?.on ? f.psec.macs.length : 0), 0);
+    c.out.push('', 'Mac Entries for Vlan All:', '---------------------------', `Dynamic Address Count  : ${n}`, `Static  Address Count  : ${s}`, `Total Mac Addresses    : ${n + s}`, '');
     return;
   }
   const dyn = vals.includes('dynamic');
@@ -1762,11 +2403,16 @@ function showMac(c: Ctx) {
       n++;
     }
   }
-  const es = c.d.mac
-    .filter((e) => c.now - e.at < 300_000 && (vlan === undefined || e.vlan === vlan) && (!ifn || e.port === ifn))
+  // Port-security addresses are shown as STATIC entries on their port.
+  const secure = c.d.ifaces.filter((f) => f.psec?.on).flatMap((f) => f.psec!.macs.map((m) => ({ vlan: m.vlan, mac: m.mac, port: f.name, type: 'STATIC' })));
+  const es = [
+    ...(dyn ? [] : secure),
+    ...c.d.mac.filter((e) => c.now - e.at < 300_000).map((e) => ({ vlan: e.vlan, mac: e.mac, port: e.port, type: 'DYNAMIC' })),
+  ]
+    .filter((e) => (vlan === undefined || e.vlan === vlan) && (!ifn || e.port === ifn))
     .sort((a, b) => a.vlan - b.vlan || a.mac.localeCompare(b.mac));
   for (const e of es) {
-    c.out.push(`${padL(e.vlan, 4)}    ${pad(e.mac, 18)}${pad('DYNAMIC', 12)}${shortIf(e.port)}`);
+    c.out.push(`${padL(e.vlan, 4)}    ${pad(e.mac, 18)}${pad(e.type, 12)}${shortIf(e.port)}`);
     n++;
   }
   c.out.push(`Total Mac Addresses for this criterion: ${n}`);
@@ -1802,12 +2448,26 @@ function hostHelp() {
     '  ipconfig                         show the address settings',
     '  ipconfig /all                    also show the MAC address',
     '  ipconfig <ip> <mask> [gateway]   set a static address',
+    '  ipconfig /renew                  get an address from DHCP',
+    '  ipconfig /release                give the DHCP address back',
     '  ping <ip> [-n count]             send echo requests',
     '  tracert <ip>                     trace the route',
     '  arp -a                           show the ARP cache',
     '  arp -d                           clear the ARP cache',
+    '  telnet <ip> [port]               test a TCP connection (default port 23)',
+    '  curl <ip>                        fetch a web page (TCP port 80)',
+    '  macaddress <xxxx.xxxx.xxxx>      change this PC\'s MAC address (lab tool)',
     '',
   ].join('\n');
+}
+
+function dhcpServerOf(st: SimState, mac: string) {
+  for (const x of Object.values(st.devices)) {
+    const b = x.dhcp?.bindings.find((y) => y.mac === mac);
+    const p = b && x.dhcp!.pools[b.pool];
+    if (p?.network && p.mask) return (x.ifaces.find((i) => i.ip && sameNet(i.ip, p.network!, p.mask!)) ?? x.ifaces.find((i) => i.ip))?.ip;
+  }
+  return undefined;
 }
 
 function hostLine(st: SimState, d: Device, line: string, now: number): string {
@@ -1818,23 +2478,88 @@ function hostLine(st: SimState, d: Device, line: string, now: number): string {
   const f = d.ifaces[0];
   const out: string[] = [];
   if (cmd === 'help' || cmd === '?') return hostHelp();
+  if (cmd === 'ipconfig' && /^\/renew$/i.test(t[1] ?? '')) {
+    if (h.ip && !h.dhcp) return 'The operation failed as no adapter is in the state permissible for this operation.\n(This PC has a static address. Type ipconfig /renew again after ipconfig /release to switch it to DHCP.)\n';
+    const ack = dhcpRenew(st, d, now);
+    d.arp = [];
+    if (!ack?.yiaddr) {
+      // Windows falls back to an APIPA address when no DHCP server answers
+      const m = f.mac.replace(/\./g, '');
+      h.ip = `169.254.${parseInt(m.slice(8, 10), 16) || 1}.${parseInt(m.slice(10, 12), 16) || 1}`;
+      h.mask = '255.255.0.0';
+      h.gw = undefined;
+      h.dhcp = true;
+      return 'An error occurred while renewing interface eth0 : unable to contact your DHCP server. Request has timed out.\n';
+    }
+    Object.assign(h, { ip: ack.yiaddr, mask: ack.mask, gw: ack.gw, dns: ack.dns, dhcp: true });
+    return hostLine(st, d, 'ipconfig', now);
+  }
+  if (cmd === 'ipconfig' && /^\/release$/i.test(t[1] ?? '')) {
+    if (!h.dhcp && h.ip) {
+      // Switch a statically addressed PC to DHCP (like ticking "Obtain an IP address automatically")
+      h.ip = h.mask = h.gw = h.dns = undefined;
+      h.dhcp = true;
+      d.arp = [];
+      return hostLine(st, d, 'ipconfig', now);
+    }
+    // DHCPRELEASE: the server frees the binding
+    for (const x of Object.values(st.devices)) if (x.dhcp) x.dhcp.bindings = x.dhcp.bindings.filter((b) => b.mac !== f.mac);
+    h.ip = h.mask = h.gw = h.dns = undefined;
+    d.arp = [];
+    return hostLine(st, d, 'ipconfig', now);
+  }
+  if (cmd === 'macaddress') {
+    const m = (t[1] ?? '').toLowerCase();
+    if (!/^[0-9a-f]{4}\.[0-9a-f]{4}\.[0-9a-f]{4}$/.test(m)) return 'Usage: macaddress xxxx.xxxx.xxxx\n';
+    f.mac = m;
+    d.arp = [];
+    return `MAC address of eth0 is now ${m}\n`;
+  }
+  if (cmd === 'telnet' || cmd === 'curl') {
+    const ip = (t[1] ?? '').replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+    if (!isIp(ip)) return cmd === 'curl' ? `curl: (6) Could not resolve host: ${t[1] ?? ''}\n` : 'Usage: telnet <ip> [port]\n';
+    const port = cmd === 'curl' ? 80 : Number(t[2] ?? 23);
+    const r = tcpConnect(st, d, ip, port, now);
+    const target = Object.values(st.devices).find((x) => x.ifaces.some((i) => i.ip === ip) || x.host?.ip === ip);
+    if (cmd === 'curl') {
+      if (r === 'open') return `<html><body><h1>It works!</h1><p>Web server on ${target?.name ?? ip}</p></body></html>\n`;
+      if (r === 'refused') return `curl: (7) Failed to connect to ${ip} port 80: Connection refused\n`;
+      if (r === 'unreachable') return `curl: (7) Failed to connect to ${ip} port 80: No route to host\n`;
+      return `curl: (28) Failed to connect to ${ip} port 80: Connection timed out\n`;
+    }
+    if (r === 'open') {
+      const vty = target?.lines.vty ?? [];
+      const login = vty.find((l) => l.startsWith('login')) ?? 'login';
+      if (target && target.kind !== 'host' && login === 'login' && !vty.some((l) => l.startsWith('password'))) return `Connecting To ${ip}...\n\nPassword required, but none set\n\nConnection to host lost.\n`;
+      return `Connecting To ${ip}...\n[Connected: TCP ${port} on ${target?.hostname ?? ip} accepted the connection. The simulator does not log in to remote devices: use their console.]\n\nConnection to host lost.\n`;
+    }
+    return `Connecting To ${ip}...Could not open connection to the host, on port ${port}: Connect failed\n`;
+  }
   if (cmd === 'ipconfig') {
     if (t[1] && isIp(t[1])) {
       if (!t[2] || !isMask(t[2]) || (t[3] && !isIp(t[3]))) return 'Usage: ipconfig <ip> <mask> [gateway]\n';
       h.ip = t[1];
       h.mask = t[2];
       h.gw = t[3];
+      h.dhcp = undefined;
       d.arp = [];
       return '';
     }
     out.push('', 'Ethernet adapter eth0:', '');
-    if (t[1]?.toLowerCase() === '/all') out.push(`   Physical Address. . . . . . . . . : ${f.mac.replace(/\./g, '').replace(/(..)(?=.)/g, '$1-').toUpperCase()}`);
+    const all = t[1]?.toLowerCase() === '/all';
+    if (all) {
+      out.push(`   Physical Address. . . . . . . . . : ${f.mac.replace(/\./g, '').replace(/(..)(?=.)/g, '$1-').toUpperCase()}`);
+      out.push(`   DHCP Enabled. . . . . . . . . . . : ${h.dhcp ? 'Yes' : 'No'}`);
+    }
+    const apipa = h.ip?.startsWith('169.254.');
     out.push(
-      `   IPv4 Address. . . . . . . . . . . : ${h.ip ?? '0.0.0.0'}`,
+      `   ${apipa ? 'Autoconfiguration IPv4 Address. . ' : 'IPv4 Address. . . . . . . . . . . '}: ${h.ip ?? '0.0.0.0'}`,
       `   Subnet Mask . . . . . . . . . . . : ${h.mask ?? '0.0.0.0'}`,
       `   Default Gateway . . . . . . . . . : ${h.gw ?? '0.0.0.0'}`,
-      '',
     );
+    if (all && h.dhcp && !apipa) out.push(`   DHCP Server . . . . . . . . . . . : ${dhcpServerOf(st, f.mac) ?? '0.0.0.0'}`);
+    if (all) out.push(`   DNS Servers . . . . . . . . . . . : ${h.dns ?? '0.0.0.0'}`);
+    out.push('');
     return out.join('\n') + '\n';
   }
   if (cmd === 'ping') {
@@ -1849,7 +2574,7 @@ function hostLine(st: SimState, d: Device, line: string, now: number): string {
       if (ev?.type === 'echo-reply') {
         ok++;
         out.push(`Reply from ${dst}: bytes=32 time<1ms TTL=${ev.ttl}`);
-      } else if (ev?.type === 'unreach') out.push(`Reply from ${ev.from}: Destination host unreachable.`);
+      } else if (ev?.type === 'unreach') out.push(`Reply from ${ev.from}: ${ev.code === 0 ? 'Destination net unreachable.' : 'Destination host unreachable.'}`);
       else if (ev?.type === 'ttl-exceeded') out.push(`Reply from ${ev.from}: TTL expired in transit.`);
       else if (!h.ip || !h.mask || (!sameNet(dst, h.ip, h.mask) && !h.gw)) out.push('PING: transmit failed. General failure. ');
       else out.push('Request timed out.');
