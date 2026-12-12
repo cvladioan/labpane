@@ -4,12 +4,13 @@ import type { ChatMessage, Concept, PaneState, ServerEvent, TopoView } from './t
 import { Chat, type Activity } from './components/Chat';
 import { Pane } from './components/Pane';
 import { CourseNav } from './components/CourseNav';
+import { ExamView } from './components/ExamView';
 
 const emptyPane: PaneState = { activeTab: 'topology', diagrams: [] };
 
 export default function App() {
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
-  const [current, setCurrent] = useState<string | null>(() => location.hash.slice(1) || null);
+  const [current, setCurrent] = useState<string | null>(() => (location.hash === '#exam' ? null : location.hash.slice(1) || null));
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [pane, setPane] = useState<PaneState>(emptyPane);
   const [concepts, setConcepts] = useState<Concept[]>([]);
@@ -24,6 +25,7 @@ export default function App() {
   const [split, setSplit] = useState(() => Number(localStorage.getItem('labpane.split')) || 38);
   const [menu, setMenu] = useState(false);
   const [chapters, setChapters] = useState<CourseChapter[]>([]);
+  const [examMode, setExamMode] = useState(() => location.hash === '#exam' || !!localStorage.getItem('labpane.exam'));
   // Desktop: remember open/closed. Phone: the menu overlays the app, so it starts closed.
   const [navOpen, setNavOpen] = useState(() => window.innerWidth > 900 && localStorage.getItem('labpane.nav') !== '0');
   useEffect(() => {
@@ -165,6 +167,7 @@ export default function App() {
   };
 
   const openModule = async (m: CourseModule) => {
+    setExamMode(false);
     if (window.innerWidth <= 900) toggleNav(false);
     if (m.session && sessions.some((s) => s.id === m.session)) return setCurrent(m.session);
     const s = await api.createModule(track, m.id);
@@ -173,6 +176,7 @@ export default function App() {
     setCurrent(s.id);
   };
   const openFree = async () => {
+    setExamMode(false);
     if (window.innerWidth <= 900) toggleNav(false);
     const free = sessions.find((s) => !s.module);
     if (free) return setCurrent(free.id);
@@ -245,7 +249,7 @@ export default function App() {
     };
   }, [split]);
 
-  const title = sessions.find((s) => s.id === current)?.title ?? 'Labpane';
+  const title = examMode ? 'Mock exam' : sessions.find((s) => s.id === current)?.title ?? 'Labpane';
   const mod = currentModule ? chapters.flatMap((c) => c.modules).find((m) => m.id === currentModule) : undefined;
   const moduleWelcome = mod && {
     title: mod.title,
@@ -299,14 +303,29 @@ export default function App() {
       {navOpen && (
         <CourseNav
           chapters={chapters}
-          currentModule={currentModule}
+          currentModule={examMode ? null : currentModule}
           open={navOpen}
           onClose={() => toggleNav(false)}
           onOpen={openModule}
           onFree={openFree}
-          freeActive={!!currentSession && !currentModule}
+          freeActive={!examMode && !!currentSession && !currentModule}
+          onExam={() => {
+            if (window.innerWidth <= 900) toggleNav(false);
+            setExamMode(true);
+          }}
+          examActive={examMode}
         />
       )}
+      {examMode ? (
+        <main className="exam-main">
+          <ExamView
+            onOpenModule={(id) => {
+              const m = chapters.flatMap((c) => c.modules).find((x) => x.id === id);
+              if (m) openModule(m);
+            }}
+          />
+        </main>
+      ) : (
       <main ref={mainRef} className="split" style={{ gridTemplateColumns: `${split}% 6px 1fr` }}>
         <Chat
           messages={messages}
@@ -345,6 +364,7 @@ export default function App() {
           onAsk={(t) => sendText(t)}
         />
       </main>
+      )}
       </div>
     </div>
   );

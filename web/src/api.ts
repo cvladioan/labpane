@@ -42,7 +42,44 @@ async function j<T>(res: Response): Promise<T> {
 
 const json = (body: unknown) => ({ headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 
+export interface ExamItemView {
+  id: string;
+  type: 'mcq' | 'short' | string;
+  prompt: string;
+  options?: string[];
+  kind?: string;
+  module: string;
+  moduleTitle: string;
+  domain: string;
+}
+export interface ExamDomainResult { id: string; name: string; weight: number; correct: number; total: number }
+export interface ExamResult {
+  score: number;
+  correct: number;
+  total: number;
+  target: number;
+  domains: ExamDomainResult[];
+  weakest: { module: string; title: string; correct: number; total: number; pct: number }[];
+  review: { id: string; prompt: string; options?: string[]; given?: string | number; expected: string; correct: boolean; explain?: string; module: string; moduleTitle: string; domain: string }[];
+}
+export interface ExamState {
+  id: string;
+  size: number;
+  startedAt: string;
+  finishedAt: string | null;
+  durationSec: number;
+  items: ExamItemView[];
+  answers: Record<string, string | number>;
+  result?: ExamResult;
+}
+export interface ExamSummary { id: string; size: number; startedAt: string; finishedAt: string | null; score?: number; domains?: ExamDomainResult[] }
+
 export const api = {
+  exams: (track = 'ccna') => fetch(`/api/exams?track=${track}`).then(j<ExamSummary[]>),
+  examStart: (size: number, track = 'ccna') => fetch('/api/exams', { method: 'POST', ...json({ track, size }) }).then(j<ExamState>),
+  exam: (id: string) => fetch(`/api/exams/${id}`).then(j<ExamState>),
+  examSave: (id: string, answers: Record<string, string | number>) => fetch(`/api/exams/${id}/answers`, { method: 'PUT', ...json({ answers }) }).then(j),
+  examSubmit: (id: string, answers: Record<string, string | number>) => fetch(`/api/exams/${id}/submit`, { method: 'POST', ...json({ answers }) }).then(j<ExamResult>),
   logout: () => fetch('/api/auth/logout', { method: 'POST' }).then(() => window.dispatchEvent(new Event('labpane:unauthorized'))),
   sessions: () => fetch('/api/sessions').then(j<SessionInfo[]>),
   create: (track = 'ccna') => fetch('/api/sessions', { method: 'POST', ...json({ track }) }).then(j<SessionInfo>),

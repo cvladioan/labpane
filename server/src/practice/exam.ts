@@ -1,0 +1,180 @@
+// Timed mock exams: mixed items from every chapter, weighted like the CCNA v2.0 blueprint,
+// no feedback until the end, then a score per exam domain.
+import { randomUUID } from 'node:crypto';
+import { db } from '../db.js';
+import { loadCourse, type ModuleDef } from './course.js';
+import { generate } from './generators.js';
+import { checkAnswer } from './check.js';
+import { allItems, publicItem, recordAttempt } from './engine.js';
+import { rng } from './rng.js';
+import type { PracticeItem } from './types.js';
+
+export const DOMAINS = [
+  { id: '1', name: 'Network infrastructure and connectivity', weight: 0.25 },
+  { id: '2', name: 'Switching and network access', weight: 0.25 },
+  { id: '3', name: 'IP routing', weight: 0.2 },
+  { id: '4', name: 'Network services and security', weight: 0.2 },
+  { id: '5', name: 'AI, network operations and management', weight: 0.1 },
+] as const;
+export const EXAM_SIZES = [20, 50, 100] as const;
+export const SECONDS_PER_ITEM = 72; // 100 items in 120 minutes
+export const PASS_TARGET = 0.85; // Cisco does not publish a cut score; aim well above ~82%
+
+db.exec(`CREATE TABLE IF NOT EXISTS exams (
+  id TEXT PRIMARY KEY,
+  track TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  items TEXT NOT NULL,
+  answers TEXT,
+  result TEXT,
+  started_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  finished_at TEXT
+);`);
+
+interface ExamItem {
+  item: PracticeItem;
+  module: string;
+  moduleTitle: string;
+  domain: string;
+}
+interface ExamRow {
+  id: string;
+  track: string;
+  size: number;
+  items: string;
+  answers: string | null;
+  result: string | null;
+  started_at: string;
+  finished_at: string | null;
+}
+
+const domainOf = (m: ModuleDef) => (m.exam?.[0] ?? '').split('.')[0];
+const autoGraded = (it: PracticeItem) => it.type === 'mcq' || it.type === 'short';
+
+/** Pick `size` items: per-domain counts by blueprint weight, ~1 in 4 from generators, no module over-represented. */
+export function buildExam(track: string, size: number, seed = Date.now()): ExamItem[] {
+  const course = loadCourse(track);
+  if (!course) throw new Error('No course for this track');
+  const r = rng(seed);
+  const mods = course.chapters.flatMap((c) => c.modules).filter((m) => !m.optional && !m.id.startsWith('ch12'));
+  const counts = DOMAINS.map((d) => Math.round(size * d.weight));
+  counts[0] += size - counts.reduce((a, b) => a + b, 0);
+  const out: ExamItem[] = [];
+  DOMAINS.forEach((d, di) => {
+    const dm = mods.filter((m) => domainOf(m) === d.id);
+    if (!dm.length) return;
+    // Round-robin over shuffled modules so the domain's topics are spread.
+    const queues = r.shuffle(dm).map((m) => ({ m, items: r.shuffle(allItems(m).filter(autoGraded)), gens: m.generators }));
+    let need = counts[di];
+    let guard = 0;
+    while (need > 0 && guard++ < 5000) {
+      const q = queues[guard % queues.length];
+      let it: PracticeItem | undefined;
+      if (q.gens.length && r.next() < 0.25) {
+        const g = r.pick(q.gens);
+        const cand = generate(g.type, r.int(1, 2 ** 30));
+        if (autoGraded(cand)) it = cand;
+      }
+      it ??= q.items.pop();
+      if (!it) continue;
+      out.push({ item: it, module: q.m.id, moduleTitle: q.m.title, domain: d.id });
+      need--;
+    }
+  });
+  return r.shuffle(out);
+}
+
+const viewOf = (e: ExamItem) => ({ ...publicItem(e.item), hints: undefined, module: e.module, moduleTitle: e.moduleTitle, domain: e.domain });
+
+export function startExam(track: string, size: number) {
+  if (!(EXAM_SIZES as readonly number[]).includes(size)) throw new Error('bad size');
+  const items = buildExam(track, size);
+  const id = randomUUID();
+  db.prepare('INSERT INTO exams (id, track, size, items) VALUES (?, ?, ?, ?)').run(id, track, items.length, JSON.stringify(items));
+  return getExam(id)!;
+}
+
+export function getExam(id: string) {
+  const row = db.prepare('SELECT * FROM exams WHERE id = ?').get(id) as ExamRow | undefined;
+  if (!row) return undefined;
+  const items = JSON.parse(row.items) as ExamItem[];
+  return {
+    id: row.id,
+    size: row.size,
+    startedAt: row.started_at,
+    finishedAt: row.finished_at,
+    durationSec: row.size * SECONDS_PER_ITEM,
+    items: items.map(viewOf),
+    answers: row.answers ? JSON.parse(row.answers) : {},
+    result: row.result ? JSON.parse(row.result) : undefined,
+  };
+}
+
+/** Save answers in progress (so a reload does not lose them). */
+export function saveAnswers(id: string, answers: Record<string, string | number>) {
+  const row = db.prepare('SELECT finished_at FROM exams WHERE id = ?').get(id) as { finished_at: string | null } | undefined;
+  if (!row || row.finished_at) return false;
+  db.prepare('UPDATE exams SET answers = ? WHERE id = ?').run(JSON.stringify(answers ?? {}), id);
+  return true;
+}
+
+export function submitExam(id: string, answers: Record<string, string | number>) {
+  const row = db.prepare('SELECT * FROM exams WHERE id = ?').get(id) as ExamRow | undefined;
+  if (!row) return undefined;
+  if (row.result) return JSON.parse(row.result);
+  const items = JSON.parse(row.items) as ExamItem[];
+  const per = new Map<string, { correct: number; total: number }>();
+  const perModule = new Map<string, { title: string; correct: number; total: number }>();
+  const review = items.map((e) => {
+    const a = answers?.[e.item.id];
+    const given = a === undefined || a === '' ? undefined : a;
+    const res = given === undefined ? { correct: false, expected: e.item.type === 'mcq' ? e.item.options![e.item.answer as number] : String([e.item.answer].flat()[0]) } : checkAnswer(e.item, given)!;
+    const d = per.get(e.domain) ?? { correct: 0, total: 0 };
+    d.total++;
+    if (res.correct) d.correct++;
+    per.set(e.domain, d);
+    const pm = perModule.get(e.module) ?? { title: e.moduleTitle, correct: 0, total: 0 };
+    pm.total++;
+    if (res.correct) pm.correct++;
+    perModule.set(e.module, pm);
+    // Exam answers count as practice too, so misses come back in the module.
+    if (given !== undefined) recordAttempt(row.track, e.module, e.item.id, String(given), res.correct);
+    return {
+      id: e.item.id,
+      type: e.item.type,
+      prompt: e.item.prompt,
+      options: e.item.options,
+      given: e.item.type === 'mcq' && given !== undefined ? e.item.options![Number(given)] : given,
+      expected: res.expected,
+      correct: res.correct,
+      explain: e.item.explain,
+      module: e.module,
+      moduleTitle: e.moduleTitle,
+      domain: e.domain,
+    };
+  });
+  const correct = review.filter((x) => x.correct).length;
+  const result = {
+    score: items.length ? correct / items.length : 0,
+    correct,
+    total: items.length,
+    target: PASS_TARGET,
+    domains: DOMAINS.map((d) => ({ id: d.id, name: d.name, weight: d.weight, ...(per.get(d.id) ?? { correct: 0, total: 0 }) })),
+    weakest: [...perModule.entries()]
+      .map(([module, v]) => ({ module, ...v, pct: v.correct / v.total }))
+      .filter((m) => m.correct < m.total)
+      .sort((a, b) => a.pct - b.pct || b.total - a.total)
+      .slice(0, 5),
+    review,
+  };
+  db.prepare("UPDATE exams SET answers = ?, result = ?, finished_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(JSON.stringify(answers ?? {}), JSON.stringify(result), id);
+  return result;
+}
+
+export function listExams(track: string) {
+  const rows = db.prepare('SELECT id, size, result, started_at, finished_at FROM exams WHERE track = ? ORDER BY started_at DESC LIMIT 50').all(track) as Pick<ExamRow, 'id' | 'size' | 'result' | 'started_at' | 'finished_at'>[];
+  return rows.map((r) => {
+    const res = r.result ? JSON.parse(r.result) : undefined;
+    return { id: r.id, size: r.size, startedAt: r.started_at, finishedAt: r.finished_at, score: res?.score, domains: res?.domains };
+  });
+}

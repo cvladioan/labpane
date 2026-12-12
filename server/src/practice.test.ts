@@ -132,3 +132,18 @@ test('typed IOS commands accept abbreviations and interface variants', () => {
   assert.ok(!ok('interface fa0/1', 'int gi0/1'));
   assert.ok(!ok('store-and-forward', 'store'));
 });
+
+test('mock exam: blueprint weights, no answers in the view, scoring per domain', async () => {
+  const exam = await import('./practice/exam.js');
+  const e = exam.startExam('ccna', 100);
+  assert.equal(e.items.length, 100);
+  const by = (d: string) => e.items.filter((i) => i.domain === d).length;
+  assert.deepEqual(['1', '2', '3', '4', '5'].map(by), [25, 25, 20, 20, 10]);
+  assert.equal(new Set(e.items.map((i) => i.id)).size, 100);
+  assert.ok(e.items.every((i: any) => i.answer === undefined && i.explain === undefined));
+  const res = exam.submitExam(e.id, { [e.items[0].id]: 0 });
+  assert.equal(res.total, 100);
+  assert.equal(res.domains.reduce((a: number, d: any) => a + d.total, 0), 100);
+  assert.ok(res.review.every((r: any) => r.expected !== undefined));
+  assert.equal(exam.listExams('ccna')[0].id, e.id);
+});

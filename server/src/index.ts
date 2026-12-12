@@ -11,6 +11,7 @@ import { runTurn, stopTurn, isRunning } from './tutor.js';
 import { emptyPane, type PaneState, type ServerEvent } from './types.js';
 import { publicPane, checkPrediction, predictionMessage } from './pane.js';
 import { loadCourse, findModule } from './practice/course.js';
+import { startExam, getExam, saveAnswers, submitExam, listExams } from './practice/exam.js';
 import { moduleStats, allItems } from './practice/engine.js';
 import { PracticeError, practiceNext, practiceAnswer, checkLabItem, refreshStats, showPracticeTopology, topologyFor } from './practice/service.js';
 import { labsAvailable, listLabs, getLab, deployLab, destroyLab, openShell } from './labs.js';
@@ -116,6 +117,23 @@ app.post<{ Body: { track?: string; title?: string; module?: string } }>('/api/se
   }
   return { id: s.id, title: s.title, track: s.track, module: s.module, created_at: s.created_at, updated_at: s.updated_at };
 });
+
+// Timed mock exams across the whole course.
+app.get<{ Querystring: { track?: string } }>('/api/exams', async (req) => listExams(req.query.track ?? 'ccna'));
+app.post<{ Body: { track?: string; size?: number } }>('/api/exams', async (req, reply) => {
+  try {
+    return startExam(req.body?.track ?? 'ccna', Number(req.body?.size ?? 50));
+  } catch (e: any) {
+    return reply.code(400).send({ error: String(e?.message ?? e) });
+  }
+});
+app.get<{ Params: { id: string } }>('/api/exams/:id', async (req, reply) => getExam(req.params.id) ?? reply.code(404).send({ error: 'Not found' }));
+app.put<{ Params: { id: string }; Body: { answers?: Record<string, string | number> } }>('/api/exams/:id/answers', async (req, reply) =>
+  saveAnswers(req.params.id, req.body?.answers ?? {}) ? { ok: true } : reply.code(409).send({ error: 'Exam is finished or missing' }),
+);
+app.post<{ Params: { id: string }; Body: { answers?: Record<string, string | number> } }>('/api/exams/:id/submit', async (req, reply) =>
+  submitExam(req.params.id, req.body?.answers ?? {}) ?? reply.code(404).send({ error: 'Not found' }),
+);
 
 // Course outline with progress, and the latest session for each module.
 app.get<{ Querystring: { track?: string } }>('/api/course', async (req, reply) => {
