@@ -188,6 +188,34 @@ modules:
     - {node: R1, command: show ipv6 interface brief, expect: '^GigabitEthernet0/0\s+\[up/up\]\n    FE80::1\n    2001:DB8:1:1::1$', label: 'G0/0 has FE80::1 and 2001:DB8:1:1::1'}
     - {node: PC2, command: 'ping 2001:db8:1:1::1', expect: 'Reply from 2001:db8:1:1::1: time', label: PC2 reaches R1}
     explain: 'IOS prints IPv6 addresses compressed and in capitals: leading zeros dropped in each group, the longest run of zero groups replaced by ::. A manual link-local address like FE80::1 is easy to use as a gateway, which is why PC2 is set to fe80::1.'
+  - id: sim2
+    type: lab
+    lab: v6-addr
+    level: 2
+    prompt: 'IPv6 addressing lab: give R1 G0/0 the address 2001:0DB8:0000:000A:0000:0000:0000:0001/64, typed out in full. Then see how IOS shows it, and ping R2 (2001:db8:0:a::2).'
+    hints: ['`interface g0/0`, `ipv6 address 2001:0DB8:0000:000A:0000:0000:0000:0001/64`', '`show ipv6 interface brief`: leading zeros dropped, one run of zero groups replaced by ::.']
+    checks:
+    - {node: R1, command: show ipv6 interface brief, expect: '^    2001:DB8:0:A::1$', label: 'IOS shows 2001:DB8:0:A::1'}
+    - {node: R1, command: 'ping 2001:db8:0:a::2', expect: '!!!!', label: R1 reaches R2}
+    explain: 'IOS always prints the shortest form: leading zeros removed in every group (0DB8 -> DB8, 000A -> A), and the longest run of all-zero groups written as ::. You may type either form; they are the same address.'
+  - id: sim3
+    type: lab
+    lab: v6-addr
+    level: 3
+    prompt: Give R1 G0/1 an address in 2001:db8:0:b::/64 with an EUI-64 interface ID. Before checking, predict the interface ID from G0/1's MAC address.
+    hints: ['`show interfaces g0/1` shows the MAC. Split it in half, insert FFFE, and flip the 7th bit of the first byte.', '`ipv6 address 2001:db8:0:b::/64 eui-64`']
+    checks:
+    - {node: R1, command: show ipv6 interface brief, expect: '^    2001:DB8:0:B:[0-9A-F:]*FF:FE[0-9A-F:]+$', label: 'G0/1 has an EUI-64 address (FF:FE in the middle)'}
+    explain: 'EUI-64 builds the 64-bit interface ID from the 48-bit MAC: first half, FFFE, second half, with the universal/local bit (0x02 in the first byte) flipped. MAC 0c1a.04cc.b802 gives 0E1A:04FF:FECC:B802, printed as E1A:4FF:FECC:B802.'
+  - id: sim4
+    type: lab
+    lab: v6-addr
+    level: 2
+    prompt: 'Ping R2 using an untidy but valid form of its address, 2001:0db8:0:000a::0002 (it works), then read R1''s IPv6 neighbor table: how does IOS write R2''s address?'
+    hints: ['`ping 2001:0db8:0:000a::0002` on R1.', '`show ipv6 neighbors` (the IPv6 version of the ARP table).']
+    checks:
+    - {node: R1, command: show ipv6 neighbors, expect: '^2001:DB8:0:A::2\s', label: 'R1 lists R2 as 2001:DB8:0:A::2'}
+    explain: 'Leading zeros inside a group can always be dropped, and :: can stand for one run of zero groups. Whatever form you type, IOS stores and shows the canonical compressed form, which is why comparing addresses by eye works best in that form.'
 - id: ch03-types
   title: Address types
   topology: ccna-ipv6
@@ -367,6 +395,44 @@ modules:
     - {node: R1, command: show ipv6 interface g0/1, expect: 'link-local address is FE80::[0-9A-F:]+ ', label: G0/1 has a link-local address}
     - {node: R1, command: show ipv6 interface g0/1, expect: No global unicast address is configured, label: and no global address}
     explain: Every IPv6 interface has a link-local address (FE80::/10). Without a manual one, IOS builds it from the interface MAC with EUI-64. Link-local addresses never leave the link, but they are enough for neighbour discovery and routing protocols.
+  - id: sim2
+    type: lab
+    lab: v6-addr
+    level: 2
+    prompt: 'IPv6 addressing lab: R1 G0/2 should have IPv6 but no global address (a link that only needs link-local). Check which addresses it has.'
+    hints: ['`ipv6 enable` on G0/2 creates only the link-local address (if the previous task did not already).', '`show ipv6 interface brief`']
+    checks:
+    - {node: R1, command: show ipv6 interface brief, expect: '^GigabitEthernet0/2\s+\[up/up\]\n    FE80::[0-9A-F:]+$', label: G0/2 has only a link-local address}
+    explain: Every IPv6 interface has a link-local address (FE80::/10). `ipv6 enable` gives an interface just that; any global address also creates one automatically.
+  - id: sim3
+    type: lab
+    lab: v6-addr
+    level: 2
+    prompt: 'Make R1''s link-local address easy to read: FE80::1 on G0/0, G0/1 and G0/2.'
+    hints: ['On each interface: `ipv6 address fe80::1 link-local`.']
+    checks:
+    - {node: R1, command: show ipv6 interface g0/0, expect: 'link-local address is FE80::1 ', label: 'G0/0 uses FE80::1'}
+    - {node: R1, command: show ipv6 interface g0/1, expect: 'link-local address is FE80::1 ', label: 'G0/1 uses FE80::1'}
+    - {node: R1, command: show ipv6 interface g0/2, expect: 'link-local address is FE80::1 ', label: 'G0/2 uses FE80::1'}
+    explain: The same link-local address can be reused on every interface of a router, because it only has to be unique on each link. Short link-locals make next hops and neighbor tables much easier to read.
+  - id: sim4
+    type: lab
+    lab: v6-addr
+    level: 2
+    prompt: 'Add a unique local address for internal management: Loopback0 on R1 with FD00:0:0:1::1/64.'
+    hints: ['`interface loopback 0`, `ipv6 address fd00:0:0:1::1/64`.']
+    checks:
+    - {node: R1, command: show ipv6 interface brief, expect: '^Loopback0\s+\[up/up\]\n    FE80::[0-9A-F:]+\n    FD00:0:0:1::1$', label: 'Loopback0 has FD00:0:0:1::1'}
+    explain: 'Unique local addresses (FC00::/7, in practice FD00::/8) are the IPv6 version of private addresses: routable inside the organisation, never on the internet.'
+  - id: sim5
+    type: lab
+    lab: v6-addr
+    level: 3
+    prompt: 'Look at the multicast groups R1 G0/0 has joined. Then turn R1 into an IPv6 router and look again: which group appears, and what is it for?'
+    hints: ['`show ipv6 interface g0/0`: Joined group address(es).', '`ipv6 unicast-routing` in global configuration.']
+    checks:
+    - {node: R1, command: show ipv6 interface g0/0, expect: '^    FF02::2$', label: 'R1 G0/0 has joined FF02::2 (all routers)'}
+    explain: FF02::1 is all nodes, FF02::2 all routers (joined only once the device routes IPv6), and FF02::1:FFxx:xxxx is the solicited-node group for each address, which neighbor discovery uses instead of broadcasts.
 - id: ch03-slaac
   title: SLAAC, EUI-64 and NDP
   topology: ccna-ipv6

@@ -5,6 +5,7 @@ modules:
 - id: ch01-cli
   title: The Cisco CLI and device basics
   topology: ccna-reference
+  lab: basics-lab
   exam: ['2.4']
   objectives: ['Move between user, privileged and configuration modes', Know running vs startup config and save your work, 'Do the first-day setup: hostname, passwords, banner, management IP, show commands']
   target: 60
@@ -658,6 +659,58 @@ modules:
     options: [The secret is hashed with scrypt, It is the 9th password set, It is the clear text length, It is encrypted with type 7]
     prompt: '`show running-config` shows "enable secret 9 $9$..." What does the 9 mean?'
     type: mcq
+  - id: sim1
+    type: lab
+    lab: basics-lab
+    level: 1
+    prompt: 'Office basics lab: on SW1, set the hostname to HQ-SW1 and protect privileged EXEC mode with the enable secret Cl4ss!'
+    hints: ['`configure terminal`, then `hostname HQ-SW1`: the prompt changes at once.', '`enable secret Cl4ss!`']
+    checks:
+    - {node: SW1, command: show running-config | include hostname, expect: ^hostname HQ-SW1$, label: The hostname is HQ-SW1}
+    - {node: SW1, command: show running-config | include enable, expect: '^enable secret 5 ', label: An enable secret is set (stored as a hash)}
+    explain: 'The running-config shows the secret as a type 5 hash, never as text you could read back. Prefer `enable secret` to `enable password`: when both exist, the secret wins.'
+  - id: sim2
+    type: lab
+    lab: basics-lab
+    level: 1
+    prompt: Protect the console of SW1 with the password cisco (and make IOS ask for it), and add the login banner "Authorized access only".
+    hints: ['`line console 0`, then `password cisco` and `login`.', '`banner motd #Authorized access only#` in global configuration: # marks the start and the end.']
+    checks:
+    - {node: SW1, command: show running-config | section line con, expect: ^ password \S+$, label: The console has a password}
+    - {node: SW1, command: show running-config | section line con, expect: ^ login$, label: The console asks for it (login)}
+    - {node: SW1, command: show running-config | include banner, expect: ^banner motd .*Authorized access only, label: The MOTD banner is set}
+    explain: A line password does nothing until `login` tells IOS to ask for it. The MOTD banner is shown before the login prompt to everyone who connects.
+  - id: sim3
+    type: lab
+    lab: basics-lab
+    level: 2
+    prompt: 'Give SW1 a management address so you can reach it over the network: 192.168.1.2/24 on VLAN 1, with R1 (192.168.1.1) as its default gateway. SW1 must be able to ping SRV (172.16.0.10).'
+    hints: ['`interface vlan 1`, `ip address 192.168.1.2 255.255.255.0`, `no shutdown`.', 'A layer 2 switch does not route: `ip default-gateway 192.168.1.1` in global configuration.']
+    checks:
+    - {node: SW1, command: show ip interface brief, expect: ^Vlan1\s+192\.168\.1\.2\s+YES manual up\s+up, label: Vlan1 is 192.168.1.2 and up/up}
+    - {node: SW1, command: ping 172.16.0.10, expect: '!!!!', label: SW1 reaches SRV on another subnet}
+    explain: A layer 2 switch has one management address on an SVI, like a PC on that VLAN. To reach other subnets it needs `ip default-gateway`, the switch version of a PC's default gateway.
+  - id: sim4
+    type: lab
+    lab: basics-lab
+    level: 2
+    prompt: 'Allow remote management of SW1: create the local user admin with the secret Adm1n, and make the vty lines (0 to 15) ask for a local username and password. PC1 must then connect with telnet 192.168.1.2.'
+    hints: ['`username admin secret Adm1n`', '`line vty 0 15`, then `login local`.']
+    checks:
+    - {node: SW1, command: show running-config | section line vty, expect: ^ login local$, label: The vty lines use the local user database}
+    - {node: SW1, command: show running-config | include username, expect: '^username admin secret 5 ', label: User admin exists with a hashed secret}
+    - {node: PC1, command: telnet 192.168.1.2, expect: 'Connected: TCP 23 on \S+ accepted', label: PC1 can open a telnet session}
+    explain: 'Before the change telnet answered "Password required, but none set": the vty lines had `login` but no password. `login local` checks the username and password against the `username` lines instead. Telnet sends everything in clear text: the security chapter switches it to SSH.'
+  - id: sim5
+    type: lab
+    lab: basics-lab
+    level: 1
+    prompt: Hide the console password in the configuration, then save the configuration so it survives a reload.
+    hints: ['`service password-encryption` in global configuration.', '`copy running-config startup-config` (or `write memory`) in privileged EXEC mode.']
+    checks:
+    - {node: SW1, command: show running-config | section line con, expect: '^ password 7 [0-9A-F]+$', label: The console password is shown as type 7}
+    - {node: SW1, command: show startup-config | include hostname, expect: ^hostname HQ-SW1$, label: The startup-config holds the new configuration}
+    explain: 'Type 7 only hides a password from someone looking over your shoulder: it can be reversed in seconds. Changes live in the running-config (RAM) until you copy them to the startup-config (NVRAM).'
 - id: ch01-ethernet
   title: Ethernet frames and MAC addresses
   topology: ccna-reference
@@ -1097,6 +1150,7 @@ modules:
 - id: ch01-switching
   title: Switching - learning, flooding, forwarding
   topology: ccna-reference
+  lab: basics-lab
   exam: ['2.1']
   lesson: 1
   objectives: ['Predict which ports a switch forwards a frame out of, given its MAC table', Explain MAC learning from the source address and flooding of unknown unicast and broadcast, Read show mac address-table output]
@@ -1262,9 +1316,37 @@ modules:
     options: ['It goes out Fa0/1 and is lost, until PC1 sends a frame and SW1 relearns it on Fa0/5', 'It is flooded, because SW1 sees the entry is stale', 'It goes out Fa0/5, because SW1 detects the move from the link change', It is dropped and Fa0/5 is err-disabled for MAC flapping]
     answer: 0
     explain: The table is only updated when the MAC is seen as a source on the new port (or the old entry ages out after 300 s).
+  - id: sim1
+    type: lab
+    lab: basics-lab
+    level: 1
+    prompt: 'Office basics lab: from PC1 ping PC2 (192.168.1.12). Then on SW1 find the port where PC2''s MAC address was learned.'
+    hints: ['On PC1: `ping 192.168.1.12`.', 'On SW1: `show mac address-table dynamic`.']
+    checks:
+    - {node: SW1, command: show mac address-table dynamic, expect: ^\s+1\s+\S+\s+DYNAMIC\s+Fa0/2$, label: SW1 learned a MAC on Fa0/2 (PC2)}
+    explain: A switch learns the source MAC of every frame it receives, with the port it came in on. PC2 had sent nothing before, so SW1 only learned it from PC2's ARP reply and echo replies.
+  - id: sim2
+    type: lab
+    lab: basics-lab
+    level: 2
+    prompt: PC3 is on SW2. Ping PC3 (192.168.1.13) from PC1, then find on which SW1 port PC3's MAC address (0050.0635.0901) was learned.
+    hints: ['`ipconfig /all` on PC3 shows its MAC.', 'On SW1: `show mac address-table interface g0/1`.']
+    checks:
+    - {node: SW1, command: show mac address-table dynamic, expect: ^\s+1\s+0050\.0635\.0901\s+DYNAMIC\s+Gi0/1$, label: 'SW1 learned PC3 on Gi0/1, the uplink to SW2'}
+    explain: A switch only knows the port that leads towards a MAC, not where the device really is. Every device behind SW2 appears on SW1's Gi0/1, so one uplink port can hold many MAC addresses.
+  - id: sim3
+    type: lab
+    lab: basics-lab
+    level: 2
+    prompt: Clear SW1's dynamic MAC addresses and confirm the table is empty. What will SW1 do with the next frame sent to PC2 before it learns PC2 again?
+    hints: ['`clear mac address-table dynamic` in privileged EXEC mode.', '`show mac address-table count`']
+    checks:
+    - {node: SW1, command: show mac address-table count, expect: 'Dynamic Address Count\s+:\s+0$', label: No dynamic MAC addresses are left}
+    explain: 'With PC2''s MAC unknown, a frame to it is an unknown unicast: SW1 floods it out of every port in the VLAN except the one it came in on, and learns PC2 again from the reply. Dynamic entries also age out after 300 seconds without traffic.'
 - id: ch01-arp
   title: ARP and the local-or-remote decision
   topology: ccna-reference
+  lab: basics-lab
   exam: ['1.3']
   lesson: 2
   objectives: [Decide whether a destination is local or remote from IP and mask, Know who the host ARPs for in each case and what the ARP request/reply look like, Read an ARP cache]
@@ -1431,6 +1513,34 @@ modules:
     options: ['PC1 thinks 10.1.2.20 is local and ARPs for it, and nobody answers', 'PC1 sends to the gateway, but R1 has no route to 10.1.2.0/24', R1 drops the ARP request because it came from a /16 host, The switch filters the ARP because 10.1.2.20 is in another VLAN]
     answer: 0
     explain: With /16, 10.1.2.20 looks local, so PC1 never uses the gateway for it. The Internet is remote even with /16, so that still works. With proxy ARP on, R1 would have answered and hidden the mistake.
+  - id: sim1
+    type: lab
+    lab: basics-lab
+    level: 1
+    prompt: 'Office basics lab: clear PC1''s ARP cache (arp -d), ping PC2 (192.168.1.12) and read PC1''s ARP cache again.'
+    hints: ['On PC1: `arp -d`, `ping 192.168.1.12`, `arp -a`.']
+    checks:
+    - {node: PC1, command: arp -a, expect: 192\.168\.1\.12\s+\S+\s+dynamic, label: PC1 holds a MAC for 192.168.1.12}
+    explain: PC2 is on PC1's own subnet, so PC1 ARPs for PC2 directly and sends the frames straight to PC2's MAC.
+  - id: sim2
+    type: lab
+    lab: basics-lab
+    level: 2
+    prompt: Now ping SRV (172.16.0.10) from PC1 and read PC1's ARP cache. Which IP address did PC1 ARP for, and why not 172.16.0.10?
+    hints: ['`ping 172.16.0.10`, then `arp -a` on PC1.', Compare 172.16.0.10 with PC1's address and mask.]
+    checks:
+    - {node: PC1, command: arp -a, expect: 192\.168\.1\.1\s+\S+\s+dynamic, label: PC1 holds a MAC for its gateway 192.168.1.1}
+    - {node: PC1, command: arp -a, expect: 172\.16\.0\.10, label: PC1 never ARPs for SRV itself, absent: true}
+    explain: 'SRV is on another subnet, so PC1 sends the packet to its default gateway: it ARPs for 192.168.1.1 and puts R1''s MAC in the frame, while the IP header still says 172.16.0.10.'
+  - id: sim3
+    type: lab
+    lab: basics-lab
+    level: 2
+    prompt: On R1, find SRV's entry in the ARP table and the interface it was learned on.
+    hints: ['`show ip arp` on R1.']
+    checks:
+    - {node: R1, command: show ip arp, expect: 172\.16\.0\.10\s+\d+\s+\S+\s+ARPA\s+GigabitEthernet0/1, label: R1 has SRV on G0/1}
+    explain: 'R1 did the second half of the job: it ARPed for SRV on G0/1 and rewrote the frame with new MAC addresses. That is also why the first ping from PC1 to SRV timed out: IOS drops the packet that triggers the ARP request.'
 - id: ch01-tcpudp
   title: TCP, UDP and port numbers
   topology: ccna-reference
@@ -1887,6 +1997,7 @@ modules:
 - id: ch01-interfaces
   title: Cables, interfaces and errors
   topology: ccna-reference
+  lab: interfaces-lab
   exam: ['1.1']
   objectives: [Pick the right copper or fiber medium for a link, 'Read show interfaces counters (CRC, runts, giants, collisions) and explain the physical cause', Recognise duplex and speed mismatches]
   generators:
@@ -2054,6 +2165,47 @@ modules:
     options: ['Gi0/2 only links at 100 Mbps, which the 10 Mbps NIC cannot do', The PC needs a crossover cable to reach the switch, Gi0/2 went err-disabled because of BPDU guard, The PC is in the wrong access VLAN on Gi0/2]
     answer: 0
     explain: A hard-set speed fixes the port at that speed; a NIC that cannot match it gets no link. A wrong VLAN or a BPDU guard trip would still show the link coming up first.
+  - id: sim1
+    type: lab
+    lab: interfaces-lab
+    level: 1
+    prompt: 'Interfaces lab: PC2 cannot reach anything. Use show interfaces status on SW1 to find out why and fix it.'
+    hints: ['`show interfaces status`: look at the Status column for Fa0/2.', '"disabled" means shutdown: `interface fa0/2`, `no shutdown`.']
+    checks:
+    - {node: SW1, command: show interfaces status, expect: ^Fa0/2\s+connected, label: Fa0/2 is connected}
+    - {node: PC2, command: ping 192.168.1.1, expect: Reply from 192\.168\.1\.1, label: PC2 reaches its gateway}
+    explain: In show interfaces status, disabled = administratively down (shutdown), notconnect = no link, err-disabled = shut by the switch itself. show interfaces says "administratively down" for the same thing.
+  - id: sim2
+    type: lab
+    lab: interfaces-lab
+    level: 3
+    prompt: PC3 (on SW2) cannot reach anything either, and the SW1-SW2 link is down although both ends are enabled. Find the mismatch and fix it so the link runs at 1000 Mb/s.
+    hints: ['`show interfaces status` on SW1 and SW2: compare the Speed column of Gi0/1.', 'On SW2 G0/1: `no speed` (auto) or `speed 1000`.']
+    checks:
+    - {node: SW1, command: show interfaces status, expect: '^Gi0/1\s+connected\s+1\s+\S+\s+1000 ', label: The uplink is connected at 1000}
+    - {node: PC3, command: ping 192.168.1.1, expect: Reply from 192\.168\.1\.1, label: PC3 reaches its gateway}
+    explain: Two ends forced to different speeds never bring the link up (notconnect, down/down). An auto end can sense the speed the other end is forced to, so leaving one side on auto also works.
+  - id: sim3
+    type: lab
+    lab: interfaces-lab
+    level: 4
+    prompt: Users say the router link is slow, and SW1 logs a duplex mismatch with R1. Find which end sees late collisions and which sees CRC errors, explain why, and fix it so both ends run full duplex.
+    hints: ['`show interfaces g0/2` on SW1 and `show interfaces g0/0` on R1: look at the duplex line and the error counters.', 'R1 G0/0 is forced to 100/full, so SW1 cannot negotiate and falls back to half duplex. On R1 G0/0: `no speed` and `no duplex`.']
+    checks:
+    - {node: SW1, command: show interfaces g0/2, expect: Full-duplex, label: SW1 G0/2 runs full duplex}
+    - {node: SW1, command: show interfaces g0/2, expect: ' 0 late collision', label: No more late collisions on SW1}
+    - {node: R1, command: show interfaces g0/0, expect: ' 0 CRC', label: No more CRC errors on R1}
+    explain: 'When one end has autonegotiation off, the auto end still detects the speed but must guess the duplex: half at 10/100 Mb/s, full at 1 Gb/s. The half-duplex end then counts late collisions and the full-duplex end counts CRC errors and runts. Set both ends to auto, or both to the same fixed values.'
+  - id: sim4
+    type: lab
+    lab: interfaces-lab
+    level: 2
+    prompt: 'Document SW1''s links: description "Uplink to SW2" on G0/1 and "To R1" on G0/2.'
+    hints: ['`interface g0/1`, `description Uplink to SW2`.']
+    checks:
+    - {node: SW1, command: show interfaces description, expect: ^Gi0/1\s+up\s+up\s+Uplink to SW2$, label: G0/1 is described}
+    - {node: SW1, command: show interfaces description, expect: ^Gi0/2\s+up\s+up\s+To R1$, label: G0/2 is described}
+    explain: Descriptions change nothing in how the interface works, but they show up in show interfaces, show interfaces status and CDP-based tools, which makes the next troubleshooting session much shorter.
 - id: ch01-virtualization
   title: Hypervisors, VMs and containers
   topology: ccna-virtualization

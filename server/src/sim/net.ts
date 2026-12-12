@@ -37,7 +37,33 @@ export function physUp(st: SimState, d: Device, f: Iface): boolean {
   if (f.kind !== 'phys' && f.kind !== 'nic') return false;
   if (!f.adminUp || f.errDisabled) return false;
   const p = peerOf(st, d, f);
-  return !!p && p[1].adminUp && !p[1].errDisabled;
+  return !!p && p[1].adminUp && !p[1].errDisabled && !!negotiate(f, p[1]);
+}
+
+/** Highest speed a port can run (Mb/s). PC NICs are gigabit. */
+export const capSpeed = (f: Iface) => (f.kind === 'nic' || f.name.startsWith('Gigabit') ? 1000 : f.name.startsWith('Fast') ? 100 : 10);
+
+/**
+ * What the two ends of a cable settle on, seen from `f`. A fixed speed on one end is sensed by an auto end
+ * (parallel detection), but duplex cannot be: an auto end facing a fixed duplex falls back to half duplex
+ * at 10/100 Mb/s and full at 1000. Different speeds mean no link (undefined).
+ */
+export function negotiate(f: Iface, pf: Iface): { speed: number; duplex: 'full' | 'half'; autoSpeed: boolean; autoDuplex: boolean } | undefined {
+  const sp = (x: Iface, y: Iface) => (x.speed ? Number(x.speed) : y.speed ? Number(y.speed) : Math.min(capSpeed(x), capSpeed(y)));
+  const a = sp(f, pf);
+  const b = sp(pf, f);
+  if (a !== b || a > capSpeed(f) || a > capSpeed(pf)) return undefined;
+  const duplex = (f.duplex as 'full' | 'half' | undefined) ?? (pf.duplex ? (a >= 1000 ? 'full' : 'half') : 'full');
+  return { speed: a, duplex, autoSpeed: !f.speed, autoDuplex: !f.duplex };
+}
+
+/** Duplex mismatch on a working link: the half-duplex end sees late collisions, the full-duplex end CRC errors and runts. */
+export function duplexMismatch(st: SimState, d: Device, f: Iface): 'half' | 'full' | undefined {
+  const p = peerOf(st, d, f);
+  if (!p || !physUp(st, d, f)) return undefined;
+  const mine = negotiate(f, p[1])!;
+  const theirs = negotiate(p[1], f)!;
+  return mine.duplex === theirs.duplex ? undefined : mine.duplex;
 }
 
 // ---------- EtherChannel ----------
@@ -373,11 +399,11 @@ function guards(st: SimState, stamp: string, out: Record<string, string[]>, now:
           if (!d.seen?.includes(k)) say(d, `%CDP-4-NATIVE_VLAN_MISMATCH: Native VLAN mismatch discovered on ${f.name} (${lf.nativeVlan}), with ${pd.hostname} ${pf.name} (${lp.nativeVlan}).`);
         }
       }
-      const dx = (x: Iface) => x.duplex ?? 'full';
-      if (dx(f) !== dx(pf)) {
-        const k = `duplex|${f.name}|${dx(f)}`;
+      const dx = (x: Iface, y: Iface) => negotiate(x, y)?.duplex ?? 'full';
+      if (physUp(st, d, f) && dx(f, pf) !== dx(pf, f)) {
+        const k = `duplex|${f.name}|${dx(f, pf)}`;
         now.add(k);
-        if (!d.seen?.includes(k)) say(d, `%CDP-4-DUPLEX_MISMATCH: duplex mismatch discovered on ${f.name} (${dx(f) === 'full' ? 'not half duplex' : 'not full duplex'}), with ${pd.hostname} ${pf.name} (${dx(pf)} duplex).`);
+        if (!d.seen?.includes(k)) say(d, `%CDP-4-DUPLEX_MISMATCH: duplex mismatch discovered on ${f.name} (${dx(f, pf) === 'full' ? 'not half duplex' : 'not full duplex'}), with ${pd.hostname} ${pf.name} (${dx(pf, f)} duplex).`);
       }
     }
     d.seen = [...now];

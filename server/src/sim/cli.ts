@@ -8,7 +8,7 @@ import {
   baseMac, carries, l3Ifaces, lineStatus, linkUp, logChanges, opMode, peerOf, ping, probe, protoUp, routingTable,
   snapshot, timestamp, vlanExists, type RouteEntry, l2Ports, physUp, logicalOf, bundleState, members, poOf, channelProto,
   stpVlan, stpForwarding, L2_FIELDS, isSw, type StpBridge, tcpConnect, dhcpRenew, errRecover,
-  l3Ifaces6, routingTable6, lookup6, isRouting6, v6On, refreshSlaac, type Route6,
+  l3Ifaces6, routingTable6, lookup6, isRouting6, v6On, refreshSlaac, type Route6, negotiate, duplexMismatch,
 } from './net.js';
 import { fmt6, isIp6, isLinkLocal, linkLocalOf, norm6, parse6, parsePrefix, net6, inPrefix6, solicited } from './v6.js';
 import { aclCheck, addEntry, cfgAce, fmtAce, isExtNumber, isStdNumber, parseAce } from './sec.js';
@@ -3316,9 +3316,9 @@ export function runningConfig(st: SimState, d: Device, header: boolean): string 
   l.push('!', 'version 15.2', 'no service pad', 'service timestamps debug datetime msec', 'service timestamps log datetime msec');
   l.push(d.extra.includes('service password-encryption') ? 'service password-encryption' : 'no service password-encryption', '!', `hostname ${d.hostname}`, '!', 'boot-start-marker', 'boot-end-marker', '!');
   if (d.enableSecret) l.push(`enable secret 5 $1$${fakeHash(d.enableSecret)}`);
-  for (const x of d.extra.filter((x) => x.startsWith('enable password'))) l.push(x);
+  for (const x of d.extra.filter((x) => x.startsWith('enable password'))) l.push(shownSecret(d, x));
   if (d.enableSecret || d.extra.some((x) => x.startsWith('enable password'))) l.push('!');
-  for (const x of d.extra.filter((x) => x.startsWith('username '))) l.push(x);
+  for (const x of d.extra.filter((x) => x.startsWith('username '))) l.push(shownSecret(d, x));
   if (d.extra.includes('aaa new-model')) l.push('aaa new-model', ...d.extra.filter((x) => x.startsWith('aaa authentication')), '!');
   else l.push('no aaa new-model');
   if (isSwitch(d)) l.push('system mtu routing 1500');
@@ -3357,11 +3357,30 @@ export function runningConfig(st: SimState, d: Device, header: boolean): string 
   l.push(...stage4Global(d), ...stage3Acls(d), ...stage4Tail(d));
   const banner = d.extra.find((x) => x.startsWith('banner motd'));
   if (banner) l.push(banner, '!');
-  l.push('line con 0', ...d.lines.con.map((x) => ' ' + x), 'line vty 0 4', ...(d.lines.vty.length ? d.lines.vty : ['login']).map((x) => ' ' + x));
-  if (isSwitch(d)) l.push('line vty 5 15', ...(d.lines.vty.length ? d.lines.vty : ['login']).map((x) => ' ' + x));
+  const ln = (x: string) => ' ' + shownSecret(d, x);
+  l.push('line con 0', ...d.lines.con.map(ln), 'line vty 0 4', ...(d.lines.vty.length ? d.lines.vty : ['login']).map(ln));
+  if (isSwitch(d)) l.push('line vty 5 15', ...(d.lines.vty.length ? d.lines.vty : ['login']).map(ln));
   l.push('!', ...stage4Ntp(d), 'end');
   const body = l.join('\n');
   return header ? `Building configuration...\n\nCurrent configuration : ${body.length + 1} bytes\n${body}\n` : body;
+}
+
+/** Cisco type 7 (reversible) encoding, as service password-encryption shows it. */
+const XLAT7 = 'dsfd;kfoA,.iyewrkldJKDHSUBsgvca69834ncxv9873254k;fg87';
+export function type7(p: string) {
+  const seed = p.length % 16;
+  let out = String(seed).padStart(2, '0');
+  for (let i = 0; i < p.length; i++) out += (p.charCodeAt(i) ^ XLAT7.charCodeAt((seed + i) % XLAT7.length)).toString(16).toUpperCase().padStart(2, '0');
+  return out;
+}
+
+/** How a stored password line is shown: secrets as type 5 hashes, plain passwords as type 7 once service password-encryption is on. */
+function shownSecret(d: Device, line: string) {
+  const enc = d.extra.includes('service password-encryption');
+  const m = /^(.*?\b(secret|password)) (\S+)$/.exec(line);
+  if (!m || /^\d$/.test(m[3])) return line;
+  if (m[2] === 'secret') return `${m[1]} 5 $1$${fakeHash(m[3])}`;
+  return enc ? `${m[1]} 7 ${type7(m[3])}` : line;
 }
 
 function fakeHash(s: string) {
@@ -3466,8 +3485,10 @@ function showStatus(c: Ctx) {
     const lg = (f.kind === 'phys' && logicalOf(c.st, c.d, f)) || f;
     const vlan = !f.switchport ? 'routed' : up && linkUp(c.st, c.d, lg) && opMode(c.st, c.d, lg) === 'trunk' ? 'trunk' : String(f.accessVlan);
     const gig = f.name.startsWith('Gigabit');
-    const duplex = up ? (f.duplex ?? 'a-full') : (f.duplex ?? 'auto');
-    const speed = up ? (f.speed ?? (gig ? 'a-1000' : 'a-100')) : (f.speed ?? 'auto');
+    const pe = f.kind === 'phys' ? peerOf(c.st, c.d, f) : undefined;
+    const ng = up && pe ? negotiate(f, pe[1]) : undefined;
+    const duplex = ng ? (ng.autoDuplex ? 'a-' : '') + ng.duplex : up ? (f.duplex ?? 'a-full') : (f.duplex ?? 'auto');
+    const speed = ng ? (ng.autoSpeed ? 'a-' : '') + ng.speed : up ? (f.speed ?? (gig ? 'a-1000' : 'a-100')) : (f.speed ?? 'auto');
     c.out.push(`${pad(shortIf(f.name), 10)}${pad((f.description ?? '').slice(0, 18), 19)}${pad(portStatus(c, f), 13)}${pad(vlan, 11)}${padL(duplex, 6)} ${padL(speed, 6)} ${f.kind === 'po' ? '' : gig ? '10/100/1000BaseTX' : '10/100BaseTX'}`.trimEnd());
   }
   c.out.push('');
@@ -3547,8 +3568,20 @@ function showInterfaces(c: Ctx) {
     else c.out.push(`  Encapsulation ${f.kind === 'loop' ? 'LOOPBACK' : 'ARPA'}, loopback not set`);
     if (f.kind === 'phys') {
       const up = linkUp(c.st, c.d, f);
-      c.out.push('  Keepalive set (10 sec)', up ? `  ${f.duplex === 'half' ? 'Half' : 'Full'}-duplex, ${f.speed ?? (gig ? '1000' : '100')}Mb/s, media type is 10/100${gig ? '/1000' : ''}BaseTX` : '  Auto-duplex, Auto-speed, media type is 10/100BaseTX');
-      c.out.push('  ARP type: ARPA, ARP Timeout 04:00:00', '  Last input never, output never, output hang never', '     0 input errors, 0 CRC, 0 frame, 0 overrun, 0 ignored', '     0 output errors, 0 collisions, 0 interface resets');
+      const pe = peerOf(c.st, c.d, f);
+      const ng = up && pe ? negotiate(f, pe[1]) : undefined;
+      const cap = (x?: string) => (x ? x[0].toUpperCase() + x.slice(1) : 'Auto');
+      c.out.push('  Keepalive set (10 sec)', ng ? `  ${cap(ng.duplex)}-duplex, ${ng.speed}Mb/s, media type is 10/100${gig ? '/1000' : ''}BaseTX` : `  ${cap(f.duplex)}-duplex, ${f.speed ? f.speed + 'Mb/s' : 'Auto-speed'}, media type is 10/100${gig ? '/1000' : ''}BaseTX`);
+      // a duplex mismatch shows up in the counters: late collisions on the half-duplex end, CRC errors and runts on the full-duplex end
+      const mm = duplexMismatch(c.st, c.d, f);
+      const n = (k: number) => (mm ? 37 * k + (f.mac.charCodeAt(f.mac.length - 1) % 7) : 0);
+      const crc = mm === 'full' ? n(3) : 0;
+      const runts = mm === 'full' ? n(2) : 0;
+      const late = mm === 'half' ? n(2) : 0;
+      const coll = mm === 'half' ? n(5) : 0;
+      c.out.push('  ARP type: ARPA, ARP Timeout 04:00:00', '  Last input 00:00:01, output 00:00:00, output hang never');
+      c.out.push(`     ${runts} runts, 0 giants, 0 throttles`, `     ${crc + runts} input errors, ${crc} CRC, 0 frame, 0 overrun, 0 ignored`, '     0 watchdog, 0 multicast, 0 pause input');
+      c.out.push(`     ${late} output errors, ${coll} collisions, 0 interface resets`, `     0 babbles, ${late} late collision, 0 deferred`);
     }
   }
 }

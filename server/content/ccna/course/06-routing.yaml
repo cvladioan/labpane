@@ -178,6 +178,29 @@ modules:
     options: ['The next hop 203.0.113.1 is not reachable, so the route is not installed', Default routes are never listed in show ip route, 'AD 1 is too high, so OSPF hides it', A default route also needs ip default-gateway]
     answer: 0
     explain: A static route is installed only if its next hop resolves. Check the interface toward 203.0.113.1 and show ip route 203.0.113.1.
+  - id: sim1
+    type: lab
+    lab: route-lab
+    level: 1
+    prompt: 'Static routing lab: read R1''s routing table. Find its default route, the gateway of last resort, the local route for G0/0 and the static route to R3''s LAN. No changes needed.'
+    hints: ['`show ip route` on R1. Codes: C connected, L local, S static, * candidate default.']
+    checks:
+    - {node: R1, command: show ip route, expect: ^Gateway of last resort is 10\.0\.12\.2 to network 0\.0\.0\.0, label: Gateway of last resort 10.0.12.2}
+    - {node: R1, command: show ip route, expect: '^S\*\s+0\.0\.0\.0/0 \[1/0\] via 10\.0\.12\.2', label: Static default route via R2}
+    - {node: R1, command: show ip route, expect: ^L\s+192\.168\.1\.1/32 is directly connected, label: Local /32 route for R1's own G0/0 address}
+    - {node: R1, command: show ip route, expect: '^S\s+192\.168\.3\.0/24 \[1/0\] via 10\.0\.13\.2', label: Static route to 192.168.3.0/24 via R3}
+    explain: 'Every interface address gives two routes: C for the subnet and L for the router''s own address (/32). In [1/0] the first number is the administrative distance (1 for static), the second the metric.'
+  - id: sim2
+    type: lab
+    lab: route-lab
+    level: 3
+    prompt: Send traffic for the upper half of R3's LAN (192.168.3.128/25) via R2, while the rest of 192.168.3.0/24 keeps going straight to R3. Then check which route R1 uses for 192.168.3.10 and for 192.168.3.200.
+    hints: ['On R1: `ip route 192.168.3.128 255.255.255.128 10.0.12.2`', '`show ip route 192.168.3.200` and `show ip route 192.168.3.10`.']
+    checks:
+    - {node: R1, command: show ip route 192.168.3.200, expect: Routing entry for 192\.168\.3\.128/25, label: 192.168.3.200 uses the /25 route}
+    - {node: R1, command: show ip route 192.168.3.10, expect: Routing entry for 192\.168\.3\.0/24, label: 192.168.3.10 still uses the /24 route}
+    - {node: PC1, command: ping 192.168.3.200, expect: Reply from 192\.168\.3\.200, label: PC1 still reaches PC4}
+    explain: 'Longest prefix match: when several routes match a destination, the one with the longest mask wins, whatever its administrative distance or metric. AD only decides between routes to the very same prefix.'
 - id: ch06-static
   title: Static, default and floating routes
   topology: ccna-routing-triangle
@@ -543,6 +566,34 @@ modules:
     - {node: R1, command: show ip route, expect: 'S>\* 192\.168\.30\.50/32 \[1/0\] via 10\.0\.12\.2', label: R1 has a /32 for SRV1 via R2}
     - {node: PC1, command: traceroute 192.168.30.50, expect: ^\s*2\s+10\.0\.12\.2\b, label: Hop 2 is now R2 (10.0.12.2)}
     - {node: PC1, command: traceroute 192.168.30.50, expect: ^\s*\d+\s+192\.168\.30\.50\b, label: Traceroute still reaches SRV1}
+  - id: sim1
+    type: lab
+    lab: route-lab
+    level: 2
+    prompt: 'Static routing lab: trace from PC1 to PC3 (192.168.3.10) and to PC4 (192.168.3.200). Which router is hop 2 in each trace, and why do they differ?'
+    hints: ['`tracert 192.168.3.10` and `tracert 192.168.3.200` on PC1.']
+    checks:
+    - {node: PC1, command: tracert 192.168.3.10, expect: ^  2 .*  10\.0\.13\.2$, label: 'To PC3, hop 2 is R3 (10.0.13.2)'}
+    - {node: PC1, command: tracert 192.168.3.200, expect: ^  2 .*  10\.0\.12\.2$, label: 'To PC4, hop 2 is R2 (10.0.12.2)'}
+    explain: Each router decides on its own, hop by hop, from its own table. R1's /25 route sends PC4's traffic to R2, which only has the /24 and forwards it on to R3.
+  - id: sim2
+    type: lab
+    lab: route-lab
+    level: 2
+    prompt: Now trace back from PC4 to PC1. Does the return traffic take the same path?
+    hints: ['`tracert 192.168.1.10` on PC4.', 'Look at R3''s routing table: where does its default route point?']
+    checks:
+    - {node: PC4, command: tracert 192.168.1.10, expect: ^  2 .*  10\.0\.13\.1$, label: The return path goes R3 -> R1 directly}
+    explain: 'Routing is per direction: R3 sends everything to R1 directly, so PC1 -> PC4 goes through R2 but PC4 -> PC1 does not. Asymmetric paths are normal; they only matter for stateful devices such as firewalls.'
+  - id: sim3
+    type: lab
+    lab: route-lab
+    level: 2
+    prompt: Ping R2's loopback 8.8.8.8 from PC1 and read the TTL in the replies. How many routers did the reply cross?
+    hints: ['`ping 8.8.8.8` on PC1: look at TTL= in each reply.']
+    checks:
+    - {node: PC1, command: ping 8.8.8.8, expect: TTL=254, label: Replies arrive with TTL 254}
+    explain: 'IOS sends replies with TTL 255 and each router that forwards a packet lowers it by 1: R2 answered (255) and R1 forwarded it (254). The TTL is also what stops a packet looping forever.'
 - id: ch06-tools
   title: ping, traceroute and packet captures
   exam: ['2.4']
@@ -950,3 +1001,22 @@ modules:
     - {node: PC1, command: 'tracert 2001:db8:3:3::100', expect: '^  2 .*  2001:db8:12:0:', label: Hop 2 is R2's SLAAC address on G0/1}
     - {node: PC1, command: 'tracert 2001:db8:3:3::100', expect: '^  3 .*  2001:db8:3:3::100$', label: Hop 3 is SRV}
     explain: Each router answers with the address of the interface the packet arrived on. R2 got its G0/1 address by SLAAC (prefix 2001:db8:12::/64 plus an EUI-64 interface ID), so that is what appears at hop 2.
+  - id: sim2
+    type: lab
+    lab: route-lab
+    level: 2
+    prompt: 'Static routing lab: from R1, ping PC3 (192.168.3.10) twice: once normally, once with R1''s LAN address (G0/0) as the source. Which return route does the second ping test that the first one does not?'
+    hints: ['`ping 192.168.3.10` then `ping 192.168.3.10 source g0/0` on R1.']
+    checks:
+    - {node: R1, command: ping 192.168.3.10 source g0/0, expect: '!!!!', label: The ping sourced from G0/0 succeeds}
+    explain: 'A router pings from the exit interface''s address (10.0.13.1) by default. Sourcing from G0/0 tests what PC1''s traffic needs: a route back to 192.168.1.0/24 on every router in the path.'
+  - id: sim3
+    type: lab
+    lab: route-lab
+    level: 3
+    prompt: PC3 can ping 8.8.8.8, but from R3 itself `traceroute 8.8.8.8` gets no answer after hop 1 and `ping 8.8.8.8` fails. Find out why and fix it with one static route on R2.
+    hints: ['Which source address does R3 use for its own ping? (The exit interface: 10.0.13.2.)', 'Does R2 have a route back to 10.0.13.0/30? On R2: `ip route 10.0.13.0 255.255.255.252 10.0.12.1`.']
+    checks:
+    - {node: R3, command: traceroute 8.8.8.8, expect: '^  2 8\.8\.8\.8 ', label: 'Hop 2 answers: 8.8.8.8'}
+    - {node: R3, command: ping 8.8.8.8, expect: '!!!!', label: R3 reaches 8.8.8.8}
+    explain: The path out was fine; the replies had no way back. R2 knew the LANs but not the R1-R3 link, which is what R3 uses as its source address. Always ask "can the reply get back to the source address?" when only some sources fail.
