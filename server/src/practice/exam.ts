@@ -178,3 +178,38 @@ export function listExams(track: string) {
     return { id: r.id, size: r.size, startedAt: r.started_at, finishedAt: r.finished_at, score: res?.score, domains: res?.domains };
   });
 }
+
+/** Exam readiness: practice accuracy and coverage per blueprint domain, latest mock exam, study streak. */
+export function readiness(track: string) {
+  const course = loadCourse(track);
+  if (!course) return undefined;
+  const mods = course.chapters.flatMap((c) => c.modules).filter((m) => !m.optional && !m.id.startsWith('ch12'));
+  const rows = db.prepare('SELECT module, item_id, correct, created_at FROM practice_attempts WHERE track = ? ORDER BY id').all(track) as { module: string; item_id: string; correct: number; created_at: string }[];
+  const byModule = new Map<string, typeof rows>();
+  for (const r of rows) byModule.set(r.module, [...(byModule.get(r.module) ?? []), r]);
+  const last = listExams(track).find((e) => e.score !== undefined);
+  const domains = DOMAINS.map((d) => {
+    const dm = mods.filter((m) => domainOf(m) === d.id);
+    const attempts = dm.flatMap((m) => byModule.get(m.id) ?? []);
+    const recent = attempts.slice(-60);
+    const started = dm.filter((m) => (byModule.get(m.id) ?? []).length > 0).length;
+    const accuracy = recent.length ? recent.filter((r) => r.correct).length / recent.length : null;
+    const exam = last?.domains?.find((x: any) => x.id === d.id);
+    const examPct = exam && exam.total ? exam.correct / exam.total : null;
+    // Ready = most modules started, recent practice accuracy and last exam both at target.
+    const coverage = dm.length ? started / dm.length : 0;
+    const status = coverage >= 0.8 && (accuracy ?? 0) >= PASS_TARGET && (examPct === null || examPct >= PASS_TARGET) ? 'ready' : attempts.length ? 'working' : 'not started';
+    return { ...d, modules: dm.length, started, attempts: attempts.length, accuracy, exam: examPct, status, weakest: dm.filter((m) => !(byModule.get(m.id) ?? []).length).slice(0, 3).map((m) => ({ id: m.id, title: m.title })) };
+  });
+  const days = [...new Set(rows.map((r) => r.created_at.slice(0, 10)))].sort();
+  let streak = 0;
+  const day = (n: number) => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10);
+  const set = new Set(days);
+  for (let n = set.has(day(0)) ? 0 : 1; set.has(day(n)); n++) streak++;
+  return {
+    domains,
+    totals: { attempts: rows.length, correct: rows.filter((r) => r.correct).length, today: rows.filter((r) => r.created_at.slice(0, 10) === day(0)).length, days: days.length, streak },
+    lastExam: last ? { score: last.score, size: last.size, at: last.startedAt } : null,
+    target: PASS_TARGET,
+  };
+}

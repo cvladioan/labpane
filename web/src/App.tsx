@@ -25,6 +25,8 @@ export default function App() {
   const [split, setSplit] = useState(() => Number(localStorage.getItem('labpane.split')) || 38);
   const [menu, setMenu] = useState(false);
   const [chapters, setChapters] = useState<CourseChapter[]>([]);
+  // Tutor column: auto (open once there is a conversation, or in free chat) unless the learner toggled it.
+  const [chatPref, setChatPref] = useState<boolean | null>(null);
   const [examMode, setExamMode] = useState(() => location.hash === '#exam' || !!localStorage.getItem('labpane.exam'));
   // Desktop: remember open/closed. Phone: the menu overlays the app, so it starts closed.
   const [navOpen, setNavOpen] = useState(() => window.innerWidth > 900 && localStorage.getItem('labpane.nav') !== '0');
@@ -70,6 +72,7 @@ export default function App() {
   // Load the session and follow its live events.
   useEffect(() => {
     if (!current) return;
+    setChatPref(null);
     location.hash = current;
     let cancelled = false;
     setStreaming('');
@@ -135,6 +138,7 @@ export default function App() {
   }, [track, refreshDue]);
 
   const sendText = async (raw: string, isAnswer = false) => {
+    setChatPref((p) => (p === false ? null : p));
     let text = raw.trim();
     if (!text || !current) return;
     // Tell the tutor how much help this answer needed (only for answers typed in the composer).
@@ -249,6 +253,7 @@ export default function App() {
     };
   }, [split]);
 
+  const chatOpen = chatPref ?? (messages.length > 0 || !!streaming || running || !currentModule);
   const title = examMode ? 'Mock exam' : sessions.find((s) => s.id === current)?.title ?? 'Labpane';
   const mod = currentModule ? chapters.flatMap((c) => c.modules).find((m) => m.id === currentModule) : undefined;
   const moduleWelcome = mod && {
@@ -326,7 +331,17 @@ export default function App() {
           />
         </main>
       ) : (
-      <main ref={mainRef} className="split" style={{ gridTemplateColumns: `${split}% 6px 1fr` }}>
+      <main ref={mainRef} className={`split ${chatOpen ? '' : 'chat-closed'}`} style={{ gridTemplateColumns: chatOpen ? `${split}% 6px 1fr` : '52px 0 1fr' }}>
+        {!chatOpen ? (
+          <button className="chat-rail" onClick={() => setChatPref(true)} title="Open the tutor chat">
+            <span className="chat-rail-icon">💬</span>
+            <span className="chat-rail-label">Tutor</span>
+          </button>
+        ) : (
+        <div className="chat-wrap">
+          <button className="chat-hide" onClick={() => setChatPref(false)} title="Hide the tutor and give the lesson more room">
+            «
+          </button>
         <Chat
           messages={messages}
           streaming={streaming}
@@ -339,6 +354,8 @@ export default function App() {
           onStop={() => current && api.stop(current)}
           welcome={moduleWelcome}
         />
+        </div>
+        )}
         <div
           className="divider"
           onPointerDown={() => {

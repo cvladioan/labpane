@@ -192,6 +192,7 @@ export interface PracticePane {
   result?: PracticeResult;
   stats?: ModuleProgress;
   reading?: string; // the module's short lesson, shown on the Read tab
+  lab?: string; // the module's hands-on lab template, if any
   needsTutor?: boolean; // every written item was answered today and there are no generators
   topology?: Topology; // the map that goes with the current item (module default, item or lab override)
 }

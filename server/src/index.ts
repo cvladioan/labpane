@@ -11,7 +11,7 @@ import { runTurn, stopTurn, isRunning } from './tutor.js';
 import { emptyPane, type PaneState, type ServerEvent } from './types.js';
 import { publicPane, checkPrediction, predictionMessage } from './pane.js';
 import { loadCourse, findModule } from './practice/course.js';
-import { startExam, getExam, saveAnswers, submitExam, listExams } from './practice/exam.js';
+import { startExam, getExam, saveAnswers, submitExam, listExams, readiness } from './practice/exam.js';
 import { moduleStats, allItems } from './practice/engine.js';
 import { PracticeError, practiceNext, practiceAnswer, checkLabItem, refreshStats, showPracticeTopology, topologyFor } from './practice/service.js';
 import { labsAvailable, listLabs, getLab, deployLab, destroyLab, openShell } from './labs.js';
@@ -117,6 +117,8 @@ app.post<{ Body: { track?: string; title?: string; module?: string } }>('/api/se
   }
   return { id: s.id, title: s.title, track: s.track, module: s.module, created_at: s.created_at, updated_at: s.updated_at };
 });
+
+app.get<{ Querystring: { track?: string } }>('/api/readiness', async (req, reply) => readiness(req.query.track ?? 'ccna') ?? reply.code(404).send({ error: 'No course' }));
 
 // Timed mock exams across the whole course.
 app.get<{ Querystring: { track?: string } }>('/api/exams', async (req) => listExams(req.query.track ?? 'ccna'));

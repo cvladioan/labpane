@@ -127,12 +127,6 @@ export function PracticeView(props: { sessionId: string; pane: PaneState; busy: 
         </button>
       </div>
 
-      {p.topology && item && (
-        <details className="practice-map" open={localStorage.getItem('labpane.practiceMap') !== '0'} onToggle={(e) => localStorage.setItem('labpane.practiceMap', (e.target as HTMLDetailsElement).open ? '1' : '0')}>
-          <summary>Map</summary>
-          <MiniMap key={p.topology.id} topo={p.topology} onOpen={() => run(() => api.practiceShowTopology(sessionId))} />
-        </details>
-      )}
 
       {p.needsTutor && (
         <div className="practice-note">
@@ -329,6 +323,12 @@ export function PracticeView(props: { sessionId: string; pane: PaneState; busy: 
             </div>
           )}
         </div>
+      )}
+      {p.topology && item && (
+        <details className="practice-map" open={localStorage.getItem('labpane.practiceMap') === '1' || item.type === 'lab'} onToggle={(e) => localStorage.setItem('labpane.practiceMap', (e.target as HTMLDetailsElement).open ? '1' : '0')}>
+          <summary>Map</summary>
+          <MiniMap key={p.topology.id} topo={p.topology} onOpen={() => run(() => api.practiceShowTopology(sessionId))} />
+        </details>
       )}
     </div>
   );

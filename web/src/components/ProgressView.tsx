@@ -1,5 +1,6 @@
 import type { Concept } from '../types';
 import { Mermaid } from './Mermaid';
+import { Readiness } from './Readiness';
 
 const label = { solid: 'Solid', shaky: 'Shaky', unknown: 'Not yet' } as const;
 const kindLabel = { fact: 'fact', procedure: 'procedure', model: 'model' } as const;
@@ -18,9 +19,11 @@ function when(due?: string) {
 export function ProgressView({ concepts, due, onReview, busy }: { concepts: Concept[]; due: number; onReview: () => void; busy: boolean }) {
   if (!concepts.length)
     return (
-      <div className="empty">
-        <p>No concepts recorded yet.</p>
-        <p className="muted">As you answer, the tutor records what you understand and schedules reviews. It carries over to every session.</p>
+      <div className="progress-page">
+        <Readiness refreshKey={due} />
+        <div className="empty small-empty">
+          <p className="muted">The tutor's concept map fills in as you work with it: what you understand, what is shaky, and when to review.</p>
+        </div>
       </div>
     );
   const ids = new Set(concepts.map((c) => c.id));
@@ -40,6 +43,7 @@ export function ProgressView({ concepts, due, onReview, busy }: { concepts: Conc
   const acc = attempts ? Math.round((correct / attempts) * 100) : null;
   return (
     <div className="progress">
+      <Readiness refreshKey={due} />
       <div className="progress-top">
         <div className="progress-counts">
           {(['solid', 'shaky', 'unknown'] as const).map((s) => (

@@ -57,6 +57,7 @@ export function refreshStats(sessionId: string, pane = store.getPane(sessionId))
   if (!pane.practice) pane.practice = { module: m.id, moduleTitle: m.title };
   pane.practice.stats = moduleStats(m);
   pane.practice.reading = m.reading;
+  pane.practice.lab = m.lab;
   pane.practice.needsTutor = needsTutor(m.id, allItems(m), m.generators.length > 0);
   return pane;
 }

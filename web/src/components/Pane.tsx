@@ -35,7 +35,14 @@ export function Pane(props: {
   onAsk: (text: string) => void;
 }) {
   const { sessionId, onLabNode, pane, concepts, due, busy, onTab, onDiagram, onHop, onView, onPick, onPredict, onReview, onHint, onAsk } = props;
-  const tabs = TABS.filter((t) => (t.id !== 'practice' || pane.practice) && (t.id !== 'read' || pane.practice?.reading));
+  const showLab = !pane.practice || !!pane.lab || !!pane.practice.lab || pane.practice.item?.type === 'lab';
+  const tabs = TABS.filter(
+    (t) =>
+      (t.id !== 'practice' || pane.practice) &&
+      (t.id !== 'read' || pane.practice?.reading) &&
+      (t.id !== 'diagrams' || pane.diagrams.length > 0 || pane.activeTab === 'diagrams') &&
+      (t.id !== 'lab' || showLab),
+  );
   const tab = tabs.some((t) => t.id === pane.activeTab) ? pane.activeTab : tabs[0].id;
   return (
     <div className="pane">
