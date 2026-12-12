@@ -198,7 +198,7 @@ export interface PracticePane {
 }
 
 export interface PaneState {
-  activeTab: 'read' | 'topology' | 'diagrams' | 'progress' | 'lab' | 'practice';
+  activeTab: 'read' | 'topology' | 'diagrams' | 'progress' | 'lab' | 'practice' | 'build';
   lab?: LabPane;
   practice?: PracticePane;
   view?: TopoView;

@@ -51,7 +51,7 @@ function canonIf(name: string): string | null {
   for (const [full, min] of IF_TYPES) if (name.startsWith(min) && full.startsWith(name)) return full;
   return null;
 }
-function cmdTokens(s: string): string[] {
+export function cmdTokens(s: string): string[] {
   const merged = s.trim().toLowerCase().replace(/\s+/g, ' ')
     // "gi 0/1", "gi0/1", "vlan 10" -> canonical full interface name + number
     .replace(/\b([a-z-]+) ?(\d+(?:\/\d+)*(?:\.\d+)?)(?![\d.\/])/g, (m, t, n) => {

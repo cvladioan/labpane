@@ -1,0 +1,947 @@
+# --- ch09-acl ---------------------------------------------------------------------------------------
+- id: ch09-acl-b1
+  module: ch09-acl
+  ordered: true
+  title: Standard ACL applied outbound
+  level: 2
+  device: R1
+  spec: |
+    On **R1**: standard ACL **10** permits only **192.168.10.0/24** (everything else hits the implicit deny). Apply it **outbound** on **G0/1**.
+  hints:
+  - access-list 10 permit ___ ___
+  - interface g0/1
+  - ' ip access-group 10 ___'
+  solution: |
+    access-list 10 permit 192.168.10.0 0.0.0.255
+    interface g0/1
+     ip access-group 10 out
+  require:
+  - {line: access-list 10 permit 192.168.10.0 0.0.0.255, label: ACL 10 permits 192.168.10.0/24}
+  - {line: ip access-group 10 out, under: interface g0/1, label: ACL 10 is applied outbound on G0/1}
+  target_seconds: 60
+
+- id: ch09-acl-b2
+  module: ch09-acl
+  ordered: true
+  title: Deny one host, permit the rest
+  level: 2
+  device: R2
+  spec: |
+    On **R2**: standard ACL **20** first denies the single host **192.168.1.50**, then permits everything else. (Do not apply it yet.)
+  hints:
+  - access-list 20 deny ___
+  - access-list 20 permit ___
+  solution: |
+    access-list 20 deny host 192.168.1.50
+    access-list 20 permit any
+  require:
+  - line: [access-list 20 deny host 192.168.1.50, access-list 20 deny 192.168.1.50 0.0.0.0, access-list 20 deny 192.168.1.50]
+    label: ACL 20 denies host 192.168.1.50
+  - {line: access-list 20 permit any, label: ACL 20 then permits any}
+  forbid:
+  - {line: access-list 20 deny any, label: ACL 20 denies any (blocks everything)}
+  target_seconds: 45
+
+- id: ch09-acl-b3
+  module: ch09-acl
+  ordered: true
+  title: Restrict VTY access with a standard ACL
+  level: 2
+  device: R1
+  spec: |
+    On **R1**: only the management subnet **10.1.99.0/24** may open remote sessions. Use standard ACL **5** and apply it to **VTY lines 0 to 4**.
+  hints:
+  - access-list 5 permit ___ ___
+  - line vty 0 4
+  - ' access-class 5 ___'
+  solution: |
+    access-list 5 permit 10.1.99.0 0.0.0.255
+    line vty 0 4
+     access-class 5 in
+  require:
+  - {line: access-list 5 permit 10.1.99.0 0.0.0.255, label: ACL 5 permits 10.1.99.0/24}
+  - {line: access-class 5 in, under: line vty 0 4, label: ACL 5 filters VTY 0-4 inbound}
+  forbid:
+  - {line: ip access-group 5 in, under: line vty 0 4, label: 'ip access-group is for interfaces, not VTY lines'}
+  target_seconds: 60
+
+- id: ch09-acl-b4
+  module: ch09-acl
+  ordered: true
+  title: Standard ACL near the destination, with a remark
+  level: 3
+  device: R2
+  spec: |
+    On **R2**: the lab subnet **172.16.20.0/23** must not reach the LAN on R2's **G0/0**; all other traffic may.
+    - Standard ACL **30**, first line a remark: **Block lab subnet**.
+    - Deny the /23 (exact wildcard), then permit everything else.
+    - Apply it where a standard ACL belongs: **outbound on G0/0**.
+  hints:
+  - access-list 30 remark Block lab subnet
+  - access-list 30 deny ___ ___
+  - access-list 30 permit any
+  - interface g0/0
+  - ' ip access-group 30 out'
+  solution: |
+    access-list 30 remark Block lab subnet
+    access-list 30 deny 172.16.20.0 0.0.1.255
+    access-list 30 permit any
+    interface g0/0
+     ip access-group 30 out
+  require:
+  - {line: access-list 30 remark Block lab subnet, label: ACL 30 has the remark}
+  - {line: access-list 30 deny 172.16.20.0 0.0.1.255, label: 'ACL 30 denies 172.16.20.0/23 (wildcard 0.0.1.255)'}
+  - {line: access-list 30 permit any, label: ACL 30 permits everything else}
+  - {line: ip access-group 30 out, under: interface g0/0, label: ACL 30 is applied outbound on G0/0}
+  forbid:
+  - {line: access-list 30 deny 172.16.20.0 0.0.0.255, label: Wildcard 0.0.0.255 covers only half of the /23}
+  target_seconds: 100
+
+- id: ch09-acl-b5
+  module: ch09-acl
+  ordered: true
+  title: Extended ACL that blocks Telnet
+  level: 3
+  device: R1
+  spec: |
+    On **R1**: extended ACL **100** denies **Telnet** (TCP 23) from **10.1.1.0/24** to any destination and permits all other IP traffic. Apply it near the source: **inbound on G0/1**.
+  hints:
+  - access-list 100 deny tcp ___ ___ any eq ___
+  - access-list 100 permit ip any any
+  - interface g0/1
+  - ' ip access-group 100 in'
+  solution: |
+    access-list 100 deny tcp 10.1.1.0 0.0.0.255 any eq 23
+    access-list 100 permit ip any any
+    interface g0/1
+     ip access-group 100 in
+  require:
+  - line: [access-list 100 deny tcp 10.1.1.0 0.0.0.255 any eq 23, access-list 100 deny tcp 10.1.1.0 0.0.0.255 any eq telnet]
+    label: ACL 100 denies Telnet from 10.1.1.0/24
+  - {line: access-list 100 permit ip any any, label: ACL 100 permits all other traffic}
+  - {line: ip access-group 100 in, under: interface g0/1, label: ACL 100 is applied inbound on G0/1}
+  target_seconds: 100
+
+- id: ch09-acl-b6
+  module: ch09-acl
+  ordered: true
+  title: Named standard ACL for management access
+  level: 3
+  device: R1
+  spec: |
+    On **R1**: named standard ACL **MGMT** permits the admin PC **10.1.99.5** and the subnet **10.1.99.128/25**, in that order. Apply it to **VTY lines 0 to 4**.
+  hints:
+  - ip access-list standard MGMT
+  - ' permit host ___'
+  - ' permit ___ ___'
+  - line vty 0 4
+  - ' access-class MGMT in'
+  solution: |
+    ip access-list standard MGMT
+     permit host 10.1.99.5
+     permit 10.1.99.128 0.0.0.127
+    line vty 0 4
+     access-class MGMT in
+  require:
+  - line: [permit host 10.1.99.5, permit 10.1.99.5 0.0.0.0, permit 10.1.99.5, 10 permit host 10.1.99.5, 10 permit 10.1.99.5 0.0.0.0, 10 permit 10.1.99.5]
+    under: ip access-list standard MGMT
+    label: MGMT permits host 10.1.99.5
+  - line: [permit 10.1.99.128 0.0.0.127, 20 permit 10.1.99.128 0.0.0.127]
+    under: ip access-list standard MGMT
+    label: 'MGMT permits 10.1.99.128/25 (wildcard 0.0.0.127)'
+  - {line: access-class MGMT in, under: line vty 0 4, label: MGMT filters VTY 0-4 inbound}
+  target_seconds: 100
+
+- id: ch09-acl-b7
+  module: ch09-acl
+  ordered: true
+  title: Named extended ACL for a guest LAN
+  level: 3
+  device: R1
+  spec: |
+    On **R1**: guests are on **192.168.50.0/24** behind **G0/2**. Named extended ACL **GUEST**, in this order:
+    1. permit DHCP requests: UDP from **any** to **any**, destination port **67**
+    2. permit DNS: UDP from the guest subnet to **any**, port **53**
+    3. permit HTTPS: TCP from the guest subnet to **any**, port **443**
+
+    Everything else is dropped by the implicit deny. Apply it **inbound on G0/2**.
+  hints:
+  - ip access-list extended GUEST
+  - ' permit udp any any eq ___'
+  - ' permit udp ___ ___ any eq ___'
+  - ' permit tcp ___ ___ any eq ___'
+  - interface g0/2
+  - ' ip access-group GUEST in'
+  solution: |
+    ip access-list extended GUEST
+     permit udp any any eq 67
+     permit udp 192.168.50.0 0.0.0.255 any eq 53
+     permit tcp 192.168.50.0 0.0.0.255 any eq 443
+    interface g0/2
+     ip access-group GUEST in
+  require:
+  - line: [permit udp any any eq 67, permit udp any any eq bootps, 10 permit udp any any eq 67, 10 permit udp any any eq bootps]
+    under: ip access-list extended GUEST
+    label: GUEST permits DHCP (UDP 67)
+  - line: [permit udp 192.168.50.0 0.0.0.255 any eq 53, permit udp 192.168.50.0 0.0.0.255 any eq domain, 20 permit udp 192.168.50.0 0.0.0.255 any eq 53, 20 permit udp 192.168.50.0 0.0.0.255 any eq domain]
+    under: ip access-list extended GUEST
+    label: GUEST permits DNS (UDP 53) from the guest subnet
+  - line: [permit tcp 192.168.50.0 0.0.0.255 any eq 443, 30 permit tcp 192.168.50.0 0.0.0.255 any eq 443]
+    under: ip access-list extended GUEST
+    label: GUEST permits HTTPS (TCP 443) from the guest subnet
+  - {line: ip access-group GUEST in, under: interface g0/2, label: GUEST is applied inbound on G0/2}
+  forbid:
+  - {line: permit tcp 192.168.50.0 0.0.0.255 any eq 53, under: ip access-list extended GUEST, label: DNS queries are UDP 53, not TCP}
+  target_seconds: 150
+
+- id: ch09-acl-b8
+  module: ch09-acl
+  ordered: true
+  title: Only web traffic from VLAN 10 to SRV1
+  level: 4
+  device: R1
+  spec: |
+    On **R1**: VLAN 10 is **192.168.10.0/24**, reached through **G0/1**. Server **SRV1** is **10.1.99.80**.
+    - Hosts in VLAN 10 may reach SRV1 only with **HTTP** and **HTTPS**.
+    - **Everything else** from VLAN 10 to SRV1 is denied.
+    - **All other traffic** is allowed.
+
+    Write named extended ACL **WEB** (order matters) and apply it **as close to the source as possible**.
+  hints:
+  - ip access-list extended WEB
+  - ' permit tcp ___ ___ host ___ eq ___'
+  - ' permit tcp ___ ___ host ___ eq ___'
+  - ' deny ip ___ ___ host ___'
+  - ' permit ip any any'
+  - interface g0/1
+  - ' ip access-group WEB ___'
+  solution: |
+    ip access-list extended WEB
+     permit tcp 192.168.10.0 0.0.0.255 host 10.1.99.80 eq 80
+     permit tcp 192.168.10.0 0.0.0.255 host 10.1.99.80 eq 443
+     deny ip 192.168.10.0 0.0.0.255 host 10.1.99.80
+     permit ip any any
+    interface g0/1
+     ip access-group WEB in
+  require:
+  - line: [permit tcp 192.168.10.0 0.0.0.255 host 10.1.99.80 eq 80, permit tcp 192.168.10.0 0.0.0.255 host 10.1.99.80 eq www, 10 permit tcp 192.168.10.0 0.0.0.255 host 10.1.99.80 eq 80, 10 permit tcp 192.168.10.0 0.0.0.255 host 10.1.99.80 eq www]
+    under: ip access-list extended WEB
+    label: WEB permits HTTP from VLAN 10 to SRV1
+  - line: [permit tcp 192.168.10.0 0.0.0.255 host 10.1.99.80 eq 443, 20 permit tcp 192.168.10.0 0.0.0.255 host 10.1.99.80 eq 443]
+    under: ip access-list extended WEB
+    label: WEB permits HTTPS from VLAN 10 to SRV1
+  - line: [deny ip 192.168.10.0 0.0.0.255 host 10.1.99.80, 30 deny ip 192.168.10.0 0.0.0.255 host 10.1.99.80]
+    under: ip access-list extended WEB
+    label: WEB denies all other VLAN 10 traffic to SRV1
+  - line: [permit ip any any, 40 permit ip any any]
+    under: ip access-list extended WEB
+    label: WEB permits all other traffic
+  - {line: ip access-group WEB in, under: interface g0/1, label: WEB is applied inbound on G0/1 (near the source)}
+  forbid:
+  - {line: ip access-group WEB out, under: interface g0/1, label: WEB applied outbound on G0/1 (wrong direction)}
+  - {line: deny ip any host 10.1.99.80, under: ip access-list extended WEB, label: Denying every source to SRV1 is broader than asked}
+  target_seconds: 210
+
+- id: ch09-acl-b9
+  module: ch09-acl
+  ordered: true
+  title: 'Fix it: wrong wildcard and wrong direction'
+  level: 4
+  device: R1
+  spec: |
+    On **R1**: the server LAN is on **G0/0**. Only **172.16.8.0/22** may reach it. Current config:
+
+    ```
+    access-list 15 permit 172.16.0.0 0.0.255.255
+    interface g0/0
+     ip access-group 15 in
+    ```
+
+    The wildcard is too broad, and a standard ACL protecting this LAN belongs on traffic *leaving* G0/0. Remove ACL 15 completely, re-create it with the correct single entry, remove the inbound application and apply it outbound.
+  hints:
+  - no access-list 15
+  - access-list 15 permit ___ ___
+  - interface g0/0
+  - ' no ip access-group 15 in'
+  - ' ip access-group 15 ___'
+  solution: |
+    no access-list 15
+    access-list 15 permit 172.16.8.0 0.0.3.255
+    interface g0/0
+     no ip access-group 15 in
+     ip access-group 15 out
+  require:
+  - {line: no access-list 15, label: The old ACL 15 is removed}
+  - {line: access-list 15 permit 172.16.8.0 0.0.3.255, label: 'ACL 15 permits 172.16.8.0/22 (wildcard 0.0.3.255)'}
+  - {line: no ip access-group 15 in, under: interface g0/0, label: ACL 15 is removed inbound on G0/0}
+  - {line: ip access-group 15 out, under: interface g0/0, label: ACL 15 is applied outbound on G0/0}
+  forbid:
+  - {line: access-list 15 permit 172.16.0.0 0.0.255.255, label: ACL 15 still permits all of 172.16.0.0/16}
+  - {line: ip access-group 15 in, under: interface g0/0, label: ACL 15 is still applied inbound}
+  target_seconds: 180
+
+- id: ch09-acl-b10
+  module: ch09-acl
+  ordered: true
+  title: 'Fix it: permit any above the deny'
+  level: 4
+  device: R2
+  spec: |
+    On **R2**: SSH from **192.168.20.0/24** to server **10.1.99.21** should be blocked, but it still works. Current named ACL:
+
+    ```
+    ip access-list extended NOSSH
+     10 permit ip any any
+     20 deny tcp 192.168.20.0 0.0.0.255 host 10.1.99.21 eq 22
+    ```
+
+    Fix the order inside the ACL without re-creating it: delete entry **10**, then add the permit back as entry **30**.
+  hints:
+  - ip access-list extended NOSSH
+  - ' no ___'
+  - ' 30 ___'
+  solution: |
+    ip access-list extended NOSSH
+     no 10
+     30 permit ip any any
+  require:
+  - {line: no 10, under: ip access-list extended NOSSH, label: Entry 10 (permit ip any any) is deleted}
+  - {line: 30 permit ip any any, under: ip access-list extended NOSSH, label: permit ip any any is re-added as entry 30}
+  forbid:
+  - {line: 10 permit ip any any, under: ip access-list extended NOSSH, label: permit ip any any is still entry 10}
+  - {line: no ip access-list extended NOSSH, label: The whole ACL was deleted instead of edited}
+  target_seconds: 150
+
+- id: ch09-acl-b11
+  module: ch09-acl
+  ordered: true
+  title: Inbound ACL for public servers
+  level: 3
+  device: R2
+  spec: |
+    On **R2**: **G0/1** faces the Internet. Extended ACL **150**:
+    - First line a remark: **Public servers**
+    - Permit **HTTP** and **HTTPS** from any source to the web server **203.0.113.10** (HTTP first).
+    - Permit **DNS** queries (UDP) from any source to **203.0.113.53**.
+
+    Everything else is dropped. Apply it **inbound on G0/1**.
+  hints:
+  - access-list 150 remark Public servers
+  - access-list 150 permit tcp any host ___ eq ___
+  - access-list 150 permit tcp any host ___ eq ___
+  - access-list 150 permit udp any host ___ eq ___
+  - interface g0/1
+  - ' ip access-group 150 in'
+  solution: |
+    access-list 150 remark Public servers
+    access-list 150 permit tcp any host 203.0.113.10 eq 80
+    access-list 150 permit tcp any host 203.0.113.10 eq 443
+    access-list 150 permit udp any host 203.0.113.53 eq 53
+    interface g0/1
+     ip access-group 150 in
+  require:
+  - {line: access-list 150 remark Public servers, label: ACL 150 has the remark}
+  - line: [access-list 150 permit tcp any host 203.0.113.10 eq 80, access-list 150 permit tcp any host 203.0.113.10 eq www]
+    label: ACL 150 permits HTTP to 203.0.113.10
+  - {line: access-list 150 permit tcp any host 203.0.113.10 eq 443, label: ACL 150 permits HTTPS to 203.0.113.10}
+  - line: [access-list 150 permit udp any host 203.0.113.53 eq 53, access-list 150 permit udp any host 203.0.113.53 eq domain]
+    label: ACL 150 permits DNS (UDP 53) to 203.0.113.53
+  - {line: ip access-group 150 in, under: interface g0/1, label: ACL 150 is applied inbound on G0/1}
+  target_seconds: 150
+
+# --- ch09-l2sec -------------------------------------------------------------------------------------
+- id: ch09-l2sec-b1
+  module: ch09-l2sec
+  title: Turn on port security
+  level: 2
+  device: SW1
+  spec: |
+    On **SW1**: make **Fa0/5** a static access port and enable port security on it (defaults for everything else).
+  hints:
+  - interface fa0/5
+  - ' switchport mode access'
+  - ' switchport port-security'
+  solution: |
+    interface fa0/5
+     switchport mode access
+     switchport port-security
+  require:
+  - {line: switchport mode access, under: interface fa0/5, label: Fa0/5 is an access port}
+  - {line: switchport port-security, under: interface fa0/5, label: Port security is enabled on Fa0/5}
+  target_seconds: 45
+
+- id: ch09-l2sec-b2
+  module: ch09-l2sec
+  title: Maximum MACs and violation mode
+  level: 2
+  device: SW1
+  spec: |
+    On **SW1**: **G0/3** is already an access port with port security enabled. Allow up to **3** MAC addresses, and on a violation **drop and log** the offending frames without shutting the port.
+  hints:
+  - interface g0/3
+  - ' switchport port-security maximum ___'
+  - ' switchport port-security violation ___'
+  solution: |
+    interface g0/3
+     switchport port-security maximum 3
+     switchport port-security violation restrict
+  require:
+  - {line: switchport port-security maximum 3, under: interface g0/3, label: G0/3 allows 3 MACs}
+  - {line: switchport port-security violation restrict, under: interface g0/3, label: G0/3 violation mode is restrict}
+  forbid:
+  - {line: switchport port-security violation protect, under: interface g0/3, label: protect drops without logging}
+  target_seconds: 50
+
+- id: ch09-l2sec-b3
+  module: ch09-l2sec
+  title: Sticky port security on a range
+  level: 3
+  device: SW1
+  spec: |
+    On **SW1**, ports **Fa0/1 to Fa0/4**:
+    - static access ports with port security
+    - at most **2** MACs each, learned dynamically and **saved into the running config**
+    - violation mode: **drop silently** (no log, port stays up)
+  hints:
+  - interface range fa0/1 - 4
+  - ' switchport mode access'
+  - ' switchport port-security'
+  - ' switchport port-security maximum ___'
+  - ' switchport port-security mac-address ___'
+  - ' switchport port-security violation ___'
+  solution: |
+    interface range fa0/1 - 4
+     switchport mode access
+     switchport port-security
+     switchport port-security maximum 2
+     switchport port-security mac-address sticky
+     switchport port-security violation protect
+  require:
+  - {line: switchport mode access, under: interface fa0/1, label: Fa0/1 is an access port}
+  - {line: switchport port-security, under: interface fa0/1, label: Port security is on Fa0/1}
+  - {line: switchport port-security maximum 2, under: interface fa0/1, label: Fa0/1 allows 2 MACs}
+  - {line: switchport port-security mac-address sticky, under: interface fa0/1, label: Fa0/1 learns sticky MACs}
+  - {line: switchport port-security violation protect, under: interface fa0/1, label: Fa0/1 violation mode is protect}
+  - {line: switchport mode access, under: interface fa0/4, label: Fa0/4 is an access port}
+  - {line: switchport port-security, under: interface fa0/4, label: Port security is on Fa0/4}
+  - {line: switchport port-security maximum 2, under: interface fa0/4, label: Fa0/4 allows 2 MACs}
+  - {line: switchport port-security mac-address sticky, under: interface fa0/4, label: Fa0/4 learns sticky MACs}
+  - {line: switchport port-security violation protect, under: interface fa0/4, label: Fa0/4 violation mode is protect}
+  target_seconds: 120
+
+- id: ch09-l2sec-b4
+  module: ch09-l2sec
+  title: Enable DHCP snooping for a VLAN
+  level: 2
+  device: SW1
+  spec: |
+    On **SW1**: turn on DHCP snooping globally and for **VLAN 10**.
+  hints:
+  - ip dhcp snooping
+  - ip dhcp snooping vlan ___
+  solution: |
+    ip dhcp snooping
+    ip dhcp snooping vlan 10
+  require:
+  - {line: ip dhcp snooping, label: DHCP snooping is enabled globally}
+  - {line: ip dhcp snooping vlan 10, label: DHCP snooping runs in VLAN 10}
+  target_seconds: 45
+
+- id: ch09-l2sec-b5
+  module: ch09-l2sec
+  title: DHCP snooping with a trusted uplink and rate limits
+  level: 3
+  device: SW1
+  spec: |
+    On **SW1**:
+    - Enable DHCP snooping globally and for **VLANs 10 and 20** in one command (write the list as `10,20`).
+    - The real DHCP server is reached through the uplink **G0/24**: trust it.
+    - Access ports **G0/1 and G0/2**: limit DHCP packets to **15 per second** to stop starvation.
+  hints:
+  - ip dhcp snooping
+  - ip dhcp snooping vlan 10,20
+  - interface g0/24
+  - ' ip dhcp snooping ___'
+  - interface range g0/1 - 2
+  - ' ip dhcp snooping limit rate ___'
+  solution: |
+    ip dhcp snooping
+    ip dhcp snooping vlan 10,20
+    interface g0/24
+     ip dhcp snooping trust
+    interface range g0/1 - 2
+     ip dhcp snooping limit rate 15
+  require:
+  - {line: ip dhcp snooping, label: DHCP snooping is enabled globally}
+  - {line: 'ip dhcp snooping vlan 10,20', label: DHCP snooping runs in VLANs 10 and 20}
+  - {line: ip dhcp snooping trust, under: interface g0/24, label: Uplink G0/24 is trusted}
+  - {line: ip dhcp snooping limit rate 15, under: interface g0/1, label: G0/1 is limited to 15 DHCP packets/s}
+  - {line: ip dhcp snooping limit rate 15, under: interface g0/2, label: G0/2 is limited to 15 DHCP packets/s}
+  forbid:
+  - {line: ip dhcp snooping trust, under: interface g0/1, label: An access port is trusted}
+  - {line: ip dhcp snooping trust, under: interface g0/2, label: An access port is trusted}
+  target_seconds: 120
+
+- id: ch09-l2sec-b6
+  module: ch09-l2sec
+  title: Dynamic ARP Inspection
+  level: 2
+  device: SW1
+  spec: |
+    On **SW1** (DHCP snooping already runs in VLAN 10): enable **Dynamic ARP Inspection** for **VLAN 10** and trust the uplink **G0/24**.
+  hints:
+  - ip arp inspection vlan ___
+  - interface g0/24
+  - ' ip arp inspection ___'
+  solution: |
+    ip arp inspection vlan 10
+    interface g0/24
+     ip arp inspection trust
+  require:
+  - {line: ip arp inspection vlan 10, label: DAI runs in VLAN 10}
+  - {line: ip arp inspection trust, under: interface g0/24, label: Uplink G0/24 is trusted for DAI}
+  target_seconds: 60
+
+- id: ch09-l2sec-b7
+  module: ch09-l2sec
+  title: Storm control on an access port
+  level: 2
+  device: SW1
+  spec: |
+    On **SW1**, port **G0/5**: drop broadcast traffic above **5%** of the bandwidth, and send an SNMP **trap** (not err-disable) when that happens.
+  hints:
+  - interface g0/5
+  - ' storm-control broadcast level ___'
+  - ' storm-control action ___'
+  solution: |
+    interface g0/5
+     storm-control broadcast level 5
+     storm-control action trap
+  require:
+  - {line: storm-control broadcast level 5, under: interface g0/5, label: G0/5 limits broadcasts to 5%}
+  - {line: storm-control action trap, under: interface g0/5, label: G0/5 sends a trap on a storm}
+  forbid:
+  - {line: storm-control action shutdown, under: interface g0/5, label: G0/5 would be err-disabled}
+  target_seconds: 60
+
+- id: ch09-l2sec-b8
+  module: ch09-l2sec
+  title: Snooping, DAI and port security together
+  level: 4
+  device: SW2
+  spec: |
+    On **SW2**, users are in **VLAN 30**:
+    - Enable DHCP snooping (globally and for VLAN 30) and DAI for VLAN 30.
+    - Uplink **G0/1** leads to the DHCP server and the router: trust it for both DHCP snooping and DAI.
+    - User port **G0/10**: static access port in VLAN 30, port security with at most **2** MACs and violation mode **restrict**, and DHCP limited to **10** packets per second.
+  hints:
+  - ip dhcp snooping
+  - ip dhcp snooping vlan 30
+  - ip arp inspection vlan 30
+  - interface g0/1
+  - ' ip dhcp snooping trust'
+  - ' ip arp inspection trust'
+  - interface g0/10
+  - ' switchport mode access'
+  - ' switchport access vlan 30'
+  - ' switchport port-security'
+  - ' switchport port-security maximum ___'
+  - ' switchport port-security violation ___'
+  - ' ip dhcp snooping limit rate ___'
+  solution: |
+    ip dhcp snooping
+    ip dhcp snooping vlan 30
+    ip arp inspection vlan 30
+    interface g0/1
+     ip dhcp snooping trust
+     ip arp inspection trust
+    interface g0/10
+     switchport mode access
+     switchport access vlan 30
+     switchport port-security
+     switchport port-security maximum 2
+     switchport port-security violation restrict
+     ip dhcp snooping limit rate 10
+  require:
+  - {line: ip dhcp snooping, label: DHCP snooping is enabled globally}
+  - {line: ip dhcp snooping vlan 30, label: DHCP snooping runs in VLAN 30}
+  - {line: ip arp inspection vlan 30, label: DAI runs in VLAN 30}
+  - {line: ip dhcp snooping trust, under: interface g0/1, label: G0/1 is trusted for DHCP snooping}
+  - {line: ip arp inspection trust, under: interface g0/1, label: G0/1 is trusted for DAI}
+  - {line: switchport mode access, under: interface g0/10, label: G0/10 is an access port}
+  - {line: switchport access vlan 30, under: interface g0/10, label: G0/10 is in VLAN 30}
+  - {line: switchport port-security, under: interface g0/10, label: Port security is on G0/10}
+  - {line: switchport port-security maximum 2, under: interface g0/10, label: G0/10 allows 2 MACs}
+  - {line: switchport port-security violation restrict, under: interface g0/10, label: G0/10 violation mode is restrict}
+  - {line: ip dhcp snooping limit rate 10, under: interface g0/10, label: G0/10 is limited to 10 DHCP packets/s}
+  forbid:
+  - {line: ip dhcp snooping trust, under: interface g0/10, label: The user port is trusted for DHCP}
+  - {line: ip arp inspection trust, under: interface g0/10, label: The user port is trusted for DAI}
+  target_seconds: 240
+
+- id: ch09-l2sec-b9
+  module: ch09-l2sec
+  title: 'Fix it: the wrong port is trusted'
+  level: 4
+  device: SW1
+  spec: |
+    On **SW1**: clients in VLAN 10 get no DHCP address, and someone's home router on a user port is handing out leases. The DHCP server is reached through **G0/1**; **G0/5** is a user port. Current config:
+
+    ```
+    ip dhcp snooping
+    ip dhcp snooping vlan 10
+    interface g0/5
+     ip dhcp snooping trust
+    ```
+
+    Remove the trust from the user port and trust the uplink instead.
+  hints:
+  - interface g0/5
+  - ' no ip dhcp snooping ___'
+  - interface g0/1
+  - ' ip dhcp snooping ___'
+  solution: |
+    interface g0/5
+     no ip dhcp snooping trust
+    interface g0/1
+     ip dhcp snooping trust
+  require:
+  - {line: no ip dhcp snooping trust, under: interface g0/5, label: G0/5 is no longer trusted}
+  - {line: ip dhcp snooping trust, under: interface g0/1, label: Uplink G0/1 is trusted}
+  forbid:
+  - {line: ip dhcp snooping trust, under: interface g0/5, label: G0/5 is still trusted}
+  - {line: no ip dhcp snooping, label: DHCP snooping was turned off globally}
+  target_seconds: 150
+
+- id: ch09-l2sec-b10
+  module: ch09-l2sec
+  title: 'Fix it: err-disabled by a second MAC'
+  level: 4
+  device: SW1
+  spec: |
+    On **SW1**: a user plugged a small switch with a second PC into **Fa0/7** and the port went err-disabled. Current config:
+
+    ```
+    interface fa0/7
+     switchport mode access
+     switchport port-security
+    ```
+
+    Policy: allow **2** MACs on Fa0/7, and on a violation **drop and log** instead of shutting the port. Then recover the err-disabled port manually.
+  hints:
+  - interface fa0/7
+  - ' switchport port-security maximum ___'
+  - ' switchport port-security violation ___'
+  - ' shutdown'
+  - ' no shutdown'
+  solution: |
+    interface fa0/7
+     switchport port-security maximum 2
+     switchport port-security violation restrict
+     shutdown
+     no shutdown
+  require:
+  - {line: switchport port-security maximum 2, under: interface fa0/7, label: Fa0/7 allows 2 MACs}
+  - {line: switchport port-security violation restrict, under: interface fa0/7, label: Fa0/7 violation mode is restrict}
+  - {line: shutdown, under: interface fa0/7, label: Fa0/7 is shut down (step 1 of the recovery)}
+  - {line: no shutdown, under: interface fa0/7, label: Fa0/7 is brought back up}
+  forbid:
+  - {line: no switchport port-security, under: interface fa0/7, label: Port security was removed instead of tuned}
+  target_seconds: 150
+
+# --- ch09-access ------------------------------------------------------------------------------------
+- id: ch09-access-b1
+  module: ch09-access
+  title: Enable secret and password encryption
+  level: 2
+  device: R1
+  spec: |
+    On **R1**: protect privileged EXEC with the **hashed** password **Ccna2026x**, and hide any other clear-text passwords in the config.
+  hints:
+  - enable ___ Ccna2026x
+  - service ___
+  solution: |
+    enable secret Ccna2026x
+    service password-encryption
+  require:
+  - {line: enable secret Ccna2026x, label: Enable secret is set}
+  - {line: service password-encryption, label: Other passwords are encrypted}
+  forbid:
+  - {line: enable password Ccna2026x, label: enable password is not hashed}
+  target_seconds: 45
+
+- id: ch09-access-b2
+  module: ch09-access
+  title: Local user for the console
+  level: 2
+  device: R1
+  spec: |
+    On **R1**: create local user **admin** with the hashed password **AdminPass1**, and make the **console** log in with local usernames.
+  hints:
+  - username admin ___ AdminPass1
+  - line con 0
+  - ' login ___'
+  solution: |
+    username admin secret AdminPass1
+    line con 0
+     login local
+  require:
+  - {line: username admin secret AdminPass1, label: User admin has a hashed secret}
+  - {line: login local, under: line con 0, label: Console uses local logins}
+  forbid:
+  - {line: username admin password AdminPass1, label: username ... password is not hashed}
+  target_seconds: 60
+
+- id: ch09-access-b3
+  module: ch09-access
+  title: Login banner and console timeout
+  level: 2
+  device: SW1
+  spec: |
+    On **SW1**: show the message-of-the-day banner **Authorized access only** (use `#` as the delimiter), and log idle console sessions out after **5 minutes**.
+  hints:
+  - banner motd #___#
+  - line con 0
+  - ' exec-timeout ___'
+  solution: |
+    banner motd #Authorized access only#
+    line con 0
+     exec-timeout 5 0
+  require:
+  - {line: ['banner motd #Authorized access only#', 'banner motd ^Authorized access only^', 'banner motd $Authorized access only$'], label: MOTD banner is set}
+  - {line: [exec-timeout 5 0, exec-timeout 5], under: line con 0, label: Console times out after 5 minutes}
+  target_seconds: 60
+
+- id: ch09-access-b4
+  module: ch09-access
+  title: SSH from scratch
+  level: 3
+  device: R1
+  spec: |
+    On **R1**, set up SSH version 2 for remote management:
+    - hostname **R1**, domain name **lab.local**
+    - a **2048-bit** RSA key pair
+    - local user **admin** with the hashed password **N3tAdm1n**
+    - **VTY 0 to 4**: local logins, SSH only
+  hints:
+  - hostname R1
+  - ip domain-name ___
+  - crypto key generate rsa modulus ___
+  - ip ssh version 2
+  - username admin secret ___
+  - line vty 0 4
+  - ' login ___'
+  - ' transport input ___'
+  solution: |
+    hostname R1
+    ip domain-name lab.local
+    crypto key generate rsa modulus 2048
+    ip ssh version 2
+    username admin secret N3tAdm1n
+    line vty 0 4
+     login local
+     transport input ssh
+  require:
+  - {line: hostname R1, label: Hostname is R1}
+  - {line: [ip domain-name lab.local, ip domain name lab.local], label: Domain name is lab.local}
+  - {line: [crypto key generate rsa modulus 2048, crypto key generate rsa general-keys modulus 2048], label: A 2048-bit RSA key is generated}
+  - {line: ip ssh version 2, label: SSH version 2 only}
+  - {line: username admin secret N3tAdm1n, label: User admin has a hashed secret}
+  - {line: login local, under: line vty 0 4, label: VTYs use local logins}
+  - {line: transport input ssh, under: line vty 0 4, label: VTYs accept SSH only}
+  forbid:
+  - {line: transport input telnet ssh, under: line vty 0 4, label: Telnet is still allowed}
+  - {line: transport input all, under: line vty 0 4, label: Telnet is still allowed}
+  target_seconds: 150
+
+- id: ch09-access-b5
+  module: ch09-access
+  title: SSH only from the management subnet
+  level: 3
+  device: R1
+  spec: |
+    On **R1** (SSH keys and users already exist): only **10.1.99.0/24** may reach the VTYs.
+    - Standard ACL **10** permits that subnet.
+    - On **all 16 VTY lines (0 to 15)**: apply ACL 10 inbound, local logins, SSH only, idle timeout **10 minutes**.
+  hints:
+  - access-list 10 permit ___ ___
+  - line vty 0 15
+  - ' access-class 10 in'
+  - ' login local'
+  - ' transport input ssh'
+  - ' exec-timeout ___'
+  solution: |
+    access-list 10 permit 10.1.99.0 0.0.0.255
+    line vty 0 15
+     access-class 10 in
+     login local
+     transport input ssh
+     exec-timeout 10 0
+  require:
+  - {line: access-list 10 permit 10.1.99.0 0.0.0.255, label: ACL 10 permits 10.1.99.0/24}
+  - {line: access-class 10 in, under: line vty 0 15, label: ACL 10 filters VTY 0-15 inbound}
+  - {line: login local, under: line vty 0 15, label: VTYs use local logins}
+  - {line: transport input ssh, under: line vty 0 15, label: VTYs accept SSH only}
+  - {line: [exec-timeout 10 0, exec-timeout 10], under: line vty 0 15, label: VTYs time out after 10 minutes}
+  target_seconds: 120
+
+- id: ch09-access-b6
+  module: ch09-access
+  title: Console and VTY hardening
+  level: 3
+  device: SW1
+  spec: |
+    On **SW1**:
+    - enable secret **Sw1tchEn**, and encrypt other passwords in the config
+    - local user **netops**, hashed password **0psTeam9**
+    - **console**: local logins, idle timeout **5 minutes**
+    - **VTY 0 to 4**: local logins, SSH only, idle timeout **5 minutes**
+  hints:
+  - enable secret ___
+  - service password-encryption
+  - username netops secret ___
+  - line con 0
+  - ' login local'
+  - ' exec-timeout ___'
+  - line vty 0 4
+  - ' login local'
+  - ' transport input ssh'
+  - ' exec-timeout ___'
+  solution: |
+    enable secret Sw1tchEn
+    service password-encryption
+    username netops secret 0psTeam9
+    line con 0
+     login local
+     exec-timeout 5 0
+    line vty 0 4
+     login local
+     transport input ssh
+     exec-timeout 5 0
+  require:
+  - {line: enable secret Sw1tchEn, label: Enable secret is set}
+  - {line: service password-encryption, label: Other passwords are encrypted}
+  - {line: username netops secret 0psTeam9, label: User netops has a hashed secret}
+  - {line: login local, under: line con 0, label: Console uses local logins}
+  - {line: [exec-timeout 5 0, exec-timeout 5], under: line con 0, label: Console times out after 5 minutes}
+  - {line: login local, under: line vty 0 4, label: VTYs use local logins}
+  - {line: transport input ssh, under: line vty 0 4, label: VTYs accept SSH only}
+  - {line: [exec-timeout 5 0, exec-timeout 5], under: line vty 0 4, label: VTYs time out after 5 minutes}
+  target_seconds: 150
+
+- id: ch09-access-b7
+  module: ch09-access
+  title: Turn off unneeded services
+  level: 2
+  device: SW1
+  spec: |
+    On **SW1**: disable the built-in **HTTP server** and turn **CDP** off for the whole switch.
+  hints:
+  - no ip http ___
+  - no cdp ___
+  solution: |
+    no ip http server
+    no cdp run
+  require:
+  - {line: no ip http server, label: HTTP server is off}
+  - {line: no cdp run, label: CDP is off globally}
+  target_seconds: 45
+
+- id: ch09-access-b8
+  module: ch09-access
+  title: 'Fix it: Telnet with shared passwords'
+  level: 4
+  device: R2
+  spec: |
+    On **R2**: hostname, domain name and RSA keys are already in place. An audit found this:
+
+    ```
+    enable password cisco
+    line vty 0 4
+     password cisco
+     login
+     transport input telnet
+    ```
+
+    Fix it: remove the clear-text enable password and set the enable secret **R2en4ble**; create user **admin** with hashed password **Adm1nR2**; make **VTY 0 to 4** use local logins and **SSH only**.
+  hints:
+  - no enable password
+  - enable secret ___
+  - username admin secret ___
+  - line vty 0 4
+  - ' login local'
+  - ' transport input ___'
+  solution: |
+    no enable password
+    enable secret R2en4ble
+    username admin secret Adm1nR2
+    line vty 0 4
+     login local
+     transport input ssh
+  require:
+  - {line: no enable password, label: The clear-text enable password is removed}
+  - {line: enable secret R2en4ble, label: Enable secret is set}
+  - {line: username admin secret Adm1nR2, label: User admin has a hashed secret}
+  - {line: login local, under: line vty 0 4, label: VTYs use local logins}
+  - {line: transport input ssh, under: line vty 0 4, label: VTYs accept SSH only}
+  forbid:
+  - {line: enable password cisco, label: The clear-text enable password is still set}
+  - {line: transport input telnet, under: line vty 0 4, label: VTYs still accept Telnet}
+  - {line: transport input telnet ssh, under: line vty 0 4, label: VTYs still accept Telnet}
+  target_seconds: 180
+
+- id: ch09-access-b9
+  module: ch09-access
+  title: Secure remote management end to end
+  level: 4
+  device: SW1
+  spec: |
+    On **SW1** (hostname already set), build secure management in one go:
+    - encrypt clear-text passwords in the config; enable secret **C0reSw1**
+    - user **admin**, hashed password **Mgmt2026**
+    - domain **corp.local**, a **2048-bit** RSA key, SSH **version 2**
+    - banner MOTD **Authorized access only** (delimiter `#`)
+    - standard ACL **15** permits only **10.1.99.0/24**
+    - **VTY 0 to 15**: ACL 15 inbound, local logins, SSH only, idle timeout **10 minutes**
+  hints:
+  - service password-encryption
+  - enable secret ___
+  - username admin secret ___
+  - ip domain-name ___
+  - crypto key generate rsa modulus ___
+  - ip ssh version 2
+  - banner motd #___#
+  - access-list 15 permit ___ ___
+  - line vty 0 15
+  - ' access-class 15 in'
+  - ' login local'
+  - ' transport input ssh'
+  - ' exec-timeout ___'
+  solution: |
+    service password-encryption
+    enable secret C0reSw1
+    username admin secret Mgmt2026
+    ip domain-name corp.local
+    crypto key generate rsa modulus 2048
+    ip ssh version 2
+    banner motd #Authorized access only#
+    access-list 15 permit 10.1.99.0 0.0.0.255
+    line vty 0 15
+     access-class 15 in
+     login local
+     transport input ssh
+     exec-timeout 10 0
+  require:
+  - {line: service password-encryption, label: Other passwords are encrypted}
+  - {line: enable secret C0reSw1, label: Enable secret is set}
+  - {line: username admin secret Mgmt2026, label: User admin has a hashed secret}
+  - {line: [ip domain-name corp.local, ip domain name corp.local], label: Domain name is corp.local}
+  - {line: [crypto key generate rsa modulus 2048, crypto key generate rsa general-keys modulus 2048], label: A 2048-bit RSA key is generated}
+  - {line: ip ssh version 2, label: SSH version 2 only}
+  - {line: ['banner motd #Authorized access only#', 'banner motd ^Authorized access only^', 'banner motd $Authorized access only$'], label: MOTD banner is set}
+  - {line: access-list 15 permit 10.1.99.0 0.0.0.255, label: ACL 15 permits 10.1.99.0/24}
+  - {line: access-class 15 in, under: line vty 0 15, label: ACL 15 filters VTY 0-15 inbound}
+  - {line: login local, under: line vty 0 15, label: VTYs use local logins}
+  - {line: transport input ssh, under: line vty 0 15, label: VTYs accept SSH only}
+  - {line: [exec-timeout 10 0, exec-timeout 10], under: line vty 0 15, label: VTYs time out after 10 minutes}
+  target_seconds: 240

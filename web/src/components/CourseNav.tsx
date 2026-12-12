@@ -25,8 +25,11 @@ export function CourseNav(props: {
   onCards: () => void;
   cardsActive: boolean;
   cardsDue: number;
+  onDaily: () => void;
+  dailyActive: boolean;
+  dailyDue: number;
 }) {
-  const { chapters, currentModule, open, onClose, onOpen, onFree, freeActive, onExam, examActive, onCards, cardsActive, cardsDue } = props;
+  const { chapters, currentModule, open, onClose, onOpen, onFree, freeActive, onExam, examActive, onCards, cardsActive, cardsDue, onDaily, dailyActive, dailyDue } = props;
   const owner = chapters.find((c) => c.modules.some((m) => m.id === currentModule))?.id;
   const [expanded, setExpanded] = useState<Record<string, boolean>>(() => {
     try {
@@ -97,6 +100,9 @@ export function CourseNav(props: {
           </div>
         ))}
       </nav>
+      <button className={`free-btn exam-btn ${dailyActive ? 'on' : ''}`} onClick={onDaily}>
+        ☀ Today's practice{dailyDue > 0 && <span className="nav-badge">{dailyDue}</span>}
+      </button>
       <button className={`free-btn exam-btn ${cardsActive ? 'on' : ''}`} onClick={onCards}>
         🃏 Flashcards{cardsDue > 0 && <span className="nav-badge">{cardsDue}</span>}
       </button>
