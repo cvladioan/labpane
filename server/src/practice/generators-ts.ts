@@ -37,7 +37,7 @@ export const tsGenerators: Record<string, { title: string; level: number; gen: G
       if (fault === 'dns') shownDns = '0.0.0.0';
       const rows = `IPv4 Address. . . . : ${ip}\nSubnet Mask . . . . : ${mask}\nDefault Gateway . . : ${dg}\nDNS Servers . . . . : ${shownDns}`;
       const right = {
-        gateway: 'The default gateway is not in the PC\'s subnet',
+        gateway: 'The default gateway is the wrong address (not the router\'s VLAN 10 interface)',
         mask: 'The subnet mask is wrong, so the PC thinks remote hosts are local',
         ip: 'The PC\'s IP address is in the wrong subnet for this VLAN',
         dns: 'No DNS server, so names fail but IP addresses work',
@@ -47,7 +47,7 @@ export const tsGenerators: Record<string, { title: string; level: number; gen: G
         r,
         `PC on VLAN 10. The router's VLAN 10 interface is **${gw}/${p}**. \`ipconfig\` on the PC:\n\n${block(rows)}\n\n${fault === 'mask' ? `Websites open fine, but the user cannot reach the file server **${server}** in VLAN 20 (behind the same router).` : 'The user cannot open a website by name.'} What is the most likely problem?`,
         right,
-        ['The default gateway is not in the PC\'s subnet', 'The subnet mask is wrong, so the PC thinks remote hosts are local', 'The PC\'s IP address is in the wrong subnet for this VLAN', 'No DNS server, so names fail but IP addresses work', 'The PC settings are fine: look further on (switch, router, server)'],
+        ['The default gateway is the wrong address (not the router\'s VLAN 10 interface)', 'The subnet mask is wrong, so the PC thinks remote hosts are local', 'The PC\'s IP address is in the wrong subnet for this VLAN', 'No DNS server, so names fail but IP addresses work', 'The PC settings are fine: look further on (switch, router, server)'],
         `Subnet ${net}/${p} (mask ${maskOf(p)}), gateway ${gw}. ${right}.`,
         ['addressing'],
       );
@@ -231,6 +231,8 @@ interface G0/0.20
     gen: (r) => {
       const fault = r.pick(['no-inside', 'acl', 'swapped', 'no-overload'] as const);
       const net = `192.168.${r.int(1, 50)}`;
+      // A pool without overload is a real limit; "interface X" without overload gets overload added by IOS.
+      const n = fault === 'no-overload' ? r.int(2, 4) : 0;
       const cfg = `interface G0/0
  ip address ${net}.1 255.255.255.0
  ${fault === 'no-inside' ? '' : fault === 'swapped' ? 'ip nat outside' : 'ip nat inside'}
@@ -238,14 +240,14 @@ interface G0/1
  ip address 203.0.113.2 255.255.255.252
  ${fault === 'swapped' ? 'ip nat inside' : 'ip nat outside'}
 access-list 1 permit ${fault === 'acl' ? `${net.replace(/\.\d+$/, '.' + (Number(net.split('.')[2]) + 1))}.0` : `${net}.0`} 0.0.0.255
-ip nat inside source list 1 interface G0/1${fault === 'no-overload' ? '' : ' overload'}`;
+${fault === 'no-overload' ? `ip nat pool PUB 198.51.100.1 198.51.100.${n} netmask 255.255.255.248\nip nat inside source list 1 pool PUB` : 'ip nat inside source list 1 interface G0/1 overload'}`;
       const right = {
         'no-inside': 'G0/0 is missing ip nat inside',
         acl: 'ACL 1 does not match the inside hosts\' subnet',
         swapped: 'inside and outside are swapped on the interfaces',
-        'no-overload': 'overload is missing, so only one host at a time can use the single address',
+        'no-overload': 'overload is missing, so each host needs its own pool address',
       }[fault];
-      return mcq(r, `Hosts in ${net}.0/24 ${fault === 'no-overload' ? 'reach the Internet one at a time; others fail while one is active' : 'cannot reach the Internet; `show ip nat translations` is empty'}.\n\n${block(cfg)}\nWhat is the fault?`, right, ['G0/0 is missing ip nat inside', 'ACL 1 does not match the inside hosts\' subnet', 'inside and outside are swapped on the interfaces', 'overload is missing, so only one host at a time can use the single address', 'There is no default route'], `${right}.`, ['nat']);
+      return mcq(r, `Hosts in ${net}.0/24 ${fault === 'no-overload' ? `reach the Internet only ${n} at a time; the rest fail until a translation times out` : 'cannot reach the Internet; `show ip nat translations` is empty'}.\n\n${block(cfg)}\nWhat is the fault?`, right, ['G0/0 is missing ip nat inside', 'ACL 1 does not match the inside hosts\' subnet', 'inside and outside are swapped on the interfaces', 'overload is missing, so each host needs its own pool address', 'There is no default route'], `${right}.`, ['nat']);
     },
   },
   'ts-acl': {
@@ -281,9 +283,12 @@ ip nat inside source list 1 interface G0/1${fault === 'no-overload' ? '' : ' ove
     gen: (r) => {
       const pfx = `2001:db8:${r.int(1, 99).toString(16)}:${r.int(1, 99).toString(16)}`;
       const fault = r.pick(['no-unicast-routing', 'wrong-prefix', 'gw-global', 'no-route'] as const);
-      const out = `R1# show running-config | include ipv6
+      // The filter keeps the interface lines, and the static route's next hop sits on R1's G0/1 link.
+      const out = `R1# show running-config | include ipv6|^interface
 ${fault === 'no-unicast-routing' ? '' : 'ipv6 unicast-routing\n'}interface G0/0
  ipv6 address ${pfx}::1/64
+interface G0/1
+ ipv6 address 2001:db8:0:12::1/64
 ${fault === 'no-route' ? '' : `ipv6 route 2001:db8:ffff::/48 2001:db8:0:12::2`}
 
 PC1> ipconfig

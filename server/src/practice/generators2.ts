@@ -336,7 +336,7 @@ ${proto} ${(inGlobal + ':' + gp).padEnd(22)}${(inLocal + ':' + lp).padEnd(22)}${
         return mcq(r, `A REST call returns **${c[0]}**. What does it mean?`, c[1], r.shuffle(['OK', 'Created', 'No Content', 'Bad Request', 'Unauthorized', 'Forbidden', 'Not Found', 'Internal Server Error'].filter((x) => x !== c[1])).slice(0, 3), '2xx success, 4xx client error (401 = no/bad credentials, 403 = authenticated but not allowed), 5xx server error.', ['rest']);
       }
       const p = r.pick([['OSPF exchanging LSAs', 'Control plane'], ['A switch forwarding a frame using its MAC table', 'Data plane'], ['An admin logging in with SSH', 'Management plane'], ['SNMP polling interface counters', 'Management plane'], ['STP electing a root bridge', 'Control plane'], ['A router rewriting the MAC header on a packet', 'Data plane']]);
-      return mcq(r, `Which plane: **${p[0]}**?`, p[1], ['Control plane', 'Data plane', 'Management plane'], 'Control = building tables (routing, STP, ARP). Data = forwarding traffic. Management = configuring/monitoring the device.', ['sdn']);
+      return mcq(r, `Which plane: **${p[0]}**?`, p[1], ['Control plane', 'Data plane', 'Management plane', 'Application plane'], 'Control = building tables (routing, STP, ARP). Data = forwarding traffic. Management = configuring/monitoring the device.', ['sdn']);
     },
   },
   // ch11-data

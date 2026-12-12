@@ -22,10 +22,17 @@ Count the groups you see, the `::` stands for the missing ones to make 8. `2001:
 ### Prefix and interface ID
 Almost every LAN is a **/64**: the first 4 groups are the network (prefix), the last 4 groups are the **interface ID** (the host part).
 `2001:db8:acad:10::25/64` → prefix `2001:db8:acad:10::/64`, interface ID `::25`.
+Each hex digit is 4 bits, so a hextet is 16 bits: /48 = first 3 hextets, /64 = first 4.
 
+On IOS: `ipv6 address 2001:db8:acad:10::1/64` (prefix length after a slash, no mask).
+
+### Global unicast structure and counting subnets
+- Allocation: a **RIR** gives ISPs large blocks, the ISP gives a site a **/48** or **/56**, and the site cuts **/64**s for each LAN.
+- A /48 site address = **global routing prefix** (48 bits, from the ISP) + **subnet ID** (16 bits, the 4th hextet, chosen by the site) + **interface ID** (64 bits).
+- Number of smaller subnets = 2^(new length − old length): a /48 holds 2^16 = **65,536** /64s, a /56 holds 2^8 = **256** /64s, a /40 holds 2^8 = 256 /48s.
+- `2001:db8:abcd::/48` → first /64s are `2001:db8:abcd:0::/64`, `2001:db8:abcd:1::/64`, …
 
 ### Also on the exam
 - The **/64** split: the first 64 bits are the prefix (from the ISP and the site), the last 64 are the interface ID, filled in by hand, by **SLAAC** (random or **EUI-64**) or by DHCPv6.
-- Allocation: a **RIR** gives ISPs large blocks, the ISP gives a site a /48 or /56, and the site cuts /64s for each LAN.
 
 > Exam traps: never remove zeros at the **end** of a group (`2001:db8:a00::` is not `2001:db8:a::`). Only one `::`.

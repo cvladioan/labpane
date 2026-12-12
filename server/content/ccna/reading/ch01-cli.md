@@ -36,5 +36,14 @@ copy running-config startup-config
 - Commands can be shortened while they stay unique: `sh ip int br`.
 - The `^` in an error points to where IOS stopped understanding you.
 - Router interfaces start **shut down** (use `no shutdown`); switch ports start **up**.
+- **Ctrl+Shift+6** breaks out of a running ping, traceroute or name lookup.
+- `no ip domain-lookup` stops IOS treating a typo as a hostname and waiting for DNS.
+
+### Commands to know
+- `show running-config` (`show run`): the config in use. `show startup-config`: the saved one.
+- `show version`: IOS version, uptime, memory and the **config register**.
+- `show ip interface brief`: one line per interface with IP and up/down status.
+- `erase startup-config` (or `write erase`) then `reload` = start with a blank config.
+- Console password: `line con 0`, `password X`, `login`. Remote (Telnet/SSH) lines are `line vty 0 4`.
 
 > Exam traps: `enable secret` is hashed, `enable password` is not. A layer 2 switch needs `ip default-gateway` to be managed from another subnet.

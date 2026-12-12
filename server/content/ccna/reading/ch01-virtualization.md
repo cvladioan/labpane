@@ -4,6 +4,7 @@ One physical server can run many virtual servers. The network still has to reach
 ### Hypervisors
 - **Type 1 (bare metal)**: runs directly on the hardware. Examples: VMware ESXi, Microsoft Hyper-V, KVM. Used in data centers.
 - **Type 2 (hosted)**: runs as an app on a normal OS. Examples: VirtualBox, VMware Workstation. Used on laptops.
+- Docker is **not** a hypervisor; it is a container runtime.
 
 ### VMs vs containers
 | | Virtual machine | Container |
@@ -17,13 +18,17 @@ Each VM has a **virtual NIC (vNIC)** with its own MAC. vNICs plug into a **virtu
 - If VMs are in several VLANs, the physical switch port facing the server must be an **802.1Q trunk** carrying those VLANs.
 - The VLAN for each VM is set on the virtual switch (port group), not inside the VM.
 
-### Related ideas
-- **VRF**: separate routing tables on one router (virtualization of routing).
-- **Cloud**: the provider runs the hypervisors. Your VM's network is controlled by security groups and virtual networks, not your switches.
+### Why virtualize
+- **Consolidation**: many VMs share one server's CPU and RAM, so fewer, better-used servers.
+- **Snapshots**: a saved point you can roll back to (not a real backup).
+- **Live migration** (VMware **vMotion**): move a running VM to another host. The destination host's vSwitch and uplink trunk must carry the VM's VLAN too.
 
+### Cloud
+- The provider runs the hypervisors. **IaaS**: you get VMs and manage the OS yourself. **PaaS**: a platform/runtime for your code. **SaaS**: a finished application (e.g. web mail).
+- A cloud VM's traffic is filtered by **security groups** / network ACLs and virtual networks, outside the VM and not on your switches.
 
 ### Also on the exam
-- **VRF** (virtual routing and forwarding) splits one router into several routing tables. The same IP ranges can be reused in different VRFs (common at service providers).
+- (v1.1 only) **VRF** (virtual routing and forwarding) splits one router into several routing tables. The same IP ranges can be reused in different VRFs (common at service providers).
 - Network functions also run as VMs (**NFV**): a virtual router (e.g. Catalyst 8000V, formerly CSR 1000v) or a virtual firewall (FTDv).
 - A hypervisor's **virtual switch** connects VMs to each other and to the physical NIC; each VM has its own MAC address (often with the hypervisor vendor's OUI).
 
