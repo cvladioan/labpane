@@ -386,6 +386,91 @@ test('DHCP: server, exclusions, relay, option 82, snooping drops a rogue server,
   assert.doesNotMatch(run(st, 'R1', ['show ip dhcp binding']).out, /^192\.168\.20\./m);
 });
 
+const labOf = (id: string) => buildLab(simDefs().get(id)!);
+const pat = ['int g0/0', 'ip nat inside', 'int g0/1', 'ip nat outside', 'exit', 'access-list 1 permit 192.168.1.0 0.0.0.255'];
+
+test('NAT: PAT, static, pool exhaustion, clear', () => {
+  const st = labOf('nat-lab');
+  assert.match(run(st, 'PC1', ['ping 8.8.8.8']).out, /Received = 0/);
+  cfg(st, 'R1', [...pat, 'ip nat inside source list 1 interface g0/1 overload', 'ip nat inside source static 192.168.1.100 203.0.113.5']);
+  assert.match(run(st, 'PC1', ['ping 8.8.8.8']).out, /Reply from 8\.8\.8\.8: bytes/);
+  assert.match(run(st, 'PC2', ['ping 8.8.8.8']).out, /Reply from 8\.8\.8\.8: bytes/);
+  const tr = run(st, 'R1', ['show ip nat translations']).out;
+  assert.match(tr, /^icmp 198\.51\.100\.1:\d+\s+192\.168\.1\.11:\d+/m);
+  assert.match(tr, /^icmp 198\.51\.100\.1:\d+\s+192\.168\.1\.12:\d+/m);
+  assert.match(tr, /^--- 203\.0\.113\.5\s+192\.168\.1\.100\s+---/m);
+  // static entry works from outside, inside private addresses do not
+  assert.match(run(st, 'WEB', ['curl 203.0.113.5']).out, /It works/);
+  assert.doesNotMatch(run(st, 'WEB', ['curl 192.168.1.100']).out, /It works/);
+  assert.match(run(st, 'R1', ['show ip nat statistics']).out, /^Inside interfaces: \n  GigabitEthernet0\/0$/m);
+  // pool with one address and no overload: the second host is refused
+  cfg(st, 'R1', ['no ip nat inside source list 1 interface g0/1 overload', 'ip nat pool ONE 203.0.113.2 203.0.113.2 prefix-length 29', 'ip nat inside source list 1 pool ONE']);
+  run(st, 'R1', ['clear ip nat translation *']);
+  assert.doesNotMatch(run(st, 'R1', ['show ip nat translations']).out, /^icmp/m);
+  assert.match(run(st, 'PC1', ['ping 8.8.8.8']).out, /Reply from 8\.8\.8\.8: bytes/);
+  assert.match(run(st, 'PC2', ['ping 8.8.8.8']).out, /Received = 0/);
+  assert.match(run(st, 'R1', ['show ip nat statistics']).out, /total addresses 1, allocated 1 \(100%\), misses [1-9]/);
+  assert.match(run(st, 'R1', ['show running-config']).out, /^ip nat pool ONE 203\.0\.113\.2 203\.0\.113\.2 (netmask 255\.255\.255\.248|prefix-length 29)\nip nat inside source list 1 pool ONE$/m);
+});
+
+test('HSRP: election, failover, preempt, group mismatch', () => {
+  const st = labOf('hsrp-lab');
+  cfg(st, 'R1', ['int g0/0', 'standby 1 ip 192.168.1.254', 'standby 1 priority 110']);
+  cfg(st, 'R2', ['int g0/0', 'standby 1 ip 192.168.1.254']);
+  assert.match(run(st, 'R1', ['show standby brief']).out, /^Gi0\/0\s+1\s+110\s+Active\s+local\s+192\.168\.1\.2\s+192\.168\.1\.254/m);
+  assert.match(run(st, 'R2', ['show standby']).out, /Active virtual MAC address is 0000\.0c07\.ac01/);
+  assert.match(run(st, 'PC1', ['ping 10.9.9.9']).out, /Reply from 10\.9\.9\.9: bytes/);
+  assert.match(run(st, 'PC1', ['arp -a']).out, /192\.168\.1\.254\s+00-00-0c-07-ac-01/i);
+  // failover: R2 takes over and logs it
+  const s1 = newSession('R1', 'config');
+  execLine(st, s1, 'interface g0/0');
+  const r = execLine(st, s1, 'shutdown');
+  assert.match(Object.values(r.logs).flat().join('\n'), /%HSRP-5-STATECHANGE: GigabitEthernet0\/0 Grp 1 state Standby -> Active/);
+  assert.match(run(st, 'PC1', ['ping 10.9.9.9']).out, /Reply from 10\.9\.9\.9: bytes/);
+  // without preempt R1 stays standby when it comes back; with preempt it takes over
+  execLine(st, s1, 'no shutdown');
+  assert.match(run(st, 'R1', ['show standby brief']).out, /^Gi0\/0\s+1\s+110\s+Standby/m);
+  execLine(st, s1, 'standby 1 preempt');
+  assert.match(run(st, 'R1', ['show standby brief']).out, /^Gi0\/0\s+1\s+110 P Active/m);
+  // group mismatch: two active routers
+  const b = labOf('hsrp-broken');
+  assert.match(run(b, 'R1', ['show standby brief']).out, /Active\s+local\s+unknown/);
+  assert.match(run(b, 'R2', ['show standby brief']).out, /^Gi0\/0\s+2\s+100\s+Active\s+local\s+unknown/m);
+});
+
+test('NTP, syslog, SNMP and SSH on the management lab', () => {
+  const st = labOf('mgmt-lab');
+  assert.match(run(st, 'R1', ['show ntp status']).out, /^Clock is unsynchronized/m);
+  cfg(st, 'R1', ['ntp server 10.1.1.2']);
+  cfg(st, 'SW1', ['ntp server 192.168.1.1']);
+  assert.match(run(st, 'R1', ['show ntp status']).out, /stratum 4, reference is 10\.1\.1\.2/);
+  assert.match(run(st, 'SW1', ['show ntp status']).out, /stratum 5, reference is 192\.168\.1\.1/);
+  // an unreachable server never syncs
+  cfg(st, 'SW1', ['no ntp server 192.168.1.1', 'ntp server 192.168.1.99']);
+  assert.match(run(st, 'SW1', ['show ntp status']).out, /^Clock is unsynchronized/m);
+  // syslog: trap level filters what reaches the server
+  cfg(st, 'R1', ['logging host 192.168.1.50', 'logging trap warnings']);
+  assert.doesNotMatch(run(st, 'LOG', ['syslog']).out, /CONFIG_I/);
+  cfg(st, 'R1', ['logging trap notifications']);
+  assert.match(run(st, 'LOG', ['syslog']).out, /192\.168\.1\.1: .*%SYS-5-CONFIG_I/);
+  // SNMP: community, ACL, ro vs rw
+  cfg(st, 'R1', ['access-list 10 permit host 192.168.1.10', 'snmp-server community LABRO ro 10', 'snmp-server community LABRW rw', 'snmp-server location Rack 4']);
+  assert.match(run(st, 'ADMIN', ['snmpget 192.168.1.1 LABRO sysLocation']).out, /STRING: Rack 4/);
+  assert.match(run(st, 'LOG', ['snmpget 192.168.1.1 LABRO sysLocation']).out, /Timeout: No Response/);
+  assert.match(run(st, 'ADMIN', ['snmpget 192.168.1.1 wrong sysLocation']).out, /Timeout: No Response/);
+  assert.doesNotMatch(run(st, 'ADMIN', ['snmpset 192.168.1.1 LABRO sysLocation Rack 5']).out, /STRING: Rack 5/);
+  assert.match(run(st, 'ADMIN', ['snmpset 192.168.1.1 LABRW sysLocation Rack 5']).out, /STRING: Rack 5/);
+  assert.match(run(st, 'R1', ['show snmp location']).out, /Rack 5/);
+  // SSH needs a key, a user and login local
+  assert.doesNotMatch(run(st, 'ADMIN', ['ssh admin@192.168.1.1']).out, /accepted/);
+  cfg(st, 'R1', ['ip domain-name lab.local', 'crypto key generate rsa modulus 2048', 'ip ssh version 2', 'username admin secret Lab2026!', 'line vty 0 4', 'login local', 'transport input ssh']);
+  assert.match(run(st, 'R1', ['show ip ssh']).out, /^SSH Enabled - version 2\.0/m);
+  assert.match(run(st, 'ADMIN', ['ssh admin@192.168.1.1']).out, /as admin: accepted/);
+  assert.doesNotMatch(run(st, 'ADMIN', ['ssh bob@192.168.1.1']).out, /accepted/);
+  assert.match(run(st, 'ADMIN', ['telnet 192.168.1.1']).out, /Connect failed/);
+  assert.match(run(st, 'R1', ['show running-config']).out, /^ip ssh version 2$/m);
+});
+
 const SOLUTIONS: Record<string, [string, string[]][]> = {
   'ch04-access/sim1': [['SW1', ['conf t', 'vlan 10', 'name SALES', 'vlan 20', 'name HR', 'end']]],
   'ch04-access/sim2': [['SW1', ['conf t', 'int range fa0/1 - 2', 'sw mode access', 'sw access vlan 10', 'int range fa0/3 - 4', 'sw mode access', 'sw access vlan 20', 'end']]],
@@ -437,6 +522,20 @@ const SOLUTIONS: Record<string, [string, string[]][]> = {
   'ch08-dhcp-dns/sim2': [['PC2', ['ipconfig /renew']]],
   'ch08-dhcp-dns/sim3': [['R1', ['conf t', 'ip dhcp pool LAN20', 'network 192.168.20.0 255.255.255.0', 'default-router 192.168.20.1', 'end']], ['R2', ['conf t', 'int g0/0', 'ip helper-address 10.0.0.1', 'end']], ['PC3', ['ipconfig /renew']]],
   'ch08-dhcp-dns/sim4': [['R1', ['conf t', 'ip dhcp excluded-address 192.168.20.2 192.168.20.20', 'end', 'clear ip dhcp binding *']], ['PC3', ['ipconfig /renew']]],
+  'ch08-nat/sim1': [['R1', ['conf t', 'int g0/0', 'ip nat inside', 'int g0/1', 'ip nat outside', 'exit', 'access-list 1 permit 192.168.1.0 0.0.0.255', 'ip nat inside source list 1 interface g0/1 overload', 'end']], ['PC1', ['ping 8.8.8.8']]],
+  'ch08-nat/sim2': [['R1', ['conf t', 'ip nat inside source static 192.168.1.100 203.0.113.5', 'end']]],
+  'ch08-nat/sim3': [['R1', ['conf t', 'no ip nat inside source list 1 interface g0/1 overload', 'ip nat pool PUBLIC 203.0.113.2 203.0.113.3 netmask 255.255.255.248', 'ip nat inside source list 1 pool PUBLIC', 'end', 'clear ip nat translation *']], ['PC1', ['ping 8.8.8.8']], ['PC2', ['ping 8.8.8.8']]],
+  'ch08-nat/sim4': [['R1', ['conf t', 'int g0/0', 'no ip nat outside', 'ip nat inside', 'int g0/1', 'no ip nat inside', 'ip nat outside', 'exit', 'no access-list 1', 'access-list 1 permit 192.168.1.0 0.0.0.255', 'end']], ['PC1', ['ping 8.8.8.8']]],
+  'ch08-fhrp/sim1': [['R1', ['conf t', 'int g0/0', 'standby 1 ip 192.168.1.254', 'standby 1 priority 110', 'standby 1 preempt', 'end']], ['R2', ['conf t', 'int g0/0', 'standby 1 ip 192.168.1.254', 'end']]],
+  'ch08-fhrp/sim2': [['R1', ['conf t', 'interface range g0/0 - 1', 'shutdown', 'end']]],
+  'ch08-fhrp/sim3': [['R1', ['conf t', 'interface range g0/0 - 1', 'no shutdown', 'end']]],
+  'ch08-fhrp/sim4': [['R2', ['conf t', 'int g0/0', 'no standby 2 ip', 'standby 1 ip 192.168.1.254', 'end']]],
+  'ch08-fhrp/sim5': [['R1', ['conf t', 'int g0/0', 'shutdown', 'no shutdown', 'standby 1 preempt', 'end']]],
+  'ch08-ops/sim1': [['R1', ['conf t', 'ntp server 10.1.1.2', 'end']]],
+  'ch08-ops/sim2': [['SW1', ['conf t', 'ntp server 192.168.1.1', 'end']]],
+  'ch08-ops/sim3': [['R1', ['conf t', 'logging host 192.168.1.50', 'logging trap notifications', 'end']]],
+  'ch08-ops/sim4': [['R1', ['conf t', 'access-list 10 permit host 192.168.1.10', 'snmp-server community LABRO ro 10', 'snmp-server location Rack 4', 'end']]],
+  'ch09-access/sim2': [['R1', ['conf t', 'ip domain-name lab.local', 'crypto key generate rsa modulus 2048', 'ip ssh version 2', 'username admin secret Lab2026!', 'line vty 0 4', 'login local', 'transport input ssh', 'end']]],
 };
 
 test('every simulator lab builds from its definition', () => {

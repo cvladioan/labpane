@@ -39,6 +39,39 @@ export interface Iface {
   snoopTrust?: boolean;
   snoopRate?: number;
   daiTrust?: boolean;
+  natSide?: 'inside' | 'outside';
+  hsrp?: Record<string, HsrpGroup>; // by group number
+  hsrpVer?: 2;
+}
+
+export interface HsrpGroup {
+  ip?: string; // virtual IP
+  prio?: number;
+  preempt?: boolean;
+  track?: { iface: string; dec: number }[];
+  state?: 'Init' | 'Listen' | 'Standby' | 'Active';
+  changes?: number;
+  at?: number;
+}
+
+export interface NatEntry {
+  proto: 'icmp' | 'tcp' | 'udp' | 'any';
+  il: string; // inside local
+  ilp?: number;
+  ig: string; // inside global
+  igp?: number;
+  ol?: string; // outside (local = global: no outside NAT)
+  olp?: number;
+  static?: boolean;
+  at: number;
+}
+export interface NatConfig {
+  statics: { local: string; global: string; proto?: 'tcp' | 'udp'; lport?: number; gport?: number }[];
+  rules: { acl: string; pool?: string; iface?: string; overload: boolean }[];
+  pools: Record<string, { start: string; end: string; mask: string }>;
+  trans: NatEntry[];
+  hits: number;
+  misses: number;
 }
 
 export interface PortSecurity {
@@ -111,7 +144,7 @@ export interface Device {
   domainLookup: boolean;
   extra: string[]; // accepted global lines we do not model, kept in running-config
   lines: { con: string[]; vty: string[] };
-  host?: { ip?: string; mask?: string; gw?: string; dns?: string; dhcp?: boolean; services?: number[] };
+  host?: { ip?: string; mask?: string; gw?: string; dns?: string; dhcp?: boolean; services?: number[]; syslog?: string[] };
   arp: ArpEntry[];
   mac: MacEntry[];
   startup?: string; // saved running-config text
@@ -126,6 +159,11 @@ export interface Device {
   snoop?: { on: boolean; vlans: number[]; noOpt82?: boolean; bindings: SnoopBinding[] };
   dai?: { vlans: number[]; drops: Record<string, number>; fwd?: Record<string, number> };
   errRecovery?: { causes: string[]; interval?: number };
+  nat?: NatConfig;
+  ntp?: { servers: string[]; master?: number; tz?: [string, number, number] };
+  logging?: { hosts: string[]; trap?: number; buffered?: number; console?: number };
+  snmp?: { communities: Record<string, { mode: 'ro' | 'rw'; acl?: string }>; location?: string; contact?: string; hosts: { ip: string; community: string; ver: string }[] };
+  ssh?: { on?: boolean; modulus?: number; ver?: 2; timeout?: number; retries?: number };
 }
 
 export interface Link {

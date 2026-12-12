@@ -4,6 +4,7 @@ import {
   type Device, type Iface, type SimState, type StaticRoute, type ChannelMode,
 } from './model.js';
 import { aclCheck } from './sec.js';
+import { activeVips, forwardSyslog, hsrpUpdate, natIn, natOut } from './svc.js';
 
 export const BCAST = 'ffff.ffff.ffff';
 const MAC_AGE_MS = 300_000;
@@ -386,6 +387,7 @@ export function logChanges(st: SimState, beforeSnap: Snapshot, now = Date.now())
   const out: Record<string, string[]> = {};
   const stamp = timestamp(now);
   guards(st, stamp, out, now);
+  hsrpUpdate(st, now);
   for (const { dev, line } of drainLogs(st)) (out[dev] ??= []).push(line);
   const afterSnap = snapshot(st);
   // A topology change (TCN) makes every switch age out its MAC entries for that VLAN.
@@ -422,6 +424,12 @@ export function logChanges(st: SimState, beforeSnap: Snapshot, now = Date.now())
     d.log.push(...lines);
     if (d.log.length > 200) d.log.splice(0, d.log.length - 200);
   }
+  hsrpUpdate(st, now); // interface changes above can move the active router
+  for (const { dev, line } of drainLogs(st)) {
+    (out[dev] ??= []).push(line);
+    st.devices[dev].log.push(line);
+  }
+  for (const [dn, lines] of Object.entries(out)) forwardSyslog(st, st.devices[dn], lines, now);
   return out;
 }
 
@@ -819,16 +827,24 @@ export class DataPlane {
   }
 
   private l3Receive(d: Device, me: L3If, frame: Frame) {
-    if (frame.dst !== BCAST && frame.dst !== me.mac) return;
+    const vips = d.kind === 'host' ? [] : activeVips(d, me.iface);
+    if (frame.dst !== BCAST && frame.dst !== me.mac && !vips.some((v) => v.mac === frame.dst)) return;
     if (!me.ip) return;
     if (frame.arp) {
       const a = frame.arp;
+      const vip = vips.find((v) => v.ip === a.tip);
+      if (vip) {
+        // HSRP: the active router answers for the virtual IP with the virtual MAC
+        this.learnArp(d, a.sip, a.smac, me.iface.name);
+        if (a.op === 'req') this.l3Send(d, me.iface, { src: vip.mac, dst: a.smac, arp: { op: 'rep', sip: vip.ip, smac: vip.mac, tip: a.sip, tmac: a.smac } });
+        return;
+      }
       if (a.tip !== me.ip) return;
       this.learnArp(d, a.sip, a.smac, me.iface.name);
       if (a.op === 'req') this.l3Send(d, me.iface, { src: me.mac, dst: a.smac, arp: { op: 'rep', sip: me.ip, smac: me.mac, tip: a.sip, tmac: a.smac } });
       return;
     }
-    const pkt = frame.ip;
+    let pkt = frame.ip;
     if (!pkt) return;
     // Inbound access list (applies to everything entering the interface)
     if (d.kind !== 'host' && me.iface.aclIn && !(pkt.dhcp && pkt.dst === '255.255.255.255' && false)) {
@@ -836,7 +852,9 @@ export class DataPlane {
     }
     if (pkt.dhcp) return this.dhcpAtL3(d, me, pkt);
     if (pkt.dst === '255.255.255.255') return;
-    if (this.ownIps(d).includes(pkt.dst) || (d.kind === 'host' && pkt.dst === d.host?.ip)) return this.local(d, pkt);
+    // NAT outside to inside happens before routing
+    if (me.iface.natSide === 'outside' && d.nat) pkt = natIn(d, pkt);
+    if (this.ownIps(d).includes(pkt.dst) || vips.some((v) => v.ip === pkt!.dst) || (d.kind === 'host' && pkt.dst === d.host?.ip)) return this.local(d, pkt);
     if (!isRouting(d)) return;
     if (pkt.ttl <= 1) {
       if (pkt.icmp?.type === 'echo' || pkt.proto !== 'icmp') this.sendIp(d, { src: me.ip, dst: pkt.src, ttl: 255, proto: 'icmp', id: pkt.id, icmp: { type: 'ttl-exceeded' } });
@@ -860,7 +878,7 @@ export class DataPlane {
       if (flags === 'S') {
         const ti = d.lines.vty.find((l) => l.startsWith('transport input'));
         const can = (p: string) => !ti || ti.includes(p) || ti.includes('all');
-        const listening = d.kind === 'host' ? (d.host?.services ?? []).includes(dport) : (dport === 23 && can('telnet')) || (dport === 22 && can('ssh') && !!(d as any).ssh?.on);
+        const listening = d.kind === 'host' ? (d.host?.services ?? []).includes(dport) : (dport === 23 && can('telnet')) || (dport === 22 && can('ssh') && !!d.ssh?.on);
         const allowed = d.kind === 'host' || (dport !== 23 && dport !== 22) || vtyAllows(d, pkt.src);
         this.sendIp(d, { src: pkt.dst, dst: pkt.src, ttl: ttl0, proto: 'tcp', id: pkt.id, l4: { sport: dport, dport: sport, flags: listening && allowed ? 'SA' : 'R' } });
       } else this.events.push({ dev: d.name, id: pkt.id, type: flags === 'SA' ? 'syn-ack' : 'rst', from: pkt.src, ttl: pkt.ttl });
@@ -941,6 +959,12 @@ export class DataPlane {
       this.local(d, { ...pkt, src: pkt.src || pkt.dst });
       return 'sent';
     }
+    // NAT inside to outside happens after routing, before the outbound ACL
+    if (via && via.iface.natSide === 'inside' && out.iface.natSide === 'outside' && d.nat) {
+      const t = natOut(d, pkt, out, this.now);
+      if (!t) return 'sent'; // no address left in the pool: dropped silently
+      pkt = t;
+    }
     // Outbound access list: only for packets being routed through, never the router's own traffic
     if (via && out.iface.aclOut && !aclCheck(d.acls?.[out.iface.aclOut], this.view(pkt))) return 'denied';
     const e = d.arp.find((a) => a.ip === nh && a.iface === out!.iface.name);
@@ -1004,7 +1028,8 @@ export function dhcpServe(st: SimState, d: Device, dh: Dhcp, scope: string, now:
 }
 
 let probeSeq = 1;
-const nextId = () => (probeSeq = (probeSeq * 48271) % 2147483647);
+// 16-bit ids, like a real ICMP identifier (PAT shows them as the 'port' of ICMP translations)
+const nextId = () => ((probeSeq = (probeSeq * 48271) % 2147483647) % 65535) + 1;
 
 /** Send one ICMP echo from a device and run the network until quiet. */
 export function probe(st: SimState, d: Device, dst: string, opts: { ttl?: number; src?: string; now?: number } = {}): PingEvent | undefined {

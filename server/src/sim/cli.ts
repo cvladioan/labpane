@@ -2,14 +2,15 @@
 import {
   allowedSet, findIface, formatVlanList, isIp, isMask, lenToMask, maskToLen, network, newIface, parseIfName, parseVlanList,
   shortIf, sortIfaces, broadcastOf, ipToInt, sameNet, intToIp,
-  type Device, type Iface, type SimState, type Acl, type PortSecurity,
+  type Device, type Iface, type SimState, type Acl, type PortSecurity, type NatConfig,
 } from './model.js';
 import {
   baseMac, carries, l3Ifaces, lineStatus, linkUp, logChanges, opMode, peerOf, ping, probe, protoUp, routingTable,
   snapshot, timestamp, vlanExists, type RouteEntry, l2Ports, physUp, logicalOf, bundleState, members, poOf, channelProto,
   stpVlan, stpForwarding, L2_FIELDS, isSw, type StpBridge, tcpConnect, dhcpRenew, errRecover,
 } from './net.js';
-import { addEntry, cfgAce, fmtAce, isExtNumber, isStdNumber, parseAce } from './sec.js';
+import { aclCheck, addEntry, cfgAce, fmtAce, isExtNumber, isStdNumber, parseAce } from './sec.js';
+import { SEVERITY, forwardSyslog, hsrpPeers, hsrpPrio, ntpState, vmacOf } from './svc.js';
 
 export type Mode = 'user' | 'priv' | 'config' | 'if' | 'ifrange' | 'subif' | 'vlan' | 'line' | 'nacl-std' | 'nacl-ext' | 'dhcp';
 export interface Session {
@@ -1259,7 +1260,7 @@ CMDS.push(
       const target = Object.values(c.st.devices).find((d) => d.ifaces.some((f) => f.ip === ip));
       const vty = target?.lines.vty ?? [];
       const login = vty.find((l) => l.startsWith('login')) ?? 'login';
-      if (target && target.kind !== 'host' && login === 'login' && !vty.some((l) => l.startsWith('password'))) c.out.push('', 'Password required, but none set', '');
+      if (port === 23 && target && target.kind !== 'host' && login === 'login' && !vty.some((l) => l.startsWith('password'))) c.out.push('', 'Password required, but none set', '');
       else c.out.push(`[Connected: TCP ${port} on ${target?.hostname ?? ip} accepted the connection. The simulator does not log in to remote devices: use their console.]`, '');
       c.out.push(`[Connection to ${ip} closed by foreign host]`);
     },
@@ -1568,6 +1569,468 @@ function stage3If(d: Device, f: Iface): string[] {
   return l;
 }
 
+// ---------- stage 4: NAT/PAT, HSRP, NTP, syslog, SNMP, SSH and AAA ----------
+
+const natOf = (d: Device) => (d.nat ??= { statics: [], rules: [], pools: {}, trans: [], hits: 0, misses: 0 });
+const LEVELS = SEVERITY;
+const levelOf = (w: string | undefined, dflt: number) => (w === undefined ? dflt : /^\d$/.test(w) ? Number(w) : LEVELS.indexOf(w));
+const hsrpOf = (f: Iface, g: string) => ((f.hsrp ??= {})[g] ??= {});
+const LEVEL_KW = `{${LEVELS.join('|')}|0|1|2|3|4|5|6|7}`;
+
+CMDS.push(
+  // --- NAT ---
+  { p: ['ip nat {inside|outside}'], noP: ['ip nat {inside|outside}'], modes: IFM, kinds: L3, h: (c) => eachIf(c, (f) => void (f.natSide = c.no ? undefined : (c.v[2] as 'inside' | 'outside'))) },
+  {
+    p: ['ip nat inside source static <ip> <ip>', 'ip nat inside source static {tcp|udp} <ip> <n> <ip> <n>'],
+    noP: ['ip nat inside source static <ip> <ip>', 'ip nat inside source static {tcp|udp} <ip> <n> <ip> <n>'], modes: CFG, kinds: L3,
+    h: (c) => {
+      const nat = natOf(c.d);
+      const port = c.v[5] === 'tcp' || c.v[5] === 'udp';
+      const e = port ? { proto: c.v[5] as 'tcp' | 'udp', local: c.v[6]!, lport: Number(c.v[7]), global: c.v[8]!, gport: Number(c.v[9]) } : { local: c.v[5]!, global: c.v[6]! };
+      const same = (x: NatConfig['statics'][number]) => x.local === e.local && x.global === e.global && x.proto === (e as any).proto && x.lport === (e as any).lport;
+      if (c.no) {
+        nat.statics = nat.statics.filter((x) => !same(x));
+        nat.trans = nat.trans.filter((t) => !(t.il === e.local && t.ig === e.global));
+        return;
+      }
+      if (!port && nat.statics.some((x) => !x.proto && x.local === e.local && x.global !== e.global)) return void c.out.push(`% ${e.local} already mapped (${e.local} -> ${nat.statics.find((x) => x.local === e.local)!.global})`);
+      if (!port && nat.statics.some((x) => !x.proto && x.global === e.global && x.local !== e.local)) return void c.out.push(`% similar static entry (${nat.statics.find((x) => x.global === e.global)!.local} -> ${e.global}) already exists`);
+      if (!nat.statics.some(same)) nat.statics.push(e);
+      if (!port && !nat.trans.some((t) => t.static && t.il === e.local)) nat.trans.push({ proto: 'any', il: e.local, ig: e.global, static: true, at: c.now });
+    },
+  },
+  {
+    p: ['ip nat inside source list <word> interface <if> [overload]', 'ip nat inside source list <word> pool <word> [overload]'],
+    noP: ['ip nat inside source list <word> interface <if> [overload]', 'ip nat inside source list <word> pool <word> [overload]'], modes: CFG, kinds: L3,
+    h: (c) => {
+      const nat = natOf(c.d);
+      const acl = c.v[5]!;
+      const viaIf = c.v[6] === 'interface';
+      const r = { acl, iface: viaIf ? c.v[7] : undefined, pool: viaIf ? undefined : c.v[7], overload: c.v[8] === 'overload' };
+      nat.rules = nat.rules.filter((x) => x.acl !== acl);
+      if (!c.no) nat.rules.push(r);
+      else nat.trans = nat.trans.filter((t) => t.static);
+    },
+  },
+  {
+    p: ['ip nat pool <word> <ip> <ip> netmask <mask>', 'ip nat pool <word> <ip> <ip> prefix-length <n>'], noP: ['ip nat pool <word>', 'ip nat pool <word> <ip> <ip> netmask <mask>', 'ip nat pool <word> <ip> <ip> prefix-length <n>'], modes: CFG, kinds: L3,
+    h: (c) => {
+      const nat = natOf(c.d);
+      const name = c.v[3]!;
+      if (c.no) return void delete nat.pools[name];
+      const mask = c.v[6] === 'netmask' ? c.v[7]! : lenToMask(Number(c.v[7]));
+      if (!isMask(mask)) throw new Invalid(c.at(7));
+      if (ipToInt(c.v[5]!) < ipToInt(c.v[4]!)) return void c.out.push('%End address less than starting address');
+      if (!sameNet(c.v[4]!, c.v[5]!, mask)) return void c.out.push('%Start and end addresses on different subnets');
+      nat.pools[name] = { start: c.v[4]!, end: c.v[5]!, mask };
+    },
+  },
+  { p: ['show ip nat translations', 'show ip nat translations verbose'], modes: EXEC, kinds: L3, h: (c) => showNatTrans(c) },
+  { p: ['show ip nat statistics'], modes: EXEC, kinds: L3, h: (c) => showNatStats(c) },
+  {
+    p: ['clear ip nat translation *'], modes: PRIV, kinds: L3,
+    h: (c) => {
+      const nat = c.d.nat;
+      if (nat) nat.trans = nat.trans.filter((t) => t.static);
+    },
+  },
+  { p: ['clear ip nat statistics'], modes: PRIV, kinds: L3, h: (c) => void (c.d.nat && ((c.d.nat.hits = 0), (c.d.nat.misses = 0))) },
+
+  // --- HSRP ---
+  {
+    p: ['standby <n> ip <ip>', 'standby <n> ip'], noP: ['standby <n> ip', 'standby <n> ip <ip>'], modes: IFM, kinds: L3,
+    h: (c) =>
+      eachIf(c, (f) => {
+        const n = Number(c.v[1]);
+        if (n > (f.hsrpVer === 2 ? 4095 : 255)) throw new Invalid(c.at(1));
+        if (!f.ip) return void c.out.push(`% Warning: address is not within a subnet on this interface`);
+        const g = hsrpOf(f, String(n));
+        if (c.no) return void (f.hsrp && delete f.hsrp[String(n)]);
+        if (c.v[3] && !sameNet(c.v[3], f.ip, f.mask!)) return void c.out.push(`% Warning: address is not within a subnet on this interface`);
+        if (c.v[3] === f.ip) return void c.out.push(`% address ${f.ip} in use by ${f.name}`);
+        g.ip = c.v[3];
+      }),
+  },
+  {
+    p: ['standby <n> priority <n>'], noP: ['standby <n> priority', 'standby <n> priority <n>'], modes: IFM, kinds: L3,
+    h: (c) => {
+      const p = Number(c.v[3] ?? 100);
+      if (p > 255) throw new Invalid(c.at(3));
+      eachIf(c, (f) => void (hsrpOf(f, c.v[1]!).prio = c.no ? undefined : p));
+    },
+  },
+  { p: ['standby <n> preempt'], noP: ['standby <n> preempt'], modes: IFM, kinds: L3, h: (c) => eachIf(c, (f) => void (hsrpOf(f, c.v[1]!).preempt = !c.no || undefined)) },
+  {
+    p: ['standby <n> track <if> [<n>]', 'standby <n> track <if> decrement <n>'], noP: ['standby <n> track <if>'], modes: IFM, kinds: L3,
+    h: (c) =>
+      eachIf(c, (f) => {
+        const g = hsrpOf(f, c.v[1]!);
+        const ifn = c.v[3]!;
+        g.track = (g.track ?? []).filter((t) => t.iface !== ifn);
+        if (!c.no) g.track.push({ iface: ifn, dec: Number(c.v[5] ?? c.v[4] ?? 10) });
+        if (!g.track.length) g.track = undefined;
+      }),
+  },
+  { p: ['standby version {1|2}'], noP: ['standby version'], modes: IFM, kinds: L3, h: (c) => eachIf(c, (f) => void (f.hsrpVer = !c.no && c.v[2] === '2' ? 2 : undefined)) },
+  { p: ['show standby', 'show standby brief', 'show standby <if>', 'show standby <if> brief'], modes: EXEC, kinds: L3, h: (c) => showStandby(c) },
+
+  // --- NTP and clock ---
+  {
+    p: ['ntp server <ip>'], noP: ['ntp server <ip>'], modes: CFG, kinds: ALLDEV,
+    h: (c) => {
+      const n = (c.d.ntp ??= { servers: [] });
+      n.servers = n.servers.filter((x) => x !== c.v[2]);
+      if (!c.no) n.servers.push(c.v[2]!);
+    },
+  },
+  {
+    p: ['ntp master [<n>]'], noP: ['ntp master'], modes: CFG, kinds: ALLDEV,
+    h: (c) => {
+      const s = Number(c.v[2] ?? 8);
+      if (s < 1 || s > 15) throw new Invalid(c.at(2));
+      (c.d.ntp ??= { servers: [] }).master = c.no ? undefined : s;
+    },
+  },
+  {
+    p: ['clock timezone <word> <word> [<n>]'], noP: ['clock timezone'], modes: CFG, kinds: ALLDEV,
+    h: (c) => {
+      const h = Number(c.v[3]);
+      if (!Number.isInteger(h) || h < -23 || h > 23) throw new Invalid(c.at(3));
+      (c.d.ntp ??= { servers: [] }).tz = c.no ? undefined : [c.v[2]!, h, Number(c.v[4] ?? 0)];
+    },
+  },
+  { p: ['clock set <line>'], modes: PRIV, kinds: ALLDEV, h: () => {} },
+  { p: ['show ntp status'], modes: EXEC, kinds: ALLDEV, h: (c) => showNtpStatus(c) },
+  { p: ['show ntp associations'], modes: EXEC, kinds: ALLDEV, h: (c) => showNtpAssoc(c) },
+
+  // --- syslog ---
+  {
+    p: ['logging host <ip>', 'logging <ip>'], noP: ['logging host <ip>', 'logging <ip>'], modes: CFG, kinds: ALLDEV,
+    h: (c) => {
+      const ip = c.v[2] ?? c.v[1];
+      const lg = (c.d.logging ??= { hosts: [] });
+      lg.hosts = lg.hosts.filter((x) => x !== ip);
+      if (!c.no) lg.hosts.push(ip!);
+    },
+  },
+  { p: [`logging trap ${LEVEL_KW}`], noP: ['logging trap'], modes: CFG, kinds: ALLDEV, h: (c) => void ((c.d.logging ??= { hosts: [] }).trap = c.no ? undefined : levelOf(c.v[2], 6)) },
+  {
+    p: ['logging buffered [<n>]', `logging buffered ${LEVEL_KW}`, `logging buffered <n> ${LEVEL_KW}`], noP: ['logging buffered'], modes: CFG, kinds: ALLDEV,
+    h: (c) => {
+      const lvl = c.v.slice(2).find((x) => x !== undefined && (LEVELS.includes(x) || /^\d$/.test(x)));
+      (c.d.logging ??= { hosts: [] }).buffered = c.no ? undefined : levelOf(lvl, 7);
+    },
+  },
+  { p: [`logging console [${LEVEL_KW}]`], noP: ['logging console'], modes: CFG, kinds: ALLDEV, h: (c) => void ((c.d.logging ??= { hosts: [] }).console = c.no ? -1 : levelOf(c.v[2], 7)) },
+  { p: ['show logging'], modes: EXEC, kinds: ALLDEV, h: (c) => showLogging(c) },
+  { p: ['clear logging'], modes: PRIV, kinds: ALLDEV, h: (c) => void (c.d.log = []) },
+
+  // --- SNMP ---
+  {
+    p: ['snmp-server community <word>', 'snmp-server community <word> {ro|rw}', 'snmp-server community <word> {ro|rw} <word>'], noP: ['snmp-server community <word>', 'snmp-server community <word> {ro|rw}', 'snmp-server community <word> {ro|rw} <word>'], modes: CFG, kinds: ALLDEV,
+    h: (c) => {
+      const sn = (c.d.snmp ??= { communities: {}, hosts: [] });
+      if (c.no) return void delete sn.communities[c.v[2]!];
+      sn.communities[c.v[2]!] = { mode: (c.v[3] as 'ro' | 'rw') ?? 'ro', acl: c.v[4] };
+    },
+  },
+  { p: ['snmp-server location <line>'], noP: ['snmp-server location', 'snmp-server location <line>'], modes: CFG, kinds: ALLDEV, h: (c) => void ((c.d.snmp ??= { communities: {}, hosts: [] }).location = c.no ? undefined : c.v[2]) },
+  { p: ['snmp-server contact <line>'], noP: ['snmp-server contact', 'snmp-server contact <line>'], modes: CFG, kinds: ALLDEV, h: (c) => void ((c.d.snmp ??= { communities: {}, hosts: [] }).contact = c.no ? undefined : c.v[2]) },
+  {
+    p: ['snmp-server host <ip> version {1|2c} <word>', 'snmp-server host <ip> <word>'], noP: ['snmp-server host <ip>', 'snmp-server host <ip> version {1|2c} <word>', 'snmp-server host <ip> <word>'], modes: CFG, kinds: ALLDEV,
+    h: (c) => {
+      const sn = (c.d.snmp ??= { communities: {}, hosts: [] });
+      sn.hosts = sn.hosts.filter((h) => h.ip !== c.v[2]);
+      if (!c.no) sn.hosts.push({ ip: c.v[2]!, ver: c.v[3] === 'version' ? c.v[4]! : '1', community: c.v[3] === 'version' ? c.v[5]! : c.v[3]! });
+    },
+  },
+  { p: ['snmp-server enable traps [<line>]'], noP: ['snmp-server enable traps [<line>]'], modes: CFG, kinds: ALLDEV, h: (c) => extraLine(c, 'snmp-server enable traps', c.v[3] ?? '') },
+  { p: ['show snmp community'], modes: EXEC, kinds: ALLDEV, h: (c) => showSnmpCommunity(c) },
+  { p: ['show snmp location', 'show snmp contact'], modes: EXEC, kinds: ALLDEV, h: (c) => void c.out.push(c.v[2] === 'location' ? (c.d.snmp?.location ?? '') : (c.d.snmp?.contact ?? '')) },
+  { p: ['show snmp host'], modes: EXEC, kinds: ALLDEV, h: (c) => showSnmpHost(c) },
+
+  // --- SSH and AAA ---
+  {
+    p: ['crypto key generate rsa', 'crypto key generate rsa modulus <n>', 'crypto key generate rsa general-keys modulus <n>'], modes: CFG, kinds: ALLDEV,
+    h: (c) => {
+      if (c.d.hostname === 'Router' || c.d.hostname === 'Switch') return void c.out.push(`% Please define a hostname other than ${c.d.hostname}.`);
+      const dom = c.d.extra.find((x) => x.startsWith('ip domain-name '))?.slice(15);
+      if (!dom) return void c.out.push('% Please define a domain-name first.');
+      const bits = Number(c.v[c.v.length - 1] && /^\d+$/.test(c.v[c.v.length - 1]!) ? c.v[c.v.length - 1] : 512);
+      if (bits < 360 || bits > 4096) throw new Invalid(c.at(c.v.length - 1));
+      const name = `${c.d.hostname}.${dom}`;
+      const had = !!c.d.ssh?.modulus;
+      if (had) c.out.push(`% You already have RSA keys defined named ${name}.`, '% They will be replaced.', '');
+      c.out.push(`The name for the keys will be: ${name}`);
+      if (c.v.length === 4) c.out.push('Choose the size of the key modulus in the range of 360 to 4096 for your', '  General Purpose Keys. Choosing a key modulus greater than 512 may take', '  a few minutes.', '', `How many bits in the modulus [512]: 512`);
+      c.out.push(`% Generating ${bits} bit RSA keys, keys will be non-exportable...`, '[OK] (elapsed time was 1 seconds)', '');
+      const ssh = (c.d.ssh ??= {});
+      ssh.modulus = bits;
+      ssh.on = true;
+      const l = `*${timestamp(c.now)}: %SSH-5-ENABLED: SSH 1.99 has been enabled`;
+      c.d.log.push(l);
+      c.out.push(l);
+      if (ssh.ver === 2 && bits < 768) c.out.push('% SSH version 2 needs an RSA key of at least 768 bits: SSH stays disabled until you generate a bigger key.');
+    },
+  },
+  { p: ['crypto key zeroize rsa'], modes: CFG, kinds: ALLDEV, h: (c) => void (c.d.ssh && ((c.d.ssh.modulus = undefined), (c.d.ssh.on = false))) },
+  {
+    p: ['ip ssh version {1|2}'], noP: ['ip ssh version'], modes: CFG, kinds: ALLDEV,
+    h: (c) => {
+      const ssh = (c.d.ssh ??= {});
+      ssh.ver = !c.no && c.v[3] === '2' ? 2 : undefined;
+      if (ssh.ver === 2 && ssh.modulus && ssh.modulus < 768) c.out.push('Please create RSA keys (of at least 768 bits size) to enable SSH v2.');
+    },
+  },
+  { p: ['ip ssh time-out <n>'], noP: ['ip ssh time-out'], modes: CFG, kinds: ALLDEV, h: (c) => void ((c.d.ssh ??= {}).timeout = c.no ? undefined : Number(c.v[3])) },
+  { p: ['ip ssh authentication-retries <n>'], noP: ['ip ssh authentication-retries'], modes: CFG, kinds: ALLDEV, h: (c) => void ((c.d.ssh ??= {}).retries = c.no ? undefined : Number(c.v[3])) },
+  { p: ['show ip ssh'], modes: EXEC, kinds: ALLDEV, h: (c) => showIpSsh(c) },
+  { p: ['show crypto key mypubkey rsa'], modes: EXEC, kinds: ALLDEV, h: (c) => showRsa(c) },
+  { p: ['aaa new-model'], noP: ['aaa new-model'], modes: CFG, kinds: ALLDEV, h: (c) => extraLine(c, 'aaa new-model', '') },
+  {
+    p: ['aaa authentication login {default|<word>} <line>'], noP: ['aaa authentication login {default|<word>}'], modes: CFG, kinds: ALLDEV,
+    h: (c) => {
+      if (!c.no && !c.d.extra.includes('aaa new-model')) throw new Invalid(c.at(0));
+      extraLine(c, `aaa authentication login ${c.v[3]}`, c.no ? undefined : c.v[4]);
+    },
+  },
+  {
+    p: ['ssh -l <word> <ip>', 'ssh -l <word> -p <n> <ip>'], modes: EXEC, kinds: ALLDEV,
+    h: (c) => {
+      const user = c.v[2]!;
+      const ip = c.v[c.v.length - 1]!;
+      c.out.push(...sshTo(c.st, c.d, user, ip, c.now, 'ios'));
+    },
+  },
+);
+
+/** What an SSH attempt looks like (the simulator stops at the login: it checks reachability, keys, transport and the user). */
+function sshTo(st: SimState, d: Device, user: string, ip: string, now: number, style: 'ios' | 'host'): string[] {
+  const r = tcpConnect(st, d, ip, 22, now);
+  if (r !== 'open') {
+    if (style === 'host') return [r === 'refused' ? `ssh: connect to host ${ip} port 22: Connection refused` : r === 'unreachable' ? `ssh: connect to host ${ip} port 22: No route to host` : `ssh: connect to host ${ip} port 22: Connection timed out`];
+    return [r === 'refused' ? '% Connection refused by remote host' : r === 'unreachable' ? '% Destination unreachable; gateway or host down' : '% Connection timed out; remote host not responding'];
+  }
+  const target = Object.values(st.devices).find((x) => x.ifaces.some((f) => f.ip === ip))!;
+  const local = target.lines.vty.some((l) => l === 'login local') || (target.extra.includes('aaa new-model') && target.extra.some((x) => /^aaa authentication login default .*local/.test(x)));
+  const known = target.extra.some((x) => x.startsWith(`username ${user} `));
+  if (!local) return ['Password:', `[SSH to ${target.hostname} accepted the connection. The vty lines use the line password, not usernames: SSH logins should use login local.]`, `[Connection to ${ip} closed by foreign host]`];
+  if (!known) return ['Password:', '% Authentication failed.', `[Connection to ${ip} closed by foreign host]`];
+  return ['Password:', `[SSH session to ${target.hostname} as ${user}: accepted. The simulator does not log in to remote devices: use their console.]`, `[Connection to ${ip} closed by foreign host]`];
+}
+
+// ---------- stage 4 show output ----------
+
+function natIfs(c: Ctx, side: 'inside' | 'outside') {
+  return c.d.ifaces.filter((f) => f.natSide === side).map((f) => `  ${f.name}`);
+}
+
+function showNatTrans(c: Ctx) {
+  const nat = c.d.nat;
+  const rows = nat?.trans ?? [];
+  if (!rows.length) return;
+  c.out.push('Pro Inside global      Inside local       Outside local      Outside global');
+  const ap = (ip: string | undefined, p: number | undefined) => (ip ? (p !== undefined ? `${ip}:${p}` : ip) : '---');
+  for (const t of rows) {
+    const pro = t.proto === 'any' ? '---' : t.proto;
+    c.out.push(`${`${pro} ${ap(t.ig, t.igp)}`.padEnd(22)} ${pad(ap(t.il, t.ilp), 19)}${pad(ap(t.ol, t.olp), 19)}${ap(t.ol, t.olp)}`);
+  }
+  c.out.push(`Total number of translations: ${rows.length}`, '');
+}
+
+function showNatStats(c: Ctx) {
+  const nat = c.d.nat ?? { statics: [], rules: [], pools: {}, trans: [], hits: 0, misses: 0 };
+  const st = nat.trans.filter((t) => t.static).length;
+  const ext = nat.trans.filter((t) => t.proto !== 'any').length;
+  c.out.push(
+    `Total active translations: ${nat.trans.length} (${st} static, ${nat.trans.length - st} dynamic; ${ext} extended)`,
+    'Outside interfaces:', ...natIfs(c, 'outside'),
+    'Inside interfaces: ', ...natIfs(c, 'inside'),
+    `Hits: ${nat.hits}  Misses: ${nat.misses}`,
+    'CEF Translated packets: 0, CEF Punted packets: 0',
+    'Expired translations: 0',
+    'Dynamic mappings:',
+  );
+  if (nat.rules.length) c.out.push('-- Inside Source');
+  nat.rules.forEach((r, i) => {
+    const refs = nat.trans.filter((t) => !t.static && (r.iface ? t.ig === findIface(c.d, r.iface)?.ip : r.pool && nat.pools[r.pool] && ipToInt(t.ig) >= ipToInt(nat.pools[r.pool].start) && ipToInt(t.ig) <= ipToInt(nat.pools[r.pool].end))).length;
+    c.out.push(`[Id: ${i + 1}] access-list ${r.acl} ${r.iface ? `interface ${r.iface}` : `pool ${r.pool}`}${r.overload ? ' overload' : ''} refcount ${refs}`);
+    const p = r.pool ? nat.pools[r.pool] : undefined;
+    if (p) {
+      const total = ipToInt(p.end) - ipToInt(p.start) + 1;
+      const used = new Set(nat.trans.filter((t) => ipToInt(t.ig) >= ipToInt(p.start) && ipToInt(t.ig) <= ipToInt(p.end)).map((t) => t.ig)).size;
+      c.out.push(` pool ${r.pool}: netmask ${p.mask}`, `\tstart ${p.start} end ${p.end}`, `\ttype generic, total addresses ${total}, allocated ${used} (${Math.round((used * 100) / total)}%), misses ${nat.misses}`);
+    }
+  });
+  c.out.push('');
+}
+
+function showStandby(c: Ctx) {
+  const brief = c.v.includes('brief');
+  const only = c.v[2] && c.v[2] !== 'brief' ? c.v[2] : undefined;
+  const list = c.d.ifaces.filter((f) => f.hsrp && Object.keys(f.hsrp).length && (!only || f.name === only));
+  if (brief) {
+    c.out.push('                     P indicates configured to preempt.', '                     |', 'Interface   Grp  Pri P State   Active          Standby         Virtual IP');
+    for (const f of list) {
+      for (const [k, g] of Object.entries(f.hsrp!)) {
+        const pe = hsrpPeers(c.st, c.d, f, Number(k));
+        const who = (m: typeof pe.active) => (!m ? 'unknown' : m.d === c.d && m.f === f ? 'local' : m.ip);
+        const state = g.state ?? 'Init';
+        c.out.push(`${pad(shortIf(f.name), 12)}${pad(k, 5)}${pad(hsrpPrio(c.st, c.d, g), 4)}${g.preempt ? 'P' : ' '} ${pad(state, 8)}${pad(state === 'Init' ? 'unknown' : who(pe.active), 16)}${pad(state === 'Init' ? 'unknown' : who(pe.standby), 16)}${pe.vip ?? 'unknown'}`);
+      }
+    }
+    return;
+  }
+  for (const f of list) {
+    for (const [k, g] of Object.entries(f.hsrp!)) {
+      const pe = hsrpPeers(c.st, c.d, f, Number(k));
+      const vm = vmacOf(f, Number(k));
+      const state = g.state ?? 'Init';
+      const mins = Math.floor((c.now - (g.at ?? c.now)) / 1000);
+      c.out.push(
+        `${f.name} - Group ${k}${f.hsrpVer === 2 ? ' (version 2)' : ''}`,
+        `  State is ${state}`,
+        `    ${g.changes ?? 0} state change${g.changes === 1 ? '' : 's'}, last state change ${String(Math.floor(mins / 3600)).padStart(2, '0')}:${String(Math.floor(mins / 60) % 60).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}`,
+        `  Virtual IP address is ${pe.vip ?? 'unknown'}`,
+        `  Active virtual MAC address is ${pe.active ? vmacOf(pe.active.f, Number(k)) : 'unknown'}${state === 'Active' ? ' (MAC In Use)' : ''}`,
+        `    Local virtual MAC address is ${vm} (v${f.hsrpVer ?? 1} default)`,
+        '  Hello time 3 sec, hold time 10 sec',
+        `  Preemption ${g.preempt ? 'enabled' : 'disabled'}`,
+        `  Active router is ${!pe.active ? 'unknown' : pe.active.f === f && pe.active.d === c.d ? 'local' : `${pe.active.ip}, priority ${pe.active.prio} (expires in 9.4 sec)`}`,
+        `  Standby router is ${!pe.standby ? 'unknown' : pe.standby.f === f && pe.standby.d === c.d ? 'local' : `${pe.standby.ip}, priority ${pe.standby.prio} (expires in 9.6 sec)`}`,
+        `  Priority ${hsrpPrio(c.st, c.d, g)} (${g.prio !== undefined ? `configured ${g.prio}` : 'default 100'})`,
+        ...(g.track ?? []).map((t) => `    Track interface ${t.iface} state ${protoUpByName(c, t.iface) ? 'Up' : 'Down'} decrement ${t.dec}`),
+        `  Group name is "hsrp-${shortIf(f.name)}-${k}" (default)`,
+      );
+    }
+  }
+}
+const protoUpByName = (c: Ctx, n: string) => {
+  const f = findIface(c.d, n);
+  return !!f && protoUp(c.st, c.d, f);
+};
+
+function showNtpStatus(c: Ctx) {
+  const s = ntpState(c.st, c.d, c.now);
+  if (!s.synced) c.out.push('Clock is unsynchronized, stratum 16, no reference clock');
+  else c.out.push(`Clock is synchronized, stratum ${s.stratum}, reference is ${s.ref}`);
+  c.out.push('nominal freq is 250.0000 Hz, actual freq is 250.0000 Hz, precision is 2**10', 'ntp uptime is 1500 (1/100 of seconds), resolution is 4000');
+  c.out.push(`reference time is ${s.synced ? 'E37A1B2C.3D4E5F60 (' + timestamp(c.now).slice(7) + ' UTC)' : '00000000.00000000 (00:00:00.000 UTC Mon Jan 1 1900)'}`);
+  c.out.push(`clock offset is 0.0000 msec, root delay is ${s.synced ? '1.00' : '0.00'} msec`, 'root dispersion is 2.00 msec, peer dispersion is 1.00 msec', 'loopfilter state is \'CTRL\' (Normal Controlled Loop), drift is 0.000000000 s/s', 'system poll interval is 64, last update was 12 sec ago.');
+}
+
+function showNtpAssoc(c: Ctx) {
+  const s = ntpState(c.st, c.d, c.now);
+  c.out.push('', '  address         ref clock       st   when   poll reach  delay  offset   disp');
+  if (c.d.ntp?.master) c.out.push(`${s.ref === '127.127.1.1' ? '*' : ' '}~127.127.1.1     .LOCL.           ${padL(c.d.ntp.master - 1, 2)}      8     16   377  0.000   0.000  0.233`);
+  for (const p of s.peers) {
+    const sel = s.ref === p.ip ? '*' : p.ok ? '+' : ' ';
+    c.out.push(p.ok ? `${sel}~${pad(p.ip, 16)}${pad(p.ref, 16)}${padL(p.st, 3)}     12     64   377  1.000  -0.500  1.000` : ` ~${pad(p.ip, 16)}${pad('.INIT.', 16)} 16      -     64     0  0.000   0.000 15937.`);
+  }
+  c.out.push(' * sys.peer, # selected, + candidate, - outlyer, x falseticker, ~ configured');
+}
+
+function showLogging(c: Ctx) {
+  const lg = c.d.logging ?? { hosts: [] };
+  const n = c.d.log.length;
+  const lv = (x: number | undefined, d: number) => (x === -1 ? 'disabled' : `level ${LEVELS[x ?? d]}`);
+  c.out.push(
+    'Syslog logging: enabled (0 messages dropped, 0 messages rate-limited, 0 flushes, 0 overruns, xml disabled, filtering disabled)',
+    '',
+    'No Active Message Discriminator.',
+    '',
+    `    Console logging: ${lv(lg.console, 7)}, ${n} messages logged, xml disabled,`,
+    '                     filtering disabled',
+    `    Monitor logging: level debugging, 0 messages logged, xml disabled,`,
+    '                     filtering disabled',
+    `    Buffer logging:  ${lg.buffered === undefined ? 'disabled' : `level ${LEVELS[lg.buffered]}, ${n} messages logged`}, xml disabled,`,
+    '                    filtering disabled',
+    '    Exception Logging: size (4096 bytes)',
+    '    Count and timestamp logging messages: disabled',
+    '    Persistent logging: disabled',
+    '',
+    `    Trap logging: level ${LEVELS[lg.trap ?? 6]}, ${n} message lines logged`,
+  );
+  for (const h of lg.hosts) c.out.push(`        Logging to ${h}  (udp port 514, audit disabled,`, '              link up),', `              ${n} message lines logged, `, '              0 message lines rate-limited, ', '              0 message lines dropped-by-MD, ', '              xml disabled, sequence number disabled', '              filtering disabled');
+  if (lg.buffered !== undefined) c.out.push('', 'Log Buffer (8192 bytes):', '', ...c.d.log);
+}
+
+function showSnmpCommunity(c: Ctx) {
+  for (const [name, x] of Object.entries(c.d.snmp?.communities ?? {})) {
+    c.out.push('', `Community name: ${name}`, `Community Index: ${name}`, `Community SecurityName: ${name}`, `storage-type: nonvolatile\t active${x.acl ? `\taccess-list: ${x.acl}` : ''}`, `access: ${x.mode === 'rw' ? 'read-write' : 'read-only'}`);
+  }
+  c.out.push('');
+}
+
+function showSnmpHost(c: Ctx) {
+  for (const h of c.d.snmp?.hosts ?? []) c.out.push(`Notification host: ${h.ip}\tudp-port: 162\ttype: trap`, `user: ${h.community}\tsecurity model: ${h.ver === '2c' ? 'v2c' : 'v1'}`, '');
+}
+
+function showIpSsh(c: Ctx) {
+  const s = c.d.ssh;
+  const on = !!s?.on && !!s.modulus && !(s.ver === 2 && s.modulus < 768);
+  c.out.push(on ? `SSH Enabled - version ${s!.ver === 2 ? '2.0' : '1.99'}` : 'SSH Disabled - version 1.99', on ? '' : '%Please create RSA keys to enable SSH (and of atleast 768 bits for SSH v2).');
+  c.out.push('Authentication methods:publickey,keyboard-interactive,password', `Authentication timeout: ${s?.timeout ?? 120} secs; Authentication retries: ${s?.retries ?? 3}`, 'Minimum expected Diffie Hellman key size : 2048 bits', `IOS Keys in SECSH format(ssh-rsa, base64 encoded): ${on ? c.d.hostname : 'NONE'}`);
+}
+
+function showRsa(c: Ctx) {
+  const s = c.d.ssh;
+  if (!s?.modulus) return void c.out.push('% Key pair was never generated');
+  const dom = c.d.extra.find((x) => x.startsWith('ip domain-name '))?.slice(15) ?? '';
+  c.out.push(`% Key pair was generated at: ${timestamp(c.now).slice(7)} UTC`, `Key name: ${c.d.hostname}.${dom}`, `Key type: RSA KEYS`, ` Storage Device: not specified`, ` Usage: General Purpose Key`, ` Key is not exportable.`, ` Key Data:`, `  30820122 300D0609 2A864886 F70D0101 01050003 82010F00 3082010A 02820101 (${s.modulus} bits)`);
+}
+
+/** Global running-config lines for stage 4. */
+function stage4Global(d: Device): string[] {
+  const l: string[] = [];
+  const nat = d.nat;
+  if (nat) {
+    for (const [n, p] of Object.entries(nat.pools)) l.push(`ip nat pool ${n} ${p.start} ${p.end} netmask ${p.mask}`);
+    for (const r of nat.rules) l.push(`ip nat inside source list ${r.acl} ${r.iface ? `interface ${r.iface}` : `pool ${r.pool}`}${r.overload ? ' overload' : ''}`);
+    for (const s of nat.statics) l.push(s.proto ? `ip nat inside source static ${s.proto} ${s.local} ${s.lport} ${s.global} ${s.gport}` : `ip nat inside source static ${s.local} ${s.global}`);
+  }
+  if (d.ssh?.ver) l.push(`ip ssh version ${d.ssh.ver}`);
+  if (d.ssh?.timeout) l.push(`ip ssh time-out ${d.ssh.timeout}`);
+  if (d.ssh?.retries) l.push(`ip ssh authentication-retries ${d.ssh.retries}`);
+  if (l.length) l.push('!');
+  return l;
+}
+function stage4Tail(d: Device): string[] {
+  const l: string[] = [];
+  const lg = d.logging;
+  if (lg?.buffered !== undefined) l.push(lg.buffered === 7 ? 'logging buffered 8192' : `logging buffered ${LEVELS[lg.buffered]}`);
+  if (lg?.console === -1) l.push('no logging console');
+  else if (lg?.console !== undefined && lg.console !== 7) l.push(`logging console ${LEVELS[lg.console]}`);
+  if (lg?.trap !== undefined && lg.trap !== 6) l.push(`logging trap ${LEVELS[lg.trap]}`);
+  for (const h of lg?.hosts ?? []) l.push(`logging host ${h}`);
+  const sn = d.snmp;
+  for (const [n, x] of Object.entries(sn?.communities ?? {})) l.push(`snmp-server community ${n} ${x.mode.toUpperCase()}${x.acl ? ' ' + x.acl : ''}`);
+  if (sn?.location) l.push(`snmp-server location ${sn.location}`);
+  if (sn?.contact) l.push(`snmp-server contact ${sn.contact}`);
+  for (const x of d.extra.filter((e) => e.startsWith('snmp-server enable traps'))) l.push(x);
+  for (const h of sn?.hosts ?? []) l.push(`snmp-server host ${h.ip}${h.ver === '2c' ? ' version 2c' : ''} ${h.community}`);
+  if (l.length) l.push('!');
+  return l;
+}
+function stage4Ntp(d: Device): string[] {
+  const l: string[] = [];
+  if (d.ntp?.master) l.push(d.ntp.master === 8 ? 'ntp master' : `ntp master ${d.ntp.master}`);
+  for (const s of d.ntp?.servers ?? []) l.push(`ntp server ${s}`);
+  return l;
+}
+function stage4If(f: Iface): string[] {
+  const l: string[] = [];
+  if (f.natSide) l.push(` ip nat ${f.natSide}`);
+  if (f.hsrpVer) l.push(' standby version 2');
+  for (const [k, g] of Object.entries(f.hsrp ?? {})) {
+    if (g.ip) l.push(` standby ${k} ip ${g.ip}`);
+    if (g.prio !== undefined) l.push(` standby ${k} priority ${g.prio}`);
+    if (g.preempt) l.push(` standby ${k} preempt`);
+    for (const t of g.track ?? []) l.push(` standby ${k} track ${t.iface} ${t.dec}`);
+  }
+  return l;
+}
+
 interface Pat {
   cmd: Cmd;
   specs: Spec[];
@@ -1857,6 +2320,7 @@ function leaveConfig(c: Ctx) {
   const l = `*${timestamp(c.now)}: %SYS-5-CONFIG_I: Configured from console by console`;
   c.d.log.push(l);
   c.out.push(l);
+  forwardSyslog(c.st, c.d, [l], c.now);
 }
 
 function doExec(c: Ctx) {
@@ -2046,7 +2510,7 @@ function ifaceConfig(d: Device, f: Iface): string[] {
   if (s?.prio !== undefined) l.push(` spanning-tree port-priority ${s.prio}`);
   for (const [v, n] of Object.entries(s?.vlanCost ?? {})) l.push(` spanning-tree vlan ${v} cost ${n}`);
   for (const [v, n] of Object.entries(s?.vlanPrio ?? {})) l.push(` spanning-tree vlan ${v} port-priority ${n}`);
-  l.push(...stage3If(d, f));
+  l.push(...stage3If(d, f), ...stage4If(f));
   if (f.cdp === false) l.push(' no cdp enable');
   if (f.lldpTx === false) l.push(' no lldp transmit');
   if (f.lldpRx === false) l.push(' no lldp receive');
@@ -2069,7 +2533,8 @@ export function runningConfig(st: SimState, d: Device, header: boolean): string 
   for (const x of d.extra.filter((x) => x.startsWith('enable password'))) l.push(x);
   if (d.enableSecret || d.extra.some((x) => x.startsWith('enable password'))) l.push('!');
   for (const x of d.extra.filter((x) => x.startsWith('username '))) l.push(x);
-  l.push('no aaa new-model');
+  if (d.extra.includes('aaa new-model')) l.push('aaa new-model', ...d.extra.filter((x) => x.startsWith('aaa authentication')), '!');
+  else l.push('no aaa new-model');
   if (isSwitch(d)) l.push('system mtu routing 1500');
   l.push('!');
   if (!d.domainLookup) l.push('no ip domain-lookup');
@@ -2098,12 +2563,12 @@ export function runningConfig(st: SimState, d: Device, header: boolean): string 
   l.push('ip forward-protocol nd', 'ip http server', 'ip http secure-server', '!');
   for (const r of d.routes) l.push(`ip route ${r.net} ${r.mask}${r.iface ? ' ' + r.iface : ''}${r.nh ? ' ' + r.nh : ''}${r.ad !== 1 ? ' ' + r.ad : ''}`);
   if (d.routes.length) l.push('!');
-  l.push(...stage3Acls(d));
+  l.push(...stage4Global(d), ...stage3Acls(d), ...stage4Tail(d));
   const banner = d.extra.find((x) => x.startsWith('banner motd'));
   if (banner) l.push(banner, '!');
   l.push('line con 0', ...d.lines.con.map((x) => ' ' + x), 'line vty 0 4', ...(d.lines.vty.length ? d.lines.vty : ['login']).map((x) => ' ' + x));
   if (isSwitch(d)) l.push('line vty 5 15', ...(d.lines.vty.length ? d.lines.vty : ['login']).map((x) => ' ' + x));
-  l.push('!', 'end');
+  l.push('!', ...stage4Ntp(d), 'end');
   const body = l.join('\n');
   return header ? `Building configuration...\n\nCurrent configuration : ${body.length + 1} bytes\n${body}\n` : body;
 }
@@ -2457,6 +2922,10 @@ function hostHelp() {
     '  telnet <ip> [port]               test a TCP connection (default port 23)',
     '  curl <ip>                        fetch a web page (TCP port 80)',
     '  macaddress <xxxx.xxxx.xxxx>      change this PC\'s MAC address (lab tool)',
+    '  ssh <user>@<ip>                  test an SSH login (TCP port 22)',
+    '  snmpget <ip> <community> [object]   read sysName, sysLocation, sysContact or sysUpTime',
+    '  snmpset <ip> <community> sysLocation <text>   write with a read-write community',
+    '  syslog                           show messages received (syslog server PCs only)',
     '',
   ].join('\n');
 }
@@ -2515,6 +2984,38 @@ function hostLine(st: SimState, d: Device, line: string, now: number): string {
     d.arp = [];
     return `MAC address of eth0 is now ${m}\n`;
   }
+  if (cmd === 'ssh') {
+    let user: string | undefined;
+    let ip: string | undefined;
+    if (t[1] === '-l') [user, ip] = [t[2], t[3]];
+    else if (t[1]?.includes('@')) [user, ip] = t[1].split('@');
+    if (!user || !ip || !isIp(ip)) return 'usage: ssh <user>@<ip>  or  ssh -l <user> <ip>\n';
+    return sshTo(st, d, user, ip, now, 'host').join('\n') + '\n';
+  }
+  if (cmd === 'snmpget' || cmd === 'snmpset') {
+    const [ip, comm, objRaw] = [t[1], t[2], t[3]];
+    if (!ip || !isIp(ip) || !comm) return `usage: ${cmd} <ip> <community> ${cmd === 'snmpset' ? 'sysLocation <text>' : '[sysName|sysLocation|sysContact|sysUpTime]'}\n`;
+    const target = Object.values(st.devices).find((x) => x.kind !== 'host' && x.ifaces.some((i) => i.ip === ip));
+    const reach = probe(st, d, ip, { now })?.type === 'echo-reply' || probe(st, d, ip, { now })?.type === 'echo-reply';
+    const cm = target?.snmp?.communities[comm];
+    const aclOk = !cm?.acl || aclCheck(target!.acls?.[cm.acl], { src: h.ip ?? '0.0.0.0', dst: ip, proto: 'udp', dport: 161 });
+    if (!target || !reach || !cm || !aclOk) return `Timeout: No Response from ${ip}.\n`;
+    const obj = (objRaw ?? 'sysName').replace(/^SNMPv2-MIB::/, '').replace(/\.0$/, '');
+    if (cmd === 'snmpset') {
+      if (obj !== 'sysLocation' || !t[4]) return 'usage: snmpset <ip> <community> sysLocation <text>\n';
+      if (cm.mode !== 'rw') return `Error in packet.\nReason: noAccess\nFailed object: SNMPv2-MIB::sysLocation.0\n`;
+      target.snmp!.location = t.slice(4).join(' ');
+      return `SNMPv2-MIB::sysLocation.0 = STRING: ${target.snmp!.location}\n`;
+    }
+    const val: Record<string, string> = { sysName: `STRING: ${target.hostname}`, sysLocation: `STRING: ${target.snmp?.location ?? ''}`, sysContact: `STRING: ${target.snmp?.contact ?? ''}`, sysUpTime: 'Timeticks: (150000) 0:25:00.00' };
+    if (!val[obj]) return `SNMPv2-MIB::${obj}.0 = No Such Object available on this agent at this OID\n`;
+    return `SNMPv2-MIB::${obj}.0 = ${val[obj]}\n`;
+  }
+  if (cmd === 'syslog') {
+    if (!h.services?.includes(514)) return 'This PC is not running a syslog server.\n';
+    const buf = h.syslog ?? [];
+    return buf.length ? buf.join('\n') + '\n' : 'No syslog messages received yet.\n';
+  }
   if (cmd === 'telnet' || cmd === 'curl') {
     const ip = (t[1] ?? '').replace(/^https?:\/\//, '').replace(/\/.*$/, '');
     if (!isIp(ip)) return cmd === 'curl' ? `curl: (6) Could not resolve host: ${t[1] ?? ''}\n` : 'Usage: telnet <ip> [port]\n';
@@ -2530,7 +3031,7 @@ function hostLine(st: SimState, d: Device, line: string, now: number): string {
     if (r === 'open') {
       const vty = target?.lines.vty ?? [];
       const login = vty.find((l) => l.startsWith('login')) ?? 'login';
-      if (target && target.kind !== 'host' && login === 'login' && !vty.some((l) => l.startsWith('password'))) return `Connecting To ${ip}...\n\nPassword required, but none set\n\nConnection to host lost.\n`;
+      if (port === 23 && target && target.kind !== 'host' && login === 'login' && !vty.some((l) => l.startsWith('password'))) return `Connecting To ${ip}...\n\nPassword required, but none set\n\nConnection to host lost.\n`;
       return `Connecting To ${ip}...\n[Connected: TCP ${port} on ${target?.hostname ?? ip} accepted the connection. The simulator does not log in to remote devices: use their console.]\n\nConnection to host lost.\n`;
     }
     return `Connecting To ${ip}...Could not open connection to the host, on port ${port}: Connect failed\n`;

@@ -66,9 +66,11 @@ export function buildLab(def: SimLabDef, now = Date.now()): SimState {
       if (/% |Command rejected/.test(r.out)) throw new Error(`lab ${def.id}: ${name}: "${line}" -> ${r.out.trim()}`);
     }
   }
+  const runSess = new Map<string, Session>();
   for (const [name, line] of def.run ?? []) {
     if (!st.devices[name]) throw new Error(`lab ${def.id}: no device ${name}`);
-    execLine(st, newSession(name, 'priv'), line, now);
+    if (!runSess.has(name)) runSess.set(name, newSession(name, 'priv'));
+    execLine(st, runSess.get(name)!, line, now);
   }
   for (const dev of Object.values(st.devices)) dev.log = [];
   return st;

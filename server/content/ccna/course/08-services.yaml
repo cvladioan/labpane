@@ -610,6 +610,7 @@ modules:
 - id: ch08-nat
   title: NAT and PAT
   topology: ccna-reference
+  lab: nat-lab
   exam: ['4.3']
   lesson: 10
   objectives: [Use inside local/global and outside local/global correctly, 'Configure static NAT, dynamic NAT and PAT (overload)', Read show ip nat translations]
@@ -758,9 +759,53 @@ modules:
     explain: Without overload, each inside host needs its own pool address; new hosts are not translated until an entry times out or is cleared. PAT (overload) avoids this.
   - {id: m20, type: free, level: 3, prompt: 'Write PAT config: inside G0/0 (10.1.1.0/24), outside G0/1 with DHCP from the ISP.', rubric: 'interface g0/0 ip nat inside; interface g0/1 ip address dhcp, ip nat outside; access-list 1 permit 10.1.1.0 0.0.0.255; ip nat inside source list 1 interface g0/1 overload.'}
   - {id: m21, type: free, level: 4, prompt: 'After switching ISPs the router''s outside address changed, but NAT stopped working until reboot. The config used a pool. What would make it robust?', rubric: Use interface overload (ip nat inside source list 1 interface g0/1 overload) so NAT follows the interface address; clear ip nat translation *; pool had old ISP addresses.}
+  - id: sim1
+    type: lab
+    lab: nat-lab
+    level: 2
+    prompt: 'NAT lab: give the whole LAN Internet access by translating 192.168.1.0/24 to R1''s outside address (PAT). Use access-list 1, then ping 8.8.8.8 from PC1.'
+    hints: ['Mark the sides: `ip nat inside` on G0/0, `ip nat outside` on G0/1.', '`access-list 1 permit 192.168.1.0 0.0.0.255`, then `ip nat inside source list 1 interface g0/1 overload`.']
+    checks:
+    - {node: PC1, command: ping 8.8.8.8, expect: 'Reply from 8\.8\.8\.8: bytes', label: PC1 reaches 8.8.8.8}
+    - {node: R1, command: show ip nat translations, expect: '^icmp 198\.51\.100\.1:\d+\s+192\.168\.1\.11:\d+', label: PC1's ping is translated to 198.51.100.1}
+    explain: 'overload is PAT: many inside hosts share one global address, told apart by port (or ICMP identifier). Without NAT the ISP drops nothing, it simply has no route back to 192.168.1.0/24.'
+  - id: sim2
+    type: lab
+    lab: nat-lab
+    level: 3
+    prompt: 'Publish the web server: SRV (192.168.1.100) must be reachable from the Internet as 203.0.113.5. Test it from WEB with `curl 203.0.113.5`.'
+    hints: ['One global command: `ip nat inside source static 192.168.1.100 203.0.113.5`. The ISP already routes 203.0.113.0/29 to R1.']
+    checks:
+    - {node: WEB, command: curl 203.0.113.5, expect: It works, label: WEB opens the page on 203.0.113.5}
+    - {node: R1, command: show ip nat translations, expect: ^--- 203\.0\.113\.5\s+192\.168\.1\.100\s+---, label: The static entry is in the table}
+    explain: Static NAT is a permanent one-to-one mapping, so traffic can start from the outside. It is checked before the dynamic rules, so SRV keeps 203.0.113.5 for its own outbound traffic too.
+  - id: sim3
+    type: lab
+    lab: nat-lab
+    level: 3
+    prompt: 'Change the dynamic NAT: instead of R1''s interface address, give each inside host its own address from a pool PUBLIC of 203.0.113.2 to 203.0.113.3 (netmask 255.255.255.248), without overload. Then ping 8.8.8.8 from PC1 and PC2.'
+    hints: ['`ip nat pool PUBLIC 203.0.113.2 203.0.113.3 netmask 255.255.255.248`, then `ip nat inside source list 1 pool PUBLIC` (it replaces the rule for list 1).', '`clear ip nat translation *` removes the old PAT entries.']
+    checks:
+    - {node: PC1, command: ping 8.8.8.8, expect: 'Reply from 8\.8\.8\.8: bytes', label: PC1 reaches 8.8.8.8}
+    - {node: PC2, command: ping 8.8.8.8, expect: 'Reply from 8\.8\.8\.8: bytes', label: PC2 reaches 8.8.8.8}
+    - {node: R1, command: show ip nat translations, expect: '^--- 203\.0\.113\.[23]\s+192\.168\.1\.11\s', label: PC1 has its own pool address}
+    - {node: R1, command: show ip nat translations, expect: '^--- 203\.0\.113\.[23]\s+192\.168\.1\.12\s', label: PC2 has its own pool address}
+    explain: 'Dynamic NAT without overload is one global address per inside host while it is in use: with two addresses, a third host would get nothing until a translation times out or is cleared. That is why PAT is the norm.'
+  - id: sim4
+    type: lab
+    lab: nat-broken
+    level: 4
+    prompt: 'NAT troubleshooting lab: PAT is configured on R1, but PC1 cannot reach 8.8.8.8. Find both mistakes and fix them.'
+    hints: ['`show ip nat statistics` lists which interfaces are inside and outside. Which one faces the LAN?', '`show access-lists 1`: does it match the LAN addresses?']
+    checks:
+    - {node: PC1, command: ping 8.8.8.8, expect: 'Reply from 8\.8\.8\.8: bytes', label: PC1 reaches 8.8.8.8}
+    - {node: R1, command: show ip nat statistics, expect: '^Inside interfaces: \n  GigabitEthernet0/0$', label: G0/0 is the inside interface}
+    - {node: R1, command: show ip nat translations, expect: '^icmp 198\.51\.100\.1:\d+\s+192\.168\.1\.11:', label: PC1's traffic is translated}
+    explain: Inside and outside were swapped, and ACL 1 matched 192.168.10.0/24 instead of the real LAN. Traffic that no NAT rule matches is forwarded untranslated, so the ISP never routes the replies back.
 - id: ch08-fhrp
   title: First hop redundancy (HSRP and VRRP)
   topology: ccna-fhrp
+  lab: hsrp-lab
   exam: ['3.4']
   lesson: 12
   objectives: [Explain what an FHRP solves, 'Know HSRP active/standby, priority and preempt, and the virtual MAC']
@@ -928,9 +973,60 @@ modules:
     options: ['They do not hear each other (VLAN, link or group mismatch)', Both routers have preemption enabled, Both routers have the default priority 100, HSRP version 2 allows two active routers]
     answer: 0
     explain: 'Split-brain: each thinks the other is gone.'
+  - id: sim1
+    type: lab
+    lab: hsrp-lab
+    level: 2
+    prompt: 'HSRP lab: the PCs use 192.168.1.254 as their gateway. Make it an HSRP group 1 virtual IP on R1 and R2 (G0/0), with R1 as the active router (priority 110, preempt).'
+    hints: ['On both routers: `interface g0/0`, `standby 1 ip 192.168.1.254`.', 'On R1 only: `standby 1 priority 110` and `standby 1 preempt`.']
+    checks:
+    - {node: R1, command: show standby brief, expect: ^Gi0/0\s+1\s+110 P Active\s+local\s+192\.168\.1\.2\s+192\.168\.1\.254, label: 'R1 is active, R2 standby'}
+    - {node: R2, command: show standby brief, expect: ^Gi0/0\s+1\s+100\s+Standby\s+192\.168\.1\.1\s+local, label: R2 is the standby router}
+    - {node: PC1, command: ping 10.9.9.9, expect: 'Reply from 10\.9\.9\.9: bytes', label: PC1 reaches SRV through the virtual gateway}
+    explain: The active router answers ARP for 192.168.1.254 with the virtual MAC 0000.0c07.ac01, so the PCs never notice which router forwards for them.
+  - id: sim2
+    type: lab
+    lab: hsrp-lab
+    level: 3
+    prompt: 'Simulate R1 dying: shut down both of its interfaces. PC1 must still reach SRV (10.9.9.9) without any change on the PCs.'
+    hints: ['`interface range g0/0 - 1`, `shutdown` on R1. Then `show standby brief` on R2.']
+    checks:
+    - {node: R2, command: show standby brief, expect: ^Gi0/0\s+1\s+100\s+Active\s+local, label: R2 took over}
+    - {node: PC1, command: ping 10.9.9.9, expect: 'Reply from 10\.9\.9\.9: bytes', label: PC1 still reaches SRV}
+    explain: R2 stops hearing R1's hellos (after the 10 s hold time on real gear) and becomes active, taking over the virtual IP and virtual MAC. CORE's route via R1 disappears with R1's link, so the return traffic uses R2 too.
+  - id: sim3
+    type: lab
+    lab: hsrp-lab
+    level: 2
+    prompt: Bring R1 back (no shutdown on both interfaces). Which router is active now, and why?
+    hints: ['Look at the P column in `show standby brief`: R1 has preempt configured.']
+    checks:
+    - {node: R1, command: show standby brief, expect: ^Gi0/0\s+1\s+110 P Active, label: R1 is active again}
+    explain: With preempt, a router with a higher priority takes the active role back as soon as it can. Without preempt, R2 would stay active until it failed itself.
+  - id: sim4
+    type: lab
+    lab: hsrp-broken
+    level: 4
+    prompt: 'HSRP troubleshooting lab: both routers claim to be active for 192.168.1.254. Fix R2 so it joins R1''s group as the standby router.'
+    hints: [Compare the Grp column of `show standby brief` on R1 and R2., 'On R2 G0/0: `no standby 2 ip`, then `standby 1 ip 192.168.1.254`.']
+    checks:
+    - {node: R2, command: show standby brief, expect: ^Gi0/0\s+1\s+100\s+Standby\s+192\.168\.1\.1\s+local, label: R2 is standby in group 1}
+    - {node: R1, command: show standby brief, expect: '^Gi0/0\s+1\s+110\s+.?\s*Active\s+local\s+192\.168\.1\.2', label: R1 is active with R2 as standby}
+    explain: 'Routers only form a group with the same group number (and version). Two groups with one virtual IP means two active routers answering ARP for it: the gateway flaps between them.'
+  - id: sim5
+    type: lab
+    lab: hsrp-broken
+    level: 3
+    prompt: R1 has the higher priority, yet after its LAN link flaps (shutdown, no shutdown on R1 G0/0) R2 stays active. Make R1 always take the active role back.
+    hints: [Flap the link and check `show standby brief`. Then add the missing command on R1 G0/0.]
+    checks:
+    - {node: R1, command: show running-config interface g0/0, expect: ^ standby 1 preempt$, label: R1 preempts}
+    - {node: R1, command: show standby brief, expect: ^Gi0/0\s+1\s+110 P Active, label: R1 is active}
+    explain: Priority decides the election only when no router is active yet. To take over from a working active router, the better router needs `standby 1 preempt`.
 - id: ch08-ops
   title: SNMP, syslog and secure file transfer
   topology: ccna-reference
+  lab: mgmt-lab
   exam: ['5.4', '5.6', '4.2']
   lesson: 16
   objectives: ['Know SNMP versions, gets, traps and informs', 'Read syslog messages: facility, severity, mnemonic', Copy files securely with SFTP/SCP and secure device access with SSH]
@@ -1182,6 +1278,45 @@ modules:
     options: ['A correct clock: configure NTP (and timestamps with datetime)', logging trap debugging on the router so all lines arrive, logging synchronous under line con 0 on the router, An SNMP trap destination pointing at the syslog server]
     answer: 0
     explain: Without NTP the router clock starts at its default after boot.
+  - id: sim1
+    type: lab
+    lab: mgmt-lab
+    level: 2
+    prompt: 'Device management lab: make R1 take its time from CORE (10.1.1.2) with NTP.'
+    hints: ['`ntp server 10.1.1.2` in global configuration. CORE is stratum 3, so R1 becomes stratum 4.']
+    checks:
+    - {node: R1, command: show ntp status, expect: '^Clock is synchronized, stratum 4, reference is 10\.1\.1\.2', label: R1 is synchronized to CORE}
+    - {node: R1, command: show ntp associations, expect: ^\*~10\.1\.1\.2, label: CORE is the system peer}
+    explain: Each hop away from the reference adds one to the stratum. `show ntp associations` marks the peer in use with *.
+  - id: sim2
+    type: lab
+    lab: mgmt-lab
+    level: 2
+    prompt: Now make SW1 take its time from R1 (192.168.1.1).
+    hints: ['`ntp server 192.168.1.1` on SW1: it reaches R1 through its management SVI.']
+    checks:
+    - {node: SW1, command: show ntp status, expect: '^Clock is synchronized, stratum 5, reference is 192\.168\.1\.1', label: 'SW1 is synchronized to R1, stratum 5'}
+    explain: R1 is now both an NTP client (of CORE) and a server (for SW1). Consistent time is what makes log timestamps from different devices comparable.
+  - id: sim3
+    type: lab
+    lab: mgmt-lab
+    level: 2
+    prompt: Send R1's log messages of severity notifications and more severe to the syslog server LOG (192.168.1.50), then leave configuration mode so R1 logs %SYS-5-CONFIG_I.
+    hints: ['`logging host 192.168.1.50` and `logging trap notifications` (level 5).', Run `syslog` on LOG to see what arrived.]
+    checks:
+    - {node: R1, command: show logging, expect: 'Trap logging: level notifications', label: Trap level is notifications}
+    - {node: LOG, command: syslog, expect: '%SYS-5-CONFIG_I', label: LOG received the config message}
+    explain: 'The trap level is a threshold: notifications (5) sends levels 0 to 5. The default, informational (6), would also send level 6 messages.'
+  - id: sim4
+    type: lab
+    lab: mgmt-lab
+    level: 3
+    prompt: 'SNMP: create a read-only community LABRO on R1 that only the admin PC (192.168.1.10) may use, and set the location to "Rack 4". Test it from ADMIN with `snmpget 192.168.1.1 LABRO sysLocation`.'
+    hints: ['`access-list 10 permit host 192.168.1.10`, then `snmp-server community LABRO ro 10` and `snmp-server location Rack 4`.']
+    checks:
+    - {node: ADMIN, command: snmpget 192.168.1.1 LABRO sysLocation, expect: 'sysLocation\.0 = STRING: Rack 4', label: ADMIN reads the location}
+    - {node: LOG, command: snmpget 192.168.1.1 LABRO sysLocation, expect: 'Timeout: No Response', label: Other hosts get no answer}
+    explain: SNMPv2c communities are plain-text passwords, so restrict them with an ACL and prefer RO. A request from a host the ACL denies is simply not answered.
 - id: ch08-legacy
   title: NTP, QoS, TFTP/FTP
   optional: true
