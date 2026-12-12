@@ -7,13 +7,14 @@ import { CourseNav } from './components/CourseNav';
 import { ExamView } from './components/ExamView';
 import { FlashcardView } from './components/FlashcardView';
 import { DailyView } from './components/DailyView';
+import { SpeedDrillView } from './components/SpeedDrillView';
 import { dailyApi } from './api';
 
 const emptyPane: PaneState = { activeTab: 'topology', diagrams: [] };
 
 export default function App() {
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
-  const [current, setCurrent] = useState<string | null>(() => (['#exam', '#cards', '#daily'].includes(location.hash) ? null : location.hash.slice(1) || null));
+  const [current, setCurrent] = useState<string | null>(() => (['#exam', '#cards', '#daily', '#speed'].includes(location.hash) ? null : location.hash.slice(1) || null));
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [pane, setPane] = useState<PaneState>(emptyPane);
   const [concepts, setConcepts] = useState<Concept[]>([]);
@@ -40,6 +41,7 @@ export default function App() {
   useEffect(refreshCards, [refreshCards]);
   const [dailyMode, setDailyMode] = useState(() => location.hash === '#daily' && !localStorage.getItem('labpane.exam'));
   const [dailyDue, setDailyDue] = useState(0);
+  const [speedMode, setSpeedMode] = useState(() => location.hash === '#speed' && !localStorage.getItem('labpane.exam'));
   const refreshDaily = useCallback(() => {
     dailyApi.count().then((r) => setDailyDue(r.due)).catch(() => {});
   }, []);
@@ -49,6 +51,7 @@ export default function App() {
     const on = (e: Event) => {
       setExamMode(false);
       setDailyMode(false);
+      setSpeedMode(false);
       setCardsModule((e as CustomEvent<string | null>).detail ?? null);
       setCardsMode(true);
     };
@@ -201,6 +204,7 @@ export default function App() {
     setExamMode(false);
     setCardsMode(false);
     setDailyMode(false);
+      setSpeedMode(false);
     if (window.innerWidth <= 900) toggleNav(false);
     if (m.session && sessions.some((s) => s.id === m.session)) return setCurrent(m.session);
     const s = await api.createModule(track, m.id);
@@ -212,6 +216,7 @@ export default function App() {
     setExamMode(false);
     setCardsMode(false);
     setDailyMode(false);
+      setSpeedMode(false);
     if (window.innerWidth <= 900) toggleNav(false);
     const free = sessions.find((s) => !s.module);
     if (free) return setCurrent(free.id);
@@ -285,7 +290,7 @@ export default function App() {
   }, [split]);
 
   const chatOpen = chatPref ?? (messages.length > 0 || !!streaming || running || !currentModule);
-  const title = examMode ? 'Mock exam' : dailyMode ? "Today's practice" : cardsMode ? 'Flashcards' : sessions.find((s) => s.id === current)?.title ?? 'Labpane';
+  const title = examMode ? 'Mock exam' : speedMode ? 'Speed drills' : dailyMode ? "Today's practice" : cardsMode ? 'Flashcards' : sessions.find((s) => s.id === current)?.title ?? 'Labpane';
   const mod = currentModule ? chapters.flatMap((c) => c.modules).find((m) => m.id === currentModule) : undefined;
   const moduleWelcome = mod && {
     title: mod.title,
@@ -339,16 +344,17 @@ export default function App() {
       {navOpen && (
         <CourseNav
           chapters={chapters}
-          currentModule={examMode || cardsMode || dailyMode ? null : currentModule}
+          currentModule={examMode || cardsMode || dailyMode || speedMode ? null : currentModule}
           open={navOpen}
           onClose={() => toggleNav(false)}
           onOpen={openModule}
           onFree={openFree}
-          freeActive={!examMode && !cardsMode && !dailyMode && !!currentSession && !currentModule}
+          freeActive={!examMode && !cardsMode && !dailyMode && !speedMode && !!currentSession && !currentModule}
           onExam={() => {
             if (window.innerWidth <= 900) toggleNav(false);
             setCardsMode(false);
             setDailyMode(false);
+      setSpeedMode(false);
             setExamMode(true);
           }}
           examActive={examMode}
@@ -356,6 +362,7 @@ export default function App() {
             if (window.innerWidth <= 900) toggleNav(false);
             setExamMode(false);
             setDailyMode(false);
+      setSpeedMode(false);
             setCardsModule(null);
             setCardsMode(true);
           }}
@@ -366,13 +373,26 @@ export default function App() {
             setExamMode(false);
             setCardsMode(false);
             setDailyMode(true);
+            setSpeedMode(false);
             refreshDaily();
           }}
-          dailyActive={dailyMode && !examMode}
+          dailyActive={dailyMode && !speedMode && !examMode}
+          onSpeed={() => {
+            if (window.innerWidth <= 900) toggleNav(false);
+            setExamMode(false);
+            setCardsMode(false);
+            setDailyMode(false);
+            setSpeedMode(true);
+          }}
+          speedActive={speedMode && !examMode}
           dailyDue={dailyDue}
         />
       )}
-      {dailyMode && !examMode ? (
+      {speedMode && !examMode ? (
+        <main className="exam-main">
+          <SpeedDrillView />
+        </main>
+      ) : dailyMode && !examMode ? (
         <main className="exam-main">
           <DailyView
             cardsDue={cardsDue}

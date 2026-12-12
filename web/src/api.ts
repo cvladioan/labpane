@@ -201,3 +201,16 @@ export const dailyApi = {
   grade: (module: string, itemId: string, correct: boolean, track = 'ccna') =>
     fetch('/api/daily/grade', { method: 'POST', ...json({ track, module, itemId, correct }) }).then(j<{ ok: true }>),
 };
+
+// --- Speed drills ---
+export interface SpeedKind { id: string; title: string; target: number; best: number | null }
+export interface SpeedBatch { kind: string; title: string; target: number; best: number | null; seed: number; items: { i: number; prompt: string }[] }
+export interface SpeedResult { correct: number; count: number; seconds: number; target: number; best: number | null; newBest: boolean; results: { correct: boolean; expected: string }[] }
+export const speedApi = {
+  kinds: () => fetch('/api/speed').then(j<{ kinds: SpeedKind[] }>),
+  batch: (kind: string) => fetch(`/api/speed/${encodeURIComponent(kind)}`).then(j<SpeedBatch>),
+  check: (kind: string, seed: number, i: number, answer: string) =>
+    fetch(`/api/speed/${encodeURIComponent(kind)}/check`, { method: 'POST', ...json({ seed, i, answer }) }).then(j<{ correct: boolean; expected: string }>),
+  result: (kind: string, seed: number, answers: string[], seconds: number) =>
+    fetch(`/api/speed/${encodeURIComponent(kind)}/result`, { method: 'POST', ...json({ seed, answers, seconds }) }).then(j<SpeedResult>),
+};
