@@ -8,7 +8,9 @@ import {
   baseMac, carries, l3Ifaces, lineStatus, linkUp, logChanges, opMode, peerOf, ping, probe, protoUp, routingTable,
   snapshot, timestamp, vlanExists, type RouteEntry, l2Ports, physUp, logicalOf, bundleState, members, poOf, channelProto,
   stpVlan, stpForwarding, L2_FIELDS, isSw, type StpBridge, tcpConnect, dhcpRenew, errRecover,
+  l3Ifaces6, routingTable6, lookup6, isRouting6, v6On, refreshSlaac, type Route6,
 } from './net.js';
+import { fmt6, isIp6, isLinkLocal, linkLocalOf, norm6, parse6, parsePrefix, net6, inPrefix6, solicited } from './v6.js';
 import { aclCheck, addEntry, cfgAce, fmtAce, isExtNumber, isStdNumber, parseAce } from './sec.js';
 import { SEVERITY, forwardSyslog, hsrpPeers, hsrpPrio, ntpState, vmacOf } from './svc.js';
 
@@ -68,6 +70,8 @@ const P: Record<string, { help: string; take: (t: Tok[], i: number, raw: string)
   '<ad>': { help: '<1-255>  Distance metric for this route', take: (t, i) => (/^\d+$/.test(t[i].s) && +t[i].s >= 1 && +t[i].s <= 255 ? { n: 1, v: t[i].s } : undefined) },
   '<line#>': { help: '<0-15>  First Line number', take: (t, i) => (/^\d+$/.test(t[i].s) && +t[i].s <= 15 ? { n: 1, v: t[i].s } : undefined) },
   '<word>': { help: 'WORD', take: (t, i) => ({ n: 1, v: t[i].s }) },
+  '<ip6>': { help: 'X:X:X:X::X  IPv6 address', take: (t, i) => (isIp6(t[i].s) ? { n: 1, v: norm6(t[i].s)! } : undefined) },
+  '<pfx6>': { help: 'X:X:X:X::X/<0-128>  IPv6 prefix', take: (t, i) => (parsePrefix(t[i].s) ? { n: 1, v: t[i].s } : undefined) },
   '<line>': { help: 'LINE', take: (t, i, raw) => ({ n: t.length - i, v: raw.slice(t[i].at).trim() }) },
   '<if>': {
     help: 'Interface name, e.g. GigabitEthernet0/1',
@@ -204,10 +208,11 @@ const CMDS: Cmd[] = [
   { p: ['clear arp-cache'], modes: PRIV, kinds: ALLDEV, h: (c) => void (c.d.arp = []) },
   { p: ['terminal length <n>', 'terminal monitor', 'terminal no monitor'], modes: EXEC, h: () => {} },
   {
-    p: ['ping <word>', 'ping <word> repeat <n>', 'ping <word> source <line>', 'ping <word> repeat <n> source <line>', 'ping <word> source <word> repeat <n>'],
+    p: ['ping ipv6 <word>', 'ping ipv6 <word> repeat <n>', 'ping <word>', 'ping <word> repeat <n>', 'ping <word> source <line>', 'ping <word> repeat <n> source <line>', 'ping <word> source <word> repeat <n>'],
     modes: EXEC, kinds: ALLDEV,
     h: (c) => {
-      const dst = c.v[1]!;
+      const dst = c.v[1] === 'ipv6' ? c.v[2]! : c.v[1]!;
+      if (isIp6(dst)) return pingV6(c, dst);
       if (!isIp(dst)) {
         c.out.push(`% Unrecognized host or address, or protocol not running.`);
         return;
@@ -239,10 +244,11 @@ const CMDS: Cmd[] = [
     },
   },
   {
-    p: ['traceroute <word>'], modes: EXEC, kinds: ALLDEV,
+    p: ['traceroute <word>', 'traceroute ipv6 <word>'], modes: EXEC, kinds: ALLDEV,
     h: (c) => {
-      const dst = c.v[1]!;
-      if (!isIp(dst)) return void c.out.push('% Unrecognized host or address, or protocol not running.');
+      let dst = c.v[1] === 'ipv6' ? c.v[2]! : c.v[1]!;
+      if (isIp6(dst)) dst = norm6(dst)!;
+      else if (!isIp(dst)) return void c.out.push('% Unrecognized host or address, or protocol not running.');
       c.out.push('Type escape sequence to abort.', `Tracing the route to ${dst}`, 'VRF info: (vrf in name/id, vrf out name/id)');
       traceLines(c, dst, (hop, from, times) => c.out.push(`  ${hop} ${from ? from + ' ' : ''}${times.map((t) => (t === undefined ? '*' : `${t} msec`)).join(' ')}`.replace(/  +\*/, ' *')));
     },
@@ -1819,6 +1825,223 @@ function sshTo(st: SimState, d: Device, user: string, ip: string, now: number, s
   return ['Password:', `[SSH session to ${target.hostname} as ${user}: accepted. The simulator does not log in to remote devices: use their console.]`, `[Connection to ${ip} closed by foreign host]`];
 }
 
+// ---------- stage 4b: IPv6 ----------
+
+const v6Of = (f: Iface) => (f.v6 ??= { addrs: [] });
+
+function v6Address(c: Ctx, f: Iface) {
+  const words = c.v.slice(2).filter(Boolean) as string[];
+  if (isL2(f)) {
+    if (c.d.kind === 'switch') throw new Invalid(c.at(0));
+    return void c.out.push('% IPv6 addresses may not be configured on L2 links.');
+  }
+  if (c.no) {
+    if (!f.v6) return;
+    if (!words.length) {
+      f.v6.addrs = [];
+      f.v6.ll = undefined;
+      f.v6.auto = f.v6.autoDefault = undefined;
+      f.v6.learned = undefined;
+      return;
+    }
+    if (words[0] === 'autoconfig') return void (f.v6.auto = f.v6.autoDefault = f.v6.learned = undefined);
+    if (words[1] === 'link-local') return void (f.v6.ll = undefined);
+    const [a, len] = parsePrefix(words[0])!;
+    f.v6.addrs = f.v6.addrs.filter((x) => !(parse6(x.a) === a && x.len === len));
+    return;
+  }
+  const v = v6Of(f);
+  if (words[0] === 'autoconfig') {
+    v.auto = true;
+    v.autoDefault = words[1] === 'default' || undefined;
+    return;
+  }
+  if (words[1] === 'link-local') {
+    const a = parse6(words[0])!;
+    if (!isLinkLocal(a)) return void c.out.push('% Invalid link-local address');
+    v.ll = fmt6(a);
+    return;
+  }
+  const [a, len] = parsePrefix(words[0])!;
+  const eui = words[1] === 'eui-64';
+  if (eui && len > 64) return void c.out.push('% Prefix length must be 64 or less for EUI-64 addresses');
+  if (isLinkLocal(a)) return void c.out.push(`% ${words[0].toUpperCase()} is a link-local address; use "ipv6 address ${fmt6(a)} link-local"`);
+  for (const x of c.d.ifaces) {
+    if (x === f || !x.v6) continue;
+    for (const y of x.v6.addrs) {
+      const short = Math.min(len, y.len);
+      if (inPrefix6(a, parse6(y.a)!, short)) return void c.out.push(`% ${fmt6(net6(a, len))}/${len} overlaps with ${x.name}`);
+    }
+  }
+  const key = fmt6(eui ? net6(a, len) : a);
+  if (!v.addrs.some((x) => x.a === key && x.len === len)) v.addrs.push({ a: key, len, eui: eui || undefined });
+}
+
+function v6Route(c: Ctx) {
+  const words = c.raw.trim().split(/\s+/).slice(c.no ? 3 : 2);
+  const [na, len] = parsePrefix(words[0])!;
+  const net = fmt6(net6(na, len));
+  let iface: string | undefined;
+  let nh: string | undefined;
+  let ad = 1;
+  for (const w of words.slice(1)) {
+    if (isIp6(w)) nh = norm6(w);
+    else if (/^\d+$/.test(w)) ad = Number(w);
+    else iface = parseIfName(w) ?? iface;
+  }
+  // "<if>" may be typed as two words (gigabitethernet 0/1)
+  if (!iface) {
+    const ws = words.slice(1);
+    for (let i = 0; i + 1 < ws.length; i++) iface = iface ?? parseIfName(ws[i] + ws[i + 1]);
+  }
+  const rs = (c.d.routes6 ??= []);
+  const same = (r: (typeof rs)[number]) => r.net === net && r.len === len && (!nh || r.nh === nh) && (!iface || r.iface === iface);
+  if (c.no) {
+    c.d.routes6 = rs.filter((r) => !same(r));
+    return;
+  }
+  if (iface && !findIface(c.d, iface)) return void c.out.push('% Invalid interface');
+  if (nh && isLinkLocal(parse6(nh)!) && !iface) return void c.out.push('% Interface has to be specified for a link-local nexthop');
+  if (!nh && !iface) throw new Invalid(c.at(3));
+  const old = rs.find((r) => r.net === net && r.len === len && r.nh === nh && r.iface === iface);
+  if (old) old.ad = ad;
+  else rs.push({ net, len, nh, iface, ad });
+}
+
+CMDS.push(
+  { p: ['ipv6 unicast-routing'], noP: ['ipv6 unicast-routing'], modes: CFG, kinds: L3, h: (c) => void (c.d.v6Routing = !c.no || undefined) },
+  {
+    p: ['ipv6 route <pfx6> <ip6> [<ad>]', 'ipv6 route <pfx6> <if> [<ad>]', 'ipv6 route <pfx6> <if> <ip6> [<ad>]'],
+    noP: ['ipv6 route <pfx6>', 'ipv6 route <pfx6> <ip6> [<ad>]', 'ipv6 route <pfx6> <if> [<ad>]', 'ipv6 route <pfx6> <if> <ip6> [<ad>]'],
+    modes: CFG, kinds: L3, h: (c) => v6Route(c),
+  },
+  {
+    p: ['ipv6 address <pfx6>', 'ipv6 address <pfx6> eui-64', 'ipv6 address <ip6> link-local', 'ipv6 address autoconfig', 'ipv6 address autoconfig default'],
+    noP: ['ipv6 address', 'ipv6 address <pfx6>', 'ipv6 address <pfx6> eui-64', 'ipv6 address <ip6> link-local', 'ipv6 address autoconfig', 'ipv6 address autoconfig default'],
+    modes: IFM, kinds: ALLDEV, h: (c) => eachIf(c, (f) => v6Address(c, f)),
+  },
+  {
+    p: ['ipv6 enable'], noP: ['ipv6 enable'], modes: IFM, kinds: ALLDEV,
+    h: (c) => eachIf(c, (f) => {
+      if (isL2(f)) throw new Invalid(c.at(0));
+      v6Of(f).enable = !c.no || undefined;
+    }),
+  },
+  { p: ['show ipv6 interface brief'], modes: EXEC, kinds: ALLDEV, h: (c) => showV6Brief(c) },
+  { p: ['show ipv6 interface', 'show ipv6 interface <if>'], modes: EXEC, kinds: ALLDEV, h: (c) => showV6If(c) },
+  { p: ['show ipv6 route', 'show ipv6 route {static|connected|local}', 'show ipv6 route <ip6>'], modes: EXEC, kinds: ALLDEV, h: (c) => showV6Route(c) },
+  { p: ['show ipv6 neighbors', 'show ipv6 neighbors <if>'], modes: EXEC, kinds: ALLDEV, h: (c) => showV6Nd(c) },
+  { p: ['clear ipv6 neighbors'], modes: PRIV, kinds: ALLDEV, h: (c) => void (c.d.nd = []) },
+);
+
+function pingV6(c: Ctx, typed: string) {
+  const dst = norm6(typed)!;
+  const vals = c.v.slice(c.v[1] === 'ipv6' ? 3 : 2);
+  let count = 5;
+  for (let i = 0; i < vals.length; i += 2) {
+    if (vals[i] === 'repeat') count = Math.min(100, Math.max(1, Number(vals[i + 1])));
+    if (vals[i] === 'source') return void c.out.push('% Use the source interface only with IPv4 in this simulator.');
+  }
+  if (isLinkLocal(parse6(dst)!)) return void c.out.push('% Output interface is required for a link-local destination (not supported in this simulator; ping a global address instead)');
+  c.out.push('Type escape sequence to abort.', `Sending ${count}, 100-byte ICMP Echos to ${dst}, timeout is 2 seconds:`);
+  if (!lookup6(routingTable6(c.st, c.d), parse6(dst)!).length) {
+    c.out.push('% No valid route for destination', 'Success rate is 0 percent (0/1)');
+    return;
+  }
+  const marks = ping(c.st, c.d, dst, count, undefined, c.now);
+  for (let i = 0; i < marks.length; i += 70) c.out.push(marks.slice(i, i + 70).join(''));
+  const ok = marks.filter((m) => m === '!').length;
+  c.out.push(`Success rate is ${Math.floor((ok * 100) / count)} percent (${ok}/${count})${ok ? ', round-trip min/avg/max = 1/1/2 ms' : ''}`);
+}
+
+function showV6Brief(c: Ctx) {
+  const l3 = l3Ifaces6(c.st, c.d, false);
+  for (const f of c.d.ifaces) {
+    const x = l3.find((y) => y.iface === f);
+    c.out.push(`${pad(f.name, 23)}[${lineStatus(c.st, c.d, f)}/${protoUp(c.st, c.d, f) ? 'up' : 'down'}]`);
+    if (!x) c.out.push('    unassigned');
+    else c.out.push(`    ${fmt6(x.ll)}`, ...x.addrs.map((a) => `    ${fmt6(a.a)}`));
+  }
+}
+
+function showV6If(c: Ctx) {
+  const l3 = l3Ifaces6(c.st, c.d, false);
+  const want = c.v[3];
+  if (want && !findIface(c.d, want)) throw new Invalid(c.at(3));
+  const routing = isRouting6(c.d);
+  for (const x of l3) {
+    if (want && x.iface.name !== want) continue;
+    const f = x.iface;
+    const st = lineStatus(c.st, c.d, f);
+    const learned = f.v6?.learned;
+    c.out.push(`${f.name} is ${st}, line protocol is ${protoUp(c.st, c.d, f) ? 'up' : 'down'}`);
+    c.out.push(`  IPv6 is ${protoUp(c.st, c.d, f) ? 'enabled' : 'tentative'}, link-local address is ${fmt6(x.ll)} `, '  No Virtual link-local address(es):');
+    if (x.addrs.length) {
+      c.out.push('  Global unicast address(es):');
+      for (const a of x.addrs) {
+        const eui = f.v6?.addrs.some((y) => y.eui && inPrefix6(a.a, parse6(y.a)!, y.len));
+        const cal = learned && parse6(learned.a) === a.a;
+        c.out.push(`    ${fmt6(a.a)}, subnet is ${fmt6(net6(a.a, a.len))}/${a.len} ${cal ? '[EUI/CAL/PRE]' : eui ? '[EUI]' : ''}`);
+        if (cal) c.out.push('      valid lifetime 2591998 preferred lifetime 604798');
+      }
+    } else c.out.push('  No global unicast address is configured');
+    const groups = ['FF02::1', ...(routing ? ['FF02::2'] : []), ...[...new Set([x.ll, ...x.addrs.map((a) => a.a)].map((a) => fmt6(solicited(a))))]];
+    c.out.push('  Joined group address(es):', ...groups.map((g) => `    ${g}`));
+    c.out.push('  MTU is 1500 bytes', '  ICMP error messages limited to one every 100 milliseconds', '  ICMP redirects are enabled', '  ICMP unreachables are sent');
+    c.out.push('  ND DAD is enabled, number of DAD attempts: 1', '  ND reachable time is 30000 milliseconds (using 30000)');
+    if (routing) {
+      c.out.push('  ND advertised reachable time is 0 (unspecified)', '  ND advertised retransmit interval is 0 (unspecified)', '  ND router advertisements are sent every 200 seconds', '  ND router advertisements live for 1800 seconds', '  ND advertised default router preference is Medium', '  Hosts use stateless autoconfig for addresses.');
+    } else if (f.v6?.auto) c.out.push('  Default router is ' + (learned ? `${learned.gw} on ${f.name}` : 'not set'));
+  }
+}
+
+const V6CODES = `Codes: C - Connected, L - Local, S - Static, U - Per-user Static route
+       B - BGP, R - RIP, H - NHRP, I1 - ISIS L1
+       I2 - ISIS L2, IA - ISIS interarea, IS - ISIS summary, D - EIGRP
+       EX - EIGRP external, ND - ND Default, NDp - ND Prefix, DCE - Destination
+       NDr - Redirect, O - OSPF Intra, OI - OSPF Inter, OE1 - OSPF ext 1
+       OE2 - OSPF ext 2, ON1 - OSPF NSSA ext 1, ON2 - OSPF NSSA ext 2
+       a - Application`;
+
+function v6RouteLines(e: Route6): string[] {
+  const head = `${pad(e.code, 4)}${fmt6(e.net)}/${e.len} [${e.ad}/0]`;
+  if (e.code === 'C' || e.code === 'NDp') return [head, `     via ${e.iface}, directly connected`];
+  if (e.code === 'L') return [head, `     via ${e.iface}, receive`];
+  if (e.nh !== undefined) return [head, `     via ${fmt6(e.nh)}${e.iface ? ', ' + e.iface : ''}`];
+  return [head, `     via ${e.iface}, directly connected`];
+}
+
+function showV6Route(c: Ctx) {
+  let table = routingTable6(c.st, c.d);
+  const learnedNets = new Set(c.d.ifaces.filter((f) => f.v6?.learned).map((f) => fmt6(net6(parse6(f.v6!.learned!.a)!, 64))));
+  table = table.map((e) => (e.code === 'C' && learnedNets.has(fmt6(e.net)) ? { ...e, code: 'NDp' as const, ad: 2 } : e));
+  const filt = c.v[3];
+  if (filt && isIp6(filt)) {
+    const a = parse6(filt)!;
+    const hit = table.filter((e) => e.code !== 'L' || e.net === a).filter((e) => inPrefix6(a, e.net, e.len)).sort((x, y) => y.len - x.len)[0];
+    if (!hit) return void c.out.push('% Route not found');
+    const how = hit.code === 'S' ? 'static' : hit.code === 'L' ? 'local' : hit.code === 'C' ? 'connected' : 'ND';
+    c.out.push(`Routing entry for ${fmt6(hit.net)}/${hit.len}`, `  Known via "${how}", distance ${hit.ad}, metric 0`, '  Route count is 1/1, share count 0', '  Routing paths:', `    ${hit.nh !== undefined ? fmt6(hit.nh) : 'directly connected'}${hit.iface ? ', ' + hit.iface : ''}`);
+    return;
+  }
+  if (filt === 'static') table = table.filter((e) => e.code === 'S');
+  else if (filt === 'connected') table = table.filter((e) => e.code === 'C');
+  else if (filt === 'local') table = table.filter((e) => e.code === 'L');
+  const all = filt ? table : [...table, { code: 'L', net: 0xffn << 120n, len: 8, ad: 0, iface: 'Null0' } as Route6];
+  all.sort((a, b) => (a.net < b.net ? -1 : a.net > b.net ? 1 : a.len - b.len));
+  c.out.push(`IPv6 Routing Table - default - ${all.length} entries`, V6CODES);
+  for (const e of all) c.out.push(...v6RouteLines(e));
+}
+
+function showV6Nd(c: Ctx) {
+  const want = c.v[3];
+  c.out.push('IPv6 Address                              Age Link-layer Addr State Interface');
+  for (const e of c.d.nd ?? []) {
+    if (want && e.iface !== want) continue;
+    c.out.push(`${pad(e.ip, 40)}${padL(Math.floor((c.now - e.at) / 60000), 5)} ${e.mac}  ${c.now - e.at < 30_000 ? 'REACH' : 'STALE'} ${shortIf(e.iface)}`);
+  }
+}
+
 // ---------- stage 4 show output ----------
 
 function natIfs(c: Ctx, side: 'inside' | 'outside') {
@@ -2138,6 +2361,7 @@ const PIPE = ['include', 'exclude', 'begin', 'section'];
 
 export function execLine(st: SimState, sess: Session, line: string, now = Date.now()): Result {
   const d = st.devices[sess.dev];
+  if (Object.values(st.devices).some((x) => x.host?.auto6 || x.ifaces.some((f) => f.v6?.auto))) refreshSlaac(st, now);
   if (d.kind === 'host') {
     const before = snapshot(st);
     errRecover(st, now);
@@ -2501,6 +2725,12 @@ function ifaceConfig(d: Device, f: Iface): string[] {
   if ((f.kind === 'phys' || f.kind === 'po') && !f.switchport && d.kind === 'l3switch') l.push(' no switchport');
   const l3able = !isL2(f);
   if (l3able) l.push(f.ip ? ` ip address ${f.ip} ${f.mask}` : ' no ip address');
+  if (f.v6) {
+    if (f.v6.ll) l.push(` ipv6 address ${f.v6.ll} link-local`);
+    if (f.v6.auto) l.push(` ipv6 address autoconfig${f.v6.autoDefault ? ' default' : ''}`);
+    for (const a of f.v6.addrs) l.push(` ipv6 address ${a.a}/${a.len}${a.eui ? ' eui-64' : ''}`);
+    if (f.v6.enable) l.push(' ipv6 enable');
+  }
   if (f.channel) l.push(` channel-group ${f.channel.group} mode ${f.channel.mode}`);
   const s = f.stp;
   if (s?.portfast) l.push(s.portfast === 'edge' ? ' spanning-tree portfast' : ` spanning-tree portfast ${s.portfast}`);
@@ -2541,6 +2771,7 @@ export function runningConfig(st: SimState, d: Device, header: boolean): string 
   for (const x of d.extra.filter((x) => x.startsWith('ip domain-name'))) l.push(x);
   if (d.kind === 'l3switch' && d.ipRouting) l.push('ip routing');
   l.push('!');
+  if (d.v6Routing) l.push('ipv6 unicast-routing', '!');
   if (isSwitch(d)) {
     l.push(`spanning-tree mode ${d.stp?.mode ?? 'pvst'}`);
     if (d.stp?.portfastDefault) l.push('spanning-tree portfast default');
@@ -2563,6 +2794,8 @@ export function runningConfig(st: SimState, d: Device, header: boolean): string 
   l.push('ip forward-protocol nd', 'ip http server', 'ip http secure-server', '!');
   for (const r of d.routes) l.push(`ip route ${r.net} ${r.mask}${r.iface ? ' ' + r.iface : ''}${r.nh ? ' ' + r.nh : ''}${r.ad !== 1 ? ' ' + r.ad : ''}`);
   if (d.routes.length) l.push('!');
+  for (const r of d.routes6 ?? []) l.push(`ipv6 route ${r.net}/${r.len}${r.iface ? ' ' + r.iface : ''}${r.nh ? ' ' + r.nh : ''}${r.ad !== 1 ? ' ' + r.ad : ''}`);
+  if (d.routes6?.length) l.push('!');
   l.push(...stage4Global(d), ...stage3Acls(d), ...stage4Tail(d));
   const banner = d.extra.find((x) => x.startsWith('banner motd'));
   if (banner) l.push(banner, '!');
@@ -2915,7 +3148,9 @@ function hostHelp() {
     '  ipconfig <ip> <mask> [gateway]   set a static address',
     '  ipconfig /renew                  get an address from DHCP',
     '  ipconfig /release                give the DHCP address back',
-    '  ping <ip> [-n count]             send echo requests',
+    '  ipconfig /ipv6 <addr/len> [gw]   set a static IPv6 address (gw: the router, often its fe80:: address)',
+    '  ipconfig /ipv6 auto              get an IPv6 address by SLAAC (router advertisement)',
+    '  ping <ip> [-n count]             send echo requests (IPv4 or IPv6)',
     '  tracert <ip>                     trace the route',
     '  arp -a                           show the ARP cache',
     '  arp -d                           clear the ARP cache',
@@ -3046,6 +3281,19 @@ function hostLine(st: SimState, d: Device, line: string, now: number): string {
       d.arp = [];
       return '';
     }
+    if (t[1]?.toLowerCase() === '/ipv6') {
+      const arg = t[2]?.toLowerCase();
+      if (arg === 'auto') Object.assign(h, { auto6: true, ip6: undefined, len6: undefined, gw6: undefined });
+      else if (arg === 'off') Object.assign(h, { auto6: undefined, ip6: undefined, len6: undefined, gw6: undefined, slaac6: undefined });
+      else {
+        const pf = arg && parsePrefix(arg);
+        if (!pf || (t[3] && !isIp6(t[3]))) return 'Usage: ipconfig /ipv6 <address>/<length> [gateway] | ipconfig /ipv6 auto | ipconfig /ipv6 off\n';
+        Object.assign(h, { auto6: undefined, slaac6: undefined, ip6: fmt6(pf[0], true), len6: pf[1], gw6: t[3] ? fmt6(parse6(t[3])!, true) : undefined });
+      }
+      d.nd = [];
+      if (h.auto6) refreshSlaac(st, now);
+      return hostLine(st, d, 'ipconfig', now);
+    }
     out.push('', 'Ethernet adapter eth0:', '');
     const all = t[1]?.toLowerCase() === '/all';
     if (all) {
@@ -3053,19 +3301,27 @@ function hostLine(st: SimState, d: Device, line: string, now: number): string {
       out.push(`   DHCP Enabled. . . . . . . . . . . : ${h.dhcp ? 'Yes' : 'No'}`);
     }
     const apipa = h.ip?.startsWith('169.254.');
-    out.push(
-      `   ${apipa ? 'Autoconfiguration IPv4 Address. . ' : 'IPv4 Address. . . . . . . . . . . '}: ${h.ip ?? '0.0.0.0'}`,
-      `   Subnet Mask . . . . . . . . . . . : ${h.mask ?? '0.0.0.0'}`,
-      `   Default Gateway . . . . . . . . . : ${h.gw ?? '0.0.0.0'}`,
-    );
+    if (h.ip6) out.push(`   IPv6 Address. . . . . . . . . . . : ${fmt6(parse6(h.ip6)!, true)}${h.len6 && h.len6 !== 64 ? '/' + h.len6 : ''}`);
+    out.push(`   Link-local IPv6 Address . . . . . : ${fmt6(linkLocalOf(f.mac), true)}`);
+    const v6only = !h.ip && !h.dhcp && (!!h.ip6 || !!h.auto6);
+    if (!v6only) {
+      out.push(
+        `   ${apipa ? 'Autoconfiguration IPv4 Address. . ' : 'IPv4 Address. . . . . . . . . . . '}: ${h.ip ?? '0.0.0.0'}`,
+        `   Subnet Mask . . . . . . . . . . . : ${h.mask ?? '0.0.0.0'}`,
+      );
+    }
+    const gws = [...(h.gw6 ? [fmt6(parse6(h.gw6)!, true)] : []), ...(v6only ? [] : [h.gw ?? '0.0.0.0'])];
+    out.push(`   Default Gateway . . . . . . . . . : ${gws[0] ?? ''}`, ...gws.slice(1).map((g) => `                                       ${g}`));
     if (all && h.dhcp && !apipa) out.push(`   DHCP Server . . . . . . . . . . . : ${dhcpServerOf(st, f.mac) ?? '0.0.0.0'}`);
     if (all) out.push(`   DNS Servers . . . . . . . . . . . : ${h.dns ?? '0.0.0.0'}`);
     out.push('');
     return out.join('\n') + '\n';
   }
   if (cmd === 'ping') {
-    const dst = t[1];
-    if (!dst || !isIp(dst)) return 'Ping request could not find host. Please check the name and try again.\n';
+    let dst = t[1];
+    const v6 = !!dst && isIp6(dst);
+    if (v6) dst = fmt6(parse6(dst)!, true);
+    if (!dst || (!isIp(dst) && !v6)) return 'Ping request could not find host. Please check the name and try again.\n';
     const ni = t.findIndex((x) => x === '-n');
     const count = ni > 0 ? Math.min(20, Math.max(1, Number(t[ni + 1]) || 4)) : 4;
     out.push('', `Pinging ${dst} with 32 bytes of data:`, '');
@@ -3074,9 +3330,11 @@ function hostLine(st: SimState, d: Device, line: string, now: number): string {
       const ev = probe(st, d, dst, { now });
       if (ev?.type === 'echo-reply') {
         ok++;
-        out.push(`Reply from ${dst}: bytes=32 time<1ms TTL=${ev.ttl}`);
-      } else if (ev?.type === 'unreach') out.push(`Reply from ${ev.from}: ${ev.code === 0 ? 'Destination net unreachable.' : 'Destination host unreachable.'}`);
-      else if (ev?.type === 'ttl-exceeded') out.push(`Reply from ${ev.from}: TTL expired in transit.`);
+        out.push(v6 ? `Reply from ${dst}: time<1ms` : `Reply from ${dst}: bytes=32 time<1ms TTL=${ev.ttl}`);
+      } else if (ev?.type === 'unreach') out.push(`Reply from ${v6 ? fmt6(parse6(ev.from)!, true) : ev.from}: ${ev.code === 0 ? 'Destination net unreachable.' : 'Destination host unreachable.'}`);
+      else if (ev?.type === 'ttl-exceeded') out.push(`Reply from ${v6 ? fmt6(parse6(ev.from)!, true) : ev.from}: TTL expired in transit.`);
+      else if (v6 && !ev && !h.ip6 && !isLinkLocal(parse6(dst)!)) out.push('PING: transmit failed. General failure. ');
+      else if (v6) out.push('Request timed out.');
       else if (!h.ip || !h.mask || (!sameNet(dst, h.ip, h.mask) && !h.gw)) out.push('PING: transmit failed. General failure. ');
       else out.push('Request timed out.');
     }
@@ -3086,11 +3344,12 @@ function hostLine(st: SimState, d: Device, line: string, now: number): string {
     return out.join('\n') + '\n';
   }
   if (cmd === 'tracert' || cmd === 'traceroute') {
-    const dst = t[1];
-    if (!dst || !isIp(dst)) return 'Unable to resolve target system name.\n';
+    let dst = t[1];
+    if (dst && isIp6(dst)) dst = fmt6(parse6(dst)!, true);
+    else if (!dst || !isIp(dst)) return 'Unable to resolve target system name.\n';
     out.push('', `Tracing route to ${dst} over a maximum of 30 hops:`, '');
     traceLines({ st, d, now }, dst, (hop, from, times) => {
-      out.push(`${padL(hop, 3)}  ${times.map((x) => (x === undefined ? padL('*', 7) : padL(`${x} ms`, 7))).join(' ')}  ${from ?? 'Request timed out.'}`);
+      out.push(`${padL(hop, 3)}  ${times.map((x) => (x === undefined ? padL('*', 7) : padL(`${x} ms`, 7))).join(' ')}  ${from?.includes(':') ? from.toLowerCase() : from ?? 'Request timed out.'}`);
     });
     out.push('', 'Trace complete.');
     return out.join('\n') + '\n';

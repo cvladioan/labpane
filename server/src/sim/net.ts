@@ -5,6 +5,7 @@ import {
 } from './model.js';
 import { aclCheck } from './sec.js';
 import { activeVips, forwardSyslog, hsrpUpdate, natIn, natOut } from './svc.js';
+import { ALL_NODES, ALL_ROUTERS, fmt6, inPrefix6, isIp6, isLinkLocal, isMcastMac, isMulticast6, linkLocalOf, mcastMac, net6, norm6, parse6, solicited, withEui } from './v6.js';
 
 export const BCAST = 'ffff.ffff.ffff';
 const MAC_AGE_MS = 300_000;
@@ -544,6 +545,101 @@ export function lookup(table: RouteEntry[], dst: string): RouteEntry[] {
   return hits.filter((h) => h.ad === minAd);
 }
 
+// ---------- IPv6: layer 3 view and routing table ----------
+
+export interface L36If {
+  iface: Iface;
+  mac: string;
+  ll: bigint;
+  addrs: { a: bigint; len: number }[];
+}
+
+/** Is IPv6 on for this interface (an address, ipv6 enable, or autoconfig)? */
+export const v6On = (f: Iface) => !!f.v6 && (!!f.v6.enable || f.v6.addrs.length > 0 || !!f.v6.auto || !!f.v6.ll);
+export const isRouting6 = (d: Device) => (d.kind === 'router' || d.kind === 'l3switch') && !!d.v6Routing;
+
+export function l3Ifaces6(st: SimState, d: Device, upOnly = true): L36If[] {
+  if (d.kind === 'host') {
+    const f = d.ifaces[0];
+    if (upOnly && !protoUp(st, d, f)) return [];
+    const h = d.host ?? {};
+    const a = h.ip6 ? parse6(h.ip6) : undefined;
+    return [{ iface: f, mac: f.mac, ll: linkLocalOf(f.mac), addrs: a !== undefined ? [{ a, len: h.len6 ?? 64 }] : [] }];
+  }
+  const out: L36If[] = [];
+  for (const f of d.ifaces) {
+    if (!v6On(f)) continue;
+    if ((f.kind === 'phys' || f.kind === 'po') && f.switchport) continue;
+    if (upOnly && !protoUp(st, d, f)) continue;
+    const mac = f.kind === 'subif' ? parentOf(d, f)!.mac : f.kind === 'svi' ? baseMac(d) : f.mac;
+    const v = f.v6!;
+    const addrs = v.addrs.map((x) => ({ a: x.eui ? withEui(parse6(x.a)!, mac) : parse6(x.a)!, len: x.len }));
+    if (v.learned) addrs.push({ a: parse6(v.learned.a)!, len: v.learned.len });
+    out.push({ iface: f, mac, ll: v.ll ? parse6(v.ll)! : linkLocalOf(mac), addrs });
+  }
+  return out;
+}
+
+export interface Route6 {
+  code: 'C' | 'L' | 'S' | 'ND' | 'NDp';
+  net: bigint;
+  len: number;
+  ad: number;
+  nh?: bigint;
+  iface?: string;
+}
+
+export function routingTable6(st: SimState, d: Device): Route6[] {
+  const out: Route6[] = [];
+  const l3 = l3Ifaces6(st, d);
+  for (const x of l3) {
+    for (const a of x.addrs) {
+      const n = net6(a.a, a.len);
+      if (!out.some((e) => e.code === 'C' && e.net === n && e.len === a.len)) out.push({ code: 'C', net: n, len: a.len, ad: 0, iface: x.iface.name });
+      out.push({ code: 'L', net: a.a, len: 128, ad: 0, iface: x.iface.name });
+    }
+  }
+  const best = new Map<string, Route6[]>();
+  for (const r of d.routes6 ?? []) {
+    const nh = r.nh ? parse6(r.nh) : undefined;
+    let ok: boolean;
+    if (r.iface) ok = l3.some((x) => x.iface.name === r.iface);
+    else ok = nh !== undefined && !isLinkLocal(nh) && out.some((e) => e.code === 'C' && inPrefix6(nh, e.net, e.len));
+    if (!ok) continue;
+    const key = `${r.net}/${r.len}`;
+    const e: Route6 = { code: 'S', net: parse6(r.net)!, len: r.len, ad: r.ad, nh, iface: r.iface };
+    const cur = best.get(key);
+    if (!cur || cur[0].ad > r.ad) best.set(key, [e]);
+    else if (cur[0].ad === r.ad) cur.push(e);
+  }
+  for (const x of l3) {
+    const v = x.iface.v6;
+    if (v?.learned && v.autoDefault) {
+      const e: Route6 = { code: 'ND', net: 0n, len: 0, ad: 2, nh: parse6(v.learned.gw), iface: x.iface.name };
+      const cur = best.get('::/0');
+      if (!cur || cur[0].ad > 2) best.set('::/0', [e]);
+    }
+  }
+  for (const rs of best.values()) {
+    if (out.some((e) => e.code === 'C' && e.net === rs[0].net && e.len === rs[0].len)) continue;
+    out.push(...rs);
+  }
+  return out;
+}
+
+export function lookup6(table: Route6[], dst: bigint): Route6[] {
+  let bestLen = -1;
+  let hits: Route6[] = [];
+  for (const e of table) {
+    if (e.code === 'L' && e.net !== dst) continue;
+    if (!inPrefix6(dst, e.net, e.len)) continue;
+    if (e.len > bestLen) [bestLen, hits] = [e.len, [e]];
+    else if (e.len === bestLen) hits.push(e);
+  }
+  const minAd = Math.min(...hits.map((h) => h.ad));
+  return hits.filter((h) => h.ad === minAd);
+}
+
 // ---------- packets ----------
 
 interface Arp { op: 'req' | 'rep'; sip: string; smac: string; tip: string; tmac: string }
@@ -570,10 +666,20 @@ export interface Pkt {
   l4?: { sport: number; dport: number; flags?: 'S' | 'SA' | 'R' };
   dhcp?: Dhcp;
 }
-interface Frame { src: string; dst: string; vlan?: number; arp?: Arp; ip?: Pkt }
+export interface Pkt6 {
+  src: string;
+  dst: string;
+  hop: number;
+  proto: 'icmp' | 'tcp';
+  id: number;
+  icmp?: { type: IcmpType | 'ns' | 'na' | 'rs' | 'ra'; code?: number };
+  nd?: { target?: string; mac?: string; prefixes?: { a: string; len: number }[] };
+  oif?: string; // output interface for a link-local destination
+}
+interface Frame { src: string; dst: string; vlan?: number; arp?: Arp; ip?: Pkt; ip6?: Pkt6 }
 interface Delivery { dev: string; iface: string; frame: Frame }
 
-export interface PingEvent { dev: string; id: number; type: IcmpType | 'syn-ack' | 'rst' | 'dhcp'; from: string; ttl: number; code?: number; dhcp?: Dhcp }
+export interface PingEvent { dev: string; id: number; type: IcmpType | 'syn-ack' | 'rst' | 'dhcp' | 'ra'; from: string; ttl: number; code?: number; dhcp?: Dhcp; ra?: { prefixes: { a: string; len: number }[]; iface: string } }
 
 const isRouting = (d: Device) => d.kind === 'router' || (d.kind === 'l3switch' && d.ipRouting);
 export const isServerMsg = (op: Dhcp['op']) => op === 'offer' || op === 'ack' || op === 'nak';
@@ -598,6 +704,7 @@ export class DataPlane {
   queue: Delivery[] = [];
   events: PingEvent[] = [];
   pending: { dev: string; nh: string; pkt: Pkt; out: string }[] = [];
+  pending6: { dev: string; nh: string; pkt: Pkt6; out: string }[] = [];
   steps = 0;
   storm = false;
   constructor(private st: SimState, private now = Date.now()) {}
@@ -640,14 +747,20 @@ export class DataPlane {
       const l = logicalOf(this.st, d, f);
       return l && this.switchIngress(d, l, frame, f);
     }
-    if (f.kind === 'nic') return frame.vlan === undefined && this.hostReceive(d, f, frame);
+    if (f.kind === 'nic') {
+      if (frame.vlan !== undefined) return;
+      if (frame.ip6) return this.at6(d, f, frame);
+      return this.hostReceive(d, f, frame);
+    }
     // Routed port: untagged to the main interface (or the native subinterface), tagged to the matching subinterface.
+    const has = (x: Iface) => (frame.ip6 ? v6On(x) : !!x.ip);
     let target: Iface | undefined;
     if (frame.vlan === undefined) {
-      target = f.ip ? f : d.ifaces.find((s) => s.kind === 'subif' && s.name.startsWith(f.name + '.') && s.dot1q?.native);
+      target = has(f) ? f : d.ifaces.find((s) => s.kind === 'subif' && s.name.startsWith(f.name + '.') && s.dot1q?.native);
     } else {
       target = d.ifaces.find((s) => s.kind === 'subif' && s.name.startsWith(f.name + '.') && s.dot1q?.vlan === frame.vlan && !s.dot1q?.native);
     }
+    if (frame.ip6) return target && this.at6(d, target, { ...frame, vlan: undefined });
     if (!target || !target.ip || !protoUp(this.st, d, target)) return;
     this.l3Receive(d, { iface: target, ip: target.ip, mask: target.mask!, mac: f.mac }, { ...frame, vlan: undefined });
   }
@@ -738,6 +851,10 @@ export class DataPlane {
     const svi = findIface(d, `Vlan${vlan}`);
     const sviUp = svi && svi.ip && protoUp(this.st, d, svi);
     const toSvi = () => sviUp && this.l3Receive(d, { iface: svi!, ip: svi!.ip!, mask: svi!.mask!, mac: baseMac(d) }, frame);
+    if (frame.ip6 && svi && from !== svi.name && (isMcastMac(frame.dst) || frame.dst === baseMac(d))) {
+      this.at6(d, svi, frame);
+      if (frame.dst === baseMac(d)) return;
+    }
     if (frame.dst === BCAST) {
       if (from !== svi?.name) toSvi();
       return this.flood(d, vlan, frame, from);
@@ -978,6 +1095,134 @@ export class DataPlane {
     return 'arp';
   }
 
+  // --- IPv6 ---
+  private own6(d: Device) {
+    return l3Ifaces6(this.st, d).flatMap((x) => [x.ll, ...x.addrs.map((a) => a.a)]);
+  }
+
+  /** An IPv6 frame arrived on a layer 3 interface (or a PC's NIC). */
+  private at6(d: Device, f: Iface, frame: Frame) {
+    const me = l3Ifaces6(this.st, d).find((x) => x.iface.name === f.name);
+    if (!me) return;
+    if (frame.dst !== me.mac && !isMcastMac(frame.dst)) return;
+    const pkt = frame.ip6!;
+    const dst = parse6(pkt.dst);
+    if (dst === undefined) return;
+    const mineHere = [me.ll, ...me.addrs.map((a) => a.a)];
+    if (isMulticast6(dst)) {
+      const joined = dst === ALL_NODES || (dst === ALL_ROUTERS && isRouting6(d)) || mineHere.some((a) => solicited(a) === dst);
+      if (!joined) return;
+    }
+    const t = pkt.icmp?.type;
+    if (t === 'ns') {
+      const target = parse6(pkt.nd?.target ?? '');
+      if (target === undefined || !mineHere.includes(target)) return;
+      if (pkt.src !== '::' && pkt.nd?.mac) this.learnNd(d, pkt.src, pkt.nd.mac, f.name);
+      this.l3Send(d, f, { src: me.mac, dst: pkt.nd!.mac!, ip6: { src: fmt6(target), dst: pkt.src, hop: 255, proto: 'icmp', id: 0, icmp: { type: 'na' }, nd: { target: fmt6(target), mac: me.mac } } });
+      return;
+    }
+    if (t === 'na') {
+      if (pkt.nd?.target && pkt.nd.mac) this.learnNd(d, pkt.nd.target, pkt.nd.mac, f.name);
+      return;
+    }
+    if (t === 'rs') {
+      if (!isRouting6(d)) return; // only routers (ipv6 unicast-routing) answer router solicitations
+      if (pkt.nd?.mac && pkt.src !== '::') this.learnNd(d, pkt.src, pkt.nd.mac, f.name);
+      const prefixes = me.addrs.filter((a) => a.len === 64 && !isLinkLocal(a.a)).map((a) => ({ a: fmt6(net6(a.a, 64)), len: 64 }));
+      this.l3Send(d, f, { src: me.mac, dst: mcastMac(ALL_NODES), ip6: { src: fmt6(me.ll), dst: fmt6(ALL_NODES), hop: 255, proto: 'icmp', id: 0, icmp: { type: 'ra' }, nd: { mac: me.mac, prefixes } } });
+      return;
+    }
+    if (t === 'ra') {
+      if (pkt.nd?.mac) this.learnNd(d, pkt.src, pkt.nd.mac, f.name);
+      this.events.push({ dev: d.name, id: 0, type: 'ra', from: pkt.src, ttl: pkt.hop, ra: { prefixes: pkt.nd?.prefixes ?? [], iface: f.name } });
+      return;
+    }
+    if (isMulticast6(dst)) return;
+    if (this.own6(d).includes(dst)) return this.local6(d, pkt);
+    if (!isRouting6(d) || isLinkLocal(dst)) return;
+    const from = fmt6(me.addrs.find((a) => !isLinkLocal(a.a))?.a ?? me.ll);
+    if (pkt.hop <= 1) {
+      if (pkt.icmp?.type === 'echo') this.sendIp6(d, { src: from, dst: pkt.src, hop: 64, proto: 'icmp', id: pkt.id, icmp: { type: 'ttl-exceeded' } });
+      return;
+    }
+    const r = this.sendIp6(d, { ...pkt, hop: pkt.hop - 1 }, me);
+    if (r === 'no-route' && pkt.icmp?.type === 'echo') this.sendIp6(d, { src: from, dst: pkt.src, hop: 64, proto: 'icmp', id: pkt.id, icmp: { type: 'unreach', code: 0 } });
+  }
+
+  private local6(d: Device, pkt: Pkt6) {
+    if (pkt.icmp?.type === 'echo') {
+      this.sendIp6(d, { src: pkt.dst, dst: pkt.src, hop: d.kind === 'host' ? 128 : 64, proto: 'icmp', id: pkt.id, icmp: { type: 'echo-reply' }, oif: pkt.oif });
+      return;
+    }
+    if (pkt.icmp) this.events.push({ dev: d.name, id: pkt.id, type: pkt.icmp.type as IcmpType, from: pkt.src, ttl: pkt.hop, code: pkt.icmp.code });
+  }
+
+  private learnNd(d: Device, ip: string, mac: string, iface: string) {
+    d.nd = (d.nd ?? []).filter((e) => !(e.ip === ip && e.iface === iface));
+    d.nd.push({ ip, mac, iface, at: this.now });
+    const ready = this.pending6.filter((p) => p.dev === d.name && p.nh === ip && p.out === iface);
+    this.pending6 = this.pending6.filter((p) => !ready.includes(p));
+    for (const p of ready) {
+      const out = l3Ifaces6(this.st, d).find((x) => x.iface.name === p.out);
+      if (out) this.l3Send(d, out.iface, { src: out.mac, dst: mac, ip6: p.pkt });
+    }
+  }
+
+  /** A router solicitation from a PC or an autoconfig interface. */
+  solicit(d: Device, f: Iface) {
+    const me = l3Ifaces6(this.st, d).find((x) => x.iface.name === f.name);
+    if (!me) return;
+    this.l3Send(d, f, { src: me.mac, dst: mcastMac(ALL_ROUTERS), ip6: { src: fmt6(me.ll), dst: fmt6(ALL_ROUTERS), hop: 255, proto: 'icmp', id: 0, icmp: { type: 'rs' }, nd: { mac: me.mac } } });
+  }
+
+  /** Route and send an IPv6 packet (neighbour discovery holds it until the next hop answers). */
+  sendIp6(d: Device, pkt: Pkt6, via?: L36If): 'sent' | 'no-route' | 'nd' {
+    void via;
+    const l3 = l3Ifaces6(this.st, d);
+    if (!l3.length) return 'no-route';
+    const dst = parse6(pkt.dst)!;
+    let out: L36If | undefined;
+    let nh: bigint | undefined;
+    const byName = (n?: string) => l3.find((x) => x.iface.name === n);
+    if (d.kind === 'host') {
+      out = l3[0];
+      const h = d.host ?? {};
+      const onLink = isLinkLocal(dst) || (h.ip6 && inPrefix6(dst, parse6(h.ip6)!, h.len6 ?? 64));
+      nh = onLink ? dst : h.gw6 ? parse6(h.gw6) : undefined;
+    } else if (isLinkLocal(dst)) {
+      out = byName(pkt.oif);
+      nh = dst;
+    } else {
+      const hits = lookup6(routingTable6(this.st, d), dst);
+      if (!hits.length) return 'no-route';
+      const r = hits[pkt.id % hits.length];
+      if (r.code === 'C' || r.code === 'L') [out, nh] = [byName(r.iface), dst];
+      else if (r.nh !== undefined) {
+        out = isLinkLocal(r.nh) ? byName(r.iface) : l3.find((x) => x.addrs.some((a) => inPrefix6(r.nh!, a.a, a.len))) ?? byName(r.iface);
+        nh = r.nh;
+      } else [out, nh] = [byName(r.iface), dst];
+    }
+    if (!out || nh === undefined) return 'no-route';
+    if (!pkt.src) {
+      const g = isLinkLocal(dst) ? undefined : out.addrs.find((a) => !isLinkLocal(a.a))?.a ?? l3.flatMap((x) => x.addrs).find((a) => !isLinkLocal(a.a))?.a;
+      pkt = { ...pkt, src: fmt6(g ?? out.ll) };
+    }
+    if (this.own6(d).includes(dst)) {
+      this.local6(d, pkt);
+      return 'sent';
+    }
+    const nhS = fmt6(nh);
+    const e = (d.nd ?? []).find((x) => x.ip === nhS && x.iface === out!.iface.name);
+    if (e) {
+      this.l3Send(d, out.iface, { src: out.mac, dst: e.mac, ip6: pkt });
+      return 'sent';
+    }
+    this.pending6.push({ dev: d.name, nh: nhS, pkt, out: out.iface.name });
+    const sn = solicited(nh);
+    this.l3Send(d, out.iface, { src: out.mac, dst: mcastMac(sn), ip6: { src: fmt6(out.ll), dst: fmt6(sn), hop: 255, proto: 'icmp', id: 0, icmp: { type: 'ns' }, nd: { target: nhS, mac: out.mac } } });
+    return 'nd';
+  }
+
   private l3Send(d: Device, f: Iface, frame: Frame) {
     if (f.kind === 'svi') return this.switchForward(d, Number(f.name.slice(4)), frame, f.name);
     if (f.kind === 'subif') {
@@ -1027,14 +1272,20 @@ export function dhcpServe(st: SimState, d: Device, dh: Dhcp, scope: string, now:
   return undefined;
 }
 
-let probeSeq = 1;
+let probeSeq = Number(process.env.SIM_SEED) || 1; // SIM_SEED: tests can vary packet ids
 // 16-bit ids, like a real ICMP identifier (PAT shows them as the 'port' of ICMP translations)
 const nextId = () => ((probeSeq = (probeSeq * 48271) % 2147483647) % 65535) + 1;
 
 /** Send one ICMP echo from a device and run the network until quiet. */
-export function probe(st: SimState, d: Device, dst: string, opts: { ttl?: number; src?: string; now?: number } = {}): PingEvent | undefined {
+export function probe(st: SimState, d: Device, dst: string, opts: { ttl?: number; src?: string; now?: number; oif?: string } = {}): PingEvent | undefined {
   const dp = new DataPlane(st, opts.now ?? Date.now());
   const id = nextId();
+  if (isIp6(dst)) {
+    const r6 = dp.sendIp6(d, { src: opts.src ?? '', dst: norm6(dst)!, hop: opts.ttl ?? (d.kind === 'host' ? 128 : 64), proto: 'icmp', id, icmp: { type: 'echo' }, oif: opts.oif });
+    if (r6 === 'no-route') return undefined;
+    dp.run();
+    return dp.events.find((e) => e.dev === d.name && e.id === id);
+  }
   const r = dp.sendIp(d, { src: '', dst, ttl: opts.ttl ?? (d.kind === 'host' ? 128 : 255), proto: 'icmp', id, icmp: { type: 'echo' } });
   // The source address is the outgoing interface's (or the one asked for): fill it in on what was queued.
   fixSource(st, d, dp, dst, opts.src);
@@ -1107,6 +1358,35 @@ function fixSource(st: SimState, d: Device, dp: DataPlane, dst: string, forced?:
   const fill = (f: Frame) => f.ip && !f.ip.src && (f.ip.src = src ?? '0.0.0.0');
   dp.queue.forEach((q) => fill(q.frame));
   dp.pending.forEach((p) => !p.pkt.src && (p.pkt.src = src ?? '0.0.0.0'));
+}
+
+/** SLAAC: send a router solicitation on an interface; returns the advertised /64 prefix and the router. */
+export function solicitRouter(st: SimState, d: Device, f: Iface, now = Date.now()) {
+  const dp = new DataPlane(st, now);
+  dp.solicit(d, f);
+  dp.run();
+  const ev = dp.events.find((e) => e.dev === d.name && e.type === 'ra' && e.ra?.iface === f.name && e.ra.prefixes.length);
+  return ev ? { prefix: ev.ra!.prefixes[0], router: ev.from } : undefined;
+}
+
+/** Keep SLAAC addresses current: PCs set to automatic IPv6, and router interfaces with ipv6 address autoconfig. */
+export function refreshSlaac(st: SimState, now = Date.now()) {
+  for (const d of Object.values(st.devices)) {
+    if (d.kind === 'host') {
+      const h = d.host;
+      if (!h?.auto6) continue;
+      const r = solicitRouter(st, d, d.ifaces[0], now);
+      if (r) Object.assign(h, { ip6: fmt6(withEui(parse6(r.prefix.a)!, d.ifaces[0].mac), true), len6: 64, gw6: r.router.toLowerCase(), slaac6: true });
+      else if (h.slaac6) h.ip6 = h.gw6 = h.len6 = h.slaac6 = undefined;
+      continue;
+    }
+    for (const f of d.ifaces) {
+      if (!f.v6?.auto) continue;
+      const r = protoUp(st, d, f) ? solicitRouter(st, d, f, now) : undefined;
+      const mac = f.kind === 'subif' ? parentOf(d, f)!.mac : f.kind === 'svi' ? baseMac(d) : f.mac;
+      f.v6.learned = r ? { a: fmt6(withEui(parse6(r.prefix.a)!, mac)), len: 64, gw: r.router } : undefined;
+    }
+  }
 }
 
 export const fmtIfShort = shortIf;

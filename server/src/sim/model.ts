@@ -42,7 +42,20 @@ export interface Iface {
   natSide?: 'inside' | 'outside';
   hsrp?: Record<string, HsrpGroup>; // by group number
   hsrpVer?: 2;
+  v6?: V6If;
 }
+
+/** IPv6 on an interface. Addresses are stored as IOS prints them (FE80::1, 2001:DB8::1). */
+export interface V6If {
+  addrs: { a: string; len: number; eui?: boolean }[]; // configured global/unique-local addresses (eui: typed with eui-64)
+  ll?: string; // manual link-local (ipv6 address X link-local)
+  enable?: boolean; // ipv6 enable
+  auto?: boolean; // ipv6 address autoconfig
+  autoDefault?: boolean; // ipv6 address autoconfig default
+  learned?: { a: string; len: number; gw: string }; // what SLAAC gave it
+}
+export interface StaticRoute6 { net: string; len: number; nh?: string; iface?: string; ad: number }
+export interface NdEntry { ip: string; mac: string; iface: string; at: number }
 
 export interface HsrpGroup {
   ip?: string; // virtual IP
@@ -140,11 +153,14 @@ export interface Device {
   ipRouting: boolean;
   defaultGateway?: string; // layer 2 switches
   routes: StaticRoute[];
+  v6Routing?: boolean; // ipv6 unicast-routing
+  routes6?: StaticRoute6[];
+  nd?: NdEntry[]; // IPv6 neighbour cache
   enableSecret?: string;
   domainLookup: boolean;
   extra: string[]; // accepted global lines we do not model, kept in running-config
   lines: { con: string[]; vty: string[] };
-  host?: { ip?: string; mask?: string; gw?: string; dns?: string; dhcp?: boolean; services?: number[]; syslog?: string[] };
+  host?: { ip?: string; mask?: string; gw?: string; dns?: string; dhcp?: boolean; services?: number[]; syslog?: string[]; ip6?: string; len6?: number; gw6?: string; auto6?: boolean; slaac6?: boolean };
   arp: ArpEntry[];
   mac: MacEntry[];
   startup?: string; // saved running-config text

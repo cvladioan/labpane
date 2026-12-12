@@ -5,6 +5,7 @@ modules:
 - id: ch03-format
   title: Address format and compression
   topology: ccna-ipv6
+  lab: v6-lab
   exam: ['1.4']
   lesson: 8
   objectives: [Apply the two compression rules correctly (and the RFC 5952 preferred form), Expand a compressed address to all 32 hex digits, Identify the /64 prefix and interface ID, Work out how many /64s fit in a /48 or /56]
@@ -177,9 +178,20 @@ modules:
     answer: 0
     explain: Prefix 2001:db8:1:1 vs 2001:db8:1:2 - the 4th hextet differs. In practice the gateway is usually the router's link-local address, learned from RAs.
   - {id: m20, type: free, level: 4, prompt: 'A colleague writes 2001:db8:0:0:1::/64 as the subnet of host 2001:db8::1:0:0:5/64. Is it right? Explain.', rubric: 'Wrong. 2001:db8::1:0:0:5 expands to 2001:db8:0:0:1:0:0:5 (6 groups shown, so the :: stands for two zero groups). The first 64 bits are 2001:db8:0:0, so the subnet is 2001:db8::/64. 2001:db8:0:0:1::/64 has a 1 in the interface-ID half, so it is not the network address.'}
+  - id: sim1
+    type: lab
+    lab: v6-lab
+    level: 2
+    prompt: 'IPv6 lab: give R1 G0/0 the address 2001:db8:1:1::1/64 and the link-local address FE80::1, then ping R1 from PC2 (2001:db8:1:1::12).'
+    hints: ['In interface G0/0: `ipv6 address 2001:db8:1:1::1/64` and `ipv6 address fe80::1 link-local`.', '`show ipv6 interface brief` lists the link-local address first, then the global ones, always compressed.']
+    checks:
+    - {node: R1, command: show ipv6 interface brief, expect: '^GigabitEthernet0/0\s+\[up/up\]\n    FE80::1\n    2001:DB8:1:1::1$', label: 'G0/0 has FE80::1 and 2001:DB8:1:1::1'}
+    - {node: PC2, command: 'ping 2001:db8:1:1::1', expect: 'Reply from 2001:db8:1:1::1: time', label: PC2 reaches R1}
+    explain: 'IOS prints IPv6 addresses compressed and in capitals: leading zeros dropped in each group, the longest run of zero groups replaced by ::. A manual link-local address like FE80::1 is easy to use as a gateway, which is why PC2 is set to fe80::1.'
 - id: ch03-types
   title: Address types
   topology: ccna-ipv6
+  lab: v6-lab
   exam: ['1.4']
   lesson: 8
   objectives: ['Recognise global unicast, unique local, link-local, multicast, loopback and unspecified addresses', Know the well-known multicast groups used by NDP and routing protocols, Enable and verify IPv6 on an IOS interface]
@@ -345,9 +357,20 @@ modules:
     answer: 0
     explain: ipv6 enable creates just the link-local. A shut interface would not be up/up; with no IPv6 at all there would be no fe80 address.
   - {id: m20, type: free, level: 4, prompt: 'A static IPv6 route is configured with next hop fe80::1 but no exit interface. Why is that a problem?', rubric: 'Link-local addresses are only unique per link, so the router cannot tell which interface fe80::1 is on; a static route with a link-local next hop must also name the exit interface (e.g. ipv6 route ::/0 g0/1 fe80::1).'}
+  - id: sim1
+    type: lab
+    lab: v6-lab
+    level: 2
+    prompt: Turn IPv6 on for R1 G0/1 without giving it any global address. Which address does it get, and where does it come from?
+    hints: ['`ipv6 enable` in interface G0/1, then `show ipv6 interface g0/1`.']
+    checks:
+    - {node: R1, command: show ipv6 interface g0/1, expect: 'link-local address is FE80::[0-9A-F:]+ ', label: G0/1 has a link-local address}
+    - {node: R1, command: show ipv6 interface g0/1, expect: No global unicast address is configured, label: and no global address}
+    explain: Every IPv6 interface has a link-local address (FE80::/10). Without a manual one, IOS builds it from the interface MAC with EUI-64. Link-local addresses never leave the link, but they are enough for neighbour discovery and routing protocols.
 - id: ch03-slaac
   title: SLAAC, EUI-64 and NDP
   topology: ccna-ipv6
+  lab: v6-lab
   exam: ['1.4']
   lesson: 8
   objectives: [Build an EUI-64 interface ID from a MAC address, 'Explain SLAAC, stateless and stateful DHCPv6 and the RA flags', Configure and verify IPv6 static routes]
@@ -513,3 +536,42 @@ modules:
     options: [They create addresses from both prefixes and may use either router, They keep only the prefix from the first RA they received, They disable IPv6 on the interface because of the conflict, They ignore both RAs and wait for DHCPv6 instead]
     answer: 0
     explain: Hosts accept every RA. Often seen with rogue RAs - use RA guard.
+  - id: sim1
+    type: lab
+    lab: v6-lab
+    level: 2
+    prompt: PC1 is set to get its IPv6 address automatically (SLAAC) but has only a link-local address. Make R1 send router advertisements, then check `ipconfig` on PC1.
+    hints: ['A router only sends router advertisements when it routes IPv6: `ipv6 unicast-routing` in global configuration.']
+    checks:
+    - {node: PC1, command: ipconfig, expect: 'IPv6 Address[. ]+: 2001:db8:1:1:', label: 'PC1 has a 2001:db8:1:1::/64 address'}
+    - {node: PC1, command: ipconfig, expect: 'Default Gateway[. ]+: fe80::1$', label: PC1's gateway is R1's link-local address}
+    explain: With SLAAC the PC takes the /64 prefix from the router advertisement and builds the host part itself (from its MAC with EUI-64 here; Windows often uses a random one). The default gateway is the router's link-local address, the source of the RA.
+  - id: sim2
+    type: lab
+    lab: v6-lab
+    level: 3
+    prompt: Give R1 G0/1 an address in 2001:db8:12::/64 with an EUI-64 interface ID. Predict the address from G0/1's MAC before you look.
+    hints: ['`ipv6 address 2001:db8:12::/64 eui-64` in interface G0/1.', '`show interfaces g0/1` shows the MAC: flip the 7th bit of the first byte and put FFFE in the middle.']
+    checks:
+    - {node: R1, command: show running-config interface g0/1, expect: '^ ipv6 address 2001:DB8:12::/64 eui-64$', label: The EUI-64 address is configured}
+    - {node: R1, command: show ipv6 interface brief, expect: '^    2001:DB8:12:0:[0-9A-F]{1,4}:[0-9A-F]{0,2}FF:FE[0-9A-F]{2}:[0-9A-F]{1,4}$', label: G0/1 has the EUI-64 address}
+    explain: EUI-64 splits the 48-bit MAC in half, inserts FFFE and flips the universal/local bit (the 7th bit), giving a 64-bit interface ID. The prefix you type supplies the first 64 bits.
+  - id: sim3
+    type: lab
+    lab: v6-lab
+    level: 3
+    prompt: Let R2 G0/1 configure itself from R1's advertisements, and install a default route towards R1 at the same time.
+    hints: ['On R2, interface G0/1: `ipv6 address autoconfig default`.']
+    checks:
+    - {node: R2, command: show ipv6 interface brief, expect: '^    2001:DB8:12:0:', label: 'R2 G0/1 has a SLAAC address in 2001:db8:12::/64'}
+    - {node: R2, command: show ipv6 route, expect: '^ND  ::/0 \[2/0\]\n     via FE80::', label: R2 has an ND default route via R1}
+    explain: A router can be a SLAAC client too. The `default` keyword adds a default route (code ND, distance 2) towards the router that sent the advertisement, by its link-local address.
+  - id: sim4
+    type: lab
+    lab: v6-broken
+    level: 4
+    prompt: 'IPv6 troubleshooting lab: PC1 shows only a link-local address although R1 G0/0 has 2001:db8:1:1::1/64. Find out why and fix it.'
+    hints: ['Is R1 sending router advertisements? `show ipv6 interface g0/0`: is FF02::2 among the joined groups?']
+    checks:
+    - {node: PC1, command: ipconfig, expect: 'IPv6 Address[. ]+: 2001:db8:1:1:', label: 'PC1 has a 2001:db8:1:1::/64 address'}
+    explain: Without `ipv6 unicast-routing` a router does not join FF02::2, does not send router advertisements and does not forward IPv6. Addresses on its interfaces still work, which makes this fault easy to miss.

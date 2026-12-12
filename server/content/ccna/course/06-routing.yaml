@@ -359,6 +359,26 @@ modules:
     - {node: R1, command: show ip route, expect: 'S>\* 192\.168\.30\.0/24 \[200/0\] via 10\.0\.12\.2', label: R1 now uses the floating route via R2}
     - {node: R3, command: show ip route, expect: 'S>\* 192\.168\.10\.0/24 \[200/0\] via 10\.0\.23\.1', label: R3 now returns via R2}
     - {node: PC1, command: ping 192.168.30.50, expect: '[1-9] packets received', label: PC1 still reaches SRV1 over the backup path}
+  - id: sim1
+    type: lab
+    lab: v6-lab
+    level: 3
+    prompt: 'IPv6 lab: R1 has no route to SRV''s network 2001:db8:3:3::/64. Add a static route that uses R2''s link-local address (FE80::2) as the next hop, then ping SRV (2001:db8:3:3::100) from PC1.'
+    hints: ['A link-local next hop needs the exit interface too: `ipv6 route 2001:db8:3:3::/64 g0/1 fe80::2`.']
+    checks:
+    - {node: R1, command: show ipv6 route static, expect: '^S   2001:DB8:3:3::/64 \[1/0\]\n     via FE80::2, GigabitEthernet0/1', label: The static route is installed}
+    - {node: PC1, command: 'ping 2001:db8:3:3::100', expect: 'Reply from 2001:db8:3:3::100: time', label: PC1 reaches SRV}
+    explain: 'The same link-local address can exist on every link, so IOS cannot tell which interface FE80::2 is on: you must name it. The return path works because R2 learned a default route to R1 from the router advertisement.'
+  - id: sim2
+    type: lab
+    lab: v6-broken
+    level: 4
+    prompt: 'IPv6 troubleshooting lab: once PC1 has its address back, it still cannot reach SRV (2001:db8:3:3::100). R1 has its route; check the return path on R2 and fix it.'
+    hints: ['`show ipv6 route static` on R2: does the prefix match PC1''s network?', '`no ipv6 route 2001:db8:1:2::/64 2001:db8:12::1`, then `ipv6 route 2001:db8:1:1::/64 2001:db8:12::1`.']
+    checks:
+    - {node: R2, command: show ipv6 route static, expect: '^S   2001:DB8:1:1::/64 \[1/0\]', label: 'R2 routes 2001:db8:1:1::/64'}
+    - {node: PC1, command: 'ping 2001:db8:3:3::100', expect: 'Reply from 2001:db8:3:3::100: time', label: PC1 reaches SRV}
+    explain: The route pointed at 2001:db8:1:2::/64, one digit off. Echo requests reached SRV, but R2 had no route for the replies. Always test both directions.
 - id: ch06-path
   title: Packet walk across routers
   topology: ccna-routing-triangle
@@ -527,6 +547,7 @@ modules:
   title: ping, traceroute and packet captures
   exam: ['2.4']
   topology: ccna-reference
+  lab: v6-lab
   lesson: 6
   objectives: [Explain how traceroute uses TTL and ICMP time-exceeded, Read a packet capture field by field and spot the problem, 'Pick the right tool: ping, traceroute, show commands, capture']
   generators:
@@ -919,3 +940,13 @@ modules:
     options: [ping, ping extended, eping, 'ping ?']
     prompt: Which command, typed alone, starts IOS extended ping?
     type: mcq
+  - id: sim1
+    type: lab
+    lab: v6-lab
+    level: 1
+    prompt: 'IPv6 lab: trace the path from PC1 to SRV (2001:db8:3:3::100). Which address answers at hop 2, and why is it not 2001:db8:12::?'
+    hints: ['`tracert 2001:db8:3:3::100` on PC1.']
+    checks:
+    - {node: PC1, command: 'tracert 2001:db8:3:3::100', expect: '^  2 .*  2001:db8:12:0:', label: Hop 2 is R2's SLAAC address on G0/1}
+    - {node: PC1, command: 'tracert 2001:db8:3:3::100', expect: '^  3 .*  2001:db8:3:3::100$', label: Hop 3 is SRV}
+    explain: Each router answers with the address of the interface the packet arrived on. R2 got its G0/1 address by SLAAC (prefix 2001:db8:12::/64 plus an EUI-64 interface ID), so that is what appears at hop 2.

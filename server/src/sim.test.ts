@@ -4,8 +4,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { newDevice, type SimState, type DeviceKind } from './sim/model.js';
 import { execLine, newSession, help, complete, prompt, type Session } from './sim/cli.js';
-import { buildLab, simDefs } from './sim/labs.js';
+import { buildLab, execForCheck, simDefs } from './sim/labs.js';
 import { loadCourse } from './practice/course.js';
+import { fmt6, linkLocalOf, parse6, withEui } from './sim/v6.js';
 
 function lab(devs: [string, DeviceKind][], links: [string, string, string, string][]): SimState {
   const st: SimState = { devices: {}, links: [] };
@@ -393,8 +394,8 @@ test('NAT: PAT, static, pool exhaustion, clear', () => {
   const st = labOf('nat-lab');
   assert.match(run(st, 'PC1', ['ping 8.8.8.8']).out, /Received = 0/);
   cfg(st, 'R1', [...pat, 'ip nat inside source list 1 interface g0/1 overload', 'ip nat inside source static 192.168.1.100 203.0.113.5']);
-  assert.match(run(st, 'PC1', ['ping 8.8.8.8']).out, /Reply from 8\.8\.8\.8: bytes/);
-  assert.match(run(st, 'PC2', ['ping 8.8.8.8']).out, /Reply from 8\.8\.8\.8: bytes/);
+  assert.match(run(st, 'PC1', ['ping 8.8.8.8 -n 10']).out, /Reply from 8\.8\.8\.8: bytes/);
+  assert.match(run(st, 'PC2', ['ping 8.8.8.8 -n 10']).out, /Reply from 8\.8\.8\.8: bytes/);
   const tr = run(st, 'R1', ['show ip nat translations']).out;
   assert.match(tr, /^icmp 198\.51\.100\.1:\d+\s+192\.168\.1\.11:\d+/m);
   assert.match(tr, /^icmp 198\.51\.100\.1:\d+\s+192\.168\.1\.12:\d+/m);
@@ -407,7 +408,7 @@ test('NAT: PAT, static, pool exhaustion, clear', () => {
   cfg(st, 'R1', ['no ip nat inside source list 1 interface g0/1 overload', 'ip nat pool ONE 203.0.113.2 203.0.113.2 prefix-length 29', 'ip nat inside source list 1 pool ONE']);
   run(st, 'R1', ['clear ip nat translation *']);
   assert.doesNotMatch(run(st, 'R1', ['show ip nat translations']).out, /^icmp/m);
-  assert.match(run(st, 'PC1', ['ping 8.8.8.8']).out, /Reply from 8\.8\.8\.8: bytes/);
+  assert.match(run(st, 'PC1', ['ping 8.8.8.8 -n 10']).out, /Reply from 8\.8\.8\.8: bytes/);
   assert.match(run(st, 'PC2', ['ping 8.8.8.8']).out, /Received = 0/);
   assert.match(run(st, 'R1', ['show ip nat statistics']).out, /total addresses 1, allocated 1 \(100%\), misses [1-9]/);
   assert.match(run(st, 'R1', ['show running-config']).out, /^ip nat pool ONE 203\.0\.113\.2 203\.0\.113\.2 (netmask 255\.255\.255\.248|prefix-length 29)\nip nat inside source list 1 pool ONE$/m);
@@ -419,14 +420,14 @@ test('HSRP: election, failover, preempt, group mismatch', () => {
   cfg(st, 'R2', ['int g0/0', 'standby 1 ip 192.168.1.254']);
   assert.match(run(st, 'R1', ['show standby brief']).out, /^Gi0\/0\s+1\s+110\s+Active\s+local\s+192\.168\.1\.2\s+192\.168\.1\.254/m);
   assert.match(run(st, 'R2', ['show standby']).out, /Active virtual MAC address is 0000\.0c07\.ac01/);
-  assert.match(run(st, 'PC1', ['ping 10.9.9.9']).out, /Reply from 10\.9\.9\.9: bytes/);
+  assert.match(run(st, 'PC1', ['ping 10.9.9.9 -n 10']).out, /Reply from 10\.9\.9\.9: bytes/);
   assert.match(run(st, 'PC1', ['arp -a']).out, /192\.168\.1\.254\s+00-00-0c-07-ac-01/i);
   // failover: R2 takes over and logs it
   const s1 = newSession('R1', 'config');
   execLine(st, s1, 'interface g0/0');
   const r = execLine(st, s1, 'shutdown');
   assert.match(Object.values(r.logs).flat().join('\n'), /%HSRP-5-STATECHANGE: GigabitEthernet0\/0 Grp 1 state Standby -> Active/);
-  assert.match(run(st, 'PC1', ['ping 10.9.9.9']).out, /Reply from 10\.9\.9\.9: bytes/);
+  assert.match(run(st, 'PC1', ['ping 10.9.9.9 -n 10']).out, /Reply from 10\.9\.9\.9: bytes/);
   // without preempt R1 stays standby when it comes back; with preempt it takes over
   execLine(st, s1, 'no shutdown');
   assert.match(run(st, 'R1', ['show standby brief']).out, /^Gi0\/0\s+1\s+110\s+Standby/m);
@@ -469,6 +470,46 @@ test('NTP, syslog, SNMP and SSH on the management lab', () => {
   assert.doesNotMatch(run(st, 'ADMIN', ['ssh bob@192.168.1.1']).out, /accepted/);
   assert.match(run(st, 'ADMIN', ['telnet 192.168.1.1']).out, /Connect failed/);
   assert.match(run(st, 'R1', ['show running-config']).out, /^ip ssh version 2$/m);
+});
+
+test('IPv6: formats, EUI-64, SLAAC, ND, static routes, errors', () => {
+  assert.equal(fmt6(parse6('2001:0db8:0000:0000:0001:0000:0000:0001')!), '2001:DB8::1:0:0:1');
+  assert.equal(fmt6(parse6('fe80::')!), 'FE80::');
+  assert.equal(parse6('2001:db8::1::2'), undefined);
+  assert.equal(fmt6(linkLocalOf('0050.7966.6801'), true), 'fe80::250:79ff:fe66:6801');
+  assert.equal(fmt6(withEui(parse6('2001:db8:1:1::')!, '0c1a.0485.a302')), '2001:DB8:1:1:E1A:4FF:FE85:A302');
+  const st = labOf('v6-lab');
+  // R1 not routing yet: PC1 has only a link-local address
+  assert.doesNotMatch(run(st, 'PC1', ['ipconfig']).out, /IPv6 Address\./);
+  cfg(st, 'R1', ['int g0/0', 'ipv6 address 2001:db8:1:1::1/64', 'ipv6 address fe80::1 link-local']);
+  assert.match(cfg(st, 'R1', ['int g0/1', 'ipv6 address 2001:db8:1:1::/64 eui-64']), /% 2001:DB8:1:1::\/64 overlaps with GigabitEthernet0\/0/);
+  assert.match(cfg(st, 'R1', ['ipv6 route ::/0 fe80::2']), /% Interface has to be specified for a link-local nexthop/);
+  assert.match(run(st, 'R1', ['show ipv6 interface g0/0']).out, /Joined group address\(es\):\n    FF02::1\n    FF02::1:FF00:1\n/);
+  cfg(st, 'R1', ['ipv6 unicast-routing', 'int g0/1', 'ipv6 address 2001:db8:12::1/64']);
+  assert.match(run(st, 'R1', ['show ipv6 interface g0/0']).out, /    FF02::2\n/);
+  assert.match(run(st, 'PC1', ['ipconfig']).out, /IPv6 Address[. ]+: 2001:db8:1:1:250:/);
+  // static routes both ways, then end-to-end
+  cfg(st, 'R1', ['ipv6 route 2001:db8:3:3::/64 g0/1 fe80::2']);
+  assert.match(run(st, 'PC1', ['ping 2001:db8:3:3::100']).out, /Received = 0/);
+  cfg(st, 'R2', ['int g0/1', 'ipv6 address 2001:db8:12::2/64', 'exit', 'ipv6 route ::/0 2001:db8:12::1']);
+  assert.match(run(st, 'PC1', ['ping 2001:db8:3:3::100']).out, /Received = 4/);
+  assert.match(run(st, 'R1', ['ping 2001:db8:3:3::100']).out, /!!!!!/);
+  assert.match(run(st, 'R1', ['ping 2001:db8:9::9']).out, /% No valid route for destination/);
+  assert.match(run(st, 'R1', ['show ipv6 neighbors']).out, /^FE80::2\s+0 [0-9a-f.]+  REACH Gi0\/1$/m);
+  assert.match(run(st, 'R2', ['traceroute 2001:db8:1:1::12']).out, /^  1 2001:DB8:12::1 .*\n  2 2001:DB8:1:1::12 /m);
+  const rc = run(st, 'R1', ['show running-config']).out;
+  assert.match(rc, /^ipv6 unicast-routing$/m);
+  assert.match(rc, /^ ipv6 address FE80::1 link-local\n ipv6 address 2001:DB8:1:1::1\/64$/m);
+  assert.match(rc, /^ipv6 route 2001:DB8:3:3::\/64 GigabitEthernet0\/1 FE80::2$/m);
+  // floating static: a worse distance only takes over when the main route goes away
+  cfg(st, 'R1', ['ipv6 route 2001:db8:3:3::/64 2001:db8:12::2 5']);
+  assert.match(run(st, 'R1', ['show ipv6 route static']).out, /via FE80::2, GigabitEthernet0\/1/);
+  cfg(st, 'R1', ['no ipv6 route 2001:db8:3:3::/64 g0/1 fe80::2']);
+  assert.match(run(st, 'R1', ['show ipv6 route static']).out, /^S   2001:DB8:3:3::\/64 \[5\/0\]\n     via 2001:DB8:12::2$/m);
+  // routing off: the router stops forwarding and advertising
+  cfg(st, 'R1', ['no ipv6 unicast-routing']);
+  assert.match(run(st, 'PC2', ['ping 2001:db8:3:3::100']).out, /Received = 0/);
+  assert.doesNotMatch(run(st, 'PC1', ['ipconfig']).out, /IPv6 Address\./);
 });
 
 const SOLUTIONS: Record<string, [string, string[]][]> = {
@@ -536,6 +577,15 @@ const SOLUTIONS: Record<string, [string, string[]][]> = {
   'ch08-ops/sim3': [['R1', ['conf t', 'logging host 192.168.1.50', 'logging trap notifications', 'end']]],
   'ch08-ops/sim4': [['R1', ['conf t', 'access-list 10 permit host 192.168.1.10', 'snmp-server community LABRO ro 10', 'snmp-server location Rack 4', 'end']]],
   'ch09-access/sim2': [['R1', ['conf t', 'ip domain-name lab.local', 'crypto key generate rsa modulus 2048', 'ip ssh version 2', 'username admin secret Lab2026!', 'line vty 0 4', 'login local', 'transport input ssh', 'end']]],
+  'ch03-format/sim1': [['R1', ['conf t', 'int g0/0', 'ipv6 address 2001:db8:1:1::1/64', 'ipv6 address fe80::1 link-local', 'end']]],
+  'ch03-types/sim1': [['R1', ['conf t', 'int g0/1', 'ipv6 enable', 'end']]],
+  'ch03-slaac/sim1': [['R1', ['conf t', 'ipv6 unicast-routing', 'end']]],
+  'ch03-slaac/sim2': [['R1', ['conf t', 'int g0/1', 'ipv6 address 2001:db8:12::/64 eui-64', 'end']]],
+  'ch03-slaac/sim3': [['R2', ['conf t', 'int g0/1', 'ipv6 address autoconfig default', 'end']]],
+  'ch03-slaac/sim4': [['R1', ['conf t', 'ipv6 unicast-routing', 'end']]],
+  'ch06-static/sim1': [['R1', ['conf t', 'ipv6 route 2001:db8:3:3::/64 g0/1 fe80::2', 'end']]],
+  'ch06-static/sim2': [['R2', ['conf t', 'no ipv6 route 2001:db8:1:2::/64 2001:db8:12::1', 'ipv6 route 2001:db8:1:1::/64 2001:db8:12::1', 'end']]],
+  'ch06-tools/sim1': [['PC1', ['tracert 2001:db8:3:3::100']]],
 };
 
 test('every simulator lab builds from its definition', () => {
@@ -560,7 +610,7 @@ test('simulator lab items: checks fail before and pass after the model answer', 
         const st = labs.get(labId)!;
         const results = () =>
           it.checks!.map((c) => {
-            const out = run(st, c.node, [c.command]).out;
+            const out = execForCheck(st, c.node, c.command).out;
             const hit = new RegExp(c.expect, 'm').test(out);
             return { label: c.label, ok: c.absent ? !hit : hit, out };
           });

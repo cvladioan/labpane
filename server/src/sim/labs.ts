@@ -14,7 +14,7 @@ export interface SimLabDef {
   title: string;
   description: string;
   cli?: string;
-  devices: Record<string, { kind: DeviceKind; model?: string; config?: string[]; ip?: string; mask?: string; gw?: string; dhcp?: boolean; services?: number[]; mac?: string }>;
+  devices: Record<string, { kind: DeviceKind; model?: string; config?: string[]; ip?: string; mask?: string; gw?: string; dhcp?: boolean; services?: number[]; mac?: string; ip6?: string; gw6?: string; auto6?: boolean }>;
   links: [string, string, string, string][]; // devA, ifA, devB, ifB (short names are fine)
   run?: [string, string][]; // [device, exec command] run after the configs, e.g. a PC pinging to leave a port err-disabled
   topology?: Topology;
@@ -44,7 +44,11 @@ export function buildLab(def: SimLabDef, now = Date.now()): SimState {
   for (const [name, d] of Object.entries(def.devices)) {
     const dev = newDevice(name, d.kind, { model: d.model });
     if (d.kind === 'host') {
-      dev.host = { ip: d.ip, mask: d.mask, gw: d.gw, dhcp: d.dhcp || undefined, services: d.services };
+      dev.host = { ip: d.ip, mask: d.mask, gw: d.gw, dhcp: d.dhcp || undefined, services: d.services, auto6: d.auto6 || undefined };
+      if (d.ip6) {
+        const [a, len] = d.ip6.split('/');
+        Object.assign(dev.host, { ip6: a, len6: Number(len ?? 64), gw6: d.gw6 });
+      }
       if (d.mac) dev.ifaces[0].mac = d.mac;
     }
     st.devices[name] = dev;
@@ -135,13 +139,20 @@ export function simDestroy(id: string): { ok: boolean; output?: string; error?: 
   return { ok: true };
 }
 
+/** A command run for a check. Reachability tests (ping, traceroute) get one silent warm-up run first,
+ *  like a learner pinging twice: IOS drops the first packet at each hop that is still resolving ARP,
+ *  and a grade should not depend on which caches happen to be warm. */
+export function execForCheck(st: SimState, node: string, command: string, now = Date.now()) {
+  if (/^\s*(ping|tracert|traceroute)\b/i.test(command)) execLine(st, newSession(node, 'priv'), command, now);
+  return execLine(st, newSession(node, 'priv'), command, now);
+}
+
 /** One command in a fresh privileged session (tutor checks and lab auto-checks). */
 export function simExec(id: string, node: string, command: string): { ok: boolean; output?: string; error?: string } {
   const st = load(id);
   if (!st) return { ok: false, error: 'The lab is not running.' };
   if (!st.devices[node]) return { ok: false, error: `No node ${node}` };
-  const s = newSession(node, 'priv');
-  const r = execLine(st, s, command);
+  const r = execForCheck(st, node, command);
   publishLogs(id, r.logs);
   save(id, st);
   return { ok: true, output: r.out };
