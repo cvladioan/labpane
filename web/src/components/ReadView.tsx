@@ -1,6 +1,7 @@
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import type { PaneState } from '../types';
+import { DISCUSS_PROMPT, StepBar, markRead } from './StepBar';
 
 /** The module's short lesson. Read first, then practise. */
 export function ReadView(props: { pane: PaneState; busy: boolean; onAsk: (text: string) => void; onTab: (t: PaneState['activeTab']) => void }) {
@@ -9,6 +10,7 @@ export function ReadView(props: { pane: PaneState; busy: boolean; onAsk: (text: 
   if (!p?.reading) return <div className="empty">This module has no reading yet. Ask the tutor to teach it.</div>;
   return (
     <div className="reading">
+      <StepBar pane={pane} at="read" busy={busy} onTab={onTab} onAsk={onAsk} />
       <div className="reading-head">
         <span className="reading-kicker">Read first · about 3 minutes</span>
         <h2>{p.moduleTitle}</h2>
@@ -17,10 +19,19 @@ export function ReadView(props: { pane: PaneState; busy: boolean; onAsk: (text: 
         <ReactMarkdown remarkPlugins={[remarkGfm]}>{p.reading}</ReactMarkdown>
       </div>
       <div className="reading-actions">
-        <button className="btn" onClick={() => onTab('practice')}>I've read it: start practising</button>
-        <button className="btn ghost" disabled={busy} onClick={() => onAsk('Teach me this module from the reading, one idea at a time with an example on the map. Explain first, then ask me one easy question about what you just showed.')}>
-          Walk me through it with the tutor
+        <button
+          className="btn"
+          disabled={busy}
+          onClick={() => {
+            markRead(p.module);
+            localStorage.setItem(`labpane:disc:${p.module}`, '1');
+            window.dispatchEvent(new Event('labpane:steps'));
+            onAsk(DISCUSS_PROMPT);
+          }}
+        >
+          Done reading: discuss it with the tutor
         </button>
+        <button className="btn ghost" onClick={() => { markRead(p.module); onTab('practice'); }}>Skip to practice</button>
         <button className="btn ghost" onClick={() => window.dispatchEvent(new CustomEvent('labpane:cards', { detail: p.module }))}>
           Learn its flashcards
         </button>
