@@ -1,0 +1,1649 @@
+- type: mcq
+  prompt: |-
+    PC1 (192.168.10.10) cannot ping SRV (192.168.30.50). R1 G0/1 10.0.12.1/30 connects to R2 G0/1 10.0.12.2/30.
+
+    ```
+    R1# show ip route
+    C   192.168.10.0/24 is directly connected, G0/0
+    C   10.0.12.0/30 is directly connected, G0/1
+
+
+    R1# show running-config | include ip route
+    ip route 192.168.30.0 255.255.255.0 10.0.12.6
+    ```
+    ```
+    R2# show ip route
+    C   10.0.12.0/30 is directly connected, G0/1
+    C   192.168.30.0/24 is directly connected, G0/0
+    S   192.168.10.0/24 [1/0] via 10.0.12.1
+    ```
+    ```
+    R2# show ip interface brief
+    Interface  IP-Address    Status                Protocol
+    G0/0       192.168.30.1  up                    up
+    G0/1       10.0.12.2     up                    up
+    ```
+    What is the cause?
+  options:
+    - "The routers are fine: check PC1's default gateway"
+    - R2 has no route back to 192.168.10.0/24
+    - R1 has no route to 192.168.30.0/24
+    - R1's static route uses next hop 10.0.12.6, which R1 cannot reach, so the route is not installed
+  answer: 3
+  explain: "R1's static route uses next hop 10.0.12.6, which R1 cannot reach, so the route is not installed. Walk the packet both ways: every router on the path needs a route to the destination AND the reply needs a route back."
+  tags:
+    - routing
+  level: 4
+  id: b1
+  source: ts-routing
+- type: mcq
+  prompt: |-
+    R1 and R2 should be OSPF neighbours on G0/1.
+
+    ```
+    R1# show ip ospf interface g0/1
+    GigabitEthernet0/1 is up, line protocol is up
+      Internet Address 10.0.12.1/30, Area 0
+      Router ID 1.1.1.1, Network Type BROADCAST, Cost: 1
+      Timer intervals configured, Hello 5, Dead 20
+      IP MTU 1500
+    ```
+    ```
+    R2# show ip ospf interface g0/1
+    GigabitEthernet0/1 is up, line protocol is up
+      Internet Address 10.0.12.2/30, Area 0
+      Router ID 2.2.2.2, Network Type BROADCAST, Cost: 1
+      Timer intervals configured, Hello 5, Dead 20
+      No Hellos (Passive interface)
+      IP MTU 1500
+    ```
+    ```
+    R1# show ip ospf neighbor
+    (no output)
+    ```
+    Why is there no FULL adjacency?
+  options:
+    - "MTU mismatch: the neighbours get stuck in EXSTART/EXCHANGE"
+    - R2's interface is passive, so it sends no hellos
+    - The two interfaces are in different subnets
+    - The interfaces are in different areas
+  answer: 1
+  explain: "R2's interface is passive, so it sends no hellos. Neighbours must agree on: area, subnet/mask, hello/dead timers, authentication, MTU (else EXSTART), and have unique router IDs; passive interfaces send no hellos."
+  tags:
+    - ospf
+  level: 4
+  id: b2
+  source: ts-ospf-neighbor
+- type: mcq
+  prompt: |-
+    PC1 on SW1 Gi0/8 should be in VLAN 20 and reach its gateway across trunk Gi0/1 (the other switch uses native VLAN 99). It cannot.
+
+    `show vlan brief`
+    ```
+    VLAN Name        Status    Ports
+    ---- ----------- --------- ------------------------------
+    1    default     active    Gi0/13, Gi0/14
+    10   STAFF10     active    Gi0/20
+    ```
+    `show interfaces trunk`
+    ```
+    Port   Mode  Encapsulation  Status        Native vlan
+    Gi0/1  on    802.1q         trunking      99
+
+    Port   Vlans allowed on trunk
+    Gi0/1  1,10,20,30,99
+    ```
+    What is the fault?
+  options:
+    - VLAN 20 does not exist on SW1, so its ports are inactive
+    - Gi0/8 is in VLAN 10 instead of VLAN 20
+    - Native VLAN mismatch on the trunk (this side 1, the other side 99)
+    - VLAN 20 is not allowed on the trunk Gi0/1
+  answer: 0
+  explain: "VLAN 20 does not exist on SW1, so its ports are inactive. Check access VLAN membership (show vlan brief), then the trunk: trunking status, allowed list, native VLAN on both ends."
+  tags:
+    - vlans
+    - trunks
+  level: 4
+  id: b3
+  source: ts-vlan-trunk
+- type: mcq
+  prompt: |-
+    Goal: Only 10.1.6.61 in 10.1.6.0/24 may use port 22; the rest of the subnet is blocked; everyone else is allowed.
+
+    ```
+    ip access-list extended WEB
+     permit tcp 10.1.6.61 0.0.0.255 any eq 22
+     deny ip 10.1.6.0 0.0.0.255 any
+     permit ip any any
+    ```
+    Applied in on G0/0 (the LAN interface where the hosts are). Why does it not meet the goal?
+  options:
+    - Extended ACLs must be placed close to the destination
+    - The first line uses 10.1.6.61 with wildcard 0.0.0.255, which matches the whole subnet
+    - It is applied outbound on the LAN interface, so the hosts' outgoing traffic is not filtered
+    - The implicit deny at the end blocks everyone else
+  answer: 1
+  explain: The first line uses 10.1.6.61 with wildcard 0.0.0.255, which matches the whole subnet. ACLs are read top-down, first match wins, with an implicit deny any at the end; direction is from the router's point of view.
+  tags:
+    - acl
+  level: 4
+  id: b4
+  source: ts-acl
+- type: mcq
+  prompt: |-
+    PCs in VLAN 20 get 169.254.x.x addresses. R1 is the DHCP server.
+
+    ```
+    R1# show running-config | section interface|dhcp
+    ip dhcp excluded-address 192.168.20.1 192.168.20.254
+    ip dhcp pool VLAN20
+     network 192.168.20.0 255.255.255.0
+     default-router 192.168.20.1
+    interface G0/0.20
+     encapsulation dot1Q 20
+     ip address 192.168.20.1 255.255.255.0
+    ```
+    What is wrong?
+  options:
+    - Every address in the pool is excluded
+    - There is no ip helper-address on G0/0.20, so DISCOVER broadcasts never leave the VLAN
+    - ip helper-address is on G0/1; it must be on G0/0.20, the interface facing the clients
+    - The default-router is wrong
+  answer: 0
+  explain: Every address in the pool is excluded. 169.254.x.x (APIPA) means no OFFER reached the client.
+  tags:
+    - dhcp
+  level: 4
+  id: b5
+  source: ts-dhcp
+- type: mcq
+  prompt: |-
+    Hosts in 192.168.29.0/24 cannot reach the Internet; `show ip nat translations` is empty.
+
+    ```
+    interface G0/0
+     ip address 192.168.29.1 255.255.255.0
+     ip nat outside
+    interface G0/1
+     ip address 203.0.113.2 255.255.255.252
+     ip nat inside
+    access-list 1 permit 192.168.29.0 0.0.0.255
+    ip nat inside source list 1 interface G0/1 overload
+    ```
+    What is the fault?
+  options:
+    - inside and outside are swapped on the interfaces
+    - G0/0 is missing ip nat inside
+    - ACL 1 does not match the inside hosts' subnet
+    - overload is missing, so each host needs its own pool address
+  answer: 0
+  explain: inside and outside are swapped on the interfaces.
+  tags:
+    - nat
+  level: 4
+  id: b6
+  source: ts-nat
+- type: short
+  kind: ip
+  prompt: Host **172.28.219.50/26**. What is the last usable host address?
+  answer:
+    - 172.28.219.62
+  explain: "/26 = mask 255.255.255.192, block size 64 addresses. Subnet 172.28.219.0/26: hosts 172.28.219.1 - 172.28.219.62, broadcast 172.28.219.63, 62 usable hosts."
+  tags:
+    - subnetting
+  id: b7
+  level: 2
+  source: subnet-facts
+- type: short
+  kind: number
+  prompt: Host **192.168.79.102/24**. What is the number of usable host addresses?
+  answer:
+    - "254"
+  explain: "/24 = mask 255.255.255.0, block size 256 addresses. Subnet 192.168.79.0/24: hosts 192.168.79.1 - 192.168.79.254, broadcast 192.168.79.255, 254 usable hosts."
+  tags:
+    - subnetting
+  id: b8
+  level: 2
+  source: subnet-facts
+- type: mcq
+  prompt: Which subnet contains **192.168.145.187**?
+  options:
+    - 192.168.145.96/27
+    - 192.168.145.32/27
+    - 192.168.145.64/27
+    - 192.168.145.160/27
+  answer: 3
+  explain: Block size for /27 is 32; 192.168.145.187 falls in 192.168.145.160 - 192.168.145.191.
+  id: b9
+  level: 2
+  source: which-subnet
+- type: short
+  kind: ip
+  prompt: |-
+    R1's routing table:
+
+    ```
+    O   10.114.0.0/16 via 10.0.12.2
+    S   10.114.147.0/24 via 10.0.13.2
+    O   10.114.147.128/26 via 10.0.14.2
+    S   10.114.147.48/28 via 10.0.15.2
+    S*  0.0.0.0/0 via 198.51.100.1
+    ```
+
+    A packet arrives for **10.114.0.156**. What next-hop address does R1 use?
+  answer:
+    - 10.0.12.2
+  explain: "Matching routes: 10.114.0.0/16, 0.0.0.0/0. The longest prefix, 10.114.0.0/16, wins: next hop 10.0.12.2."
+  tags:
+    - routing
+  id: b10
+  level: 3
+  source: longest-match
+- type: short
+  kind: ip
+  prompt: |-
+    R1's routing table:
+
+    ```
+    O   10.77.0.0/16 via 10.0.12.2
+    S   10.77.215.0/24 via 10.0.13.2
+    O   10.77.215.0/26 via 10.0.14.2
+    S   10.77.215.16/28 via 10.0.15.2
+    S*  0.0.0.0/0 via 198.51.100.1
+    ```
+
+    A packet arrives for **10.77.215.198**. What next-hop address does R1 use?
+  answer:
+    - 10.0.13.2
+  explain: "Matching routes: 10.77.0.0/16, 10.77.215.0/24, 0.0.0.0/0. The longest prefix, 10.77.215.0/24, wins: next hop 10.0.13.2."
+  tags:
+    - routing
+  id: b11
+  level: 3
+  source: longest-match
+- type: mcq
+  prompt: "SW1 Gi0/1 is a trunk: `switchport trunk allowed vlan 10,20`, `switchport trunk native vlan 999`. PC on an access port in **VLAN 40** sends a broadcast. What happens on Gi0/1?"
+  options:
+    - Crosses untagged (it is the native VLAN)
+    - "Dropped: the VLAN is not allowed on the trunk"
+    - Crosses with an 802.1Q tag, VLAN 1
+    - Crosses with an 802.1Q tag, VLAN 40
+  answer: 1
+  explain: "Allowed: 10,20; native 999. VLAN 40 is not in the allowed list."
+  id: b12
+  level: 2
+  source: trunk-pass
+- type: mcq
+  prompt: |-
+    VLAN 10 bridge IDs:
+
+    - SW1: priority 28682, MAC c968.dbfc.1b8f
+    - SW2: priority 24586, MAC 9f26.9ed0.e1c8
+    - SW3: priority 32778, MAC e182.2ea0.4375
+    - SW4: priority 32778, MAC 18e5.5399.8858
+
+    Which switch becomes root bridge?
+  options:
+    - SW3
+    - SW4
+    - SW1
+    - SW2
+  answer: 3
+  explain: "Lowest bridge ID wins: lowest priority first, then lowest MAC address as the tie-breaker."
+  id: b13
+  level: 2
+  source: stp-root
+- type: mcq
+  prompt: |-
+    Four routers come up at the same time on one Ethernet segment:
+
+    - R1: priority 0, router ID 6.8.8.1
+    - R2: priority 10, router ID 6.6.8.1
+    - R3: priority 255, router ID 2.3.1.1
+    - R4: priority 1, router ID 5.2.4.5
+
+    Which router becomes the **DR**?
+  options:
+    - R2
+    - R4
+    - R1
+    - R3
+  answer: 3
+  explain: "Highest priority wins, then highest router ID. Priority 0 never becomes DR or BDR. (Elections are not pre-emptive: this assumes they start together.)"
+  id: b14
+  level: 2
+  source: ospf-dr
+- type: mcq
+  prompt: |-
+    Extended ACL:
+
+    ```
+    10 permit udp any host 192.168.30.53 eq 53
+    20 permit tcp 10.29.147.0 0.0.0.127 any eq 443
+    30 deny tcp 10.29.147.0 0.0.0.255 host 192.168.30.50 eq 22
+    40 permit icmp any any echo
+    50 deny ip host 10.29.147.66 any
+    ```
+
+    Packet: **TCP from 10.29.147.132 to 192.168.30.50 port 80**. Which line decides it?
+  options:
+    - "Line 10: permit"
+    - "Line 20: permit"
+    - "Line 30: deny"
+    - "Line 40: permit"
+    - "Line 50: deny"
+    - "No line matches: implicit deny"
+  answer: 5
+  explain: No line matches, so the invisible "deny any" at the end drops it.
+  tags:
+    - acl
+  id: b15
+  level: 3
+  source: acl-match
+- type: mcq
+  prompt: |-
+    Extended ACL:
+
+    ```
+    10 deny ip host 10.20.215.66 any
+    20 permit udp any host 192.168.30.53 eq 53
+    30 permit icmp any any echo
+    40 deny tcp 10.20.215.0 0.0.0.255 host 192.168.30.50 eq 22
+    50 permit tcp 10.20.215.0 0.0.0.127 any eq 443
+    ```
+
+    Packet: **TCP from 10.20.215.66 to 203.0.113.80 port 443**. Which line decides it?
+  options:
+    - "Line 10: deny"
+    - "Line 20: permit"
+    - "Line 30: permit"
+    - "Line 40: deny"
+    - "Line 50: permit"
+    - "No line matches: implicit deny"
+  answer: 0
+  explain: Lines are checked top-down; line 10 is the first match, so the packet is dropped.
+  tags:
+    - acl
+  id: b16
+  level: 3
+  source: acl-match
+- type: short
+  kind: text
+  prompt: Write **2001:0db8:e1c8:0000:0044:0000:0000:0000** in its shortest valid form.
+  answer:
+    - "2001:db8:e1c8:0:44::"
+  explain: 'Drop leading zeros in each group and replace the longest run of all-zero groups (leftmost on a tie) with "::": 2001:db8:e1c8:0:44::.'
+  tags:
+    - ipv6
+  id: b17
+  level: 1
+  source: ipv6-compress
+- type: mcq
+  prompt: R1 learns **10.5.0.0/16** from EIGRP (internal), eBGP, iBGP (same prefix length). Which one goes into the routing table?
+  options:
+    - EIGRP (internal)
+    - iBGP
+    - eBGP
+    - All of them (load balancing)
+  answer: 2
+  explain: "Same prefix, so the lowest AD wins: eBGP 20, EIGRP (internal) 90, iBGP 200."
+  id: b18
+  level: 1
+  source: admin-distance
+- type: mcq
+  prompt: |-
+    PC1 (192.168.10.10) cannot ping SRV (192.168.30.50). R1 G0/1 10.0.12.1/30 connects to R2 G0/1 10.0.12.2/30.
+
+    ```
+    R1# show ip route
+    C   192.168.10.0/24 is directly connected, G0/0
+    C   10.0.12.0/30 is directly connected, G0/1
+
+
+    R1# show running-config | include ip route
+
+    ```
+    ```
+    R2# show ip route
+    C   10.0.12.0/30 is directly connected, G0/1
+    C   192.168.30.0/24 is directly connected, G0/0
+    S   192.168.10.0/24 [1/0] via 10.0.12.1
+    ```
+    ```
+    R2# show ip interface brief
+    Interface  IP-Address    Status                Protocol
+    G0/0       192.168.30.1  up                    up
+    G0/1       10.0.12.2     up                    up
+    ```
+    What is the cause?
+  options:
+    - R1 has no route to 192.168.30.0/24
+    - R2 has no route back to 192.168.10.0/24
+    - R2 G0/0 (the server LAN) is shut down
+    - R1's static route uses next hop 10.0.12.6, which R1 cannot reach, so the route is not installed
+  answer: 0
+  explain: "R1 has no route to 192.168.30.0/24. Walk the packet both ways: every router on the path needs a route to the destination AND the reply needs a route back."
+  tags:
+    - routing
+  level: 4
+  id: b19
+  source: ts-routing
+- type: mcq
+  prompt: |-
+    R1 and R2 should be OSPF neighbours on G0/1.
+
+    ```
+    R1# show ip ospf interface g0/1
+    GigabitEthernet0/1 is up, line protocol is up
+      Internet Address 10.0.12.1/30, Area 0
+      Router ID 1.1.1.1, Network Type BROADCAST, Cost: 1
+      Timer intervals configured, Hello 5, Dead 20
+      IP MTU 1500
+    ```
+    ```
+    R2# show ip ospf interface g0/1
+    GigabitEthernet0/1 is up, line protocol is up
+      Internet Address 10.0.12.6/30, Area 0
+      Router ID 2.2.2.2, Network Type BROADCAST, Cost: 1
+      Timer intervals configured, Hello 5, Dead 20
+      IP MTU 1500
+    ```
+    ```
+    R1# show ip ospf neighbor
+    (no output)
+    ```
+    Why is there no FULL adjacency?
+  options:
+    - The two interfaces are in different subnets
+    - Both routers have the same router ID
+    - R2's interface is passive, so it sends no hellos
+    - "MTU mismatch: the neighbours get stuck in EXSTART/EXCHANGE"
+  answer: 0
+  explain: "The two interfaces are in different subnets. Neighbours must agree on: area, subnet/mask, hello/dead timers, authentication, MTU (else EXSTART), and have unique router IDs; passive interfaces send no hellos."
+  tags:
+    - ospf
+  level: 4
+  id: b20
+  source: ts-ospf-neighbor
+- type: mcq
+  prompt: |-
+    PC1 on SW1 Gi0/11 should be in VLAN 20 and reach its gateway across trunk Gi0/1 (the other switch uses native VLAN 99). It cannot.
+
+    `show vlan brief`
+    ```
+    VLAN Name        Status    Ports
+    ---- ----------- --------- ------------------------------
+    1    default     active    Gi0/13, Gi0/14
+    20   STAFF20     active    Gi0/11
+    10   STAFF10     active    Gi0/20
+    ```
+    `show interfaces trunk`
+    ```
+    Port   Mode  Encapsulation  Status        Native vlan
+    Gi0/1  on    802.1q         trunking      99
+
+    Port   Vlans allowed on trunk
+    Gi0/1  1,10,99
+    ```
+    What is the fault?
+  options:
+    - VLAN 20 is not allowed on the trunk Gi0/1
+    - VLAN 20 does not exist on SW1, so its ports are inactive
+    - Gi0/1 is not trunking (dynamic auto, and the other side did not ask for a trunk)
+    - Native VLAN mismatch on the trunk (this side 1, the other side 99)
+  answer: 0
+  explain: "VLAN 20 is not allowed on the trunk Gi0/1. Check access VLAN membership (show vlan brief), then the trunk: trunking status, allowed list, native VLAN on both ends."
+  tags:
+    - vlans
+    - trunks
+  level: 4
+  id: b21
+  source: ts-vlan-trunk
+- type: mcq
+  prompt: |-
+    Goal: Only 10.1.4.85 in 10.1.4.0/24 may use port 80; the rest of the subnet is blocked; everyone else is allowed.
+
+    ```
+    ip access-list extended WEB
+     deny ip 10.1.4.0 0.0.0.255 any
+     permit tcp host 10.1.4.85 any eq www
+     permit ip any any
+    ```
+    Applied in on G0/0 (the LAN interface where the hosts are). Why does it not meet the goal?
+  options:
+    - The deny for the whole subnet comes first, so 10.1.4.85 never reaches its permit
+    - The implicit deny at the end blocks everyone else
+    - The first line uses 10.1.4.85 with wildcard 0.0.0.255, which matches the whole subnet
+    - Extended ACLs must be placed close to the destination
+  answer: 0
+  explain: The deny for the whole subnet comes first, so 10.1.4.85 never reaches its permit. ACLs are read top-down, first match wins, with an implicit deny any at the end; direction is from the router's point of view.
+  tags:
+    - acl
+  level: 4
+  id: b22
+  source: ts-acl
+- type: mcq
+  prompt: |-
+    PCs in VLAN 20 get 169.254.x.x addresses. The DHCP server is **10.9.9.9** in the data centre, not on R1.
+
+    ```
+    R1# show running-config interface G0/0.20
+    interface G0/0.20
+     encapsulation dot1Q 20
+     ip address 192.168.20.1 255.255.255.0
+    !
+    interface G0/1
+     ip address 10.0.12.1 255.255.255.252
+     ip helper-address 10.9.9.9
+    ```
+    What is wrong?
+  options:
+    - ip helper-address is on G0/1; it must be on G0/0.20, the interface facing the clients
+    - The pool network (192.168.21.0) does not match the interface subnet
+    - SW1's uplink to R1 is untrusted, so DHCP snooping drops the OFFERs
+    - There is no ip helper-address on G0/0.20, so DISCOVER broadcasts never leave the VLAN
+  answer: 0
+  explain: ip helper-address is on G0/1; it must be on G0/0.20, the interface facing the clients. 169.254.x.x (APIPA) means no OFFER reached the client.
+  tags:
+    - dhcp
+  level: 4
+  id: b23
+  source: ts-dhcp
+- type: mcq
+  prompt: |-
+    Hosts in 192.168.43.0/24 cannot reach the Internet; `show ip nat translations` is empty.
+
+    ```
+    interface G0/0
+     ip address 192.168.43.1 255.255.255.0
+     ip nat inside
+    interface G0/1
+     ip address 203.0.113.2 255.255.255.252
+     ip nat outside
+    access-list 1 permit 192.168.44.0 0.0.0.255
+    ip nat inside source list 1 interface G0/1 overload
+    ```
+    What is the fault?
+  options:
+    - ACL 1 does not match the inside hosts' subnet
+    - There is no default route
+    - overload is missing, so each host needs its own pool address
+    - G0/0 is missing ip nat inside
+  answer: 0
+  explain: ACL 1 does not match the inside hosts' subnet.
+  tags:
+    - nat
+  level: 4
+  id: b24
+  source: ts-nat
+- type: short
+  kind: number
+  prompt: Host **172.26.41.120/28**. What is the number of usable host addresses?
+  answer:
+    - "14"
+  explain: "/28 = mask 255.255.255.240, block size 16 addresses. Subnet 172.26.41.112/28: hosts 172.26.41.113 - 172.26.41.126, broadcast 172.26.41.127, 14 usable hosts."
+  tags:
+    - subnetting
+  id: b25
+  level: 2
+  source: subnet-facts
+- type: short
+  kind: ip
+  prompt: Host **192.168.56.105/16**. What is the first usable host address?
+  answer:
+    - 192.168.0.1
+  explain: "/16 = mask 255.255.0.0, block size 65536 addresses. Subnet 192.168.0.0/16: hosts 192.168.0.1 - 192.168.255.254, broadcast 192.168.255.255, 65534 usable hosts."
+  tags:
+    - subnetting
+  id: b26
+  level: 2
+  source: subnet-facts
+- type: mcq
+  prompt: Which subnet contains **192.168.97.36**?
+  options:
+    - 192.168.97.48/28
+    - 192.168.97.32/28
+    - 192.168.97.160/28
+    - 192.168.97.224/28
+  answer: 1
+  explain: Block size for /28 is 16; 192.168.97.36 falls in 192.168.97.32 - 192.168.97.47.
+  id: b27
+  level: 2
+  source: which-subnet
+- type: short
+  kind: ip
+  prompt: |-
+    R1's routing table:
+
+    ```
+    O   10.157.0.0/16 via 10.0.12.2
+    S   10.157.103.0/24 via 10.0.13.2
+    O   10.157.103.64/26 via 10.0.14.2
+    S   10.157.103.16/28 via 10.0.15.2
+    S*  0.0.0.0/0 via 198.51.100.1
+    ```
+
+    A packet arrives for **10.157.103.126**. What next-hop address does R1 use?
+  answer:
+    - 10.0.14.2
+  explain: "Matching routes: 10.157.0.0/16, 10.157.103.0/24, 10.157.103.64/26, 0.0.0.0/0. The longest prefix, 10.157.103.64/26, wins: next hop 10.0.14.2."
+  tags:
+    - routing
+  id: b28
+  level: 3
+  source: longest-match
+- type: short
+  kind: ip
+  prompt: |-
+    R1's routing table:
+
+    ```
+    O   10.6.0.0/16 via 10.0.12.2
+    S   10.6.188.0/24 via 10.0.13.2
+    O   10.6.188.0/26 via 10.0.14.2
+    S   10.6.188.48/28 via 10.0.15.2
+    S*  0.0.0.0/0 via 198.51.100.1
+    ```
+
+    A packet arrives for **10.6.188.133**. What next-hop address does R1 use?
+  answer:
+    - 10.0.13.2
+  explain: "Matching routes: 10.6.0.0/16, 10.6.188.0/24, 0.0.0.0/0. The longest prefix, 10.6.188.0/24, wins: next hop 10.0.13.2."
+  tags:
+    - routing
+  id: b29
+  level: 3
+  source: longest-match
+- type: mcq
+  prompt: "SW1 Gi0/1 is a trunk: `switchport trunk allowed vlan 10,30,99`, `switchport trunk native vlan 999`. PC on an access port in **VLAN 40** sends a broadcast. What happens on Gi0/1?"
+  options:
+    - "Dropped: the VLAN is not allowed on the trunk"
+    - Crosses untagged (it is the native VLAN)
+    - Crosses with an 802.1Q tag, VLAN 1
+    - Crosses with an 802.1Q tag, VLAN 40
+  answer: 0
+  explain: "Allowed: 10,30,99; native 999. VLAN 40 is not in the allowed list."
+  id: b30
+  level: 2
+  source: trunk-pass
+- type: mcq
+  prompt: |-
+    VLAN 10 bridge IDs:
+
+    - SW1: priority 4106, MAC 4fbe.17a1.65f6
+    - SW2: priority 4106, MAC ca47.a81c.ed07
+    - SW3: priority 24586, MAC a700.dd89.cb3a
+    - SW4: priority 32778, MAC fff4.f2da.b2a8
+
+    Which switch becomes root bridge?
+  options:
+    - SW4
+    - SW2
+    - SW1
+    - SW3
+  answer: 2
+  explain: "Lowest bridge ID wins: lowest priority first, then lowest MAC address as the tie-breaker."
+  id: b31
+  level: 2
+  source: stp-root
+- type: mcq
+  prompt: |-
+    Four routers come up at the same time on one Ethernet segment:
+
+    - R1: priority 1, router ID 8.3.1.4
+    - R2: priority 255, router ID 8.6.9.7
+    - R3: priority 0, router ID 8.8.2.9
+    - R4: priority 255, router ID 7.7.3.6
+
+    Which router becomes the **DR**?
+  options:
+    - R1
+    - R3
+    - R4
+    - R2
+  answer: 3
+  explain: "Highest priority wins, then highest router ID. Priority 0 never becomes DR or BDR. (Elections are not pre-emptive: this assumes they start together.)"
+  id: b32
+  level: 2
+  source: ospf-dr
+- type: mcq
+  prompt: |-
+    Extended ACL:
+
+    ```
+    10 permit icmp any any echo
+    20 permit udp any host 192.168.30.53 eq 53
+    30 permit tcp 10.40.103.0 0.0.0.127 any eq 443
+    40 deny tcp 10.40.103.0 0.0.0.255 host 192.168.30.50 eq 22
+    50 deny ip host 10.40.103.66 any
+    ```
+
+    Packet: **ICMP echo from 10.40.103.66 to 192.168.30.50**. Which line decides it?
+  options:
+    - "Line 10: permit"
+    - "Line 20: permit"
+    - "Line 30: permit"
+    - "Line 40: deny"
+    - "Line 50: deny"
+    - "No line matches: implicit deny"
+  answer: 0
+  explain: Lines are checked top-down; line 10 is the first match, so the packet is permitted.
+  tags:
+    - acl
+  id: b33
+  level: 3
+  source: acl-match
+- type: mcq
+  prompt: |-
+    Extended ACL:
+
+    ```
+    10 permit udp any host 192.168.30.53 eq 53
+    20 permit icmp any any echo
+    30 deny tcp 10.2.188.0 0.0.0.255 host 192.168.30.50 eq 22
+    40 deny ip host 10.2.188.66 any
+    50 permit tcp 10.2.188.0 0.0.0.127 any eq 443
+    ```
+
+    Packet: **ICMP echo from 10.2.188.66 to 192.168.30.50**. Which line decides it?
+  options:
+    - "Line 10: permit"
+    - "Line 20: permit"
+    - "Line 30: deny"
+    - "Line 40: deny"
+    - "Line 50: permit"
+    - "No line matches: implicit deny"
+  answer: 1
+  explain: Lines are checked top-down; line 20 is the first match, so the packet is permitted.
+  tags:
+    - acl
+  id: b34
+  level: 3
+  source: acl-match
+- type: short
+  kind: text
+  prompt: Write **2001:0db8:0000:a81c:a700:21db:b2a8:00a4** in its shortest valid form.
+  answer:
+    - 2001:db8:0:a81c:a700:21db:b2a8:a4
+  explain: 'Drop leading zeros in each group and replace the longest run of all-zero groups (leftmost on a tie) with "::": 2001:db8:0:a81c:a700:21db:b2a8:a4.'
+  tags:
+    - ipv6
+  id: b35
+  level: 1
+  source: ipv6-compress
+- type: short
+  kind: number
+  prompt: What is the default administrative distance of **EIGRP (external)** routes on Cisco IOS?
+  answer:
+    - "170"
+  explain: "EIGRP (external): 170. Lower is more trusted."
+  id: b36
+  level: 1
+  source: admin-distance
+- type: mcq
+  prompt: |-
+    PC1 (192.168.10.10) cannot ping SRV (192.168.30.50). R1 G0/1 10.0.12.1/30 connects to R2 G0/1 10.0.12.2/30.
+
+    ```
+    R1# show ip route
+    C   192.168.10.0/24 is directly connected, G0/0
+    C   10.0.12.0/30 is directly connected, G0/1
+    S   192.168.30.0/24 [1/0] via 10.0.12.2
+
+    R1# show running-config | include ip route
+    ip route 192.168.30.0 255.255.255.0 10.0.12.2
+    ```
+    ```
+    R2# show ip route
+    C   10.0.12.0/30 is directly connected, G0/1
+    C   192.168.30.0/24 is directly connected, G0/0
+    S   192.168.10.0/24 [1/0] via 10.0.12.1
+    ```
+    ```
+    R2# show ip interface brief
+    Interface  IP-Address    Status                Protocol
+    G0/0       192.168.30.1  administratively down down
+    G0/1       10.0.12.2     up                    up
+    ```
+    What is the cause?
+  options:
+    - R2 G0/0 (the server LAN) is shut down
+    - R2 has no route back to 192.168.10.0/24
+    - "The routers are fine: check PC1's default gateway"
+    - R1's static route uses next hop 10.0.12.6, which R1 cannot reach, so the route is not installed
+  answer: 0
+  explain: "R2 G0/0 (the server LAN) is shut down. Walk the packet both ways: every router on the path needs a route to the destination AND the reply needs a route back."
+  tags:
+    - routing
+  level: 4
+  id: b37
+  source: ts-routing
+- type: mcq
+  prompt: |-
+    R1 and R2 should be OSPF neighbours on G0/1.
+
+    ```
+    R1# show ip ospf interface g0/1
+    GigabitEthernet0/1 is up, line protocol is up
+      Internet Address 10.0.12.1/30, Area 0
+      Router ID 1.1.1.1, Network Type BROADCAST, Cost: 1
+      Timer intervals configured, Hello 10, Dead 40
+      IP MTU 1500
+    ```
+    ```
+    R2# show ip ospf interface g0/1
+    GigabitEthernet0/1 is up, line protocol is up
+      Internet Address 10.0.12.2/30, Area 0
+      Router ID 1.1.1.1, Network Type BROADCAST, Cost: 1
+      Timer intervals configured, Hello 10, Dead 40
+      IP MTU 1500
+    ```
+    ```
+    R1# show ip ospf neighbor
+    (no output)
+    ```
+    Why is there no FULL adjacency?
+  options:
+    - Authentication is on only on R2
+    - The two interfaces are in different subnets
+    - Both routers have the same router ID
+    - "MTU mismatch: the neighbours get stuck in EXSTART/EXCHANGE"
+  answer: 2
+  explain: "Both routers have the same router ID. Neighbours must agree on: area, subnet/mask, hello/dead timers, authentication, MTU (else EXSTART), and have unique router IDs; passive interfaces send no hellos."
+  tags:
+    - ospf
+  level: 4
+  id: b38
+  source: ts-ospf-neighbor
+- type: mcq
+  prompt: |-
+    PC1 on SW1 Gi0/6 should be in VLAN 30 and reach its gateway across trunk Gi0/1 (the other switch uses native VLAN 99). It cannot.
+
+    `show vlan brief`
+    ```
+    VLAN Name        Status    Ports
+    ---- ----------- --------- ------------------------------
+    1    default     active    Gi0/13, Gi0/14
+    10   STAFF10     active    Gi0/20
+    ```
+    `show interfaces trunk`
+    ```
+    Port   Mode  Encapsulation  Status        Native vlan
+    Gi0/1  on    802.1q         trunking      99
+
+    Port   Vlans allowed on trunk
+    Gi0/1  1,10,20,30,99
+    ```
+    What is the fault?
+  options:
+    - Gi0/1 is not trunking (dynamic auto, and the other side did not ask for a trunk)
+    - Native VLAN mismatch on the trunk (this side 1, the other side 99)
+    - VLAN 30 does not exist on SW1, so its ports are inactive
+    - VLAN 30 is not allowed on the trunk Gi0/1
+  answer: 2
+  explain: "VLAN 30 does not exist on SW1, so its ports are inactive. Check access VLAN membership (show vlan brief), then the trunk: trunking status, allowed list, native VLAN on both ends."
+  tags:
+    - vlans
+    - trunks
+  level: 4
+  id: b39
+  source: ts-vlan-trunk
+- type: mcq
+  prompt: |-
+    Goal: Only 10.1.8.46 in 10.1.8.0/24 may use port 443; the rest of the subnet is blocked; everyone else is allowed.
+
+    ```
+    ip access-list extended WEB
+     deny ip 10.1.8.0 0.0.0.255 any
+     permit tcp host 10.1.8.46 any eq https
+     permit ip any any
+    ```
+    Applied in on G0/0 (the LAN interface where the hosts are). Why does it not meet the goal?
+  options:
+    - Extended ACLs must be placed close to the destination
+    - The first line uses 10.1.8.46 with wildcard 0.0.0.255, which matches the whole subnet
+    - The deny for the whole subnet comes first, so 10.1.8.46 never reaches its permit
+    - The implicit deny at the end blocks everyone else
+  answer: 2
+  explain: The deny for the whole subnet comes first, so 10.1.8.46 never reaches its permit. ACLs are read top-down, first match wins, with an implicit deny any at the end; direction is from the router's point of view.
+  tags:
+    - acl
+  level: 4
+  id: b40
+  source: ts-acl
+- type: mcq
+  prompt: |-
+    PCs in VLAN 20 get 169.254.x.x addresses. R1 is the DHCP server.
+
+    ```
+    R1# show running-config | section interface|dhcp
+    ip dhcp excluded-address 192.168.20.1 192.168.20.10
+    ip dhcp pool VLAN20
+     network 192.168.20.0 255.255.255.0
+     default-router 192.168.20.1
+    interface G0/0.20
+     encapsulation dot1Q 20
+     ip address 192.168.20.1 255.255.255.0
+    ```
+    ```
+    SW1# show ip dhcp snooping
+    Switch DHCP snooping is enabled
+    DHCP snooping is configured on following VLANs: 20
+    Interface    Trusted
+    ---------    -------
+    Gi0/1        no
+    ```
+    (Gi0/1 is SW1's uplink to R1.)
+    What is wrong?
+  options:
+    - ip helper-address is on G0/1; it must be on G0/0.20, the interface facing the clients
+    - SW1's uplink to R1 is untrusted, so DHCP snooping drops the OFFERs
+    - There is no ip helper-address on G0/0.20, so DISCOVER broadcasts never leave the VLAN
+    - The pool network (192.168.21.0) does not match the interface subnet
+  answer: 1
+  explain: SW1's uplink to R1 is untrusted, so DHCP snooping drops the OFFERs. 169.254.x.x (APIPA) means no OFFER reached the client.
+  tags:
+    - dhcp
+  level: 4
+  id: b41
+  source: ts-dhcp
+- type: mcq
+  prompt: |-
+    Hosts in 192.168.21.0/24 reach the Internet only 3 at a time; the rest fail until a translation times out.
+
+    ```
+    interface G0/0
+     ip address 192.168.21.1 255.255.255.0
+     ip nat inside
+    interface G0/1
+     ip address 203.0.113.2 255.255.255.252
+     ip nat outside
+    access-list 1 permit 192.168.21.0 0.0.0.255
+    ip nat pool PUB 198.51.100.1 198.51.100.3 netmask 255.255.255.248
+    ip nat inside source list 1 pool PUB
+    ```
+    What is the fault?
+  options:
+    - There is no default route
+    - inside and outside are swapped on the interfaces
+    - overload is missing, so each host needs its own pool address
+    - ACL 1 does not match the inside hosts' subnet
+  answer: 2
+  explain: overload is missing, so each host needs its own pool address.
+  tags:
+    - nat
+  level: 4
+  id: b42
+  source: ts-nat
+- type: short
+  kind: number
+  prompt: Host **10.182.64.6/23**. What is the number of usable host addresses?
+  answer:
+    - "510"
+  explain: "/23 = mask 255.255.254.0, block size 512 addresses. Subnet 10.182.64.0/23: hosts 10.182.64.1 - 10.182.65.254, broadcast 10.182.65.255, 510 usable hosts."
+  tags:
+    - subnetting
+  id: b43
+  level: 2
+  source: subnet-facts
+- type: short
+  kind: ip
+  prompt: Host **172.16.22.190/16**. What is the first usable host address?
+  answer:
+    - 172.16.0.1
+  explain: "/16 = mask 255.255.0.0, block size 65536 addresses. Subnet 172.16.0.0/16: hosts 172.16.0.1 - 172.16.255.254, broadcast 172.16.255.255, 65534 usable hosts."
+  tags:
+    - subnetting
+  id: b44
+  level: 2
+  source: subnet-facts
+- type: mcq
+  prompt: Which subnet contains **192.168.200.153**?
+  options:
+    - 192.168.200.128/27
+    - 192.168.200.0/27
+    - 192.168.200.192/27
+    - 192.168.200.96/27
+  answer: 0
+  explain: Block size for /27 is 32; 192.168.200.153 falls in 192.168.200.128 - 192.168.200.159.
+  id: b45
+  level: 2
+  source: which-subnet
+- type: short
+  kind: ip
+  prompt: |-
+    R1's routing table:
+
+    ```
+    O   10.64.0.0/16 via 10.0.12.2
+    S   10.64.58.0/24 via 10.0.13.2
+    O   10.64.58.128/26 via 10.0.14.2
+    S   10.64.58.16/28 via 10.0.15.2
+    S*  0.0.0.0/0 via 198.51.100.1
+    ```
+
+    A packet arrives for **203.0.113.217**. What next-hop address does R1 use?
+  answer:
+    - 198.51.100.1
+  explain: "Matching routes: 0.0.0.0/0. The longest prefix, 0.0.0.0/0, wins: next hop 198.51.100.1."
+  tags:
+    - routing
+  id: b46
+  level: 3
+  source: longest-match
+- type: short
+  kind: ip
+  prompt: |-
+    R1's routing table:
+
+    ```
+    O   10.8.0.0/16 via 10.0.12.2
+    S   10.8.104.0/24 via 10.0.13.2
+    O   10.8.104.0/26 via 10.0.14.2
+    S   10.8.104.32/28 via 10.0.15.2
+    S*  0.0.0.0/0 via 198.51.100.1
+    ```
+
+    A packet arrives for **203.0.113.146**. What next-hop address does R1 use?
+  answer:
+    - 198.51.100.1
+  explain: "Matching routes: 0.0.0.0/0. The longest prefix, 0.0.0.0/0, wins: next hop 198.51.100.1."
+  tags:
+    - routing
+  id: b47
+  level: 3
+  source: longest-match
+- type: mcq
+  prompt: "SW1 Gi0/1 is a trunk: `switchport trunk allowed vlan 10,30,99`, `switchport trunk native vlan 99`. PC on an access port in **VLAN 99** sends a broadcast. What happens on Gi0/1?"
+  options:
+    - Crosses with an 802.1Q tag, VLAN 1
+    - Crosses with an 802.1Q tag, VLAN 99
+    - Crosses untagged (it is the native VLAN)
+    - "Dropped: the VLAN is not allowed on the trunk"
+  answer: 2
+  explain: "Allowed: 10,30,99; native 99. Native VLAN frames go untagged."
+  id: b48
+  level: 2
+  source: trunk-pass
+- type: mcq
+  prompt: |-
+    VLAN 20 bridge IDs:
+
+    - SW1: priority 32788, MAC a0fd.29b6.7800
+    - SW2: priority 28692, MAC ff3c.444d.329a
+    - SW3: priority 32788, MAC d348.ff69.6c85
+    - SW4: priority 24596, MAC 528c.5991.294f
+
+    Which switch becomes root bridge?
+  options:
+    - SW2
+    - SW1
+    - SW4
+    - SW3
+  answer: 2
+  explain: "Lowest bridge ID wins: lowest priority first, then lowest MAC address as the tie-breaker."
+  id: b49
+  level: 2
+  source: stp-root
+- type: mcq
+  prompt: |-
+    Four routers come up at the same time on one Ethernet segment:
+
+    - R1: priority 10, router ID 4.6.2.5
+    - R2: priority 0, router ID 9.3.2.4
+    - R3: priority 10, router ID 9.4.7.3
+    - R4: priority 1, router ID 2.7.3.9
+
+    Which router becomes the **DR**?
+  options:
+    - R2
+    - R4
+    - R3
+    - R1
+  answer: 2
+  explain: "Highest priority wins, then highest router ID. Priority 0 never becomes DR or BDR. (Elections are not pre-emptive: this assumes they start together.)"
+  id: b50
+  level: 2
+  source: ospf-dr
+- type: mcq
+  prompt: |-
+    Extended ACL:
+
+    ```
+    10 permit icmp any any echo
+    20 deny tcp 10.16.58.0 0.0.0.255 host 192.168.30.50 eq 22
+    30 permit udp any host 192.168.30.53 eq 53
+    40 permit tcp 10.16.58.0 0.0.0.127 any eq 443
+    50 deny ip host 10.16.58.66 any
+    ```
+
+    Packet: **ICMP echo from 10.16.58.66 to 192.168.30.50**. Which line decides it?
+  options:
+    - "Line 10: permit"
+    - "Line 20: deny"
+    - "Line 30: permit"
+    - "Line 40: permit"
+    - "Line 50: deny"
+    - "No line matches: implicit deny"
+  answer: 0
+  explain: Lines are checked top-down; line 10 is the first match, so the packet is permitted.
+  tags:
+    - acl
+  id: b51
+  level: 3
+  source: acl-match
+- type: mcq
+  prompt: |-
+    Extended ACL:
+
+    ```
+    10 deny ip host 10.2.104.66 any
+    20 permit icmp any any echo
+    30 permit udp any host 192.168.30.53 eq 53
+    40 permit tcp 10.2.104.0 0.0.0.127 any eq 443
+    50 deny tcp 10.2.104.0 0.0.0.255 host 192.168.30.50 eq 22
+    ```
+
+    Packet: **TCP from 10.2.104.72 to 192.168.30.50 port 22**. Which line decides it?
+  options:
+    - "Line 10: deny"
+    - "Line 20: permit"
+    - "Line 30: permit"
+    - "Line 40: permit"
+    - "Line 50: deny"
+    - "No line matches: implicit deny"
+  answer: 4
+  explain: Lines are checked top-down; line 50 is the first match, so the packet is dropped.
+  tags:
+    - acl
+  id: b52
+  level: 3
+  source: acl-match
+- type: short
+  kind: text
+  prompt: Expand **2001:db8:ff3c::6c85:5991** to all 8 groups of 4 hex digits.
+  answer:
+    - 2001:0db8:ff3c:0000:0000:0000:6c85:5991
+  explain: '"::" stands for as many 0000 groups as needed to make 8: 2001:0db8:ff3c:0000:0000:0000:6c85:5991.'
+  tags:
+    - ipv6
+  id: b53
+  level: 1
+  source: ipv6-compress
+- type: mcq
+  prompt: R1 learns **10.5.0.0/16** from RIP, iBGP, eBGP (same prefix length). Which one goes into the routing table?
+  options:
+    - RIP
+    - eBGP
+    - iBGP
+    - All of them (load balancing)
+  answer: 1
+  explain: "Same prefix, so the lowest AD wins: eBGP 20, RIP 120, iBGP 200."
+  id: b54
+  level: 1
+  source: admin-distance
+- type: mcq
+  prompt: |-
+    PC1 (192.168.10.10) cannot ping SRV (192.168.30.50). R1 G0/1 10.0.12.1/30 connects to R2 G0/1 10.0.12.2/30.
+
+    ```
+    R1# show ip route
+    C   192.168.10.0/24 is directly connected, G0/0
+    C   10.0.12.0/30 is directly connected, G0/1
+    S   192.168.30.0/24 [1/0] via 10.0.12.2
+
+    R1# show running-config | include ip route
+    ip route 192.168.30.0 255.255.255.0 10.0.12.2
+    ```
+    ```
+    R2# show ip route
+    C   10.0.12.0/30 is directly connected, G0/1
+    C   192.168.30.0/24 is directly connected, G0/0
+
+    ```
+    ```
+    R2# show ip interface brief
+    Interface  IP-Address    Status                Protocol
+    G0/0       192.168.30.1  up                    up
+    G0/1       10.0.12.2     up                    up
+    ```
+    What is the cause?
+  options:
+    - R1 has no route to 192.168.30.0/24
+    - R1's static route uses next hop 10.0.12.6, which R1 cannot reach, so the route is not installed
+    - "The routers are fine: check PC1's default gateway"
+    - R2 has no route back to 192.168.10.0/24
+  answer: 3
+  explain: "R2 has no route back to 192.168.10.0/24. Walk the packet both ways: every router on the path needs a route to the destination AND the reply needs a route back."
+  tags:
+    - routing
+  level: 4
+  id: b55
+  source: ts-routing
+- type: mcq
+  prompt: |-
+    R1 and R2 should be OSPF neighbours on G0/1.
+
+    ```
+    R1# show ip ospf interface g0/1
+    GigabitEthernet0/1 is up, line protocol is up
+      Internet Address 10.0.12.1/30, Area 0
+      Router ID 1.1.1.1, Network Type BROADCAST, Cost: 1
+      Timer intervals configured, Hello 5, Dead 20
+      IP MTU 1500
+    ```
+    ```
+    R2# show ip ospf interface g0/1
+    GigabitEthernet0/1 is up, line protocol is up
+      Internet Address 10.0.12.2/30, Area 0
+      Router ID 2.2.2.2, Network Type BROADCAST, Cost: 1
+      Timer intervals configured, Hello 10, Dead 40
+      IP MTU 1500
+    ```
+    ```
+    R1# show ip ospf neighbor
+    (no output)
+    ```
+    Why is there no FULL adjacency?
+  options:
+    - Authentication is on only on R2
+    - R2's interface is passive, so it sends no hellos
+    - Hello/dead timers do not match
+    - Both routers have the same router ID
+  answer: 2
+  explain: "Hello/dead timers do not match. Neighbours must agree on: area, subnet/mask, hello/dead timers, authentication, MTU (else EXSTART), and have unique router IDs; passive interfaces send no hellos."
+  tags:
+    - ospf
+  level: 4
+  id: b56
+  source: ts-ospf-neighbor
+- type: mcq
+  prompt: |-
+    PC1 on SW1 Gi0/10 should be in VLAN 10 and reach its gateway across trunk Gi0/1 (the other switch uses native VLAN 99). It cannot.
+
+    `show vlan brief`
+    ```
+    VLAN Name        Status    Ports
+    ---- ----------- --------- ------------------------------
+    1    default     active    Gi0/13, Gi0/14
+    10   STAFF10     active    Gi0/10
+    20   STAFF20     active    Gi0/20
+    ```
+    `show interfaces trunk`
+    ```
+    Port   Mode  Encapsulation  Status        Native vlan
+    Gi0/1  on    802.1q         trunking      99
+
+    Port   Vlans allowed on trunk
+    Gi0/1  1,20,99
+    ```
+    What is the fault?
+  options:
+    - Gi0/10 is in VLAN 20 instead of VLAN 10
+    - VLAN 10 is not allowed on the trunk Gi0/1
+    - VLAN 10 does not exist on SW1, so its ports are inactive
+    - Native VLAN mismatch on the trunk (this side 1, the other side 99)
+  answer: 1
+  explain: "VLAN 10 is not allowed on the trunk Gi0/1. Check access VLAN membership (show vlan brief), then the trunk: trunking status, allowed list, native VLAN on both ends."
+  tags:
+    - vlans
+    - trunks
+  level: 4
+  id: b57
+  source: ts-vlan-trunk
+- type: mcq
+  prompt: |-
+    Goal: Only 10.1.1.76 in 10.1.1.0/24 may use port 80; the rest of the subnet is blocked; everyone else is allowed.
+
+    ```
+    ip access-list extended WEB
+     permit tcp 10.1.1.76 0.0.0.255 any eq www
+     deny ip 10.1.1.0 0.0.0.255 any
+     permit ip any any
+    ```
+    Applied in on G0/0 (the LAN interface where the hosts are). Why does it not meet the goal?
+  options:
+    - The implicit deny at the end blocks everyone else
+    - It is applied outbound on the LAN interface, so the hosts' outgoing traffic is not filtered
+    - The first line uses 10.1.1.76 with wildcard 0.0.0.255, which matches the whole subnet
+    - Extended ACLs must be placed close to the destination
+  answer: 2
+  explain: The first line uses 10.1.1.76 with wildcard 0.0.0.255, which matches the whole subnet. ACLs are read top-down, first match wins, with an implicit deny any at the end; direction is from the router's point of view.
+  tags:
+    - acl
+  level: 4
+  id: b58
+  source: ts-acl
+- type: mcq
+  prompt: |-
+    PCs in VLAN 20 get 169.254.x.x addresses. The DHCP server is **10.9.9.9** in the data centre, not on R1.
+
+    ```
+    R1# show running-config interface G0/0.20
+    interface G0/0.20
+     encapsulation dot1Q 20
+     ip address 192.168.20.1 255.255.255.0
+    !
+    interface G0/1
+     ip address 10.0.12.1 255.255.255.252
+    ```
+    What is wrong?
+  options:
+    - SW1's uplink to R1 is untrusted, so DHCP snooping drops the OFFERs
+    - There is no ip helper-address on G0/0.20, so DISCOVER broadcasts never leave the VLAN
+    - Every address in the pool is excluded
+    - The default-router is wrong
+  answer: 1
+  explain: There is no ip helper-address on G0/0.20, so DISCOVER broadcasts never leave the VLAN. 169.254.x.x (APIPA) means no OFFER reached the client.
+  tags:
+    - dhcp
+  level: 4
+  id: b59
+  source: ts-dhcp
+- type: mcq
+  prompt: |-
+    Hosts in 192.168.37.0/24 cannot reach the Internet; `show ip nat translations` is empty.
+
+    ```
+    interface G0/0
+     ip address 192.168.37.1 255.255.255.0
+     
+    interface G0/1
+     ip address 203.0.113.2 255.255.255.252
+     ip nat outside
+    access-list 1 permit 192.168.37.0 0.0.0.255
+    ip nat inside source list 1 interface G0/1 overload
+    ```
+    What is the fault?
+  options:
+    - overload is missing, so each host needs its own pool address
+    - G0/0 is missing ip nat inside
+    - inside and outside are swapped on the interfaces
+    - There is no default route
+  answer: 1
+  explain: G0/0 is missing ip nat inside.
+  tags:
+    - nat
+  level: 4
+  id: b60
+  source: ts-nat
+- type: short
+  kind: number
+  prompt: Host **10.161.241.17/16**. What is the number of usable host addresses?
+  answer:
+    - "65534"
+  explain: "/16 = mask 255.255.0.0, block size 65536 addresses. Subnet 10.161.0.0/16: hosts 10.161.0.1 - 10.161.255.254, broadcast 10.161.255.255, 65534 usable hosts."
+  tags:
+    - subnetting
+  id: b61
+  level: 2
+  source: subnet-facts
+- type: short
+  kind: ip
+  prompt: Host **10.81.40.225/20**. What is the network (subnet) address?
+  answer:
+    - 10.81.32.0
+  explain: "/20 = mask 255.255.240.0, block size 4096 addresses. Subnet 10.81.32.0/20: hosts 10.81.32.1 - 10.81.47.254, broadcast 10.81.47.255, 4094 usable hosts."
+  tags:
+    - subnetting
+  id: b62
+  level: 2
+  source: subnet-facts
+- type: mcq
+  prompt: Which subnet contains **192.168.7.41**?
+  options:
+    - 192.168.7.16/28
+    - 192.168.7.144/28
+    - 192.168.7.224/28
+    - 192.168.7.32/28
+  answer: 3
+  explain: Block size for /28 is 16; 192.168.7.41 falls in 192.168.7.32 - 192.168.7.47.
+  id: b63
+  level: 2
+  source: which-subnet
+- type: short
+  kind: ip
+  prompt: |-
+    R1's routing table:
+
+    ```
+    O   10.6.0.0/16 via 10.0.12.2
+    S   10.6.0.0/24 via 10.0.13.2
+    O   10.6.0.64/26 via 10.0.14.2
+    S   10.6.0.32/28 via 10.0.15.2
+    S*  0.0.0.0/0 via 198.51.100.1
+    ```
+
+    A packet arrives for **10.6.0.203**. What next-hop address does R1 use?
+  answer:
+    - 10.0.13.2
+  explain: "Matching routes: 10.6.0.0/16, 10.6.0.0/24, 0.0.0.0/0. The longest prefix, 10.6.0.0/24, wins: next hop 10.0.13.2."
+  tags:
+    - routing
+  id: b64
+  level: 3
+  source: longest-match
+- type: short
+  kind: ip
+  prompt: |-
+    R1's routing table:
+
+    ```
+    O   10.35.0.0/16 via 10.0.12.2
+    S   10.35.8.0/24 via 10.0.13.2
+    O   10.35.8.0/26 via 10.0.14.2
+    S   10.35.8.16/28 via 10.0.15.2
+    S*  0.0.0.0/0 via 198.51.100.1
+    ```
+
+    A packet arrives for **10.35.8.43**. What next-hop address does R1 use?
+  answer:
+    - 10.0.14.2
+  explain: "Matching routes: 10.35.0.0/16, 10.35.8.0/24, 10.35.8.0/26, 0.0.0.0/0. The longest prefix, 10.35.8.0/26, wins: next hop 10.0.14.2."
+  tags:
+    - routing
+  id: b65
+  level: 3
+  source: longest-match
+- type: mcq
+  prompt: "SW1 Gi0/1 is a trunk: `switchport trunk allowed vlan 20,40`, `switchport trunk native vlan 99`. PC on an access port in **VLAN 30** sends a broadcast. What happens on Gi0/1?"
+  options:
+    - Crosses with an 802.1Q tag, VLAN 1
+    - Crosses with an 802.1Q tag, VLAN 30
+    - "Dropped: the VLAN is not allowed on the trunk"
+    - Crosses untagged (it is the native VLAN)
+  answer: 2
+  explain: "Allowed: 20,40; native 99. VLAN 30 is not in the allowed list."
+  id: b66
+  level: 2
+  source: trunk-pass
+- type: mcq
+  prompt: |-
+    VLAN 1 bridge IDs:
+
+    - SW1: priority 24577, MAC 3f7d.c479.3868
+    - SW2: priority 28673, MAC 87a6.57d7.0181
+    - SW3: priority 32769, MAC ba55.7807.e31c
+    - SW4: priority 24577, MAC e994.500c.3d8d
+
+    Which switch becomes root bridge?
+  options:
+    - SW3
+    - SW1
+    - SW4
+    - SW2
+  answer: 1
+  explain: "Lowest bridge ID wins: lowest priority first, then lowest MAC address as the tie-breaker."
+  id: b67
+  level: 2
+  source: stp-root
+- type: mcq
+  prompt: |-
+    Four routers come up at the same time on one Ethernet segment:
+
+    - R1: priority 1, router ID 7.3.7.2
+    - R2: priority 0, router ID 5.4.1.4
+    - R3: priority 10, router ID 5.8.8.9
+    - R4: priority 1, router ID 3.4.6.3
+
+    Which router becomes the **BDR**?
+  options:
+    - R2
+    - R4
+    - R3
+    - R1
+  answer: 3
+  explain: "Highest priority wins, then highest router ID. Priority 0 never becomes DR or BDR. (Elections are not pre-emptive: this assumes they start together.)"
+  id: b68
+  level: 2
+  source: ospf-dr
+- type: mcq
+  prompt: |-
+    Extended ACL:
+
+    ```
+    10 permit icmp any any echo
+    20 permit tcp 10.2.0.0 0.0.0.127 any eq 443
+    30 deny tcp 10.2.0.0 0.0.0.255 host 192.168.30.50 eq 22
+    40 permit udp any host 192.168.30.53 eq 53
+    50 deny ip host 10.2.0.66 any
+    ```
+
+    Packet: **TCP from 10.2.0.247 to 192.168.30.50 port 80**. Which line decides it?
+  options:
+    - "Line 10: permit"
+    - "Line 20: permit"
+    - "Line 30: deny"
+    - "Line 40: permit"
+    - "Line 50: deny"
+    - "No line matches: implicit deny"
+  answer: 5
+  explain: No line matches, so the invisible "deny any" at the end drops it.
+  tags:
+    - acl
+  id: b69
+  level: 3
+  source: acl-match
+- type: mcq
+  prompt: |-
+    Extended ACL:
+
+    ```
+    10 permit udp any host 192.168.30.53 eq 53
+    20 permit icmp any any echo
+    30 deny ip host 10.9.8.66 any
+    40 deny tcp 10.9.8.0 0.0.0.255 host 192.168.30.50 eq 22
+    50 permit tcp 10.9.8.0 0.0.0.127 any eq 443
+    ```
+
+    Packet: **TCP from 10.9.8.114 to 203.0.113.80 port 443**. Which line decides it?
+  options:
+    - "Line 10: permit"
+    - "Line 20: permit"
+    - "Line 30: deny"
+    - "Line 40: deny"
+    - "Line 50: permit"
+    - "No line matches: implicit deny"
+  answer: 4
+  explain: Lines are checked top-down; line 50 is the first match, so the packet is permitted.
+  tags:
+    - acl
+  id: b70
+  level: 3
+  source: acl-match
+- type: short
+  kind: text
+  prompt: Write **2001:0db8:0000:57d7:0000:0000:e31c:500c** in its shortest valid form.
+  answer:
+    - 2001:db8:0:57d7::e31c:500c
+  explain: 'Drop leading zeros in each group and replace the longest run of all-zero groups (leftmost on a tie) with "::": 2001:db8:0:57d7::e31c:500c.'
+  tags:
+    - ipv6
+  id: b71
+  level: 1
+  source: ipv6-compress
+- type: short
+  kind: number
+  prompt: What is the default administrative distance of **RIP** routes on Cisco IOS?
+  answer:
+    - "120"
+  explain: "RIP: 120. Lower is more trusted."
+  id: b72
+  level: 1
+  source: admin-distance
+- type: mcq
+  prompt: |-
+    PC1 (192.168.10.10) cannot ping SRV (192.168.30.50). R1 G0/1 10.0.12.1/30 connects to R2 G0/1 10.0.12.2/30.
+
+    ```
+    R1# show ip route
+    C   192.168.10.0/24 is directly connected, G0/0
+    C   10.0.12.0/30 is directly connected, G0/1
+    S   192.168.30.0/24 [1/0] via 10.0.12.2
+
+    R1# show running-config | include ip route
+    ip route 192.168.30.0 255.255.255.0 10.0.12.2
+    ```
+    ```
+    R2# show ip route
+    C   10.0.12.0/30 is directly connected, G0/1
+    C   192.168.30.0/24 is directly connected, G0/0
+    S   192.168.10.0/24 [1/0] via 10.0.12.1
+    ```
+    ```
+    R2# show ip interface brief
+    Interface  IP-Address    Status                Protocol
+    G0/0       192.168.30.1  up                    up
+    G0/1       10.0.12.2     up                    up
+    ```
+    What is the cause?
+  options:
+    - "The routers are fine: check PC1's default gateway"
+    - R2 G0/0 (the server LAN) is shut down
+    - R1 has no route to 192.168.30.0/24
+    - R1's static route uses next hop 10.0.12.6, which R1 cannot reach, so the route is not installed
+  answer: 0
+  explain: "The routers are fine: check PC1's default gateway. Walk the packet both ways: every router on the path needs a route to the destination AND the reply needs a route back."
+  tags:
+    - routing
+  level: 4
+  id: b73
+  source: ts-routing
+- type: mcq
+  prompt: |-
+    R1 and R2 should be OSPF neighbours on G0/1.
+
+    ```
+    R1# show ip ospf interface g0/1
+    GigabitEthernet0/1 is up, line protocol is up
+      Internet Address 10.0.12.1/30, Area 0
+      Router ID 1.1.1.1, Network Type BROADCAST, Cost: 1
+      Timer intervals configured, Hello 10, Dead 40
+      IP MTU 1500
+    ```
+    ```
+    R2# show ip ospf interface g0/1
+    GigabitEthernet0/1 is up, line protocol is up
+      Internet Address 10.0.12.6/30, Area 0
+      Router ID 2.2.2.2, Network Type BROADCAST, Cost: 1
+      Timer intervals configured, Hello 10, Dead 40
+      IP MTU 1500
+    ```
+    ```
+    R1# show ip ospf neighbor
+    (no output)
+    ```
+    Why is there no FULL adjacency?
+  options:
+    - R2's interface is passive, so it sends no hellos
+    - Hello/dead timers do not match
+    - Authentication is on only on R2
+    - The two interfaces are in different subnets
+  answer: 3
+  explain: "The two interfaces are in different subnets. Neighbours must agree on: area, subnet/mask, hello/dead timers, authentication, MTU (else EXSTART), and have unique router IDs; passive interfaces send no hellos."
+  tags:
+    - ospf
+  level: 4
+  id: b74
+  source: ts-ospf-neighbor

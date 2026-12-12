@@ -47,3 +47,6 @@ Use **SSH**, never Telnet (clear text).
 - **IPsec** in brief (more in the VPN module): **ESP** (IP protocol 50) encrypts and authenticates; **AH** (51) only authenticates and breaks with NAT; **IKE** negotiates the keys. In **tunnel mode** the whole original packet is encrypted and a new outer IP header goes gateway to gateway. **GRE** tunnels without encryption.
 - `login block-for 120 attempts 3 within 60` blocks logins for 120 s after 3 failures in 60 s (slows brute force). `exec-timeout 5 0` logs idle sessions out after 5 minutes.
 - Keep a **local fallback** user: `aaa authentication login default group tacacs+ local` lets admins log in when the TACACS+ servers are unreachable.
+- Lines take **`access-class 10 in`**; `ip access-group` is for interfaces. Every ACL ends with an implicit deny, so a management ACL must permit every admin subnet.
+- AAA method lists are tried in order, but the next method is used only when a server **does not answer**; a server that rejects the password ends the login. Before `aaa new-model`, create a local user, or you can lock yourself out.
+- Attack words: **DDoS** (flood from many machines), **man-in-the-middle** (relays and reads traffic, e.g. via ARP spoofing), **dictionary** (tries a word list) vs **brute force** (tries every combination). MFA factors: know (password, PIN), have (phone app, token), are (fingerprint).

@@ -39,5 +39,9 @@ Wrong PSK, wrong security type (WPA3-only vs an old client), RADIUS unreachable 
 - Hiding the SSID (no broadcast) is not security: clients reveal it in probe requests. WPA2/WPA3 **transition mode** lets old clients join while new ones use WPA3.
 - **Rogue detection**: APs scan off-channel (or in monitor mode) for APs that are not yours.
 - Clients validate the RADIUS server's certificate; after a certificate change, devices that do not trust the new CA refuse to join.
+- **Evil twin**: a fake AP with your SSID. Clients that validate the RADIUS server certificate (802.1X) refuse it. **Deauth attacks** (spoofed deauthentication frames) are stopped by **PMF**.
+- **MAC filtering** is weak: MACs travel in clear text and are easy to spoof. A WPA2 passphrase is 8-63 characters; long and random resists dictionary attacks.
+- WLC GUI tabs: **General** (SSID, enable, interface/VLAN), **Security > Layer 2** (WPA2/WPA3, PSK or 802.1X), **Security > AAA Servers** (pick the RADIUS server for 802.1X). A RADIUS server can also assign a VLAN per user (VLAN override).
+- If RADIUS logs show nothing for a failed login, the request never arrived: check reachability from the WLC and the shared secret.
 
 > Exam traps: hiding the SSID and MAC filtering are not real security. WPA3-Personal = SAE.

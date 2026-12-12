@@ -43,3 +43,5 @@ WLC ports: service port (out-of-band), distribution ports (data, often a LAG), c
 - **dBm** is power relative to 1 mW: 0 dBm = 1 mW, +3 dB doubles, +10 dB multiplies by 10 (20 dBm = 100 mW). Closer to 0 is stronger: -55 dBm beats -75 dBm. SNR = signal - noise (-65 and -90 → 25 dB).
 - **Bridge/mesh** mode: APs link to a root AP over the air where cabling is hard.
 - More power is not better: big cells cause co-channel interference and clients that cannot answer back. Prefer more APs at moderate power (RRM on the WLC tunes channels and power).
+- **Monitor** mode only listens (rogue detection, no clients); **Sniffer** captures frames for an analyser. A FlexConnect AP that switches several VLANs locally needs a **trunk** port.
+- Voice wants an SNR of about **25 dB** or more: -60 dBm signal with -68 dBm noise (SNR 8) is choppy even with full bars.
