@@ -8,7 +8,7 @@ IPv6 has no broadcast. Instead there are a few address types, and you can recogn
 | **Unique local** | `fc00::/7` (in practice `fd`) | Private (RFC 1918) | Not routed on the Internet |
 | **Link-local** | `fe80::/10` | 169.254 (sort of) | Every IPv6 interface has one; never leaves the link; used by NDP and routing protocols |
 | **Multicast** | `ff00::/8` | Multicast/broadcast | One-to-many |
-| **Anycast** | (looks like unicast) | – | Same address on several devices; traffic goes to the nearest |
+| Anycast (v1.1 only) | (looks like unicast) | – | Same address on several devices; traffic goes to the nearest |
 | Loopback | `::1` | 127.0.0.1 | |
 | Unspecified | `::` | 0.0.0.0 | |
 
@@ -22,6 +22,15 @@ IPv6 has no broadcast. Instead there are a few address types, and you can recogn
 | `ff02::1:ffXX:XXXX` | **Solicited-node**: built from the last 24 bits of a unicast address; used to replace ARP |
 
 Example solicited-node: for `2001:db8::12:3456:789a`, the last 24 bits are `56:789a` → `ff02::1:ff56:789a`.
+
+### Link-local in use
+Routers send RAs from their link-local, so a host's **default gateway is an fe80:: address**. Routing protocols (OSPFv3) use link-locals for neighbours and next hops, so a transit link needs no global address. A static route with a link-local next hop must also name the exit interface (link-locals are only unique per link).
+
+### On IOS
+- `ipv6 enable`: turns on IPv6 and creates **only a link-local** address.
+- `ipv6 address 2001:db8:1:1::1/64`: adds a global address (the link-local is created too).
+- `show ipv6 interface brief`: each interface with its link-local and global addresses.
+- `show ipv6 interface g0/0`: addresses plus the multicast groups joined (ff02::1, ff02::1:ffXX:XXXX…).
 
 
 ### Also on the exam

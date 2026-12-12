@@ -11,6 +11,10 @@ Sends ICMP echo requests and waits for echo replies.
 
 The first ping to a new host often shows `.!!!!`: the first packet waited for ARP.
 
+Extended ping options on IOS (type `ping` alone for the interactive version):
+- `ping 10.2.2.2 source loopback0` – send from another address, which also tests the route **back** to it.
+- `ping 10.2.2.2 repeat 1000` – more packets; `size 1500 df-bit` – big packets that must not be fragmented (MTU test).
+
 ### traceroute
 Sends probes with **TTL = 1, 2, 3…** Each router that decrements the TTL to 0 sends back an **ICMP time exceeded**, which reveals its address. The destination answers last (port unreachable for UDP probes, or echo reply on Windows `tracert`).
 - `* * *` = no answer for that hop: lost, or a device that filters ICMP. If later hops answer, the path still works.
@@ -18,6 +22,10 @@ Sends probes with **TTL = 1, 2, 3…** Each router that decrements the TTL to 0 
 
 ### Packet capture
 Use **Wireshark** on a PC, or a **SPAN** (port mirror) on the switch to copy a port's traffic to a capture PC. Read it top to bottom: Ethernet → IP → TCP/UDP → app.
+```
+monitor session 1 source interface gi0/5
+monitor session 1 destination interface gi0/24
+```
 - TCP SYN with no reply → filtered or no route back.
 - SYN answered by **RST** → host is reachable, nothing listens on that port.
 - DNS query with no answer → DNS server or UDP 53 blocked.

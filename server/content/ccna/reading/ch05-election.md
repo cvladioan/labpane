@@ -1,12 +1,14 @@
 ### The idea
-Redundant switch links create **loops**, and Ethernet frames have no TTL, so a loop means a broadcast storm. **Spanning Tree (STP)** builds a loop-free tree by blocking some ports, and unblocks them if a link fails.
+Redundant switch links create **loops**, and Ethernet frames have no TTL. A loop causes three problems: **broadcast storms**, **MAC table instability** (the same MAC flaps between ports) and **duplicate frames**. **Spanning Tree (STP)** builds a loop-free tree by blocking some ports, and unblocks them if a link fails.
 
 ### Step 1: elect the root bridge
 Lowest **bridge ID** wins. Bridge ID = **priority** (default 32768 + VLAN ID) then **MAC** as a tie-breaker.
 Set it on purpose: `spanning-tree vlan 10 root primary` or `spanning-tree vlan 10 priority 4096` (multiples of 4096).
+`root primary` sets priority 24576, or 4096 below the current root's priority if 24576 would not win. `root secondary` sets 28672.
 
 ### Step 2: every other switch picks one root port
 The port with the lowest **root path cost** (sum of port costs toward the root). Ties broken by: lowest neighbour bridge ID → lowest neighbour port priority → lowest neighbour port number.
+**Port ID** = port priority (default **128**, steps of 16) + port number. Change it on the upstream switch with `spanning-tree vlan 10 port-priority 64`. Change a port's cost with `spanning-tree vlan 10 cost 10` (interface command; lower cost = more likely root port).
 
 | Speed | Cost |
 |---|---|

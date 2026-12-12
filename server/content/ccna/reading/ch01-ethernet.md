@@ -12,13 +12,19 @@ On a LAN, data travels inside **Ethernet frames**. A frame is an envelope: the o
 | Payload | 46–1500 bytes | The packet. Padded up to 46 if smaller. |
 | **FCS** | 4 bytes | A checksum (CRC). The receiver recalculates it; if it does not match, the frame is dropped. |
 
-Memory hook: **"To, From, Type, Data, Check."** Minimum frame 64 bytes, maximum 1518 (without a VLAN tag).
+Memory hook: **"To, From, Type, Data, Check."** Minimum frame 64 bytes, maximum 1518 (1522 with an 802.1Q tag). Frames under 64 bytes are **runts** and are dropped. The largest payload, 1500 bytes, is the **MTU**.
 
 ### MAC addresses
-- 48 bits, written in hex: Cisco style `0000.0a00.0011`, or `00:00:0a:00:00:11`.
+- 48 bits = **6 bytes** = 12 hex digits: Cisco style `0000.0a00.0011`, or `00:00:0a:00:00:11`.
 - First 24 bits = **OUI** (the vendor), last 24 bits = the NIC's own number.
 - `ffff.ffff.ffff` = **broadcast** (everyone in the VLAN).
-- If the lowest bit of the first byte is 1 it is **multicast** (e.g. `0100.5e..` for IPv4 multicast, `3333..` for IPv6).
+- If the lowest bit of the first byte is 1 it is **multicast** (e.g. `0100.5e..` for IPv4 multicast: `0100.5e00.0005` is 224.0.0.5, OSPF hellos; `3333..` for IPv6, `3333.0000.0001` = all nodes ff02::1).
+- Broadcast and multicast are only ever **destinations**. A source MAC with the group bit set is invalid.
+
+### Which MAC goes in the frame?
+- Destination on **my subnet** → the destination host's own MAC.
+- Destination on **another subnet** → the **default gateway's** MAC; the IP destination stays the far host.
+- A **switch** forwards the frame unchanged (it only adds or removes an 802.1Q tag on trunks). A **router** builds a new frame at every hop.
 
 ### On the map
 PC1 sends an ARP request to find PC3. The frame on the PC1–SW1 link is:

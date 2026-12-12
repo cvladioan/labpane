@@ -93,6 +93,88 @@ test('lab generators make valid tasks with checks for real lab nodes', () => {
   }
 });
 
+test('generator items are technically sound over many seeds', async () => {
+  const { networkOf, broadcastOf, inSubnet, prefixOfMask } = await import('./practice/ipv4.js');
+  const { expand6 } = await import('./practice/ipv6.js');
+  const { readFileSync } = await import('node:fs');
+  const each = (type: string, f: (it: ReturnType<typeof generate>, seed: number) => void) => { for (let s = 1; s <= 2000; s++) f(generate(type, s), s); };
+  const isHost = (ip: string, p: number) => ip !== networkOf(ip, p) && ip !== broadcastOf(ip, p);
+
+  each('subnet-facts', (it, s) => { const [, ip, p] = it.prompt.match(/\*\*([\d.]+)\/(\d+)\*\*/)!; assert.ok(isHost(ip, +p), `subnet-facts:${s} ${ip}/${p}`); });
+
+  each('local-or-remote', (it, s) => {
+    const [, ip, p, gw, dst] = it.prompt.match(/\*\*([\d.]+)\/(\d+)\*\*, default gateway \*\*([\d.]+)\*\*.*pings \*\*([\d.]+)\*\*/)!;
+    assert.ok(dst !== ip && dst !== gw && isHost(ip, +p) && isHost(dst, +p), `local-or-remote:${s}`);
+  });
+
+  each('ts-host-config', (it, s) => {
+    const rp = it.prompt.match(/interface is \*\*([\d.]+)\/(\d+)\*\*/)!;
+    const mask = prefixOfMask(it.prompt.match(/Subnet Mask[ .]*: ([\d.]+)/)![1]);
+    const ip = it.prompt.match(/IPv4 Address[ .]*: ([\d.]+)/)![1];
+    const srv = it.prompt.match(/file server \*\*([\d.]+)\*\*/);
+    // The mask symptom must follow from the mask: the server looks local to the PC but is not in its real subnet.
+    if (srv) assert.ok(inSubnet(srv[1], ip, mask) && !inSubnet(srv[1], rp[1], +rp[2]), `ts-host-config:${s}`);
+    // A PC in the wrong subnet also has its gateway "outside its subnet": only one option may say so.
+    assert.ok(!it.options!.some((o) => /gateway is not in the PC's subnet/.test(o)), `ts-host-config:${s} ambiguous`);
+  });
+
+  each('etherchannel-summary', (it, s) => {
+    const po = it.prompt.match(/Po1\((\w+)\)/)![1];
+    const members = [...it.prompt.matchAll(/Gi0\/\d\((\w)\)/g)].map((m) => m[1]);
+    assert.equal(po, members.includes('P') ? 'SU' : 'SD', `etherchannel-summary:${s}`);
+  });
+
+  each('longest-match', (it, s) => {
+    const dst = it.prompt.match(/packet arrives for \*\*([\d.]+)\*\*/)![1];
+    if ((it.answer as string[])[0] !== '198.51.100.1') return;
+    for (const [n, p] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['127.0.0.0', 8], ['172.16.0.0', 12], ['192.168.0.0', 16]] as const)
+      assert.ok(!inSubnet(dst, n, p), `longest-match:${s} default-route destination ${dst}`);
+  });
+
+  each('autoneg-result', (it, s) => assert.ok(!/speed 1000`.*duplex half/.test(it.prompt), `autoneg-result:${s}`));
+
+  each('ts-routing', (it, s) => {
+    const nh = it.prompt.match(/^ip route 192\.168\.30\.0 255\.255\.255\.0 ([\d.]+)/m)?.[1];
+    // A static route whose next hop is on no connected subnet is never installed.
+    if (nh && !inSubnet(nh, '10.0.12.0', 30)) assert.ok(!/^S .*192\.168\.30\.0/m.test(it.prompt), `ts-routing:${s}`);
+  });
+
+  each('ts-vlan-trunk', (it, s) => assert.ok(!/\bon\s+802\.1q\s+not-trunking/.test(it.prompt), `ts-vlan-trunk:${s}`));
+
+  // ip nat inside source ... interface X without overload gets overload added by IOS, so it is not a real fault.
+  each('ts-nat', (it, s) => assert.ok(!/source list \d+ interface \S+$/m.test(it.prompt), `ts-nat:${s}`));
+
+  each('rest-api', (it, s) => assert.ok(it.options!.length === 4 && new Set(it.options).size === 4, `rest-api:${s} ${it.options}`));
+
+  each('ospf-dr', (it, s) => { const rids = [...it.prompt.matchAll(/router ID ([\d.]+)/g)].map((m) => m[1]); assert.equal(new Set(rids).size, 4, `ospf-dr:${s}`); });
+
+  each('ts-ipv6', (it, s) => {
+    const cfg = it.prompt.match(/R1# show running-config \| include (\S+)\n([\s\S]*?)\n\n/)!;
+    const filter = new RegExp(cfg[1]);
+    for (const line of cfg[2].split('\n')) assert.match(line, filter, `ts-ipv6:${s} line "${line}" cannot pass the filter`);
+    const p64 = (a: string) => expand6(a)!.split(':').slice(0, 4).join(':');
+    const nets = [...cfg[2].matchAll(/ipv6 address ([0-9a-f:]+)\/64/g)].map((m) => p64(m[1]));
+    for (const m of cfg[2].matchAll(/^ipv6 route \S+ ([0-9a-f:]+)$/gm)) assert.ok(nets.includes(p64(m[1])), `ts-ipv6:${s} next hop ${m[1]} is on no R1 prefix`);
+  });
+
+  // Lab tasks must not already pass on the lab's starting config. Unknown outputs are simulated so the check passes
+  // (worst case), so a task passes this test only if a check really fails at the start.
+  const conf = (n: string) => { try { return readFileSync(new URL(`../../labs/ccna-routing/configs/${n}/frr.conf`, import.meta.url), 'utf8'); } catch { return ''; } };
+  const startOut = (node: string, cmd: string, absent: boolean) => {
+    if (cmd === 'show running-config') return conf(node);
+    if (cmd === 'show ip route') return [...conf(node).matchAll(/interface (\S+)\n(?: .*\n)*? ip address ([\d.]+)\/(\d+)/g)].map((m) => `C>* ${networkOf(m[2], +m[3])}/${m[3]} is directly connected, ${m[1]}`).join('\n');
+    if (cmd.startsWith('ping')) return absent ? '' : '5 packets transmitted, 5 packets received';
+    return ''; // no OSPF at the start
+  };
+  for (const type of Object.keys(generators).filter((t) => t.startsWith('lab-')))
+    for (let s = 1; s <= 300; s++) {
+      const it = generate(type, s);
+      const passes = it.checks!.every((c) => new RegExp(c.expect, 'm').test(startOut(c.node, c.command, !!c.absent)) !== !!c.absent);
+      assert.ok(!passes, `${type}:${s} already passes on the starting config`);
+    }
+  assert.ok(conf('R1').includes('10.0.12.1/30'), 'lab starting config found');
+});
+
 test('every module with generators has drills, and every generator in the course exists', () => {
   for (const m of loadCourse('ccna')!.chapters.flatMap((c) => c.modules))
     for (const g of m.generators) assert.ok(generators[g.type], `${m.id}: unknown generator ${g.type}`);

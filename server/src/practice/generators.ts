@@ -83,9 +83,10 @@ export const generators: Record<string, { title: string; gen: Gen }> = {
     title: 'Local or remote: ARP for the host or the gateway?',
     gen: (r) => {
       const p = r.pick([24, 25, 26, 27, 28, 29]);
-      const ip = privIp(r).split('.').slice(0, 3).join('.') + '.' + r.int(1, 126);
-      const net = networkOf(ip, p);
       const size = 2 ** (32 - p);
+      // The PC's own address is a host, never its subnet's network or broadcast address.
+      const ip = intToIp(ipToInt(networkOf(privIp(r).split('.').slice(0, 3).join('.') + '.' + r.int(1, 126), p)) + r.int(1, size - 2));
+      const net = networkOf(ip, p);
       const same = r.next() < 0.5;
       const gw = intToIp(ipToInt(net) + 1) === ip ? intToIp(ipToInt(net) + 2) : intToIp(ipToInt(net) + 1);
       // Never the PC itself or its gateway: either would make two answers right.
@@ -178,7 +179,8 @@ export const generators: Record<string, { title: string; gen: Gen }> = {
         { net: '0.0.0.0', p: 0, nh: '198.51.100.1', code: 'S*' },
       ].map((x) => ({ ...x, net: networkOf(x.net, x.p) }));
       const pickNet = r.pick(routes);
-      const dst = r.next() < 0.2 || pickNet.p === 0 ? `172.${r.int(16, 31)}.${r.int(0, 255)}.${r.int(1, 254)}` : intToIp(ipToInt(pickNet.net) + r.int(1, Math.min(2 ** (32 - pickNet.p) - 2, 250)));
+      // Only the default route covers a public (documentation) address.
+      const dst = r.next() < 0.2 || pickNet.p === 0 ? `203.0.113.${r.int(1, 254)}` : intToIp(ipToInt(pickNet.net) + r.int(1, Math.min(2 ** (32 - pickNet.p) - 2, 250)));
       const match = routes.filter((x) => inSubnet(dst, x.net, x.p)).sort((x, y) => y.p - x.p)[0];
       const table = routes.map((x) => `${x.code.padEnd(3)} ${x.net}/${x.p} via ${x.nh}`).join('\n');
       return {
@@ -324,7 +326,14 @@ export const generators: Record<string, { title: string; gen: Gen }> = {
   'ospf-dr': {
     title: 'OSPF DR/BDR election',
     gen: (r) => {
-      const rs = ['R1', 'R2', 'R3', 'R4'].map((n) => ({ n, prio: r.pick([1, 1, 1, 0, 10, 255]), rid: `${r.int(1, 9)}.${r.int(1, 9)}.${r.int(1, 9)}.${r.int(1, 9)}` }));
+      const rids: string[] = [];
+      const rs = ['R1', 'R2', 'R3', 'R4'].map((n) => {
+        const prio = r.pick([1, 1, 1, 0, 10, 255]);
+        let rid = '';
+        while (!rid || rids.includes(rid)) rid = `${r.int(1, 9)}.${r.int(1, 9)}.${r.int(1, 9)}.${r.int(1, 9)}`; // router IDs are unique
+        rids.push(rid);
+        return { n, prio, rid };
+      });
       const elig = rs.filter((x) => x.prio > 0).sort((a, b) => b.prio - a.prio || ipToInt(b.rid) - ipToInt(a.rid));
       const askBdr = r.next() < 0.4 && elig.length > 1;
       const right = elig.length ? (askBdr ? elig[1].n : elig[0].n) : 'None';

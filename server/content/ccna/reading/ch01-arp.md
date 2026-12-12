@@ -15,7 +15,18 @@ Example: PC1 is 192.168.10.11/24.
 ### What ARP looks like
 - **Request**: broadcast (`ffff.ffff.ffff`), "Who has 192.168.10.13? Tell 192.168.10.11".
 - **Reply**: unicast, straight back to the asker: "192.168.10.13 is at 0000.0a00.0013".
-- Both sides cache the answer. On Windows `arp -a`, on Cisco `show ip arp` (default timeout 4 hours).
+- Both sides cache the answer. On Windows `arp -a`, on Linux `ip neigh`, on Cisco `show ip arp` (default timeout 4 hours = 240 minutes). `clear arp-cache` empties the IOS cache.
+- Cisco drops the packet that triggered the ARP, which is why the first ping to a new host often shows one timeout (`.!!!!`).
+
+### Reading `show ip arp`
+```
+Protocol  Address      Age (min)  Hardware Addr   Type  Interface
+Internet  10.1.1.1         -      0000.0c11.1111  ARPA  Gi0/0
+Internet  10.1.1.10        3      0000.0a00.0010  ARPA  Gi0/0
+Internet  10.1.1.20        0      Incomplete      ARPA
+```
+- Age **`-`** = one of the router's **own** interface addresses (never ages).
+- **Incomplete** = the router sent an ARP request but got **no reply** (host down, wrong VLAN, wrong subnet on the host).
 - **Gratuitous ARP**: a host announces its own IP-to-MAC mapping without being asked (after boot or failover).
 
 ### On the map
@@ -24,8 +35,8 @@ PC1's ARP cache is empty and it wants PC3 (same VLAN, same subnet). It broadcast
 
 ### Also on the exam
 - **Gratuitous ARP (GARP)**: a host or router announces its own IP-to-MAC mapping without being asked. Used after an address change and by FHRPs (HSRP, VRRP) when a new router takes over the virtual MAC, so switches relearn the port.
-- **Proxy ARP**: a router answers ARP for a remote address with its own MAC. It hides a wrong mask, so many designs turn it off (`no ip proxy-arp`).
-- **Dynamic ARP Inspection (DAI)** drops ARP replies that do not match the DHCP snooping table (stops ARP spoofing). Covered in Layer 2 security.
+- **Proxy ARP**: a router answers ARP for a remote address with its own MAC. It is **on by default** in IOS and hides a host with a too-short mask, so many designs turn it off (`no ip proxy-arp` on the interface). With it off, that host ARPs for the "local" address and nobody answers.
+- **ARP spoofing**: ARP has no authentication, so a host that receives a (gratuitous) ARP simply updates its cache. An attacker claims the gateway's IP with its own MAC and gets everyone's off-subnet traffic. **Dynamic ARP Inspection (DAI)** drops ARP messages that do not match the DHCP snooping table. Covered in Layer 2 security.
 - An ACL on a router never filters ARP: ARP is not IP. `show ip arp` (router) and `arp -a` (PC) show the cache.
 
 > Exam traps: you never ARP for a remote host. The first ping to a new host often loses one packet while ARP resolves. A wrong mask changes the local/remote decision.

@@ -26,6 +26,10 @@ Usable hosts = 2^(host bits) − 2 (network and broadcast).
 | /26 | 62 |
 | /24 | 254 |
 
-A **/31** has 2 addresses and no broadcast: allowed on point-to-point links. A **/32** is a single host.
+A **/31** has 2 addresses and no broadcast: allowed on point-to-point links (RFC 3021). A **/32** is a single host.
 
-> Exam traps: in /20 or /22 the interesting octet is the 3rd, so the 4th octet of the network is 0 and of the broadcast is 255. Always subtract 2 for hosts.
+### Splitting a network
+- Number of subnets = 2^(new prefix − old prefix). A /24 split into /26s = 2² = **4** subnets. To get N equal subnets, borrow enough bits: 4 subnets = 2 bits, so a /16 becomes /18s.
+- The subnets are spaced one block apart, so the **Nth subnet** = first network + (N − 1) × block. 192.168.1.0/24 in /27s (block 32): .0, .32, .64, **.96** is the 4th.
+
+> Exam traps: in /20 or /22 the interesting octet is the 3rd, so the 4th octet of the network is 0 and of the broadcast is 255. Always subtract 2 for hosts. An address ending in .255 can be a normal host (192.168.0.255/23 is). IOS refuses an interface address that overlaps another interface's subnet ("% ... overlaps with ...").
