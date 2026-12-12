@@ -318,6 +318,42 @@ modules:
     options: ['Low SNR (8 dB): too much noise or interference', RSSI is too weak for a voice call, The SSID is hidden from the client, The AP tunnels voice in CAPWAP]
     answer: 0
     explain: Voice wants SNR around 25 dB or more.
+  - id: wl1
+    type: lab
+    lab: wlc-lab
+    level: 1
+    prompt: 'Wireless controller lab: on the WLC console, check which access points have joined (show ap summary). Then on AP1, look at its CAPWAP state (show capwap). What does the AP need to reach to join?'
+    hints:
+    - 'WLC: `show ap summary`, `show sysinfo`.'
+    - 'AP1: `show capwap`.'
+    checks:
+    - node: WLC
+      command: show ap summary
+      expect: ^AP1\s+2\s+AIR-AP
+      label: AP1 has joined the WLC
+    explain: 'A lightweight AP is managed by the WLC: it finds the controller''s management address and builds a CAPWAP tunnel to it (UDP 5246 control, 5247 data). It only needs IP reachability to the WLC, so its switch port is a plain access port.'
+  - id: wl2
+    type: lab
+    lab: wlc-lab
+    level: 3
+    prompt: The WLC will carry staff traffic too, so its switch port must become a trunk. Make SW1 Gi0/1 a trunk that allows only VLANs 10 and 99, with VLAN 99 as the native VLAN (the WLC's management address stays untagged). AP1 must stay joined.
+    hints:
+    - '`interface g0/1`, `switchport mode trunk`, `switchport trunk allowed vlan 10,99`, `switchport trunk native vlan 99`.'
+    - Check with `show interfaces trunk`, and `show ap summary` on the WLC.
+    checks:
+    - node: SW1
+      command: show interfaces trunk
+      expect: ^Gi0/1\s+on\s+802\.1q\s+trunking\s+99
+      label: Gi0/1 trunks with native VLAN 99
+    - node: SW1
+      command: show running-config interface g0/1
+      expect: ^ switchport trunk allowed vlan 10,99$
+      label: Only VLANs 10 and 99 are allowed
+    - node: WLC
+      command: show ap summary
+      expect: ^AP1\s
+      label: AP1 is still joined
+    explain: 'A WLC connects on a trunk: one VLAN per dynamic interface (here staff on VLAN 10) plus its management VLAN. Lightweight APs in local mode stay on access ports; only FlexConnect APs that switch traffic locally need a trunk.'
 - id: ch10-security
   title: WLAN security and configuration
   topology: ccna-wireless
@@ -694,3 +730,117 @@ modules:
     options: [PMF (802.11w), SSID hiding, RRM, FlexConnect]
     answer: 0
     explain: Protected management frames.
+  - id: wl3
+    type: lab
+    lab: wlc-lab
+    level: 2
+    prompt: 'Wireless controller lab: staff clients must land in VLAN 10. On the WLC, create the dynamic interface staff on VLAN 10 with the address 10.0.10.5/24 and the gateway 10.0.10.1.'
+    hints:
+    - '`config interface create staff 10`'
+    - '`config interface address dynamic-interface staff 10.0.10.5 255.255.255.0 10.0.10.1`, then `show interface summary`.'
+    checks:
+    - node: WLC
+      command: show interface summary
+      expect: ^staff\s+1\s+10\s+10\.0\.10\.5\s+Dynamic
+      label: Dynamic interface staff is on VLAN 10 with 10.0.10.5
+    explain: A WLAN is mapped to an interface, and the interface decides the VLAN its clients join. That is how one SSID lands in the staff VLAN and another in the guest VLAN.
+  - id: wl4
+    type: lab
+    lab: wlc-lab
+    level: 2
+    prompt: Create WLAN 1 with the profile STAFF and the SSID Staff-WiFi, map it to the staff interface, secure it with WPA2 Personal (PSK) using the key Sup3rSecret!, and enable it.
+    hints:
+    - '`config wlan create 1 STAFF Staff-WiFi`, `config wlan interface 1 staff`.'
+    - 'New WLANs default to 802.1X: `config wlan security wpa akm 802.1x disable 1`, `config wlan security wpa akm psk enable 1`, `config wlan security wpa akm psk set-key ascii Sup3rSecret! 1`, then `config wlan enable 1`.'
+    checks:
+    - node: WLC
+      command: show wlan 1
+      expect: ^Status\.+ Enabled$
+      label: WLAN 1 is enabled
+    - node: WLC
+      command: show wlan 1
+      expect: ^Interface\.+ staff$
+      label: WLAN 1 uses the staff interface
+    - node: WLC
+      command: show wlan 1
+      expect: ^ +PSK\.+ Enabled$
+      label: Key management is PSK
+    - node: WLC
+      command: show wlan 1
+      expect: ^ +802\.1x\.+ Disabled$
+      label: 802.1X is off for this WLAN
+    - node: WLC
+      command: show wlan 1
+      expect: ^ +WPA2 \(RSN IE\)\.+ Enabled$
+      label: WPA2 is on
+    explain: 'WPA2 Personal = WPA2 with a pre-shared key: everyone shares one passphrase. The WLC refuses to enable a PSK WLAN without a key, and most WLAN settings can only change while the WLAN is disabled.'
+  - id: wl5
+    type: lab
+    lab: wlc-lab
+    level: 3
+    prompt: Add the RADIUS server 10.0.99.50 (port 1812, shared secret R4dius!) as server 1, then create WLAN 2 with the profile CORP and the SSID Corp, using WPA2 Enterprise (802.1X) against that server. Enable it.
+    hints:
+    - '`config radius auth add 1 10.0.99.50 1812 ascii R4dius!`'
+    - '`config wlan create 2 CORP Corp` (WPA2 + 802.1X is already the default), `config wlan radius_server auth add 2 1`, `config wlan enable 2`.'
+    checks:
+    - node: WLC
+      command: show radius summary
+      expect: ^1\s+NM\s+10\.0\.99\.50\s+1812
+      label: RADIUS server 1 is 10.0.99.50:1812
+    - node: WLC
+      command: show wlan 2
+      expect: ^ +802\.1x\.+ Enabled$
+      label: WLAN 2 uses 802.1X
+    - node: WLC
+      command: show wlan 2
+      expect: Authentication\.+ 1 10\.0\.99\.50 1812
+      label: WLAN 2 authenticates against the RADIUS server
+    - node: WLC
+      command: show wlan 2
+      expect: ^Status\.+ Enabled$
+      label: WLAN 2 is enabled
+    explain: WPA2 Enterprise gives each user their own login, checked by a RADIUS server with 802.1X (EAP). The WLC is the authenticator, the RADIUS server the authentication server, the laptop the supplicant.
+  - id: wl6
+    type: lab
+    lab: wlc-lab
+    level: 3
+    prompt: 'Upgrade WLAN 1 (Staff-WiFi) from WPA2 Personal to WPA3 Personal: WPA3 with SAE instead of PSK. It must be enabled again at the end.'
+    hints:
+    - 'Disable it first: `config wlan disable 1`.'
+    - '`config wlan security wpa wpa2 disable 1`, `config wlan security wpa wpa3 enable 1`, `config wlan security wpa akm psk disable 1`, `config wlan security wpa akm sae enable 1`, `config wlan enable 1`.'
+    checks:
+    - node: WLC
+      command: show wlan 1
+      expect: ^ +WPA3 \(WPA3 IE\)\.+ Enabled$
+      label: WPA3 is on
+    - node: WLC
+      command: show wlan 1
+      expect: ^ +SAE\.+ Enabled$
+      label: Key management is SAE
+    - node: WLC
+      command: show wlan 1
+      expect: ^ +PSK\.+ Disabled$
+      label: PSK is off
+    - node: WLC
+      command: show wlan 1
+      expect: ^Status\.+ Enabled$
+      label: WLAN 1 is enabled again
+    explain: 'WPA3 Personal replaces the PSK handshake with SAE (Simultaneous Authentication of Equals): an attacker who captures the handshake cannot test passwords offline, and each session gets forward secrecy.'
+  - id: wl7
+    type: lab
+    lab: wlc-broken
+    level: 4
+    prompt: 'Troubleshoot: AP1 is cabled to SW1 Fa0/2 and powered, but it never joins the WLC. Find out why and fix it so that show ap summary lists AP1.'
+    hints:
+    - On AP1, `show capwap` and `ping 10.0.99.10`. Which VLAN is Fa0/2 in?
+    - '`show interfaces status` or `show vlan brief` on SW1: the AP must be in the management VLAN 99 (or able to route to it).'
+    checks:
+    - node: WLC
+      command: show ap summary
+      expect: ^AP1\s
+      label: AP1 has joined the WLC
+    - node: SW1
+      command: show running-config interface fa0/2
+      expect: ^ switchport access vlan 99$
+      label: Fa0/2 is in VLAN 99
+    explain: An AP that cannot reach its controller stays in CAPWAP discovery. Here its port was left in VLAN 1, where nothing answers for 10.0.99.0/24. Fixing the access VLAN brings the tunnel up.

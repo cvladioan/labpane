@@ -9,6 +9,7 @@ import { newDevice, parseIfName, findIface, type SimState, type DeviceKind } fro
 import { ospfUpdate } from './ospf.js';
 import { drainLogs } from './net.js';
 import { execLine, newSession, prompt, help, complete, type Session } from './cli.js';
+import { newWlc } from './apps.js';
 
 export interface SimLabDef {
   id: string;
@@ -16,7 +17,9 @@ export interface SimLabDef {
   title: string;
   description: string;
   cli?: string;
-  devices: Record<string, { kind: DeviceKind; model?: string; config?: string[]; ip?: string; mask?: string; gw?: string; dhcp?: boolean; services?: number[]; mac?: string; ip6?: string; gw6?: string; auto6?: boolean }>;
+  devices: Record<string, { kind: DeviceKind; model?: string; config?: string[]; ip?: string; mask?: string; gw?: string; dhcp?: boolean; services?: number[]; mac?: string; ip6?: string; gw6?: string; auto6?: boolean;
+    // appliances on a host: 'api' controller (user/pass), 'wlc' wireless controller (mgmtVlan), 'ap' access point (wlc = controller address)
+    role?: 'api' | 'wlc' | 'ap'; user?: string; pass?: string; mgmtVlan?: number; wlc?: string }>;
   links: [string, string, string, string][]; // devA, ifA, devB, ifB (short names are fine)
   run?: [string, string][]; // [device, exec command] run after the configs, e.g. a PC pinging to leave a port err-disabled
   topology?: Topology;
@@ -52,6 +55,15 @@ export function buildLab(def: SimLabDef, now = Date.now()): SimState {
         Object.assign(dev.host, { ip6: a, len6: Number(len ?? 64), gw6: d.gw6 });
       }
       if (d.mac) dev.ifaces[0].mac = d.mac;
+      if (d.role === 'api') {
+        dev.host.api = { user: d.user ?? 'devnet', pass: d.pass ?? 'Labpane1', tokens: [], log: [] };
+        dev.host.services = [...new Set([...(d.services ?? []), 443])];
+      }
+      if (d.role === 'wlc') {
+        dev.host.wlc = newWlc();
+        dev.host.wlc.ifaces.management = { vlan: d.mgmtVlan ?? 0, ip: d.ip, mask: d.mask, gw: d.gw };
+      }
+      if (d.role === 'ap') dev.host.ap = { wlc: d.wlc ?? '' };
     }
     st.devices[name] = dev;
   }

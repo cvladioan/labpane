@@ -7,6 +7,7 @@ import { execLine, newSession, help, complete, prompt, type Session } from './si
 import { buildLab, execForCheck, simDefs } from './sim/labs.js';
 import { loadCourse } from './practice/course.js';
 import { fmt6, linkLocalOf, parse6, withEui } from './sim/v6.js';
+import { deviceId, serialOf } from './sim/apps.js';
 
 function lab(devs: [string, DeviceKind][], links: [string, string, string, string][]): SimState {
   const st: SimState = { devices: {}, links: [] };
@@ -589,6 +590,21 @@ test('OSPF: adjacency rules, DR election, SPF, defaults, distance, running-confi
 });
 
 const SOLUTIONS: Record<string, [string, string[]][]> = {
+  'ch11-sdn/api1': [['PC1', ['curl -k -X POST -u devnet:Labpane1 https://10.10.10.50/api/v1/auth/token']]],
+  'ch11-sdn/api2': [['PC1', ['curl -k -H "X-Auth-Token: $TOKEN" https://10.10.10.50/api/v1/network-device']], ['SW2', ['conf t', 'int g0/1', 'description $SERIAL:SW1', 'end']]],
+  'ch11-sdn/api3': [['SW2', ['conf t', 'ip default-gateway 192.168.10.1', 'end']]],
+  'ch11-data/api4': [['PC1', ['curl -k -H "X-Auth-Token: $TOKEN" https://10.10.10.50/api/v1/network-device/$ID:SW2/vlan']]],
+  'ch11-data/api5': [['PC1', [`curl -k -X POST -H "X-Auth-Token: $TOKEN" -H "Content-Type: application/json" -d '{"vlanId": 30, "name": "VOICE"}' https://10.10.10.50/api/v1/network-device/$ID:SW1/vlan`]]],
+  'ch11-data/api6': [['PC1', [`curl -k -X POST -H "X-Auth-Token: $TOKEN" -H "Content-Type: application/json" -d '{"vlanId": 40, "name": "CAMERAS"}' https://10.10.10.50/api/v1/network-device/$ID:SW1/vlan`]]],
+  'ch11-data/api7': [['PC1', [`curl -k -X PUT -H "X-Auth-Token: $TOKEN" -H "Content-Type: application/json" -d '{"name": "Fa0/5", "description": "UNUSED", "adminStatus": "DOWN"}' https://10.10.10.50/api/v1/network-device/$ID:SW2/interface`]]],
+  'ch11-data/api8': [['PC1', ['curl -k -X DELETE -H "X-Auth-Token: $TOKEN" https://10.10.10.50/api/v1/network-device/$ID:SW1/vlan/30']]],
+  'ch10-rf/wl1': [],
+  'ch10-rf/wl2': [['SW1', ['conf t', 'int g0/1', 'sw mode trunk', 'sw trunk allowed vlan 10,99', 'sw trunk native vlan 99', 'end']]],
+  'ch10-security/wl3': [['WLC', ['config interface create staff 10', 'config interface address dynamic-interface staff 10.0.10.5 255.255.255.0 10.0.10.1']]],
+  'ch10-security/wl4': [['WLC', ['config wlan create 1 STAFF Staff-WiFi', 'config wlan interface 1 staff', 'config wlan security wpa akm 802.1x disable 1', 'config wlan security wpa akm psk enable 1', 'config wlan security wpa akm psk set-key ascii Sup3rSecret! 1', 'config wlan enable 1']]],
+  'ch10-security/wl5': [['WLC', ['config radius auth add 1 10.0.99.50 1812 ascii R4dius!', 'config wlan create 2 CORP Corp', 'config wlan radius_server auth add 2 1', 'config wlan enable 2']]],
+  'ch10-security/wl6': [['WLC', ['config wlan disable 1', 'config wlan security wpa wpa2 disable 1', 'config wlan security wpa wpa3 enable 1', 'config wlan security wpa akm psk disable 1', 'config wlan security wpa akm sae enable 1', 'config wlan enable 1']]],
+  'ch10-security/wl7': [['SW1', ['conf t', 'int fa0/2', 'sw access vlan 99', 'end']]],
   'ch04-access/sim1': [['SW1', ['conf t', 'vlan 10', 'name SALES', 'vlan 20', 'name HR', 'end']]],
   'ch04-access/sim2': [['SW1', ['conf t', 'int range fa0/1 - 2', 'sw mode access', 'sw access vlan 10', 'int range fa0/3 - 4', 'sw mode access', 'sw access vlan 20', 'end']]],
   'ch04-access/sim3': [],
@@ -773,7 +789,13 @@ test('simulator lab items: checks fail before and pass after the model answer', 
         if (sol.length && !sol.every(([dev]) => st.devices[dev].kind === 'host')) {
           assert.ok(results().some((r) => !r.ok), `${it.id}: all checks already pass before the answer`);
         }
-        for (const [dev, lines] of sol) run(st, dev, lines);
+        // API answers carry live values: $TOKEN (the newest token), $ID:<dev> and $SERIAL:<dev> from the controller's view
+        const fill = (l: string) =>
+          l
+            .replace('$TOKEN', () => Object.values(st.devices).find((x) => x.host?.api)?.host?.api?.tokens.at(-1) ?? 'none')
+            .replace(/\$ID:(\w+)/, (_, n) => deviceId(st.devices[n]))
+            .replace(/\$SERIAL:(\w+)/, (_, n) => serialOf(st.devices[n]));
+        for (const [dev, lines] of sol) run(st, dev, lines.map(fill));
         for (const r of results()) assert.ok(r.ok, `${it.id}: "${r.label}" failed after the model answer:\n${r.out}`);
       }
     }

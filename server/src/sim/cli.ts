@@ -5,6 +5,7 @@ import {
   type Device, type Iface, type SimState, type Acl, type PortSecurity, type NatConfig,
   newDevice,
 } from './model.js';
+import { apConsole, apiConsole, curl, wlcLine, WLC_PROMPT } from './apps.js';
 import {
   baseMac, carries, l3Ifaces, lineStatus, linkUp, logChanges, opMode, peerOf, ping, probe, protoUp, routingTable,
   snapshot, timestamp, vlanExists, type RouteEntry, l2Ports, physUp, logicalOf, bundleState, members, poOf, channelProto,
@@ -148,7 +149,9 @@ function promptOf(d: Device, mode: Mode) {
 }
 export const prompt = (st: SimState, s: Session) => {
   const d = st.devices[s.dev];
-  if (s.confirm) return 'Reset ALL OSPF processes? [no]: ';
+  if (s.confirm === 'clear-ospf' || s.confirm === 'clear-ospf6') return 'Reset ALL OSPF processes? [no]: ';
+  if (s.confirm) return '';
+  if (d.host?.wlc) return WLC_PROMPT;
   return d.kind === 'host' ? `${d.name}>` : promptOf(d, s.mode);
 };
 
@@ -3287,6 +3290,8 @@ function runCommand(st: SimState, d: Device, sess: Session, line: string, pr: st
 
 export function help(st: SimState, sess: Session, line: string): string {
   const d = st.devices[sess.dev];
+  if (d.host?.wlc) return wlcLine(st, d, 'help', Date.now());
+  if (d.host?.api) return apiConsole(d, 'help');
   if (d.kind === 'host') return hostHelp();
   const bar = line.lastIndexOf('|');
   if (bar >= 0) {
@@ -4037,6 +4042,8 @@ function hostHelp() {
     '  arp -d                           clear the ARP cache',
     '  telnet <ip> [port]               test a TCP connection (default port 23)',
     '  curl <ip>                        fetch a web page (TCP port 80)',
+    '  curl -X <METHOD> -H "Name: value" -d \'{json}\' -u user:pass https://<ip>/<path>',
+    '                                   call a REST API (the controller in the automation labs)',
     '  macaddress <xxxx.xxxx.xxxx>      change this PC\'s MAC address (lab tool)',
     '  ssh <user>@<ip>                  test an SSH login (TCP port 22)',
     '  snmpget <ip> <community> [object]   read sysName, sysLocation, sysContact or sysUpTime',
@@ -4062,7 +4069,21 @@ function hostLine(st: SimState, d: Device, line: string, now: number): string {
   const h = (d.host ??= {});
   const f = d.ifaces[0];
   const out: string[] = [];
+  if (h.wlc) return wlcLine(st, d, line, now);
+  if (h.api && ['apilog', 'help', '?'].includes(cmd)) return apiConsole(d, line);
+  if (h.ap) {
+    const r = apConsole(st, d, line, now);
+    if (r !== undefined) return r;
+  }
   if (cmd === 'help' || cmd === '?') return hostHelp();
+  if (cmd === 'curl') {
+    const r = curl(st, d, line, now, (dev, lines) => {
+      const s = newSession(dev, 'config');
+      for (const l of [...lines, 'end']) execLine(st, s, l, now);
+      return '';
+    });
+    if (r !== undefined) return r;
+  }
   if (cmd === 'ipconfig' && /^\/renew$/i.test(t[1] ?? '')) {
     if (h.ip && !h.dhcp) return 'The operation failed as no adapter is in the state permissible for this operation.\n(This PC has a static address. Type ipconfig /renew again after ipconfig /release to switch it to DHCP.)\n';
     const ack = dhcpRenew(st, d, now);

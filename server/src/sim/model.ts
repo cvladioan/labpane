@@ -200,7 +200,12 @@ export interface Device {
   domainLookup: boolean;
   extra: string[]; // accepted global lines we do not model, kept in running-config
   lines: { con: string[]; vty: string[] };
-  host?: { ip?: string; mask?: string; gw?: string; dns?: string; dhcp?: boolean; services?: number[]; syslog?: string[]; ip6?: string; len6?: number; gw6?: string; auto6?: boolean; slaac6?: boolean };
+  host?: {
+    ip?: string; mask?: string; gw?: string; dns?: string; dhcp?: boolean; services?: number[]; syslog?: string[]; ip6?: string; len6?: number; gw6?: string; auto6?: boolean; slaac6?: boolean;
+    api?: import('./apps.js').ApiState; // a network controller with a REST API
+    wlc?: import('./apps.js').WlcState; // a wireless LAN controller (its console is the WLC CLI)
+    ap?: { wlc: string }; // an access point and the controller address it joins
+  };
   arp: ArpEntry[];
   mac: MacEntry[];
   startup?: string; // saved running-config text

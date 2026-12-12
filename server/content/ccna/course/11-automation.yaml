@@ -159,6 +159,56 @@ modules:
     options: [The request was queued; poll the task for the result, The change is complete and saved, Authentication failed; send a new token, The resource was deleted]
     answer: 0
     explain: Async APIs are common in controllers.
+  - id: api1
+    type: lab
+    lab: api-lab
+    level: 1
+    prompt: 'Controller lab: from PC1, ask the controller CTRL for an API token. POST to https://10.10.10.50/api/v1/auth/token with the user devnet and the password Labpane1 (HTTP Basic auth). Keep the token it returns: every other call needs it.'
+    hints:
+    - '`curl -k -X POST -u devnet:Labpane1 https://10.10.10.50/api/v1/auth/token` on PC1.'
+    - -u sends the user and password as HTTP Basic auth; -k accepts the lab controller's self-signed certificate.
+    checks:
+    - node: CTRL
+      command: apilog
+      expect: PC1  POST /api/v1/auth/token  200
+      label: The controller issued a token to PC1
+    explain: 'Controllers protect their northbound REST API: you log in once, get a token, then send it with every request (here in an X-Auth-Token header). That is the same pattern as Catalyst Center (DNA Center).'
+  - id: api2
+    type: lab
+    lab: api-lab
+    level: 2
+    prompt: 'Read the inventory: GET https://10.10.10.50/api/v1/network-device with your token in an X-Auth-Token header. Then, on SW2, set the description of Gi0/1 to the serial number the controller reports for SW1.'
+    hints:
+    - '`curl -k -H "X-Auth-Token: <token>" https://10.10.10.50/api/v1/network-device`'
+    - 'Find the object whose "hostname" is "SW1" and copy its "serialNumber". On SW2: `interface g0/1`, `description <serial>`.'
+    checks:
+    - node: CTRL
+      command: apilog
+      expect: GET /api/v1/network-device  200
+      label: PC1 read the device inventory
+    - node: SW2
+      command: show running-config interface g0/1
+      expect: ^ description FOC2434783XW$
+      label: SW2 Gi0/1 is described with SW1's serial number
+    explain: 'The response is JSON: an object with a "response" key holding a list (array) of device objects, one per device, each with key/value pairs. Reading the right value out of nested JSON is exactly what exam questions ask.'
+  - id: api3
+    type: lab
+    lab: api-lab
+    level: 4
+    prompt: The inventory shows SW2 as "Unreachable", so the controller cannot push changes to it. Find out why from SW2 itself and fix it, so that SW2 can reach the controller at 10.10.10.50.
+    hints:
+    - 'Compare SW1 and SW2: `show running-config | include default-gateway`.'
+    - A layer 2 switch needs `ip default-gateway 192.168.10.1` to answer anything outside its own subnet.
+    checks:
+    - node: SW2
+      command: ping 10.10.10.50
+      expect: '!!!!'
+      label: SW2 reaches the controller
+    - node: SW2
+      command: show running-config | include default-gateway
+      expect: ^ip default-gateway 192\.168\.10\.1$
+      label: SW2 has R1 as its default gateway
+    explain: Southbound, the controller talks to each device on its management address. A switch with an address but no default gateway answers only on its own subnet, so a controller in another subnet sees it as unreachable.
 - id: ch11-data
   title: JSON, config management and AI ops
   topology: ccna-controller
@@ -332,6 +382,96 @@ modules:
     answer: 0
     explain: Idempotent tasks change only what differs.
   - {id: m26, type: free, level: 3, prompt: 'Describe how you would push the same NTP and syslog settings to 50 switches with Ansible, from inventory to verification.', rubric: 'Inventory with the 50 switches (group); playbook (YAML) with tasks using a network module (e.g. ios_config) to set ntp server and logging host; run ansible-playbook; check changed/ok, re-run to confirm idempotence; verify with show commands or a task.'}
+  - id: api4
+    type: lab
+    lab: api-lab
+    level: 1
+    prompt: 'Controller lab: list SW2''s VLANs through the API. First find SW2''s "id" in the inventory (GET /api/v1/network-device), then GET /api/v1/network-device/<id>/vlan. How does the JSON show VLAN 10?'
+    hints:
+    - 'Filter the inventory: `.../api/v1/network-device?hostname=SW2` and copy "id".'
+    - '`curl -k -H "X-Auth-Token: <token>" https://10.10.10.50/api/v1/network-device/<id>/vlan`'
+    checks:
+    - node: CTRL
+      command: apilog
+      expect: GET /api/v1/network-device/\S+/vlan  200
+      label: PC1 read a switch's VLAN list
+    explain: 'Each VLAN is a JSON object, {"vlanId": 10, "name": "USERS"}: the id is a number (no quotes) and the name a string (in double quotes). The list of them is an array in square brackets.'
+  - id: api5
+    type: lab
+    lab: api-lab
+    level: 2
+    prompt: 'Create VLAN 30 named VOICE on SW1 through the API: POST the JSON {"vlanId": 30, "name": "VOICE"} to /api/v1/network-device/<SW1 id>/vlan, with your token and a Content-Type: application/json header. Then check on SW1.'
+    hints:
+    - '`curl -k -X POST -H "X-Auth-Token: <token>" -H "Content-Type: application/json" -d ''{"vlanId": 30, "name": "VOICE"}'' https://10.10.10.50/api/v1/network-device/<id>/vlan`'
+    - Single quotes around the JSON keep its double quotes intact. `show vlan brief` on SW1 shows the result.
+    checks:
+    - node: CTRL
+      command: apilog
+      expect: POST /api/v1/network-device/\S+/vlan  201  \{"vlanId":30,"name":"VOICE"\}
+      label: The controller created the VLAN (201 Created)
+    - node: SW1
+      command: show vlan brief
+      expect: ^30\s+VOICE\s+active
+      label: VLAN 30 VOICE exists on SW1
+    explain: 'POST creates a resource; a successful create answers 201 Created. Without the Content-Type header the API answers 415, and without the token 401: read the status code first when a call fails.'
+  - id: api6
+    type: lab
+    lab: api-lab
+    level: 3
+    prompt: 'A teammate''s script sends -d ''{"vlanId": "40", "name": "CAMERAS",}'' and gets 400 Bad Request. Find the two mistakes in that JSON and create VLAN 40 named CAMERAS on SW1 through the API.'
+    hints:
+    - JSON allows no comma after the last key/value pair.
+    - 'The API wants vlanId as a number: 40, not the string "40".'
+    checks:
+    - node: CTRL
+      command: apilog
+      expect: POST /api/v1/network-device/\S+/vlan  201  \{"vlanId":40,"name":"CAMERAS"\}
+      label: VLAN 40 was created through the API
+    - node: SW1
+      command: show vlan brief
+      expect: ^40\s+CAMERAS\s+active
+      label: VLAN 40 CAMERAS exists on SW1
+    explain: 'Two classic JSON errors: a trailing comma (invalid JSON, so 400 before the API even reads it) and a number sent as a string (valid JSON, but the wrong type for the API). Strings take double quotes; numbers, true, false and null do not.'
+  - id: api7
+    type: lab
+    lab: api-lab
+    level: 3
+    prompt: 'Through the API, shut down SW2''s unused port Fa0/5 and describe it as UNUSED: PUT {"name": "Fa0/5", "description": "UNUSED", "adminStatus": "DOWN"} to /api/v1/network-device/<SW2 id>/interface.'
+    hints:
+    - PUT changes an existing resource. Use -X PUT with the same two headers as a POST.
+    - SW2 must be reachable from the controller (its default gateway).
+    checks:
+    - node: CTRL
+      command: apilog
+      expect: PUT /api/v1/network-device/\S+/interface  200
+      label: The controller accepted the change
+    - node: SW2
+      command: show running-config interface fa0/5
+      expect: ^ description UNUSED$
+      label: Fa0/5 is described UNUSED
+    - node: SW2
+      command: show running-config interface fa0/5
+      expect: ^ shutdown$
+      label: Fa0/5 is shut down
+    explain: 'CRUD maps to HTTP verbs: Create = POST, Read = GET, Update = PUT (or PATCH), Delete = DELETE. The controller turned the JSON into the CLI lines description UNUSED and shutdown on SW2.'
+  - id: api8
+    type: lab
+    lab: api-lab
+    level: 2
+    prompt: 'VOICE moved to another design: delete VLAN 30 from SW1 through the API (DELETE /api/v1/network-device/<SW1 id>/vlan/30), then GET the VLAN list to confirm it is gone.'
+    hints:
+    - '`curl -k -X DELETE -H "X-Auth-Token: <token>" https://10.10.10.50/api/v1/network-device/<id>/vlan/30`'
+    checks:
+    - node: CTRL
+      command: apilog
+      expect: DELETE /api/v1/network-device/\S+/vlan/30  200
+      label: The controller deleted VLAN 30
+    - node: SW1
+      command: show vlan brief
+      expect: ^30\s
+      label: VLAN 30 is gone from SW1
+      absent: true
+    explain: DELETE names the resource in the URL and sends no body. 200 (or 204 No Content) means it worked; 404 means there was nothing at that URL.
 - id: ch11-ai
   title: Agentic AI and prompting for network ops
   topology: ccna-controller
