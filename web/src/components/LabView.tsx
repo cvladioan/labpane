@@ -212,8 +212,17 @@ export function LabView({ sessionId, pane, onNode, onMap, onTab }: { sessionId: 
           </>
         ) : (
           <>
-            <h3>Pick a lab</h3>
-            <p>Simulator labs run Cisco-style switches and routers inside Labpane and start instantly. Real labs run FRR routers on your server. Ask the tutor for one, or start it here.</p>
+            {module ? (
+              <>
+                <h3>No hands-on lab in this module</h3>
+                <p className="muted">This topic is tested with questions on the CCNA, so it has no lab tasks. The labs below are open for free play.</p>
+              </>
+            ) : (
+              <>
+                <h3>Pick a lab</h3>
+                <p>Simulator labs run Cisco-style switches and routers inside Labpane and start instantly. Real labs run FRR routers on your server. Ask the tutor for one, or start it here.</p>
+              </>
+            )}
           </>
         )}
         {labs === null && <p>Loading…</p>}

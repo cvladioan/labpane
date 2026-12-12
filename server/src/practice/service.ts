@@ -164,6 +164,8 @@ export async function checkLabItem(sessionId: string, itemId?: string) {
 
 /** The module's lab tasks, with whether each was done, so the Lab tab can list them by lab. */
 export function moduleLabTasks(sessionId: string) {
+  // A free chat has no module, so no tasks (the browser may still ask while it switches sessions).
+  if (store.getSession(sessionId) && !store.getSession(sessionId)!.module) return { tasks: [] };
   const { module: m } = moduleOf(sessionId);
   const rows = db.prepare('SELECT item_id, correct FROM practice_attempts WHERE module = ?').all(m.id) as { item_id: string; correct: number }[];
   const right = new Set(rows.filter((r) => r.correct).map((r) => r.item_id));
