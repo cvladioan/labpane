@@ -46,4 +46,14 @@ copy running-config startup-config
 - `erase startup-config` (or `write erase`) then `reload` = start with a blank config.
 - Console password: `line con 0`, `password X`, `login`. Remote (Telnet/SSH) lines are `line vty 0 4`.
 
+
+### Also on the exam
+- More modes: `line con 0` / `line vty 0 4` give `R1(config-line)#`. `disable` goes from R1# back to R1>. Typing `interface fa0/6` while in Fa0/5 jumps straight to the new port.
+- Memory: **ROM** (POST, bootstrap, ROMmon), **flash** (IOS image, `show flash:`), **NVRAM** (startup-config), **RAM** (running-config). Boot order: POST, bootstrap, IOS from flash, startup-config from NVRAM; with no startup-config you get the setup dialogue.
+- Config register: **0x2102** normal boot; **0x2142** skips the startup-config (password recovery: break into ROMmon, `confreg 0x2142`, boot, `copy startup-config running-config`, set a new secret, `config-register 0x2102`, save). `copy startup-config running-config` **merges**, it does not replace. `copy running-config tftp:` backs up to a server.
+- Interface basics: `ip address 192.168.10.1 255.255.255.0`, `description Link to SW1`, `speed 100`, `duplex full`, `interface range fa0/1 - 24`, `default interface g0/1` (back to defaults). Status in `show ip interface brief`: **administratively down/down** = shutdown typed; **down/down** = cable or far end; **up/down** = layer 2 problem (encapsulation, keepalives). `show interfaces g0/1` gives counters, speed and duplex; `show interfaces status` shows err-disabled ports on a switch.
+- Output filters: `| include`, `| begin`, `| section`. `terminal length 0` stops --More-- paging. `show history`, `show clock`, `show users`, `show flash:`. Other everyday shows: `show ip route`, `show mac address-table`, `show vlan brief`, `show cdp neighbors`.
+- Lines: `exec-timeout 5 0` (idle logout), `logging synchronous` (reprints your line after log messages). `banner motd #text#` shows a message before login.
+- Shortcuts: **Ctrl+A** start of line, **Ctrl+E** end, **Ctrl+P**/Up previous command, **Ctrl+N**/Down next. Secret hash types: 5 = MD5, 8 = PBKDF2, **9 = scrypt**; type 7 is the weak `service password-encryption` scheme.
+
 > Exam traps: `enable secret` is hashed, `enable password` is not. A layer 2 switch needs `ip default-gateway` to be managed from another subnet.

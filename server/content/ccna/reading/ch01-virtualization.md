@@ -31,5 +31,11 @@ Each VM has a **virtual NIC (vNIC)** with its own MAC. vNICs plug into a **virtu
 - (v1.1 only) **VRF** (virtual routing and forwarding) splits one router into several routing tables. The same IP ranges can be reused in different VRFs (common at service providers).
 - Network functions also run as VMs (**NFV**): a virtual router (e.g. Catalyst 8000V, formerly CSR 1000v) or a virtual firewall (FTDv).
 - A hypervisor's **virtual switch** connects VMs to each other and to the physical NIC; each VM has its own MAC address (often with the hypervisor vendor's OUI).
+- Cloud **deployments**: **public** (shared by many customers), **private** (one organisation), **community** (several organisations with common needs), **hybrid** (private + public). The five NIST traits: **on-demand self-service** (create it yourself in a portal/API), **broad network access**, **resource pooling** (shared, multi-tenant hardware), **rapid elasticity** (scale up and down fast), **measured service** (metered, pay per use).
+- Who manages what: IaaS = you patch the OS and apps; PaaS = you manage only your code; SaaS = you manage users, data and settings.
+- Reaching a cloud: the **Internet** (cheap, no guarantee; add a VPN for privacy), a **site-to-site VPN**, or a **private WAN / direct connection** to the provider (dedicated, steady).
+- Containers start from an **image** (the app with its libraries); an orchestrator such as **Kubernetes** starts, scales and restarts them across hosts. A VM's **vCPU** is a share of the host's CPU.
+- A vSwitch is layer 2: VMs on one host and one VLAN talk inside the host; traffic between VLANs needs a router or L3 switch. Two NICs on one vSwitch (**NIC teaming**) give redundancy and bandwidth. After a live migration the host sends a frame from the VM's MAC on the new port so switches update their MAC tables.
+- A snapshot is not a backup: it depends on the original disk on the same storage. Hypervisors make VM MACs from their vendor OUI (VMware `0050.56`).
 
 > Exam traps: containers do not have their own kernel. A VM's MAC is not the server's MAC. Many VLANs on one host means a trunk.

@@ -37,5 +37,11 @@ PC1 sends an ARP request to find PC3. The frame on the PC1–SW1 link is:
 - An **802.1Q tag** is 4 bytes inserted after the source MAC: **TPID 0x8100**, then **PCP** (3-bit priority, used by QoS), **DEI** (1 bit, drop eligible) and the 12-bit **VLAN ID**.
 - Old hubs and half duplex share one collision domain and use **CSMA/CD** (listen, send, back off after a collision). Switches with full duplex have no collisions.
 - A switch never changes the IP header or the TTL; a router rewrites the L2 header and decrements the TTL at each hop.
+- Sizes: MAC 6 bytes each, EtherType 2, FCS 4, payload at least **46** (padded) and at most 1500. Frames under 64 bytes are **runts**; frames over the maximum are **giants** unless **jumbo frames** (payload up to ~9000) are enabled on every device in the path.
+- Reading a MAC: the first 6 hex digits are the OUI (`0050.56c0.0008` → `005056`). In the first byte, the lowest bit is I/G (odd = group, e.g. 0x01, 0x03, 0x33) and the next bit is U/L (0x02 = locally administered, common for VMs). Formats: `0011.2233.4455` = `00:11:22:33:44:55` = `00-11-22-33-44-55`.
+- IPv4 multicast MACs are **0100.5e** + the low 23 bits of the group (224.0.0.5 → `0100.5e00.0005`); IPv6 uses **3333** + the low 32 bits.
+- The 802.1Q tag goes after the source MAC and before the EtherType; the VLAN ID is 12 bits (1-4094 usable). A switch adding a tag recalculates the FCS.
+- **Collision domains**: a hub is one; each switch port is its own. **Broadcast domains**: one per VLAN; a router separates them (one per router interface). CSMA/CD after a collision sends a jam signal and waits a random back-off. A **duplex mismatch** shows late collisions on the half side and CRC errors/runts on the full side.
+- The same source MAC appearing on two ports in quick succession (MAC flapping) points to a loop or a duplicated MAC.
 
 > Exam traps: the **destination** comes before the source; the preamble is not part of the 64-byte minimum; a router rewrites both MACs at every hop, but the IP addresses stay the same.
