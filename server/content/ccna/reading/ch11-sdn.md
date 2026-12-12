@@ -41,3 +41,6 @@ Status codes: **200** OK, **201** Created, **202** Accepted (queued), **204** No
 - **NETCONF** uses SSH (port 830) and XML; **RESTCONF** uses HTTPS with XML or JSON. Both read and write data described by **YANG** models.
 - REST verbs: GET read, POST create, PUT replace, PATCH change part, DELETE remove. Always check the status code and re-read (GET) to verify a change.
 - Planes: control (builds tables), data (forwards), management (SSH, SNMP, CLI).
+- REST is **stateless**: every request carries its own authentication (e.g. a token), and the server keeps no session. The `Content-Type` header says the body's format (e.g. `application/json`); `Accept` says what you want back.
+- **Intent-based networking**: you state the outcome ("guests only reach the Internet"); the controller turns it into device configs and keeps checking the network still matches (assurance).
+- In SD-Access, **ISE** supplies identity and policy; Catalyst Center is the controller.

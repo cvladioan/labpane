@@ -34,5 +34,10 @@ Wrong PSK, wrong security type (WPA3-only vs an old client), RADIUS unreachable 
 - A captured WPA2-PSK handshake allows an **offline dictionary attack**; long random passphrases or **WPA3-SAE** stop it.
 - A client that associates but gets 169.254.x.x has a VLAN/DHCP problem behind the WLC, not a radio problem. Weak signal: check **RSSI** and **SNR**.
 - Guest WLANs: separate VLAN, ACL or firewall allowing only DHCP/DNS/Internet, client isolation (peer-to-peer blocking).
+- RADIUS uses **UDP 1812** (authentication) and **1813** (accounting).
+- On a WLC GUI: WLAN > Security > Layer 2 = WPA+WPA2 (or WPA3), then **Auth Key Mgmt** = PSK (enter the passphrase) or 802.1X.
+- Hiding the SSID (no broadcast) is not security: clients reveal it in probe requests. WPA2/WPA3 **transition mode** lets old clients join while new ones use WPA3.
+- **Rogue detection**: APs scan off-channel (or in monitor mode) for APs that are not yours.
+- Clients validate the RADIUS server's certificate; after a certificate change, devices that do not trust the new CA refuse to join.
 
 > Exam traps: hiding the SSID and MAC filtering are not real security. WPA3-Personal = SAE.

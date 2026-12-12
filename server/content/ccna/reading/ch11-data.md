@@ -36,3 +36,6 @@ Always verify AI output before applying it.
 ### Also on the exam
 - **XML** wraps data in tags: `<vlan>10</vlan>`. JSON uses objects `{}` and arrays `[]`. YAML uses indentation.
 - **Ansible**: agentless, pushes over SSH, YAML playbooks. **Puppet**: agent, pulls from a server, its own declarative DSL. **Chef**: agent, Ruby-based recipes.
+- Ansible words: the **inventory** lists the devices and groups; a **playbook** (YAML) holds plays and tasks; a second run that reports `changed=0` shows the tasks are idempotent.
+- Terraform: `terraform plan` shows what would change, `terraform apply` makes it so.
+- Git for network changes: history of who changed what, review before deploy, easy rollback.

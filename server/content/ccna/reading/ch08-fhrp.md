@@ -31,5 +31,7 @@ Check: `show standby brief`, `show vrrp brief`.
 - Config: HSRP `standby 10 ip 192.168.10.254`, `standby 10 priority 110`, `standby 10 preempt`. VRRP (classic IOS) `vrrp 5 ip 10.1.5.254`; IOS XE uses `vrrp 5 address-family ipv4`.
 - HSRP v1 virtual MAC **0000.0c07.acXX** (XX = group in hex), v2 0000.0c9f.fXXX; VRRP 0000.5e00.01XX.
 - **GLBP** (Cisco) load-balances: the **AVG** hands out different virtual MACs (one per forwarder) to different hosts, all for one virtual IP.
+- HSRP **version 2** (`standby version 2`) allows groups 0-4095, uses multicast 224.0.0.102 and supports IPv6; v1 uses 224.0.0.2.
+- If both routers show **Active** for one group, they are not hearing each other's hellos (wrong VLAN, link down, or group/version mismatch).
 
 > Exam traps: hosts use the **virtual** IP as gateway, never the routers' real IPs. HSRP needs `preempt` to fail back.

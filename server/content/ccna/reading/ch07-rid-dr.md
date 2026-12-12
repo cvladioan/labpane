@@ -33,3 +33,4 @@ On a router-to-router Ethernet link, point-to-point is cleaner: no election, fas
 ### Also on the exam
 - Only router (type 1) and network (type 2) LSAs exist in a single area; the DR creates the type 2 LSA for its segment.
 - DR/BDR elections happen on broadcast and NBMA networks only, not on point-to-point links.
+- If one end of a link is point-to-point and the other broadcast, they may still reach FULL, but each describes the link differently in its LSA, so SPF can drop routes. Keep network types matched.

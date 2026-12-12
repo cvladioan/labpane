@@ -40,3 +40,6 @@ On the edge router with a default route to the ISP: `default-information origina
 Enable OSPF on all three routers' links and LANs, make the LAN interfaces passive, then PC1 can ping SRV1 without any static routes.
 
 > Exam trap: the wildcard is the inverse of the mask (/30 → 0.0.0.3).
+
+### Also on the exam
+- Cost = reference bandwidth / interface bandwidth. Raise the reference on **every** router (`auto-cost reference-bandwidth 10000`, in Mb/s) so 1 G and 10 G links get different costs (10 and 1).

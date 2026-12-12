@@ -30,3 +30,6 @@ AI can be confidently wrong. Reject dangerous suggestions (e.g. disabling STP), 
 
 ### Also on the exam
 - **RAG** (retrieval-augmented generation): index your own documents (configs, runbooks), retrieve the relevant pieces for each question and put them into the prompt, so the AI answers from your data and can cite it.
+- **Hallucination**: a confident answer that is false or invented (a command that does not exist). Always verify against documentation or a lab.
+- **Predictive** AI forecasts or flags anomalies from data (link saturation next week); **generative** AI writes new text or config (a change request, a summary).
+- Guardrails for agents: an allow-list of read-only commands, human approval for changes, a log of every action (what, why, when, who approved), and never pasting secrets into public tools.

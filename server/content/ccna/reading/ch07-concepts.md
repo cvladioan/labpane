@@ -41,3 +41,5 @@ Process IDs do **not** need to match.
 - **LSA types**: 1 router (every router, its own links), 2 network (the DR, for a multi-access segment), 3 summary (from an ABR), 5 external (from an ASBR).
 - **Areas**: an **ABR** has interfaces in area 0 and another area; an **ASBR** injects external routes. Areas keep LSDBs small and limit SPF runs.
 - Failure detection waits for the dead timer when a switch sits between routers; **BFD** or lower timers detect it faster.
+- **Distance vector vs link state**: distance-vector protocols (RIP) pass their routing table to neighbours and know only "distance and direction"; link-state protocols (OSPF) flood link descriptions so each router holds the whole map and computes paths itself, which converges faster and avoids loops.
+- Every non-backbone area must touch **area 0**; inter-area routes always pass through the backbone.

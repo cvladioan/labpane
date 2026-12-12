@@ -40,5 +40,9 @@ Take the packet (protocol, source, destination, port), read the lines top down, 
 ### Also on the exam
 - Standard ACLs match source only: place them close to the destination. Extended ACLs match source, destination, protocol and ports: place them close to the source.
 - Common ports in ACLs: HTTP 80, **HTTPS 443**, SSH 22, DNS 53, DHCP 67/68.
+- VTY lines take an ACL with `access-class 5 in` (not `access-group`).
+- An inbound ACL on an Internet-facing interface also sees the **replies** to your users' sessions; `permit tcp any any established` lets TCP replies back in.
+- If an applied ACL number does not exist (deleted), IOS filters nothing on that interface; remove the `ip access-group` first anyway.
+- Wildcards for non-octet blocks: /20 → 0.0.15.255 (matches 16 values in the third octet).
 
 > Exam traps: the implicit deny also drops routing protocol traffic (e.g. OSPF hellos) if you forget to permit it. DNS is UDP 53.

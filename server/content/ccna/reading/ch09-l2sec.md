@@ -46,3 +46,4 @@ Stops **ARP spoofing** by checking ARP messages on untrusted ports against the D
 - **Storm control** drops broadcast, multicast or unknown unicast above a threshold: `storm-control broadcast level 5`; add `storm-control action shutdown` (err-disable) or `trap`.
 - Static-IP hosts have no snooping binding, so DAI drops their ARPs unless you add an ARP ACL or a static binding.
 - BPDU guard (on PortFast ports) err-disables a port that receives a BPDU.
+- `show port-security interface g0/5` shows the mode, the violation count and the last source MAC; `show port-security address` lists every secure MAC.

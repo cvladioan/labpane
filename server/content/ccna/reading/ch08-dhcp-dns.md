@@ -40,3 +40,5 @@ Test with `nslookup www.example.com`. "Works by IP, not by name" = DNS problem.
 - DHCP uses **UDP 67** (server) and **68** (client); DNS uses **UDP 53** for queries and TCP 53 for large answers and zone transfers. ACLs must allow these.
 - A DNS record has a **TTL**: how long resolvers cache it.
 - A DHCP server checks an address is free (ping) before offering it; a client may ARP for it (gratuitous ARP) to detect a duplicate.
+- Router as a DNS client: `ip name-server 8.8.8.8` (lookups need `ip domain-lookup`, on by default). `show ip dhcp conflict` lists addresses the server found already in use.
+- Lease renewal: at half the lease time (T1) the client unicasts a **DHCPREQUEST** to its server; only if that fails does it broadcast later (T2). `ipconfig /flushdns` clears a Windows DNS cache.

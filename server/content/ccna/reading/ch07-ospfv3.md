@@ -32,5 +32,7 @@ A link-local next hop must also name the exit interface.
 ### Also on the exam
 - Route codes in `show ipv6 route`: **O** intra-area, **OI** inter-area, **OE1/OE2** external type 1/2 (E2, the default, keeps the external cost fixed; E1 adds the internal cost).
 - OSPFv3 runs on link-local addresses, uses ff02::5/ff02::6, and still uses a 32-bit IPv4-style router ID.
+- OSPFv2 and OSPFv3 are separate processes: a dual-stack router runs both side by side.
+- Route codes: **O** intra-area, **OI** inter-area, **OE1/OE2** external.
 
 > Exam traps: forgetting `ipv6 unicast-routing`; forgetting the router ID on an IPv6-only router (OSPFv3 will not start); a LAN interface not enabled with `ipv6 ospf 1 area 0` is not advertised.

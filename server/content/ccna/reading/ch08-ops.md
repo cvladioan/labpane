@@ -38,3 +38,5 @@ Copy files with **SCP** or **SFTP** (encrypted) instead of TFTP/FTP (clear text)
 - SNMP: v2c uses a community string (`snmp-server community monitor ro 10` adds ACL 10). **SNMPv3** levels: **noAuthNoPriv** (username), **authNoPriv** (HMAC SHA/MD5 authentication), **authPriv** (authentication + encryption with AES/DES). Polls use UDP 161, traps UDP 162.
 - Syslog: `logging host 10.1.99.5`, `logging trap informational` (sends severity 6 and more severe), `service timestamps log datetime msec`. Without **NTP**, timestamps across devices do not line up.
 - Copy files with `copy flash:new.bin sftp://10.1.99.5/new.bin` (or scp:// / tftp://).
+- Console tips: `logging synchronous` (under `line con 0`) reprints your half-typed line after a log message; `logging console warnings` limits what reaches the console; `logging buffered` keeps a local copy for `show logging`. Syslog servers listen on **UDP 514**.
+- SCP server on IOS: `ip scp server enable` (needs SSH plus `aaa new-model` with exec authorization). Then `copy running-config scp:` or `copy flash:x.bin sftp://server/x.bin`.

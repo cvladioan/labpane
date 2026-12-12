@@ -45,3 +45,5 @@ Use **SSH**, never Telnet (clear text).
 - SSH needs: `hostname`, `ip domain-name`, `crypto key generate rsa modulus 2048`, `ip ssh version 2`, a local user (`username admin secret ...`) and `login local` on the VTYs.
 - Turn off unused services: `no ip http server`, `no cdp run` on edge ports, keep NTP authenticated.
 - **IPsec** in brief (more in the VPN module): **ESP** (IP protocol 50) encrypts and authenticates; **AH** (51) only authenticates and breaks with NAT; **IKE** negotiates the keys. In **tunnel mode** the whole original packet is encrypted and a new outer IP header goes gateway to gateway. **GRE** tunnels without encryption.
+- `login block-for 120 attempts 3 within 60` blocks logins for 120 s after 3 failures in 60 s (slows brute force). `exec-timeout 5 0` logs idle sessions out after 5 minutes.
+- Keep a **local fallback** user: `aaa authentication login default group tacacs+ local` lets admins log in when the TACACS+ servers are unreachable.

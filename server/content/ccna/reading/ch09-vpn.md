@@ -41,3 +41,7 @@ The Internet only sees the two gateways talking.
 - Plain IPsec carries only unicast IP, so routing protocols such as OSPF run over **GRE over IPsec** (or a VTI).
 - Remote-access VPNs usually use **SSL/TLS** (e.g. Cisco AnyConnect/Secure Client) to an ASA/FTD; site-to-site VPNs use IPsec between routers or firewalls.
 - Tunnel headers add bytes, so lower the MTU / TCP **MSS** on tunnel interfaces to avoid fragmentation.
+- The **crypto ACL** ("interesting traffic") decides which packets enter the tunnel; everything else is routed normally.
+- Remote-access VPNs end on a firewall or VPN concentrator (e.g. ASA/Firepower). TLS VPNs can be **clientless** (a browser portal) or use a client such as Cisco Secure Client (AnyConnect).
+- Remote-access VPNs push DNS settings to clients; with split tunnelling, internal names must still go to the internal DNS servers (split DNS).
+- Both tunnel ends must agree on SA lifetimes and rekeying; a mismatch makes the tunnel drop until new traffic rebuilds it.

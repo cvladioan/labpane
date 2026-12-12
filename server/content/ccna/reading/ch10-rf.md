@@ -40,3 +40,6 @@ WLC ports: service port (out-of-band), distribution ports (data, often a LAG), c
 - Wi-Fi is half duplex and cannot detect collisions while sending, so it uses **CSMA/CA** (wait, then send, expect an ACK).
 - Signal quality: **RSSI** (received strength, e.g. -67 dBm is good for voice) and **SNR** (signal above noise; higher is better).
 - Roaming with 802.1X is slow unless fast roaming (**802.11r** or **OKC**) is on. A WLC's **service port** is for out-of-band management; its distribution ports usually form a LAG (static, no LACP).
+- **dBm** is power relative to 1 mW: 0 dBm = 1 mW, +3 dB doubles, +10 dB multiplies by 10 (20 dBm = 100 mW). Closer to 0 is stronger: -55 dBm beats -75 dBm. SNR = signal - noise (-65 and -90 → 25 dB).
+- **Bridge/mesh** mode: APs link to a root AP over the air where cabling is hard.
+- More power is not better: big cells cause co-channel interference and clients that cannot answer back. Prefer more APs at moderate power (RRM on the WLC tunes channels and power).
