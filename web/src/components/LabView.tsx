@@ -10,6 +10,9 @@ import { LabTaskStrip } from './PracticeView';
 function NodeTerminal({ lab, node, visible, epoch }: { lab: string; node: string; visible: boolean; epoch: number }) {
   const el = useRef<HTMLDivElement>(null);
   const fitRef = useRef<FitAddon | null>(null);
+  const termRef = useRef<Terminal | null>(null);
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
   const [state, setState] = useState<'connecting' | 'open' | 'closed'>('connecting');
   const [gen, setGen] = useState(0);
 
@@ -21,6 +24,7 @@ function NodeTerminal({ lab, node, visible, epoch }: { lab: string; node: string
       theme: { background: '#0b1020', foreground: '#d6deeb' },
       scrollback: 5000,
     });
+    termRef.current = term;
     const fit = new FitAddon();
     fitRef.current = fit;
     term.loadAddon(fit);
@@ -34,7 +38,11 @@ function NodeTerminal({ lab, node, visible, epoch }: { lab: string; node: string
     );
     ws.binaryType = 'arraybuffer';
     setState('connecting');
-    ws.onopen = () => setState('open');
+    ws.onopen = () => {
+      setState('open');
+      // Type straight away: the console in front takes the keyboard (not on touch screens, where it would pop the keyboard up).
+      if (visibleRef.current && !matchMedia('(pointer: coarse)').matches) term.focus();
+    };
     ws.onmessage = (m) => {
       if (typeof m.data === 'string') {
         try {
@@ -69,6 +77,7 @@ function NodeTerminal({ lab, node, visible, epoch }: { lab: string; node: string
         try {
           fitRef.current?.fit();
         } catch {}
+        if (!matchMedia('(pointer: coarse)').matches) termRef.current?.focus();
       });
   }, [visible]);
 

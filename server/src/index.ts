@@ -292,7 +292,7 @@ app.post<{ Params: { id: string } }>('/api/sessions/:id/stop', async (req) => {
 });
 
 // UI-side pane changes (tab switches) so a reload comes back to the same view.
-app.post<{ Params: { id: string }; Body: Partial<Pick<PaneState, 'activeTab' | 'activeDiagram' | 'hop' | 'view'>> & { labNode?: string } }>('/api/sessions/:id/pane', async (req, reply) => {
+app.post<{ Params: { id: string }; Body: Partial<Pick<PaneState, 'activeTab' | 'activeDiagram' | 'hop' | 'view'>> & { labNode?: string; dismissQuestion?: boolean; dismissPlan?: boolean } }>('/api/sessions/:id/pane', async (req, reply) => {
   if (!store.getSession(req.params.id)) return reply.code(404).send({ error: 'Not found' });
   const b = req.body ?? {};
   const tabs = ['read', 'board', 'topology', 'diagrams', 'progress', 'lab', 'practice', 'build'];
@@ -306,6 +306,9 @@ app.post<{ Params: { id: string }; Body: Partial<Pick<PaneState, 'activeTab' | '
   if (typeof b.activeDiagram === 'string' && pane.diagrams.some((d) => d.id === b.activeDiagram)) pane.activeDiagram = b.activeDiagram;
   if (typeof b.hop === 'number') pane.hop = b.hop;
   if (b.view) pane.view = b.view;
+  // The learner put away the pinned question or the lesson plan strip.
+  if (b.dismissQuestion) pane.question = undefined;
+  if (b.dismissPlan) pane.plan = undefined;
   store.savePane(req.params.id, pane);
   return { ok: true };
 });

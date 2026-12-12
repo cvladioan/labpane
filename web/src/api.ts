@@ -142,7 +142,7 @@ export const api = {
   labs: () => fetch('/api/labs').then(j<{ available: boolean; labs: LabInfo[]; error?: string }>),
   labDeploy: (id: string, lab: string, reset = false) => fetch(`/api/sessions/${id}/lab/deploy`, { method: 'POST', ...json({ lab, reset }) }).then(j),
   labDestroy: (id: string) => fetch(`/api/sessions/${id}/lab/destroy`, { method: 'POST', ...json({}) }).then(j),
-  setPane: (id: string, patch: Partial<Pick<PaneState, 'activeTab' | 'activeDiagram' | 'hop' | 'view'>> & { labNode?: string }) =>
+  setPane: (id: string, patch: Partial<Pick<PaneState, 'activeTab' | 'activeDiagram' | 'hop' | 'view'>> & { labNode?: string; dismissQuestion?: boolean; dismissPlan?: boolean }) =>
     fetch(`/api/sessions/${id}/pane`, { method: 'POST', ...json(patch) }).then(j),
   concepts: (track: string) => fetch(`/api/concepts?track=${track}`).then(j<Concept[]>),
   review: (track: string) => fetch(`/api/review?track=${track}`).then(j<Concept[]>),

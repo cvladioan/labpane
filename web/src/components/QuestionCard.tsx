@@ -1,10 +1,10 @@
 import { useState } from 'react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import { md } from '../md';
 import type { Question } from '../types';
 
-export function QuestionCard({ q, onPick, onHint }: { q: Question; onPick: (text: string) => void; onHint: (opened: number) => void }) {
-  const [open, setOpen] = useState(true);
+/** The tutor's pinned question. Options fill the chat box; the learner adds their reasoning and sends. */
+export function QuestionCard({ q, onPick, onHint, onDismiss, startCollapsed }: { q: Question; onPick: (text: string) => void; onHint: (opened: number) => void; onDismiss: () => void; startCollapsed?: boolean }) {
+  const [open, setOpen] = useState(!startCollapsed);
   const [shown, setShown] = useState(0);
   const hints = q.hints ?? (q.hint ? [q.hint] : []);
   const more = () => {
@@ -13,14 +13,21 @@ export function QuestionCard({ q, onPick, onHint }: { q: Question; onPick: (text
   };
   return (
     <div className={`question ${open ? '' : 'collapsed'}`}>
-      <div className="question-head" onClick={() => setOpen(!open)}>
-        <span className="question-tag">{q.kind === 'mcq' ? 'Pick one' : q.kind === 'cli' ? 'Type the commands' : 'Your turn'}</span>
-        <span className="muted small">Answer in the chat, thinking out loud</span>
-        <span className="question-toggle">{open ? '▾' : '▴'}</span>
+      <div className="question-head">
+        <button type="button" className="question-open" onClick={() => setOpen(!open)} aria-expanded={open}>
+          <span className="question-tag">{q.kind === 'mcq' ? 'Pick one' : q.kind === 'cli' ? 'Type the commands' : 'Your turn'}</span>
+          <span className="muted small question-how">
+            {open ? (q.options ? 'Tap an option, add why, then send it in the chat' : 'Answer in the chat, thinking out loud') : q.prompt.replace(/[*`_#>]/g, '').slice(0, 80)}
+          </span>
+          <span className="question-toggle">{open ? '▾' : '▴'}</span>
+        </button>
+        <button type="button" className="icon-btn question-close" onClick={onDismiss} title="Put this question away" aria-label="Put this question away">
+          ×
+        </button>
       </div>
       {open && (
         <div className="question-body">
-          <div className="md"><ReactMarkdown remarkPlugins={[remarkGfm]}>{q.prompt}</ReactMarkdown></div>
+          <div className="md">{md(q.prompt)}</div>
           {q.options && (
             <div className="options">
               {q.options.map((o, i) => (

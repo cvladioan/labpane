@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Concept, PaneState, TopoView } from '../types';
 import { TopologyView } from './TopologyView';
 import { DiagramsView } from './DiagramsView';
@@ -39,8 +39,10 @@ export function Pane(props: {
   onReview: () => void;
   onHint: (opened: number) => void;
   onAsk: (text: string) => void;
+  onDismissQuestion: () => void;
+  onDismissPlan: () => void;
 }) {
-  const { sessionId, onLabNode, pane, concepts, due, busy, onTab, onDiagram, onHop, onView, onPick, onPredict, onReview, onHint, onAsk } = props;
+  const { sessionId, onLabNode, pane, concepts, due, busy, onTab, onDiagram, onHop, onView, onPick, onPredict, onReview, onHint, onAsk, onDismissQuestion, onDismissPlan } = props;
   const module = pane.practice?.module;
   const [drillCount, setDrillCount] = useState(0);
   useEffect(() => {
@@ -58,10 +60,14 @@ export function Pane(props: {
       (t.id !== 'lab' || showLab),
   );
   const tab = tabs.some((t) => t.id === pane.activeTab) ? pane.activeTab : tabs[0].id;
+  const tabsRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    tabsRef.current?.querySelector('.tab.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [tab]);
   return (
     <div className="pane">
-      <PlanStrip plan={pane.plan} />
-      <div className="tabs">
+      <PlanStrip plan={pane.plan} onDismiss={onDismissPlan} />
+      <div className="tabs" ref={tabsRef} role="tablist">
         {tabs.map((t) => (
           <button key={t.id} className={`tab ${tab === t.id ? 'on' : ''}`} onClick={() => onTab(t.id)}>
             {t.label}
@@ -98,7 +104,17 @@ export function Pane(props: {
         {tab === 'lab' && <LabView sessionId={sessionId} pane={pane} onNode={onLabNode} onMap={() => onTab('topology')} onTab={onTab} />}
         {tab === 'progress' && <ProgressView concepts={concepts} due={due} onReview={onReview} busy={busy} />}
       </div>
-      {pane.question && <QuestionCard key={pane.question.id} q={pane.question} onPick={onPick} onHint={onHint} />}
+      {pane.question && (
+        <QuestionCard
+          key={`${pane.question.id}:${tab === 'lab' ? 'lab' : ''}`}
+          q={pane.question}
+          onPick={onPick}
+          onHint={onHint}
+          onDismiss={onDismissQuestion}
+          // In the lab the console needs the room: the card starts folded.
+          startCollapsed={tab === 'lab' || tab === 'build'}
+        />
+      )}
     </div>
   );
 }

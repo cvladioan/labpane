@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, type ExamResult, type ExamState, type ExamSummary } from '../api';
 
+import { md, mdInline } from '../md';
+
 const SIZES = [
   { n: 20, label: 'Quick', note: '20 questions · 24 min' },
   { n: 50, label: 'Half', note: '50 questions · 60 min' },
@@ -174,13 +176,13 @@ function ExamRunner(props: { exam: ExamState; busy: boolean; onFinish: (a: Recor
         ))}
       </div>
       <div className="practice-card exam-card" key={it.id}>
-        <div className="exam-prompt md">{it.prompt}</div>
+        <div className="exam-prompt md">{md(it.prompt)}</div>
         {it.type === 'mcq' ? (
           <div className="pc-options">
             {it.options!.map((o, k) => (
               <button key={k} className={`pc-option ${answers[it.id] === k ? 'picked' : ''}`} onClick={() => set(k)}>
                 <span className="opt-key">{String.fromCharCode(65 + k)}</span>
-                <span>{o}</span>
+                <span>{mdInline(o)}</span>
               </button>
             ))}
           </div>
@@ -287,12 +289,12 @@ function ExamResults(props: { exam: ExamState; result: ExamResult; onClose: () =
         {list.map((r, k) => (
           <div key={r.id + k} className={`exam-review-item ${r.correct ? 'right' : 'wrong'}`}>
             <div className="muted small">{r.moduleTitle}</div>
-            <div className="exam-prompt">{r.prompt}</div>
+            <div className="exam-prompt md">{md(r.prompt)}</div>
             <div className="exam-answers">
               <span className={r.correct ? 'good' : 'bad'}>Your answer: {r.given === undefined || r.given === '' ? '(none)' : String(r.given)}</span>
               {!r.correct && <span className="good">Right answer: {r.expected}</span>}
             </div>
-            {r.explain && <div className="muted small">{r.explain}</div>}
+            {r.explain && <div className="muted small md">{md(r.explain)}</div>}
           </div>
         ))}
       </div>

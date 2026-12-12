@@ -11,6 +11,17 @@ import { DailyView } from './components/DailyView';
 import { SpeedDrillView } from './components/SpeedDrillView';
 import { dailyApi } from './api';
 
+function useIsPhone() {
+  const [phone, setPhone] = useState(() => window.matchMedia('(max-width: 900px)').matches);
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 900px)');
+    const on = () => setPhone(mq.matches);
+    mq.addEventListener('change', on);
+    return () => mq.removeEventListener('change', on);
+  }, []);
+  return phone;
+}
+
 const emptyPane: PaneState = { activeTab: 'topology', diagrams: [] };
 
 export default function App() {
@@ -29,6 +40,18 @@ export default function App() {
   const [hintsUsed, setHintsUsed] = useState<{ q: string; n: number } | null>(null);
   const [split, setSplit] = useState(() => Number(localStorage.getItem('labpane.split')) || 38);
   const [menu, setMenu] = useState(false);
+  const pickerRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!menu) return;
+    const down = (e: PointerEvent) => !pickerRef.current?.contains(e.target as Node) && setMenu(false);
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && setMenu(false);
+    document.addEventListener('pointerdown', down);
+    document.addEventListener('keydown', key);
+    return () => {
+      document.removeEventListener('pointerdown', down);
+      document.removeEventListener('keydown', key);
+    };
+  }, [menu]);
   const [chapters, setChapters] = useState<CourseChapter[]>([]);
   // Tutor column: auto (open once there is a conversation, or in free chat) unless the learner toggled it.
   const [chatPref, setChatPref] = useState<boolean | null>(null);
@@ -293,7 +316,8 @@ export default function App() {
     };
   }, [split]);
 
-  const chatOpen = chatPref ?? (messages.length > 0 || !!streaming || running || !currentModule);
+  const phone = useIsPhone();
+  const chatOpen = chatPref ?? ((messages.length > 0 || !!streaming || running || !currentModule) && !(phone && pane.activeTab === 'lab'));
   const title = examMode ? 'Mock exam' : speedMode ? 'Speed drills' : dailyMode ? "Today's practice" : cardsMode ? 'Flashcards' : sessions.find((s) => s.id === current)?.title ?? 'Labpane';
   const mod = currentModule ? chapters.flatMap((c) => c.modules).find((m) => m.id === currentModule) : undefined;
   const moduleWelcome = mod && {
@@ -318,12 +342,12 @@ export default function App() {
           <span>Labpane</span>
           <span className="track">{track.toUpperCase()}</span>
         </div>
-        <div className="session-picker">
+        <div className="session-picker" ref={pickerRef}>
           <button className="session-current" onClick={() => setMenu(!menu)} title={title}>
             <span>{title}</span> ▾
           </button>
           {menu && (
-            <div className="session-menu" onMouseLeave={() => setMenu(false)}>
+            <div className="session-menu">
               <button className="session-item new" onClick={newSession}>+ New free session</button>
               {sessions.map((s) => (
                 <div key={s.id} className={`session-item ${s.id === current ? 'on' : ''}`}>
@@ -471,6 +495,14 @@ export default function App() {
           onReview={() => sendText('Start my spaced review: quiz me on what is due, mixed together.')}
           onHint={(n) => pane.question && setHintsUsed({ q: pane.question.id, n })}
           onAsk={(t) => sendText(t)}
+          onDismissQuestion={() => {
+            setPane((p) => ({ ...p, question: undefined }));
+            if (current) api.setPane(current, { dismissQuestion: true });
+          }}
+          onDismissPlan={() => {
+            setPane((p) => ({ ...p, plan: undefined }));
+            if (current) api.setPane(current, { dismissPlan: true });
+          }}
         />
       </main>
       )}

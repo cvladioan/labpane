@@ -1,3 +1,4 @@
+import { mdInline } from '../md';
 import { useEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -155,7 +156,7 @@ export function DailyView(props: { cardsDue: number; onCards: () => void; onOpen
                 return (
                   <button key={i} className={`pc-option ${isRight ? 'right' : ''} ${chosen && !isRight ? 'wrong' : ''}`} disabled={!!result || busy} onClick={() => answer(i)}>
                     <span className="opt-key">{i + 1}</span>
-                    <span>{o}</span>
+                    <span>{mdInline(o)}</span>
                   </button>
                 );
               })}

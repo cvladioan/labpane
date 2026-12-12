@@ -1,6 +1,6 @@
 import type { LessonPlan } from '../types';
 
-export function PlanStrip({ plan }: { plan?: LessonPlan }) {
+export function PlanStrip({ plan, onDismiss }: { plan?: LessonPlan; onDismiss: () => void }) {
   if (!plan) return null;
   return (
     <div className="plan-strip">
@@ -13,6 +13,9 @@ export function PlanStrip({ plan }: { plan?: LessonPlan }) {
           </span>
         ))}
       </div>
+      <button type="button" className="icon-btn plan-close" onClick={onDismiss} title="Hide the lesson plan" aria-label="Hide the lesson plan">
+        ×
+      </button>
     </div>
   );
 }

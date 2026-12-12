@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { mdInline } from '../md';
 import { api } from '../api';
 import type { PaneState, PracticeItemView, PracticeResult } from '../types';
 import { MiniMap } from './TopologyView';
@@ -156,7 +157,7 @@ export function PracticeView(props: { sessionId: string; pane: PaneState; busy: 
                     onClick={() => answer(i)}
                   >
                     <span className="opt-key">{i + 1}</span>
-                    <span>{o}</span>
+                    <span>{mdInline(o)}</span>
                   </button>
                 );
               })}
