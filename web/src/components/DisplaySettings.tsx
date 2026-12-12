@@ -24,7 +24,7 @@ export function DisplaySettingsButton() {
     saveDisplay(v);
   };
   return (
-    <div className="tutor-settings" ref={box}>
+    <div className="display-settings" ref={box}>
       <button className="btn small ghost" onClick={() => setOpen(!open)} title="Text size and theme" aria-label="Text size and theme" aria-expanded={open}>
         Aa
       </button>
