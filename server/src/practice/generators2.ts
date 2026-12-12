@@ -44,7 +44,8 @@ export const generators2: Record<string, { title: string; gen: Gen }> = {
     title: 'Speed and duplex autonegotiation outcome',
     gen: (r) => {
       const speed = r.pick([10, 100, 1000]);
-      const forcedDuplex = r.pick(['full', 'half']);
+      // 1000BASE-T half duplex is not a valid Cisco setting, so gigabit is always forced full.
+      const forcedDuplex = speed === 1000 ? 'full' : r.pick(['full', 'half']);
       const sw = r.next() < 0.5;
       // One side hard-coded, the other auto. Auto side senses speed; duplex falls back to half at 10/100, full at 1000.
       const fallback = speed >= 1000 ? 'full' : 'half';
@@ -114,7 +115,7 @@ export const generators2: Record<string, { title: string; gen: Gen }> = {
       const ports = [r.int(1, 4), r.int(5, 8)].map((n) => `Gi0/${n}`);
       const badPort = r.pick([0, 1, -1]);
       const flags = ports.map((p, i) => (i === badPort ? `${p}(${r.pick(['s', 'I', 'D'])})` : `${p}(P)`));
-      const poFlag = badPort === -1 ? 'SU' : r.pick(['SU', 'SD']);
+      const poFlag = 'SU'; // at least one member is always (P), so the port-channel is up
       const proto = r.pick(['LACP', 'PAgP']);
       const out = `Flags:  D - down        P - bundled in port-channel
         I - stand-alone s - suspended
@@ -332,7 +333,7 @@ ${proto} ${(inGlobal + ':' + gp).padEnd(22)}${(inLocal + ':' + lp).padEnd(22)}${
       }
       if (q === 1) {
         const c = r.pick([['200', 'OK'], ['201', 'Created'], ['204', 'No Content'], ['400', 'Bad Request'], ['401', 'Unauthorized'], ['403', 'Forbidden'], ['404', 'Not Found'], ['500', 'Internal Server Error']]);
-        return mcq(r, `A REST call returns **${c[0]}**. What does it mean?`, c[1], ['OK', 'Created', 'Bad Request', 'Unauthorized', 'Forbidden', 'Not Found', 'Internal Server Error'].filter((x) => x !== c[1]).slice(0, 2).concat([c[1] === 'OK' ? 'Not Found' : 'OK']), '2xx success, 4xx client error (401 = no/bad credentials, 403 = authenticated but not allowed), 5xx server error.', ['rest']);
+        return mcq(r, `A REST call returns **${c[0]}**. What does it mean?`, c[1], r.shuffle(['OK', 'Created', 'No Content', 'Bad Request', 'Unauthorized', 'Forbidden', 'Not Found', 'Internal Server Error'].filter((x) => x !== c[1])).slice(0, 3), '2xx success, 4xx client error (401 = no/bad credentials, 403 = authenticated but not allowed), 5xx server error.', ['rest']);
       }
       const p = r.pick([['OSPF exchanging LSAs', 'Control plane'], ['A switch forwarding a frame using its MAC table', 'Data plane'], ['An admin logging in with SSH', 'Management plane'], ['SNMP polling interface counters', 'Management plane'], ['STP electing a root bridge', 'Control plane'], ['A router rewriting the MAC header on a packet', 'Data plane']]);
       return mcq(r, `Which plane: **${p[0]}**?`, p[1], ['Control plane', 'Data plane', 'Management plane'], 'Control = building tables (routing, STP, ARP). Data = forwarding traffic. Management = configuring/monitoring the device.', ['sdn']);

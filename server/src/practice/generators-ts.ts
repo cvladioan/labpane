@@ -27,7 +27,12 @@ export const tsGenerators: Record<string, { title: string; level: number; gen: G
       const dns = '10.10.10.53';
       let shownDns = dns;
       if (fault === 'gateway') dg = intToIp(base + size + 1); // gateway in another subnet
-      if (fault === 'mask') mask = maskOf(p === 24 ? 16 : p - r.int(2, 4));
+      const shortP = p === 24 ? 16 : p - r.int(2, 4);
+      if (fault === 'mask') mask = maskOf(shortP);
+      // For the mask fault: a server in another VLAN that the too-short mask wrongly makes look local.
+      const wide = ipToInt(networkOf(host, shortP));
+      const srvInt = base + size < wide + 2 ** (32 - shortP) ? base + size + 10 : base - size + 10;
+      const server = intToIp(srvInt);
       if (fault === 'ip') ip = intToIp(base + size + r.int(2, 20));
       if (fault === 'dns') shownDns = '0.0.0.0';
       const rows = `IPv4 Address. . . . : ${ip}\nSubnet Mask . . . . : ${mask}\nDefault Gateway . . : ${dg}\nDNS Servers . . . . : ${shownDns}`;
@@ -40,7 +45,7 @@ export const tsGenerators: Record<string, { title: string; level: number; gen: G
       }[fault];
       return mcq(
         r,
-        `PC on VLAN 10. The router's VLAN 10 interface is **${gw}/${p}**. \`ipconfig\` on the PC:\n\n${block(rows)}\n\nThe user cannot open a website by name. What is the most likely problem?`,
+        `PC on VLAN 10. The router's VLAN 10 interface is **${gw}/${p}**. \`ipconfig\` on the PC:\n\n${block(rows)}\n\n${fault === 'mask' ? `Websites open fine, but the user cannot reach the file server **${server}** in VLAN 20 (behind the same router).` : 'The user cannot open a website by name.'} What is the most likely problem?`,
         right,
         ['The default gateway is not in the PC\'s subnet', 'The subnet mask is wrong, so the PC thinks remote hosts are local', 'The PC\'s IP address is in the wrong subnet for this VLAN', 'No DNS server, so names fail but IP addresses work', 'The PC settings are fine: look further on (switch, router, server)'],
         `Subnet ${net}/${p} (mask ${maskOf(p)}), gateway ${gw}. ${right}.`,
@@ -60,8 +65,11 @@ export const tsGenerators: Record<string, { title: string; level: number; gen: G
 1    default     active    Gi0/13, Gi0/14
 ${fault === 'vlan-missing' ? '' : `${v}   STAFF${v}     active    ${fault === 'access-vlan' ? '' : port}\n`}${other}   STAFF${other}     active    Gi0/20${fault === 'access-vlan' ? `, ${port}` : ''}`;
       const allowed = fault === 'not-allowed' ? `1,${other},99` : `1,10,20,30,99`;
-      const trunk = `Port   Mode  Encapsulation  Status        Native vlan
-Gi0/1  on    802.1q         ${fault === 'trunk-down' ? 'not-trunking' : 'trunking    '}  ${fault === 'native' ? '1' : '99'}
+      // show interfaces trunk lists only trunking ports, so a failed trunk shows up as an empty table plus an access port.
+      const trunk = fault === 'trunk-down'
+        ? `(no output)\n\nSW1# show interfaces Gi0/1 switchport | include Mode\nAdministrative Mode: dynamic auto\nOperational Mode: static access`
+        : `Port   Mode  Encapsulation  Status        Native vlan
+Gi0/1  on    802.1q         trunking      ${fault === 'native' ? '1' : '99'}
 
 Port   Vlans allowed on trunk
 Gi0/1  ${allowed}`;
@@ -70,13 +78,13 @@ Gi0/1  ${allowed}`;
         'not-allowed': `VLAN ${v} is not allowed on the trunk Gi0/1`,
         native: 'Native VLAN mismatch on the trunk (this side 1, the other side 99)',
         'vlan-missing': `VLAN ${v} does not exist on SW1, so its ports are inactive`,
-        'trunk-down': 'Gi0/1 is not trunking (the other side is an access port or negotiation failed)',
+        'trunk-down': 'Gi0/1 is not trunking (dynamic auto, and the other side did not ask for a trunk)',
       }[fault];
       return mcq(
         r,
         `PC1 on SW1 ${port} should be in VLAN ${v} and reach its gateway across trunk Gi0/1 (the other switch uses native VLAN 99). It cannot.\n\n\`show vlan brief\`\n${block(vlanBrief)}\n\`show interfaces trunk\`\n${block(trunk)}\nWhat is the fault?`,
         right,
-        [`${port} is in VLAN ${other} instead of VLAN ${v}`, `VLAN ${v} is not allowed on the trunk Gi0/1`, 'Native VLAN mismatch on the trunk (this side 1, the other side 99)', `VLAN ${v} does not exist on SW1, so its ports are inactive`, 'Gi0/1 is not trunking (the other side is an access port or negotiation failed)'],
+        [`${port} is in VLAN ${other} instead of VLAN ${v}`, `VLAN ${v} is not allowed on the trunk Gi0/1`, 'Native VLAN mismatch on the trunk (this side 1, the other side 99)', `VLAN ${v} does not exist on SW1, so its ports are inactive`, 'Gi0/1 is not trunking (dynamic auto, and the other side did not ask for a trunk)'],
         `${right}. Check access VLAN membership (show vlan brief), then the trunk: trunking status, allowed list, native VLAN on both ends.`,
         ['vlans', 'trunks'],
       );
@@ -119,7 +127,10 @@ Gi0/5      Desg FWD 19    P2p Edge`;
       const out1 = `R1# show ip route
 C   192.168.10.0/24 is directly connected, G0/0
 C   10.0.12.0/30 is directly connected, G0/1${fault === 'interface-down' ? '' : ''}
-${fault === 'no-route' ? '' : `S   192.168.30.0/24 [1/0] via ${fault === 'wrong-nh' ? '10.0.12.6' : '10.0.12.2'}`}`;
+${fault === 'no-route' || fault === 'wrong-nh' ? '' : 'S   192.168.30.0/24 [1/0] via 10.0.12.2'}
+
+R1# show running-config | include ip route
+${fault === 'no-route' ? '' : `ip route 192.168.30.0 255.255.255.0 ${fault === 'wrong-nh' ? '10.0.12.6' : '10.0.12.2'}`}`;
       const out2 = `R2# show ip route
 C   10.0.12.0/30 is directly connected, G0/1
 C   192.168.30.0/24 is directly connected, G0/0
@@ -131,7 +142,7 @@ G0/1       10.0.12.2     up                    up`;
       const right = {
         'no-return': 'R2 has no route back to 192.168.10.0/24',
         'no-route': 'R1 has no route to 192.168.30.0/24',
-        'wrong-nh': 'R1\'s static route points to a next hop that does not exist (10.0.12.6)',
+        'wrong-nh': 'R1\'s static route uses next hop 10.0.12.6, which R1 cannot reach, so the route is not installed',
         'interface-down': 'R2 G0/0 (the server LAN) is shut down',
         'pc-gw': 'The routers are fine: check PC1\'s default gateway',
       }[fault];
@@ -139,7 +150,7 @@ G0/1       10.0.12.2     up                    up`;
         r,
         `PC1 (192.168.10.10) cannot ping SRV (192.168.30.50). R1 G0/1 10.0.12.1/30 connects to R2 G0/1 10.0.12.2/30.\n\n${block(out1)}\n${block(out2)}\n${block(ifs)}\nWhat is the cause?`,
         right,
-        ['R2 has no route back to 192.168.10.0/24', 'R1 has no route to 192.168.30.0/24', 'R1\'s static route points to a next hop that does not exist (10.0.12.6)', 'R2 G0/0 (the server LAN) is shut down', 'The routers are fine: check PC1\'s default gateway'],
+        ['R2 has no route back to 192.168.10.0/24', 'R1 has no route to 192.168.30.0/24', 'R1\'s static route uses next hop 10.0.12.6, which R1 cannot reach, so the route is not installed', 'R2 G0/0 (the server LAN) is shut down', 'The routers are fine: check PC1\'s default gateway'],
         `${right}. Walk the packet both ways: every router on the path needs a route to the destination AND the reply needs a route back.`,
         ['routing'],
       );

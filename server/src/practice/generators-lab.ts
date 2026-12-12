@@ -126,18 +126,21 @@ export const labGenerators: Record<string, { title: string; level: number; gen: 
     title: 'Lab: steer traffic with OSPF cost',
     level: 4,
     gen: (r) => {
-      const viaR2 = r.next() < 0.5;
+      // With default costs the direct R1-R3 link wins (20 vs 30), so the task is always to push traffic the long way round.
+      const fromR1 = r.next() < 0.5;
       const cost = r.int(30, 200);
-      const target = viaR2 ? 'via R2 (10.0.12.2)' : 'over the direct link to R3 (10.0.13.2)';
-      const intf = viaR2 ? 'eth2' : 'eth1';
+      const rt = fromR1 ? 'R1' : 'R3';
+      const lanNet = fromR1 ? '192.168.30.0' : '192.168.10.0';
+      const nh = fromR1 ? '10.0.12.2' : '10.0.23.1';
+      const host = fromR1 ? ['PC1', '192.168.30.50', 'SRV1'] : ['SRV1', '192.168.10.10', 'PC1'];
       return lab(
-        `With OSPF on all links and no static route to 192.168.30.0/24 on R1: make **R1** reach SRV1's LAN 192.168.30.0/24 **${target}** by setting OSPF cost **${cost}** on R1 ${intf}. Confirm with traceroute from PC1.`,
+        `With OSPF on all links and no static routes: today **${rt}** reaches ${lanNet}/24 over the direct R1-R3 link. Make it go **via R2 (${nh})** instead by setting OSPF cost **${cost}** on ${rt} eth2. Confirm with traceroute from ${host[0]}.`,
         [
-          { node: 'R1', command: `show ip ospf interface ${intf}`, expect: `Cost: ${cost}\\b`, label: `R1 ${intf} has OSPF cost ${cost}` },
-          { node: 'R1', command: 'show ip route', expect: `O>\\* 192\\.168\\.30\\.0/24 .*via ${viaR2 ? '10\\.0\\.12\\.2' : '10\\.0\\.13\\.2'}`, label: `R1 now reaches 192.168.30.0/24 ${viaR2 ? 'via R2' : 'directly via R3'}` },
-          { node: 'PC1', command: 'ping 192.168.30.50', expect: '[1-9] packets received', label: 'PC1 still reaches SRV1' },
+          { node: rt, command: 'show ip ospf interface eth2', expect: `Cost: ${cost}\\b`, label: `${rt} eth2 has OSPF cost ${cost}` },
+          { node: rt, command: 'show ip route', expect: `O>\\* ${lanNet.replace(/\./g, '\\.')}/24 .*via ${nh.replace(/\./g, '\\.')}`, label: `${rt} now reaches ${lanNet}/24 via R2` },
+          { node: host[0], command: `ping ${host[1]}`, expect: '[1-9] packets received', label: `${host[0]} still reaches ${host[2]}` },
         ],
-        [`R1: interface ${intf} / ip ospf cost ${cost}`, `Path costs: direct = cost(eth2) + R3 LAN; via R2 = cost(eth1) + cost(R2 eth2) + R3 LAN. Default cost per link here is 10.`, viaR2 ? '' : 'If an earlier task raised eth2 cost, set it back: no ip ospf cost'].filter(Boolean),
+        [`${rt}: interface eth2 / ip ospf cost ${cost}`, 'Path costs: direct = cost(eth2) + LAN (10); via R2 = 10 + 10 + LAN (10) = 30. Default cost per link here is 10.'],
         4,
         ['ospf'],
       );
@@ -165,13 +168,14 @@ export const labGenerators: Record<string, { title: string; level: number; gen: 
     level: 3,
     gen: (r) => {
       const p = pair(r);
+      const net = p.aIp.replace(/\.\d+$/, (m) => '.' + (Number(m.slice(1)) & ~3));
       return lab(
-        `Shut **${p.a} ${p.aIf}** (the link to ${p.b}), look at \`show interface brief\` and the routing table, then bring it back up. When you check, the link must be up again and ${p.a} must ping ${p.nh}.`,
+        `Shut **${p.a} ${p.aIf}** (the link to ${p.b}) and run the check **while it is down**: the connected route ${net}/30 must be gone and ${p.a} must no longer reach ${p.nh}. Then bring it back up with \`no shutdown\`.`,
         [
-          { node: p.a, command: 'show interface brief', expect: `${p.aIf}\\s+up`, label: `${p.a} ${p.aIf} is up` },
-          { node: p.a, command: `ping ${p.nh}`, expect: PING, label: `${p.a} reaches ${p.b} at ${p.nh}` },
+          { node: p.a, command: 'show ip route', expect: `C>\\* ${net.replace(/\./g, '\\.')}/30`, absent: true, label: `${net}/30 left ${p.a}'s routing table` },
+          { node: p.a, command: `ping ${p.nh}`, expect: PING, absent: true, label: `${p.a} cannot reach ${p.b} at ${p.nh}` },
         ],
-        [`${p.a}: configure terminal / interface ${p.aIf} / shutdown, then no shutdown`, 'While it is down, the connected route for that /30 disappears from show ip route.'],
+        [`${p.a}: configure terminal / interface ${p.aIf} / shutdown`, 'After the check passes: interface ' + p.aIf + ' / no shutdown, and watch the C route come back.'],
         3,
         ['interfaces'],
       );

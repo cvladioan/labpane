@@ -7,7 +7,7 @@ Wi-Fi traffic travels through the air, so it must be authenticated and encrypted
 | WEP | RC4 | Broken, never use |
 | WPA | TKIP | Legacy |
 | **WPA2** | **AES-CCMP** | Common |
-| **WPA3** | AES-GCMP (GCMP-256 in 192-bit mode) | Newest; **PMF required** |
+| **WPA3** | AES-CCMP (GCMP-256 only in Enterprise 192-bit mode) | Newest; **PMF required** |
 
 ### Personal vs Enterprise
 - **Personal (PSK)**: everyone shares one passphrase. WPA2 derives keys from the PSK with the 4-way handshake (vulnerable to offline dictionary attacks on a captured handshake). **WPA3-Personal uses SAE**, which resists those.

@@ -29,8 +29,9 @@ export const generators: Record<string, { title: string; gen: Gen }> = {
   'subnet-facts': {
     title: 'Subnet facts (network, broadcast, hosts)',
     gen: (r) => {
-      const ip = privIp(r);
       const p = prefixWeighted(r);
+      // A host address, never the subnet's own network or broadcast address.
+      const ip = intToIp(ipToInt(networkOf(privIp(r), p)) + r.int(1, 2 ** (32 - p) - 2));
       const q = r.pick(['network', 'broadcast', 'first', 'last', 'hosts'] as const);
       const net = networkOf(ip, p), bc = broadcastOf(ip, p);
       const first = intToIp(ipToInt(net) + 1), last = intToIp(ipToInt(bc) - 1);
@@ -86,9 +87,10 @@ export const generators: Record<string, { title: string; gen: Gen }> = {
       const net = networkOf(ip, p);
       const size = 2 ** (32 - p);
       const same = r.next() < 0.5;
-      const dstInt = same ? ipToInt(net) + r.int(1, size - 2) : ipToInt(net) + size + r.int(1, size - 2);
-      const dst = intToIp(dstInt);
       const gw = intToIp(ipToInt(net) + 1) === ip ? intToIp(ipToInt(net) + 2) : intToIp(ipToInt(net) + 1);
+      // Never the PC itself or its gateway: either would make two answers right.
+      let dst = ip;
+      while (dst === ip || dst === gw) dst = intToIp(same ? ipToInt(net) + r.int(1, size - 2) : ipToInt(net) + size + r.int(1, size - 2));
       const local = inSubnet(dst, ip, p);
       const right = local ? `ARP for ${dst} itself` : `ARP for the default gateway ${gw}`;
       return mcq(
@@ -176,7 +178,7 @@ export const generators: Record<string, { title: string; gen: Gen }> = {
         { net: '0.0.0.0', p: 0, nh: '198.51.100.1', code: 'S*' },
       ].map((x) => ({ ...x, net: networkOf(x.net, x.p) }));
       const pickNet = r.pick(routes);
-      const dst = r.next() < 0.2 ? `172.${r.int(16, 31)}.${r.int(0, 255)}.${r.int(1, 254)}` : intToIp(ipToInt(pickNet.net) + r.int(1, Math.min(2 ** (32 - pickNet.p) - 2, 250)));
+      const dst = r.next() < 0.2 || pickNet.p === 0 ? `172.${r.int(16, 31)}.${r.int(0, 255)}.${r.int(1, 254)}` : intToIp(ipToInt(pickNet.net) + r.int(1, Math.min(2 ** (32 - pickNet.p) - 2, 250)));
       const match = routes.filter((x) => inSubnet(dst, x.net, x.p)).sort((x, y) => y.p - x.p)[0];
       const table = routes.map((x) => `${x.code.padEnd(3)} ${x.net}/${x.p} via ${x.nh}`).join('\n');
       return {
