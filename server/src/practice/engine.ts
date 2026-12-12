@@ -83,9 +83,14 @@ export function ladder(m: ModuleDef, rows: { item_id: string; correct: number }[
 
 export function moduleStats(m: ModuleDef): ModuleStats {
   const rows = db.prepare('SELECT item_id, correct, created_at FROM practice_attempts WHERE module = ? ORDER BY id').all(m.id) as { item_id: string; correct: number; created_at: string }[];
-  // Progress: each generated variant counts once; a hand-written item counts once per day it is
-  // answered right, so coming back to it on another day (spaced repetition) also moves the bar.
-  const done = new Set(rows.filter((r) => r.correct).map((r) => (r.item_id.startsWith('gen:') ? r.item_id : `${r.item_id}@${r.created_at.slice(0, 10)}`))).size;
+  // Progress. A module with a fixed bank (no live generators) counts distinct items answered right,
+  // out of all its items: "Practise 37/100". Older generator-fed modules keep the per-day count, where
+  // a hand-written item answered right on another day (spaced repetition) also moves the bar.
+  const fixed = !m.generators.length;
+  const done = fixed
+    ? new Set(rows.filter((r) => r.correct).map((r) => r.item_id)).size
+    : new Set(rows.filter((r) => r.correct).map((r) => (r.item_id.startsWith('gen:') ? r.item_id : `${r.item_id}@${r.created_at.slice(0, 10)}`))).size;
+  const target = fixed ? Math.max(1, allItems(m).length) : m.target;
   const last = rows.slice(-MASTERY.window);
   const recent = last.length ? last.filter((r) => r.correct).length / last.length : null;
   return {
@@ -93,9 +98,9 @@ export function moduleStats(m: ModuleDef): ModuleStats {
     attempts: rows.length,
     correct: rows.filter((r) => r.correct).length,
     done,
-    target: m.target,
+    target,
     recent,
-    mastered: done >= m.target && (recent ?? 0) >= MASTERY.accuracy,
+    mastered: done >= target && (recent ?? 0) >= MASTERY.accuracy,
     ...ladder(m, rows),
   };
 }
