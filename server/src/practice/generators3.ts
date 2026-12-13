@@ -160,8 +160,8 @@ export const generators3: Record<string, { title: string; gen: (r: Rng) => Item 
       return chain(exhibit, [
         one(r, 'Whose MAC address does PC1 ask for first?', local ? `${dst}, because it is in PC1's own /24` : `The gateway ${gw}, because ${dst} is outside PC1's /24`, [
           [local ? `The gateway ${gw}` : `${dst} itself`, local ? `${dst} shares PC1's first three octets (/24), so it is local: PC1 talks to it directly.` : `${dst} is in another network. PC1 never ARPs for remote hosts; the frame goes to the gateway.`],
-          ['ffff.ffff.ffff', 'That is the broadcast address the ARP request is SENT to, not the address PC1 is looking for.'],
-          ['The switch it is connected to', 'A switch is transparent to ARP; nobody asks for its MAC to forward a ping.'],
+          ['The broadcast address ffff.ffff.ffff, so that everyone answers', 'That is the broadcast address the ARP request is SENT to, not the address PC1 is looking for.'],
+          ['The switch it is connected to, because it forwards the frame', 'A switch is transparent to ARP; nobody asks for its MAC to forward a ping.'],
         ], `With a /24 mask, the first three octets are the network. ${dst} ${local ? 'matches' : 'does not match'} ${pc.split('.').slice(0, 3).join('.')}, so it is ${local ? 'local' : 'remote'}.`),
         {
           type: 'match',
@@ -259,15 +259,15 @@ All ARP caches are already full. PC1 sends a ping to SRV with TTL ${ttl0}.`;
       const last = kind === 'stops' ? hops[stopAt - 1] : dst;
       const cause =
         kind === 'silent-mid'
-          ? one(r, 'What does hop 2 tell you?', 'That router does not send ICMP Time Exceeded (filtered or rate-limited); the path itself works', [
-              ['Packets are lost at hop 2', 'Later hops and the destination answer, so packets clearly pass hop 2. Only its replies are missing.'],
-              ['Hop 2 is a switch', 'Switches do not decrement TTL, so they never appear in traceroute at all.'],
-              ['The destination is unreachable', `The last line shows ${dst} answering: it is reachable.`],
+          ? one(r, 'What does hop 2 tell you?', 'That router does not send Time Exceeded replies; the path itself works', [
+              ['Packets are lost at hop 2, so nothing reaches the destination', 'Later hops and the destination answer, so packets clearly pass hop 2. Only its replies are missing.'],
+              ['Hop 2 is a layer 2 switch, which never answers traceroute', 'Switches do not decrement TTL, so they never appear in traceroute at all.'],
+              ['The destination is unreachable from this source address', `The last line shows ${dst} answering: it is reachable.`],
             ], 'Each line is a router answering an expiring probe. Stars in the middle with answers after them mean that one router stays quiet; traffic still passes.')
-          : one(r, 'What is the most likely problem?', `Packets stop after ${hops[stopAt - 1]}: the next router has no route onward, or an ACL drops the probes`, [
-              [`${hops[stopAt - 1]} is down`, `${hops[stopAt - 1]} answered, so it is up. The trouble is what comes after it.`],
-              ['The destination is just slow', 'Slowness shows as high msec values, not stars on every later hop.'],
-              ['Traceroute does not work through routers', 'Every line that answered is a router: that is exactly how traceroute works.'],
+          : one(r, 'What is the most likely problem?', `Packets die after ${hops[stopAt - 1]}: no onward route there, or an ACL drops them`, [
+              [`${hops[stopAt - 1]} is down, so nothing after it answers`, `${hops[stopAt - 1]} answered, so it is up. The trouble is what comes after it.`],
+              ['The destination is just slow to answer traceroute probes', 'Slowness shows as high msec values, not stars on every later hop.'],
+              ['Traceroute probes cannot pass through more than two routers', 'Every line that answered is a router: that is exactly how traceroute works.'],
             ], `The last router that answered is ${hops[stopAt - 1]}. Start there: check its routing table for ${dst} and any ACL on the way out, then the next hop.`);
       return chain(exhibit, [
         short('What is the address of the last device that answered?', 'ip', [last], kind === 'stops' ? `Hop ${stopAt} (${hops[stopAt - 1]}) is the last line with an address; every later probe timed out.` : `The final hop, ${dst}, answered: the trace reached the destination.`),
@@ -314,9 +314,9 @@ All ARP caches are already full. PC1 sends a ping to SRV with TTL ${ttl0}.`;
           ['The application data', 'ESP encrypts the data; that is the point of the tunnel.'],
         ], 'An observer sees the outer header (endpoint addresses, protocol ESP) and packet sizes and timing. Everything from the original IP header on is encrypted.'),
         one(r, `Why can the private addresses ${h1} and ${h2} cross the Internet at all?`, 'They are hidden inside packets addressed to the public tunnel endpoints', [
-          ['ISPs route private addresses for VPN customers', 'ISPs drop RFC 1918 destinations; nothing on the Internet routes them.'],
-          ['NAT translates them on R1', 'No NAT is needed: the tunnel carries them encrypted, and R2 unwraps the original packet.'],
-          ['ESP adds a route for them', 'ESP does not route; the outer IP header does, to the public endpoint.'],
+          ['ISPs route private addresses for customers who buy a VPN service', 'ISPs drop RFC 1918 destinations; nothing on the Internet routes them.'],
+          ['NAT on R1 translates them to its public address on the way out', 'No NAT is needed: the tunnel carries them encrypted, and R2 unwraps the original packet.'],
+          ['ESP adds a route for them to the ISP routers along the path', 'ESP does not route; the outer IP header does, to the public endpoint.'],
         ], 'Internet routers only see the outer header (public addresses). R2 decrypts and forwards the inner packet into site B.'),
       ], { level: 3, shape: 'predict', concept: 'ipsec-packet', tags: ['vpn'] });
     },
@@ -447,10 +447,10 @@ All ARP caches are already full. PC1 sends a ping to SRV with TTL ${ttl0}.`;
           'Apply it to one device first and verify',
           'Roll out to the rest and verify again',
         ], 'Read first, propose a reviewable diff, get human approval, then change in small verified steps. Each step limits how far a wrong change can spread.'),
-        one(r, 'Which permission fits the agent best?', 'Read-only by default; write only through the approved change, with every action logged', [
-          ['Full admin, so it never gets stuck', 'An agent that can change anything can break anything, including by acting on a wrong guess.'],
-          ['No access at all; it only writes text', 'Then it cannot collect real state, and its proposal is a guess.'],
-          ['Write access but no logging, to keep it fast', 'Without a log nobody can audit or undo what the agent did.'],
+        one(r, 'Which permission fits the agent best?', 'Read-only by default; changes only through approved steps, all logged', [
+          ['Full admin on every device, so it never gets stuck', 'An agent that can change anything can break anything, including by acting on a wrong guess.'],
+          ['No device access at all; it only writes text for a person', 'Then it cannot collect real state, and its proposal is a guess.'],
+          ['Write access everywhere but no logging, to keep it fast', 'Without a log nobody can audit or undo what the agent did.'],
         ], 'Least privilege: the agent reads freely, writes only what a human approved, and leaves an audit trail.'),
       ], { level: 3, shape: 'order', concept: 'agent-workflow', tags: ['ai'] });
     },
@@ -470,9 +470,9 @@ All ARP caches are already full. PC1 sends a ping to SRV with TTL ${ttl0}.`;
       const exhibit = `Two prompts to an AI assistant:\n\n**Prompt A:** ${a}\n\n**Prompt B:** ${b}`;
       return chain(exhibit, [
         one(r, 'Which prompt will give a more useful answer, and why?', 'B: it states the goal, gives the real device output, and asks for verify steps', [
-          ['A: shorter prompts give more focused answers', 'Short is fine, but without the device output the model can only guess generic causes.'],
-          ['B: longer prompts are always better', 'Length is not the point; B is better because of WHAT it adds (goal, data, verification).'],
-          ['Both are equal; the model knows networking', 'The model knows networking in general, not your devices. Only the pasted output tells it about them.'],
+          ['A: shorter prompts give more focused answers, so less is better', 'Short is fine, but without the device output the model can only guess generic causes.'],
+          ['B: longer prompts are always better, whatever they contain', 'Length is not the point; B is better because of WHAT it adds (goal, data, verification).'],
+          ['Both are equal, because the model already knows networking', 'The model knows networking in general, not your devices. Only the pasted output tells it about them.'],
         ], 'Good prompts give context (the goal), evidence (real output), and the form of answer you want (fix + verify). Then you still check the answer against the device.'),
         some(r, 'Before pasting output into a public AI tool, what should you remove or check? (Choose two.)', ['Passwords, secrets and SNMP communities', 'Whether company policy allows sharing this data'], [
           ['Interface names', 'Interface names are not sensitive and the model needs them.'],

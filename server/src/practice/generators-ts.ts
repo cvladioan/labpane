@@ -174,8 +174,8 @@ Interface  IP-Address    Status                Protocol
 G0/0       192.168.30.1  ${fault === 'interface-down' ? 'administratively down' : 'up                   '} ${fault === 'interface-down' ? 'down' : 'up'}
 G0/1       10.0.12.2     up                    up`;
       const right = {
-        'no-return': 'R2 has no route back to 192.168.10.0/24',
-        'no-route': 'R1 has no route to 192.168.30.0/24',
+        'no-return': 'R2 has no route back to 192.168.10.0/24, so the replies are lost',
+        'no-route': 'R1 has no route at all to 192.168.30.0/24 in its configuration',
         'wrong-nh': 'R1\'s static route uses next hop 10.0.12.6, which R1 cannot reach, so the route is not installed',
         'interface-down': 'R2 G0/0 (the server LAN) is shut down',
         'pc-gw': 'The routers are fine: check PC1\'s default gateway',
@@ -184,7 +184,7 @@ G0/1       10.0.12.2     up                    up`;
         r,
         `PC1 (192.168.10.10) cannot ping SRV (192.168.30.50). R1 G0/1 10.0.12.1/30 connects to R2 G0/1 10.0.12.2/30.\n\n${block(out1)}\n${block(out2)}\n${block(ifs)}\nWhat is the cause?`,
         right,
-        ['R2 has no route back to 192.168.10.0/24', 'R1 has no route to 192.168.30.0/24', 'R1\'s static route uses next hop 10.0.12.6, which R1 cannot reach, so the route is not installed', 'R2 G0/0 (the server LAN) is shut down', 'The routers are fine: check PC1\'s default gateway'],
+        ['R2 has no route back to 192.168.10.0/24, so the replies are lost', 'R1 has no route at all to 192.168.30.0/24 in its configuration', 'R1\'s static route uses next hop 10.0.12.6, which R1 cannot reach, so the route is not installed', 'R2 G0/0 (the server LAN) is shut down', 'The routers are fine: check PC1\'s default gateway'],
         `${right}. Walk the packet both ways: every router on the path needs a route to the destination AND the reply needs a route back.`,
         ['routing'],
       );
