@@ -538,7 +538,7 @@ Vl${grp * 10}       ${grp}    ${myP} ${pre ? 'P' : ' '} ${active ? 'Active ' : '
       const acl = r.int(1, 99);
       const adm = `10.${r.int(1, 99)}.${r.int(1, 99)}.0`;
       const host = r.pick(['R1', 'SW1', 'CORE1', 'EDGE1']);
-      const sc = r.pick([
+      const list = [
         [`SSH to ${host} is refused. \`show ip ssh\` says "SSH Disabled - version 1.99". It has a hostname and \`ip domain-name lab.local\`.`, 'No RSA key: run crypto key generate rsa modulus 2048 (or larger)'],
         [`SSH to ${host} connects, then closes. VTY lines have \`login local\`, but there is no \`username\` in the config.`, 'No local user exists, so login local cannot authenticate anyone'],
         [`Telnet to ${host} works but SSH is refused. VTY lines: \`transport input telnet\`.`, 'The VTY lines only allow Telnet: use transport input ssh'],
@@ -547,9 +547,21 @@ Vl${grp * 10}       ${grp}    ${myP} ${pre ? 'P' : ' '} ${active ? 'Active ' : '
         [`\`crypto key generate rsa\` on ${host} fails with "Please define a domain-name first".`, 'Configure ip domain-name (and a hostname other than the default) before generating keys'],
         [`A new admin logs in to ${host} but lands in user EXEC (>) and \`enable\` asks for a password nobody knows.`, 'Give the user privilege 15 (username ... privilege 15) or set an enable secret'],
         [`\`show running-config\` on ${host} shows \`enable password Cisco123\` in clear text.`, 'Use enable secret (hashed) instead, and service password-encryption for other passwords'],
-      ] as [string, string][]);
+      ] as [string, string][];
+      const sc = r.pick(list);
       const all = ['No RSA key: run crypto key generate rsa modulus 2048 (or larger)', 'No local user exists, so login local cannot authenticate anyone', 'The VTY lines only allow Telnet: use transport input ssh', 'No local fallback: add local to the method list (group tacacs+ local)', `ACL ${acl} on the VTY lines does not permit the admin subnet`, 'Configure ip domain-name (and a hostname other than the default) before generating keys', 'Give the user privilege 15 (username ... privilege 15) or set an enable secret', 'Use enable secret (hashed) instead, and service password-encryption for other passwords'];
-      return mcq(r, sc[0], sc[1], all, `${sc[1]}.`, ['device-access']);
+      const fixes: { prompt: string; answer: string[] }[] = [
+        { prompt: 'Which global command fixes it (2048-bit key)?', answer: ['crypto key generate rsa modulus 2048', 'crypto key generate rsa general-keys modulus 2048'] },
+        { prompt: 'Write the command that adds user admin with the hashed password Adm1n.', answer: ['username admin secret adm1n'] },
+        { prompt: 'Which line command fixes it?', answer: ['transport input ssh'] },
+        { prompt: 'Write the corrected method list line.', answer: ['aaa authentication login default group tacacs+ local'] },
+        { prompt: `Write the ACL ${acl} line that lets the admin subnet in.`, answer: [`access-list ${acl} permit ${adm} 0.0.0.255`] },
+        { prompt: 'Which global command fixes it (domain lab.local)?', answer: ['ip domain-name lab.local', 'ip domain name lab.local'] },
+        { prompt: 'Write the command that gives user admin full rights at login, with the hashed password Adm1n.', answer: ['username admin privilege 15 secret adm1n'] },
+        { prompt: 'Which global command replaces it with a hashed password (keep Cisco123)?', answer: ['enable secret cisco123'] },
+      ];
+      const q = mcq(r, sc[0], sc[1], all, `${sc[1]}.`, ['device-access']);
+      return { ...q, fixCmd: fixes[list.indexOf(sc)] } as typeof q;
     },
   },
   'ts-api': {
