@@ -9,6 +9,7 @@ import { LabTaskStrip } from './PracticeView';
 import { WlcGui } from './WlcGui';
 import { DevFiles } from './DevFiles';
 import { WalkForm } from './WalkForm';
+import { IncidentBar } from './IncidentsView';
 
 /** One live terminal bound to a lab node's shell over a websocket. Stays mounted while hidden. */
 function NodeTerminal({ lab, node, visible, epoch }: { lab: string; node: string; visible: boolean; epoch: number }) {
@@ -309,7 +310,8 @@ export function LabView({ sessionId, pane, onNode, onMap, onTab }: { sessionId: 
   const active = pane.lab.node && nodes.includes(pane.lab.node) ? pane.lab.node : nodes[0];
   const isWlc = current.meta.nodes[active]?.label === 'wireless controller';
   const isDev = current.meta.nodes[active]?.label === 'automation host';
-  const alt = (isWlc || isDev) && gui; // the GUI or the file editor instead of the console
+  const alt = (isWlc || isDev) && gui;
+  const incident = pane.incident && pane.incident.lab === current.id ? pane.incident : undefined; // the GUI or the file editor instead of the console
   return (
     <div className="lab">
       <div className="lab-head">
@@ -360,9 +362,10 @@ export function LabView({ sessionId, pane, onNode, onMap, onTab }: { sessionId: 
           }}
         />
       )}
-      {pane.lab.task && !(pane.practice?.item?.type === 'lab' && pane.practice.item.lab === pane.lab.id) && <div className="lab-task">Task: {pane.lab.task}</div>}
-      <LabTaskStrip sessionId={sessionId} pane={pane} onTab={onTab} onNextTask={nextTask ? () => startTask(nextTask) : undefined} />
-      {!(pane.practice?.item?.type === 'lab' && pane.practice.item.lab === current.id) && (tasks ?? []).some((t) => t.lab === current.id) && (
+      {incident && <IncidentBar sessionId={sessionId} inc={incident} onMap={onMap} onTab={onTab} />}
+      {!incident && pane.lab.task && !(pane.practice?.item?.type === 'lab' && pane.practice.item.lab === pane.lab.id) && <div className="lab-task">Task: {pane.lab.task}</div>}
+      {!incident && <LabTaskStrip sessionId={sessionId} pane={pane} onTab={onTab} onNextTask={nextTask ? () => startTask(nextTask) : undefined} />}
+      {!incident && !(pane.practice?.item?.type === 'lab' && pane.practice.item.lab === current.id) && (tasks ?? []).some((t) => t.lab === current.id) && (
         <details className="lab-practice lab-pick" open>
           <summary>Tasks in this lab ({(tasks ?? []).filter((t) => t.lab === current.id && t.done).length}/{(tasks ?? []).filter((t) => t.lab === current.id).length} done)</summary>
           <ul className="lab-tasks">

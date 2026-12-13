@@ -1,4 +1,17 @@
-import type { ChatMessage, Concept, ModuleProgress, PaneState, PracticeItemView, PredictionResult, ServerEvent } from './types';
+import type { ChatMessage, Concept, IncidentPane, ModuleProgress, PaneState, PracticeItemView, PredictionResult, ServerEvent } from './types';
+
+export interface IncidentInfo {
+  id: string;
+  title: string;
+  level: 'easy' | 'medium' | 'hard';
+  minutes: number;
+  ticket: string;
+  hints: number;
+  attempts: number;
+  solved: boolean;
+  best: number | null;
+  stars: number | null;
+}
 
 export interface LabInfo {
   id: string;
@@ -229,6 +242,10 @@ export const api = {
   devFiles: (lab: string, node: string) => fetch(`/api/labs/${encodeURIComponent(lab)}/nodes/${encodeURIComponent(node)}/files`).then(j<{ files: { name: string; content: string }[] }>),
   devSave: (lab: string, node: string, name: string, content: string | null) =>
     fetch(`/api/labs/${encodeURIComponent(lab)}/nodes/${encodeURIComponent(node)}/files`, { method: 'PUT', ...json({ name, content }) }).then(j<{ files: { name: string; content: string }[] }>),
+  incidents: (module: string) => fetch(`/api/course/modules/${encodeURIComponent(module)}/incidents`).then(j<{ incidents: IncidentInfo[] }>),
+  incidentSummary: () => fetch('/api/incidents/summary').then(j<Record<string, { total: number; solved: number }>>),
+  incident: (id: string, action: 'start' | 'check' | 'hint' | 'giveup' | 'close', incident?: string) =>
+    fetch(`/api/sessions/${id}/incidents/${action}`, { method: 'POST', ...json(incident ? { incident } : {}) }).then(j<{ ok: boolean; incident: IncidentPane | null }>),
   labWalk: (id: string, body: { from: string; to: string; kind: 'ping' | 'tcp' | 'dns'; port?: number; clear?: boolean; predict?: boolean }) =>
     fetch(`/api/sessions/${id}/lab/walk`, { method: 'POST', ...json(body) }).then(j<{ ok: boolean; summary: string; steps: number }>),
   labDestroy: (id: string) => fetch(`/api/sessions/${id}/lab/destroy`, { method: 'POST', ...json({}) }).then(j),

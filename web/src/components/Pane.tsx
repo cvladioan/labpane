@@ -10,12 +10,14 @@ import { PracticeView } from './PracticeView';
 import { ReadView } from './ReadView';
 import { BuildItView } from './BuildItView';
 import { BoardView } from './BoardView';
-import { buildit } from '../api';
+import { api, buildit } from '../api';
+import { IncidentsList } from './IncidentsView';
 
 const TABS: { id: PaneState['activeTab']; label: string }[] = [
   { id: 'read', label: 'Read' },
   { id: 'practice', label: 'Practice' },
   { id: 'lab', label: 'Lab' },
+  { id: 'incidents', label: 'Incidents' },
   { id: 'topology', label: 'Topology' },
   { id: 'board', label: 'Whiteboard' },
   { id: 'diagrams', label: 'Diagrams' },
@@ -48,6 +50,11 @@ export function Pane(props: {
     setDrillCount(0);
     if (module) buildit.list(module).then((r) => setDrillCount(r.drills.length), () => {});
   }, [module]);
+  const [incCount, setIncCount] = useState<{ total: number; solved: number } | null>(null);
+  useEffect(() => {
+    if (!module) return setIncCount(null);
+    api.incidentSummary().then((r) => setIncCount(r[module] ?? null), () => setIncCount(null));
+  }, [module, pane.incident?.result?.stars, pane.incident?.id]);
   // Same tabs in every module: Read, Practice (questions and Build it), Lab, Topology, Progress.
   // The whiteboard and diagrams appear once the tutor made one. In a module the whiteboard sits inside Read,
   // so the tab row stays at five.
@@ -55,6 +62,7 @@ export function Pane(props: {
   const tabs = TABS.filter(
     (t) =>
       (t.id !== 'practice' || pane.practice) &&
+      (t.id !== 'incidents' || (module && (incCount?.total ?? 0) > 0) || pane.incident) &&
       (t.id !== 'read' || pane.practice?.reading) &&
       (t.id !== 'board' || (!readHost && (pane.board || pane.activeTab === 'board'))) &&
       (t.id !== 'diagrams' || pane.diagrams.length > 0 || pane.activeTab === 'diagrams'),
@@ -84,6 +92,12 @@ export function Pane(props: {
                 {Math.min(pane.practice.stats.done, pane.practice.stats.target)}/{pane.practice.stats.target}
               </span>
             )}
+            {t.id === 'incidents' && incCount && (
+              <span className="count">
+                {incCount.solved}/{incCount.total}
+              </span>
+            )}
+            {t.id === 'incidents' && pane.incident && !pane.incident.result && <span className="count live">live</span>}
             {t.id === 'progress' && due > 0 && <span className="count due">{due} due</span>}
           </button>
         ))}
@@ -143,6 +157,7 @@ export function Pane(props: {
         )}
         {tab === 'diagrams' && <DiagramsView pane={pane} onSelect={onDiagram} onHop={(h) => onHop(h, true)} />}
         {tab === 'lab' && <LabView sessionId={sessionId} pane={pane} onNode={onLabNode} onMap={() => onTab('topology')} onTab={onTab} />}
+        {tab === 'incidents' && <IncidentsList sessionId={sessionId} pane={pane} onTab={onTab} />}
         {tab === 'progress' && (
           <ProgressView
             concepts={concepts}

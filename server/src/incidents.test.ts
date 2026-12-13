@@ -2,8 +2,13 @@
 // passes every check (the fault is what breaks it), and the model fix makes every check pass.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { incidentDefs, simDeploy, simType, simExec, simDefs } from './sim/labs.js';
-import { loadCourse } from './practice/course.js';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+process.env.LABPANE_DATA ??= mkdtempSync(path.join(tmpdir(), 'lp-inc-'));
+const { incidentDefs, simDeploy, simType, simExec, simDefs } = await import('./sim/labs.js');
+const { loadCourse } = await import('./practice/course.js');
 
 const run = (lab: string, c: { node: string; command: string; expect: string; absent?: boolean }) => {
   const r = simExec(lab, c.node, c.command);

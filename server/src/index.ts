@@ -363,6 +363,7 @@ app.post<{ Params: { id: string; action: string }; Body: { incident?: string } }
       else if (action === 'hint') pane.incident = nextHint(pane.incident);
       else if (action === 'giveup') pane.incident = giveUp(pane.incident);
       else if (action === 'close') {
+        if (pane.lab?.id === pane.incident.lab) pane.lab = undefined;
         pane.incident = undefined;
         pane.activeTab = 'incidents';
       } else return reply.code(404).send({ error: 'Unknown action' });
