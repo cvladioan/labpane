@@ -46,11 +46,11 @@ export const generators2: Record<string, { title: string; gen: Gen }> = {
     gen: (r) => {
       const intf = `GigabitEthernet0/${r.int(1, 24)}`;
       const cases = [
-        { cause: 'Duplex mismatch (this side half duplex)', ev: 'the late collision count on a half-duplex port', duplex: 'Half-duplex, 100Mb/s', crc: r.int(0, 20), late: r.int(150, 3000), runts: r.int(0, 30), coll: r.int(500, 9000), giants: 0, drops: 0, explain: 'Late collisions happen only on a half-duplex port whose neighbour sends at full duplex (it never waits). Fix the duplex/speed settings, preferably auto on both ends.' },
-        { cause: 'Bad cable or interference (physical layer)', ev: 'the CRC count on a full-duplex port with no collisions', duplex: 'Full-duplex, 1000Mb/s', crc: r.int(800, 25000), late: 0, runts: r.int(0, 40), coll: 0, giants: 0, drops: 0, explain: 'A CRC error means the frame arrived damaged. With full duplex there are no collisions, so the damage happened on the wire: cable, connector, SFP or interference.' },
-        { cause: 'Frames bigger than this port accepts (MTU or jumbo mismatch)', ev: 'the giants count', duplex: 'Full-duplex, 1000Mb/s', crc: 0, late: 0, runts: 0, coll: 0, giants: r.int(200, 9000), drops: 0, explain: 'Giants are frames over the maximum size. The neighbour sends jumbo frames (or a bigger MTU) that this port does not accept.' },
-        { cause: 'Congestion: more traffic than the link can send', ev: 'the Total output drops count', duplex: 'Full-duplex, 1000Mb/s', crc: 0, late: 0, runts: 0, coll: 0, giants: 0, drops: r.int(5000, 90000), explain: 'Output drops happen when the outgoing queue is full: the link is too busy. It is a capacity problem, not a cable problem.' },
-        { cause: 'Nothing wrong: the counters are clean', ev: 'the zero error counters', duplex: 'Full-duplex, 1000Mb/s', crc: 0, late: 0, runts: 0, coll: 0, giants: 0, drops: 0, explain: 'Zero errors, zero drops and full duplex: the interface is healthy. Look elsewhere.' },
+        { cause: 'Duplex mismatch (this side half duplex)', key: ['late collision', 'late collisions', 'late collision count'], ev: 'the late collision count on a half-duplex port', duplex: 'Half-duplex, 100Mb/s', crc: r.int(0, 20), late: r.int(150, 3000), runts: r.int(0, 30), coll: r.int(500, 9000), giants: 0, drops: 0, explain: 'Late collisions happen only on a half-duplex port whose neighbour sends at full duplex (it never waits). Fix the duplex/speed settings, preferably auto on both ends.' },
+        { cause: 'Bad cable or interference (physical layer)', key: ['crc', 'crc errors', 'input errors'], ev: 'the CRC count on a full-duplex port with no collisions', duplex: 'Full-duplex, 1000Mb/s', crc: r.int(800, 25000), late: 0, runts: r.int(0, 40), coll: 0, giants: 0, drops: 0, explain: 'A CRC error means the frame arrived damaged. With full duplex there are no collisions, so the damage happened on the wire: cable, connector, SFP or interference.' },
+        { cause: 'Frames bigger than this port accepts (MTU or jumbo mismatch)', key: ['giants'], ev: 'the giants count', duplex: 'Full-duplex, 1000Mb/s', crc: 0, late: 0, runts: 0, coll: 0, giants: r.int(200, 9000), drops: 0, explain: 'Giants are frames over the maximum size. The neighbour sends jumbo frames (or a bigger MTU) that this port does not accept.' },
+        { cause: 'Congestion: more traffic than the link can send', key: ['total output drops', 'output drops'], ev: 'the Total output drops count', duplex: 'Full-duplex, 1000Mb/s', crc: 0, late: 0, runts: 0, coll: 0, giants: 0, drops: r.int(5000, 90000), explain: 'Output drops happen when the outgoing queue is full: the link is too busy. It is a capacity problem, not a cable problem.' },
+        { cause: 'Nothing wrong: the counters are clean', key: [] as string[], ev: 'the zero error counters', duplex: 'Full-duplex, 1000Mb/s', crc: 0, late: 0, runts: 0, coll: 0, giants: 0, drops: 0, explain: 'Zero errors, zero drops and full duplex: the interface is healthy. Look elsewhere.' },
       ];
       const c = r.pick(cases);
       const input = c.crc + c.runts + c.giants + r.int(0, 5);
@@ -65,9 +65,10 @@ export const generators2: Record<string, { title: string; gen: Gen }> = {
      0 output errors, ${c.coll} collisions, 0 interface resets
      0 babbles, ${c.late} late collision, 0 deferred`;
       const causeQ = mcq(r, 'What is the most likely problem?', c.cause, cases.map((x) => x.cause).concat('Speed mismatch (line protocol would be down)'), c.explain, ['interfaces']);
-      const evQ = mcq(r, 'Which part of the output is the strongest evidence for that?', c.ev, cases.map((x) => x.ev).concat('the 5 minute input rate'), `${c.ev[0].toUpperCase()}${c.ev.slice(1)}: ${c.explain}`);
-      const evNote = new Map(cases.map((x) => [x.ev, `That would point to: ${x.cause.toLowerCase()}. Is that counter non-zero here?`]));
-      evQ.notes = evQ.options!.map((o) => (o === c.ev ? '' : evNote.get(o) ?? 'Rates show load, not faults.'));
+      // Step 2: point at the evidence yourself (typed), instead of picking it from a list.
+      const evQ = c.key.length
+        ? { type: 'short' as const, kind: 'text' as const, prompt: 'Which counter in the output is the strongest evidence? (type its name as it appears in the output)', answer: c.key, explain: `${c.ev[0].toUpperCase()}${c.ev.slice(1)}: ${c.explain}` }
+        : { type: 'short' as const, kind: 'number' as const, prompt: 'How many CRC errors does the port show?', answer: [String(c.crc)], explain: `0 CRC, 0 collisions, 0 late collisions, 0 giants and 0 output drops: nothing points to a fault. ${c.explain}` };
       const causeNote = new Map(cases.map((x) => [x.cause, `You would see ${x.ev} non-zero (or, for a clean port, all zero).`]));
       causeQ.notes = causeQ.options!.map((o) => (o === c.cause ? '' : causeNote.get(o) ?? 'A speed mismatch takes the line protocol down; this port is up/up.'));
       return { ...causeQ, prompt: `\`show interfaces ${intf}\`:\n\n${block(out)}`, shape: 'explain', concept: 'interface-errors', parts: [causeQ, evQ] };
