@@ -180,7 +180,7 @@ G0/1       10.0.12.2     up                    up`;
         'interface-down': 'R2 G0/0 (the server LAN) is shut down',
         'pc-gw': 'The routers are fine: check PC1\'s default gateway',
       }[fault];
-      return mcq(
+      const q = mcq(
         r,
         `PC1 (192.168.10.10) cannot ping SRV (192.168.30.50). R1 G0/1 10.0.12.1/30 connects to R2 G0/1 10.0.12.2/30.\n\n${block(out1)}\n${block(out2)}\n${block(ifs)}\nWhat is the cause?`,
         right,
@@ -188,6 +188,14 @@ G0/1       10.0.12.2     up                    up`;
         `${right}. Walk the packet both ways: every router on the path needs a route to the destination AND the reply needs a route back.`,
         ['routing'],
       );
+      const fix = {
+        'no-return': { prompt: 'Which command on R2 fixes it?', answer: ['ip route 192.168.10.0 255.255.255.0 10.0.12.1'] },
+        'no-route': { prompt: 'Which command on R1 fixes it?', answer: ['ip route 192.168.30.0 255.255.255.0 10.0.12.2'] },
+        'wrong-nh': { prompt: 'Which static route should R1 have instead?', answer: ['ip route 192.168.30.0 255.255.255.0 10.0.12.2'] },
+        'interface-down': { prompt: 'Which command under R2 G0/0 fixes it?', answer: ['no shutdown'] },
+        'pc-gw': undefined,
+      }[fault];
+      return fix ? ({ ...q, fixCmd: fix } as typeof q) : q;
     },
   },
   'ts-ospf-neighbor': {
