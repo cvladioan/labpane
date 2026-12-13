@@ -422,7 +422,7 @@ Vl${grp * 10}       ${grp}    ${myP} ${pre ? 'P' : ' '} ${active ? 'Active ' : '
       const vlan = r.pick([20, 30, 40, 110, 120]);
       const [c1, c2, c3] = r.pick([[1, 3, 6], [1, 6, 8], [6, 9, 11], [1, 4, 11], [2, 6, 11]]);
       const radius = `10.${r.int(1, 30)}.${r.int(1, 30)}.${r.int(5, 50)}`;
-      const sc = r.pick([
+      const list = [
         [`Clients see SSID ${ssid} and type the right password, but older laptops cannot join. The WLAN is set to WPA3-Personal only.`, 'Older clients do not support WPA3: use WPA2/WPA3 transition mode or update them'],
         [`Users complain of slow Wi-Fi; three neighbouring 2.4 GHz APs are on channels ${c1}, ${c2} and ${c3}.`, 'Overlapping 2.4 GHz channels: use only 1, 6 and 11'],
         [`A new lightweight AP in VLAN ${vlan} powers up but never joins the WLC in another subnet. There is no DHCP option 43 and no DNS entry for the controller.`, 'The AP cannot discover the WLC: add DHCP option 43 or a CISCO-CAPWAP-CONTROLLER DNS record'],
@@ -432,9 +432,22 @@ Vl${grp * 10}       ${grp}    ${myP} ${pre ? 'P' : ' '} ${active ? 'Active ' : '
         [`${ssid} works next to the AP but drops 15 m away, behind a concrete wall, on 5 GHz.`, '5 GHz has shorter range and is attenuated more by walls: add an AP or allow 2.4 GHz'],
         [`Clients on the GUEST WLAN (web authentication) connect, but every 10-20 minutes they must log in again on a web page.`, 'Web-auth session timeout is short: raise the session/idle timeout on the guest WLAN'],
         [`A rogue AP named ${ssid} appears in the lobby and users connect to it.`, 'An evil-twin rogue AP: locate and contain it (WLC rogue detection) and use 802.1X so clients verify the network'],
-      ] as [string, string][]);
+      ] as [string, string][];
+      const sc = r.pick(list);
       const all = ['Older clients do not support WPA3: use WPA2/WPA3 transition mode or update them', 'Overlapping 2.4 GHz channels: use only 1, 6 and 11', 'The AP cannot discover the WLC: add DHCP option 43 or a CISCO-CAPWAP-CONTROLLER DNS record', 'The WLC cannot reach the RADIUS server (IP, shared secret or UDP 1812 blocked)', `VLAN ${vlan} has no working DHCP or is missing on the trunk to the WLC`, 'The WLAN is centrally switched: enable FlexConnect local switching for it', '5 GHz has shorter range and is attenuated more by walls: add an AP or allow 2.4 GHz', 'Web-auth session timeout is short: raise the session/idle timeout on the guest WLAN', 'An evil-twin rogue AP: locate and contain it (WLC rogue detection) and use 802.1X so clients verify the network'];
-      return mcq(r, sc[0], sc[1], all, `${sc[1]}.`, ['wireless']);
+      const fixes: { prompt: string; answer: string[] }[] = [
+        { prompt: 'Which WLAN security setting lets both WPA2-only and WPA3 clients join? (one word: WPA2/WPA3 ... mode)', answer: ['transition', 'transition mode', 'wpa2/wpa3 transition'] },
+        { prompt: 'Which three channels should the three APs use? (comma-separated)', answer: ['1,6,11', '1, 6, 11'] },
+        { prompt: 'Which DHCP option number hands the WLC address to the AP?', answer: ['43'] },
+        { prompt: 'Which UDP port must be open from the WLC to the RADIUS server for authentication?', answer: ['1812'] },
+        { prompt: `Which command on the trunk toward the WLC adds VLAN ${vlan} without removing the others?`, answer: [`switchport trunk allowed vlan add ${vlan}`] },
+        { prompt: 'Which FlexConnect feature must be turned on for the WLAN? (two words)', answer: ['local switching'] },
+        { prompt: 'Which band reaches farther through walls? (in GHz)', answer: ['2.4', '2.4 ghz'] },
+        { prompt: 'Which WLAN timer do you raise? (two words)', answer: ['session timeout', 'session-timeout', 'idle timeout'] },
+        { prompt: 'Which IEEE standard lets clients authenticate the network with a RADIUS server instead of a shared password?', answer: ['802.1x', '802.1x/eap'] },
+      ];
+      const q = mcq(r, sc[0], sc[1], all, `${sc[1]}.`, ['wireless']);
+      return { ...q, fixCmd: fixes[list.indexOf(sc)] } as typeof q;
     },
   },
   'ts-etherchannel': {
