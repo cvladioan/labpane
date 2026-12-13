@@ -1928,7 +1928,7 @@ modules:
   lesson: 2
   objectives: [Decide whether a destination is local or remote from IP and mask, Know who the host ARPs for in each case and what the ARP request/reply look like, Read an ARP cache]
   generators:
-  - {type: arp-process, cap: 20}
+  - {type: arp-process, cap: 15}
   items:
   - id: xt1
     type: multi
@@ -2690,6 +2690,146 @@ modules:
       prompt: Which traffic needs priority (QoS) so it is not dropped in the first place, the TCP or the UDP flow? (answer TCP or UDP)
       answer: [UDP, udp]
       explain: Voice (UDP/RTP) cannot recover from loss or delay, so it gets priority queuing. TCP recovers by itself.
+  - id: u1
+    type: short
+    level: 3
+    shape: explain
+    read: TCP vs UDP
+    prompt: 'A capture between PC1 (10.1.1.10) and a web server (10.9.9.80):
+
+
+      ```
+
+      1  10.1.1.10:50122 -> 10.9.9.80:443  [SYN]      Seq=0
+
+      2  10.9.9.80:443   -> 10.1.1.10:50122 [SYN,ACK] Seq=0 Ack=1
+
+      3  10.1.1.10:50122 -> 10.9.9.80:443  [ACK]      Seq=1 Ack=1
+
+      4  10.1.1.10:50122 -> 10.9.9.80:443  [PSH,ACK]  Seq=1 Ack=1 Len=517
+
+      ```'
+    parts:
+    - type: short
+      kind: number
+      prompt: Which packet number completes the handshake?
+      answer: ['3']
+      explain: 'SYN, SYN-ACK, ACK: the third packet completes the three-way handshake.'
+    - type: short
+      prompt: Which side is the client? (IP)
+      kind: ip
+      answer: [10.1.1.10]
+      explain: The client sends the first SYN from a high, random (ephemeral) port to the well-known port 443.
+    - type: short
+      kind: number
+      prompt: After packet 4, what Ack number will the server send?
+      answer: ['518']
+      explain: 'Ack = next byte expected: Seq 1 + 517 bytes = 518.'
+    - type: short
+      prompt: Which application protocol is this most likely? (port 443)
+      answer: [https, tls, http over tls]
+      explain: The server listens on TCP 443, the well-known port for HTTPS (HTTP over TLS).
+  - id: u2
+    type: short
+    level: 4
+    shape: diagnose
+    read: TCP vs UDP
+    prompt: '```
+
+      1  10.1.1.10:50140 -> 10.9.9.25:25  [SYN]
+
+      2  10.9.9.25:25    -> 10.1.1.10:50140 [RST,ACK]
+
+      ```
+
+      The mail client says "connection refused".'
+    parts:
+    - type: short
+      prompt: Did the packet reach the server? (yes or no)
+      answer: ['yes']
+      explain: The server itself answered with RST, so the network path works.
+    - type: short
+      prompt: What does RST to a SYN usually mean? (nothing is ... on that port)
+      answer: [listening, nothing listening, not listening, closed, port closed]
+      explain: A reset to a SYN means the host is reachable but no service listens on TCP 25 (or a firewall rejects it actively).
+    - type: short
+      prompt: If a firewall silently dropped the SYN instead, what would the client see? (one word)
+      answer: [timeout, a timeout, time out, timed out]
+      explain: 'No reply at all: the client retries the SYN and finally times out.'
+  - id: u3
+    type: short
+    level: 2
+    shape: recall
+    read: Ports
+    prompt: Type the transport protocol and port, like tcp 80.
+    parts:
+    - type: short
+      prompt: SSH
+      answer: [tcp 22]
+      explain: 'SSH runs on TCP 22: reliable, encrypted remote CLI.'
+    - type: short
+      prompt: DNS query (normal size)
+      answer: [udp 53]
+      explain: Ordinary DNS queries use UDP 53; large answers and zone transfers use TCP 53.
+    - type: short
+      prompt: SNMP polling (to the agent)
+      answer: [udp 161]
+      explain: Managers poll agents on UDP 161; traps go to the manager on UDP 162.
+    - type: short
+      prompt: Syslog to a server
+      answer: [udp 514]
+      explain: Classic syslog messages go to the server on UDP 514, with no acknowledgement.
+  - id: u4
+    type: short
+    level: 3
+    shape: predict
+    read: Ports
+    prompt: PC1 (10.1.1.10) opens two browser tabs to the same server 10.9.9.80:443.
+    parts:
+    - type: short
+      prompt: Do both connections use the same source port? (yes or no)
+      answer: ['no']
+      explain: Each connection gets its own ephemeral source port, so the server can tell them apart.
+    - type: short
+      kind: number
+      prompt: How many values make up a TCP connection's identity (the "tuple")?
+      answer: ['5']
+      explain: 'Source IP, destination IP, source port, destination port and protocol: the 5-tuple.'
+    - type: short
+      prompt: 'The server replies to tab 2. Which port is the destination port of its reply: 443 or the PC''s ephemeral port?'
+      answer: [ephemeral, the ephemeral port, the pc's ephemeral port, the client port, ephemeral port]
+      explain: 'Replies swap the ports: source 443, destination the client''s ephemeral port.'
+  - id: u5
+    type: short
+    level: 4
+    shape: diagnose
+    read: Also on the exam
+    prompt: A file copy over a long WAN link is slow. The capture shows many segments with the same Seq number sent twice, and "Dup ACK" from the receiver.
+    parts:
+    - type: short
+      prompt: What is TCP doing when it sends the same Seq twice? (one word)
+      answer: [retransmitting, retransmission, retransmit, resending]
+      explain: 'Retransmission: the sender resends data it thinks was lost.'
+    - type: short
+      prompt: What do duplicate ACKs from the receiver tell the sender? (a segment was ...)
+      answer: [lost, missing, dropped]
+      explain: The receiver keeps asking for the same next byte because a segment in between never arrived.
+    - type: short
+      prompt: 'Which layer is losing the packets: the application or the network path?'
+      answer: [network, network path, the network path, the network, path]
+      explain: TCP is recovering from loss on the path (errors, congestion drops). Check interface errors and drops along the way.
+  - id: u6
+    type: match
+    level: 3
+    shape: choose
+    read: TCP vs UDP
+    prompt: Match each application to the transport it should use and why.
+    pairs:
+    - [File download, TCP - every byte must arrive in order]
+    - [Live voice call, UDP - late data is useless so no resends]
+    - [DHCP discover, UDP - the client has no IP yet for a connection]
+    - [Remote CLI (SSH), TCP - commands must arrive reliably]
+    explain: Reliability matters for files and commands; timeliness matters for real-time media; DHCP uses UDP broadcasts because there is nothing to connect to yet.
 - id: ch01-interfaces
   title: Cables, interfaces and errors
   topology: ccna-reference
