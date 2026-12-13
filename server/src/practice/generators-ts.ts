@@ -396,12 +396,13 @@ Default Gateway . . : ${fault === 'gw-global' ? `${pfx}::99` : 'fe80::1'}`}`;
       const myP = r.pick([90, 100, 110, 150]);
       const active = r.next() < 0.5;
       const peer = vip.replace(/\.254$/, active ? '.3' : '.2');
+      const pre = r.next() < 0.5;
       const out = `Interface   Grp  Pri P State   Active          Standby         Virtual IP
-Vl${grp * 10}       ${grp}    ${myP} ${r.next() < 0.5 ? 'P' : ' '} ${active ? 'Active ' : 'Standby'} ${active ? 'local          ' : peer.padEnd(15)} ${active ? peer.padEnd(15) : 'local          '} ${vip}`;
+Vl${grp * 10}       ${grp}    ${myP} ${pre ? 'P' : ' '} ${active ? 'Active ' : 'Standby'} ${active ? 'local          ' : peer.padEnd(15)} ${active ? peer.padEnd(15) : 'local          '} ${vip}`;
       const q = r.int(0, 2);
-      if (q === 0) return mcq(r, `\`show standby brief\` on R1:\n\n${block(out)}\n\nWhat default gateway should the PCs in this VLAN use?`, vip, [vip.replace(/\.254$/, '.2'), vip.replace(/\.254$/, '.3'), vip.replace(/\.254$/, '.1')], 'Hosts use the virtual IP; whichever router is active answers for it.', ['fhrp']);
+      if (q === 0) return { type: 'short', kind: 'ip', prompt: `\`show standby brief\` on R1:\n\n${block(out)}\n\nWhat default gateway should the PCs in this VLAN use?`, answer: [vip], explain: `The PCs use the virtual IP ${vip}. Whichever router is active answers for it, so a failover needs no change on the PCs. The routers' real addresses (${peer} and R1's) are never used as gateways.`, shape: 'explain', concept: 'fhrp-standby', tags: ['fhrp'] };
       if (q === 1) return mcq(r, `\`show standby brief\` on R1:\n\n${block(out)}\n\nWhich router forwards traffic sent to ${vip} right now?`, active ? 'R1 (this router)' : `The router at ${peer}`, ['R1 (this router)', `The router at ${peer}`, 'Both, they load-balance', 'Neither, the group is down'], 'The Active column names the active router ("local" = this one).', ['fhrp']);
-      return mcq(r, `\`show standby brief\` on R1:\n\n${block(out)}\n\nWhat does the "P" column mean?`, 'Preemption is configured', ['The port is a priority port', 'The router is passive', 'Priority was learned from the peer'], 'P = preempt: this router takes over when its priority is higher than the active one.', ['fhrp']);
+      return { type: 'short', kind: 'text', prompt: `\`show standby brief\` on R1:\n\n${block(out)}\n\nIf a router with a lower priority is active, will R1 take the active role from it? (yes or no)`, answer: [pre ? 'yes' : 'no'], explain: pre ? 'Yes: the P column means preempt is configured, so R1 takes over whenever its priority is higher than the active router.' : 'No: there is no P in the output, so preempt is off. HSRP never takes over from a working active router without standby N preempt.', shape: 'explain', concept: 'fhrp-standby', tags: ['fhrp'] };
     },
   },
   'ts-wireless': {
@@ -473,7 +474,16 @@ Vl${grp * 10}       ${grp}    ${myP} ${r.next() < 0.5 ? 'P' : ' '} ${active ? 'A
         [`PCs in VLAN ${v} use 10.${v}.0.1 (R1's real IP) as gateway; when R1 fails they lose access although R2 takes over HSRP.`, 'Hosts must use the virtual IP as their default gateway, not a router\'s real IP'],
       ] as [string, string][]);
       const all = ['They cannot hear each other\'s hellos (VLAN/link between them broken, or ACL blocking 224.0.0.2 / 224.0.0.102)', 'Preempt is not configured on R1', 'The group numbers do not match', 'The HSRP versions differ, so they do not see each other', 'Interface tracking (track + decrement) is missing, so R1 does not lower its priority', 'The virtual IPs differ: both routers must use the same virtual IP', 'Hosts must use the virtual IP as their default gateway, not a router\'s real IP'];
-      return mcq(r, sc[0], sc[1], all, `${sc[1]}.`, ['fhrp']);
+      const fixes: Record<string, { prompt: string; answer: string[] }> = {
+        'Preempt is not configured on R1': { prompt: `Which interface command on R1 fixes it?`, answer: [`standby ${g} preempt`] },
+        'The group numbers do not match': { prompt: `Which command on R2 puts it in R1's group (virtual IP 10.${v}.0.254)?`, answer: [`standby ${g} ip 10.${v}.0.254`] },
+        'The HSRP versions differ, so they do not see each other': { prompt: 'Which interface command on R2 fixes it?', answer: ['standby version 2'] },
+        'Interface tracking (track + decrement) is missing, so R1 does not lower its priority': { prompt: `Track object 1 follows the uplink. Which command on R1's VLAN ${v} interface lowers its priority by 30 when the uplink fails?`, answer: [`standby ${g} track 1 decrement 30`] },
+        'The virtual IPs differ: both routers must use the same virtual IP': { prompt: `Which command on R2 fixes it?`, answer: [`standby ${g} ip 10.${v}.0.254`] },
+        'Hosts must use the virtual IP as their default gateway, not a router\'s real IP': { prompt: `The virtual IP is 10.${v}.0.254. Which DHCP pool command gives the PCs the right gateway?`, answer: [`default-router 10.${v}.0.254`] },
+      };
+      const q = mcq(r, sc[0], sc[1], all, `${sc[1]}.`, ['fhrp']);
+      return fixes[sc[1]] ? ({ ...q, fixCmd: fixes[sc[1]] } as typeof q) : q;
     },
   },
   'ts-ops': {
