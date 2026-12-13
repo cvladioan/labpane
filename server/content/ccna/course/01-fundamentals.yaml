@@ -1543,6 +1543,189 @@ modules:
     answer: [0, 1]
     notes: ['', '', Only sources are learned; the destination is looked up., Static entries never age out; that is their point., 'Every frame teaches the switch its source MAC, whatever it carries.']
     explain: 'Learning is continuous: every frame refreshes its source MAC on the port it came in on (moving it if needed), and silence for the aging time removes it.'
+  - id: u1
+    type: short
+    level: 4
+    shape: diagnose
+    read: When a MAC moves
+    prompt: '```
+
+      %SW_MATM-4-MACFLAP_NOTIF: Host 0050.7966.6804 in vlan 1 is flapping between port Gi0/1 and port Gi0/2
+
+      ```
+
+      Gi0/1 and Gi0/2 both connect to SW2. STP was disabled last night "to speed things up".'
+    parts:
+    - type: mcq
+      prompt: What is most likely happening?
+      options: [A layer 2 loop between SW1 and SW2, The host has two NICs, The MAC table is full, A duplex mismatch on Gi0/1]
+      answer: 0
+      notes: ['', A host with two NICs has two different MACs., A full table floods unknown frames; it does not move one MAC between two ports., 'Duplex mismatch causes errors and late collisions, not MAC moves.']
+      explain: 'Two links between the same switches with no STP is a loop: copies of the host''s frames keep arriving on both ports, so the MAC keeps moving.'
+    - type: short
+      prompt: What happens to broadcasts in this state? (two words)
+      answer: [broadcast storm, a broadcast storm, they loop forever, loop forever]
+      explain: 'Ethernet frames have no TTL. Broadcasts circle the loop and multiply until links and CPUs are saturated: a broadcast storm.'
+    - type: short
+      prompt: Name the quickest physical fix while you turn STP back on. (what do you do with one link?)
+      answer: [unplug it, shut it down, shutdown, disconnect one link, unplug one cable, shut one port]
+      explain: Breaking the loop (unplug or shut one of the two links) stops the storm at once. Then re-enable STP so redundancy is safe.
+  - id: u2
+    type: short
+    level: 3
+    shape: predict
+    read: The three rules
+    prompt: SW1 just booted. PC-A (aaaa.0000.000a) on Fa0/1, PC-B (aaaa.0000.000b) on Fa0/2, PC-C (aaaa.0000.000c) on Fa0/3, all in one LAN. PC-A sends a unicast frame to PC-C.
+    parts:
+    - type: short
+      prompt: Which MAC does SW1 learn, and on which port? (e.g. aaaa.0000.000a fa0/1)
+      answer: [aaaa.0000.000a fa0/1, aaaa.0000.000a on fa0/1]
+      explain: 'Switches learn the SOURCE MAC against the incoming port: aaaa.0000.000a on Fa0/1.'
+    - type: short
+      kind: list
+      prompt: Out which ports does SW1 send the frame? (list)
+      answer: ['fa0/2,fa0/3']
+      explain: 'PC-C is unknown, so SW1 floods the frame out every port except the one it came in on: Fa0/2 and Fa0/3.'
+    - type: short
+      kind: list
+      prompt: PC-C replies. Out which ports does SW1 send the reply?
+      answer: [fa0/1]
+      explain: SW1 learns PC-C on Fa0/3 and already knows PC-A on Fa0/1, so the reply is forwarded only out Fa0/1.
+    - type: short
+      kind: number
+      prompt: How many entries does the MAC table have now?
+      answer: ['2']
+      explain: PC-A and PC-C have sent frames. PC-B has not sent anything, so it is not in the table yet.
+  - id: u3
+    type: short
+    level: 3
+    shape: explain
+    read: Reading the table
+    prompt: "```\nSW1# show mac address-table\n          Mac Address Table\n-------------------------------------------\nVlan    Mac Address       Type        Ports\n----    -----------       --------    -----\n   1    0011.2233.4455    STATIC      Fa0/3\n   1    0050.7966.6801    DYNAMIC     Fa0/1\n   1    0050.7966.6802    DYNAMIC     Gi0/1\n   1    0050.7966.6803    DYNAMIC     Gi0/1\n   1    0050.7966.6804    DYNAMIC     Gi0/1\nTotal Mac Addresses for this criterion: 5\n```"
+    parts:
+    - type: short
+      prompt: Which port most likely connects to another switch? (e.g. fa0/1)
+      answer: [gi0/1, gigabitethernet0/1, g0/1]
+      explain: 'Three different MACs on Gi0/1 means several hosts are behind it: another switch.'
+    - type: short
+      prompt: Which entry will never age out? (MAC)
+      answer: [0011.2233.4455]
+      explain: STATIC entries are configured by an admin and do not age.
+    - type: short
+      prompt: A frame for 0050.7966.6803 arrives on Gi0/1. What does SW1 do with it? (one word)
+      answer: [filter, filters, drop, drops, discard, discards, filtered]
+      explain: 'The destination is on the same port the frame arrived on, so the switch filters (drops) it: the other switch already delivered it.'
+  - id: u4
+    type: short
+    level: 2
+    shape: recall
+    read: Forwarding methods
+    prompt: For each forwarding method, type its name (store-and-forward, cut-through or fragment-free).
+    parts:
+    - type: short
+      prompt: Receives the whole frame and checks the FCS before sending.
+      answer: [store-and-forward, store and forward]
+      explain: Store-and-forward checks the FCS and drops bad frames; it is the default on Cisco access switches.
+    - type: short
+      prompt: Starts sending as soon as it has read the destination MAC.
+      answer: [cut-through, cut through]
+      explain: Cut-through has the lowest latency but forwards damaged frames too.
+    - type: short
+      prompt: Waits for the first 64 bytes, where collisions show up, then sends.
+      answer: [fragment-free, fragment free]
+      explain: 'Fragment-free is a middle ground: it catches collision fragments (runts) but not later errors.'
+  - id: u5
+    type: short
+    level: 4
+    shape: diagnose
+    read: Reading the table
+    prompt: '```
+
+      SW1# show mac address-table count
+
+      Dynamic Address Count  : 8191
+
+      Static  Address Count  : 0
+
+      Total Mac Addresses    : 8191
+
+      Total Mac Addresses Space Available: 0
+
+      SW1# show mac address-table interface fa0/9 | count DYNAMIC
+
+      Number of lines which match regexp = 8150
+
+      ```
+
+      Users complain they can see other people''s traffic in Wireshark.'
+    parts:
+    - type: short
+      prompt: Which port is the source of the problem?
+      answer: [fa0/9, fastethernet0/9, f0/9]
+      explain: '8,150 of the 8,191 MACs were learned on Fa0/9: one port cannot really have that many hosts.'
+    - type: short
+      prompt: Name the attack. (two words, MAC ...)
+      answer: [mac flooding, mac flood, mac flooding attack, cam overflow, cam table overflow]
+      explain: MAC flooding fills the table with fake source MACs. With no room left, the switch floods unknown unicast to all ports, so an attacker sees others' traffic.
+    - type: short
+      prompt: Why can users see other people's traffic? (what does the switch now do with frames for MACs it cannot learn? one word)
+      answer: [floods, flood, flooding]
+      explain: Real hosts' MACs cannot be learned, so frames to them are unknown unicast and get flooded to every port.
+  - id: u6
+    type: order
+    level: 3
+    shape: order
+    read: The idea
+    prompt: A frame arrives at a switch. Put the switch's decisions in order.
+    steps: [Learn the source MAC on the incoming port, Look up the destination MAC, 'If unknown or broadcast, flood out all other ports', 'If known on another port, forward out that port only', 'If known on the incoming port, filter it']
+    explain: 'Learn first (from the source), then decide by the destination: flood, forward or filter.'
+  - id: u7
+    type: short
+    level: 3
+    shape: predict
+    read: When a MAC moves
+    prompt: A laptop with MAC 00aa.bb11.2233 is on Fa0/4. The user moves it to Fa0/7 and pings the server at once. The default aging time is 300 s.
+    parts:
+    - type: short
+      prompt: After the laptop's first frame arrives on Fa0/7, where does SW1 list its MAC? (port)
+      answer: [fa0/7, fastethernet0/7, f0/7]
+      explain: A MAC can be on one port at a time. Its new source frame moves the entry to Fa0/7 immediately.
+    - type: short
+      prompt: Did the user have to wait 300 s? (yes or no)
+      answer: ['no']
+      explain: The move happens as soon as the laptop sends. Aging only matters for a host that stays silent after moving.
+  - id: u8
+    type: short
+    level: 2
+    shape: recall
+    read: Also on the exam
+    prompt: Type the command for each.
+    parts:
+    - type: short
+      prompt: Show the MAC table entries for MAC 0050.7966.6801 only
+      answer: [show mac address-table address 0050.7966.6801]
+      explain: The address keyword filters the table to one MAC, handy to find where a host is.
+    - type: short
+      prompt: Change the aging time to 600 seconds (global)
+      answer: [mac address-table aging-time 600]
+      explain: mac address-table aging-time sets how long unused dynamic entries stay.
+  - {id: u9, type: free, level: 4, shape: teach, read: The three rules, prompt: 'A colleague says: "A switch is just a fast hub." Explain two ways a switch behaves differently from a hub, with a concrete example each.', rubric: 'A hub repeats every bit out every port (one collision domain, half duplex). A switch learns source MACs and forwards known unicast only out the right port (others do not see it), filters frames for the incoming port, and gives each port its own collision domain with full duplex. Broadcasts are still flooded in both cases.'}
+  - id: u10
+    type: short
+    level: 4
+    shape: diagnose
+    read: Reading the table
+    prompt: A printer (0011.2200.0099) on Fa0/12 only receives print jobs and almost never sends. Every 5 minutes all ports see bursts of print traffic.
+    parts:
+    - type: short
+      kind: number
+      prompt: What is the default aging time in seconds that matches the 5 minute pattern?
+      answer: ['300']
+      explain: 300 s = 5 minutes. When the printer's entry ages out, print jobs become unknown unicast and get flooded.
+    - type: short
+      prompt: Type the global command that pins the printer's MAC to Fa0/12 in VLAN 1.
+      answer: [mac address-table static 0011.2200.0099 vlan 1 interface fa0/12, mac address-table static 0011.2200.0099 vlan 1 interface fastethernet0/12]
+      explain: A static entry never ages, so frames to the printer are always forwarded only out Fa0/12.
 - id: ch01-arp
   title: ARP and the local-or-remote decision
   topology: ccna-reference
