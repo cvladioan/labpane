@@ -68,7 +68,10 @@ for (const f of readdirSync(path.join(root, 'flashcards'))) {
   });
 }
 // ---- Question redesign rules (deep understanding), per core module ----
-const RULES = { mcqShare: 0.25, templateCap: 15, handShare: 0.4, l1Max: 0.2, l4Min: 0.15, shapes: 4 };
+const RULES = { mcqShare: 0.25, templateCap: 15, varietyCap: 30, handShare: 0.4, l1Max: 0.2, l4Min: 0.15, shapes: 4 };
+/** Templates whose numbers really change the work each time: repetition on them is drill, not filler, so they may go higher. */
+const VARIETY = new Set(['binary-octet', 'mask-prefix', 'and-network', 'subnet-facts', 'which-subnet', 'hosts-to-prefix', 'vlsm-plan', 'local-or-remote',
+  'ipv6-compress', 'eui64', 'ipv6-type', 'stp-cost', 'stp-root', 'longest-match', 'ospf-cost', 'ospf-rid', 'ospf-dr', 'wildcard-match', 'acl-match', 'nat-terms', 'packet-walk']);
 /** The first module a template may appear in: nothing is tested before it is taught. */
 const TEMPLATE_HOME: Record<string, string> = {
   'binary-octet': 'ch02-binary', 'mask-prefix': 'ch02-binary', 'subnet-facts': 'ch02-subnet-facts', 'which-subnet': 'ch02-subnet-facts',
@@ -116,7 +119,8 @@ for (const ch of course.chapters) for (const m of ch.modules) {
   const bySrc: Record<string, number> = {};
   for (const i of items) if (i.source) bySrc[i.source] = (bySrc[i.source] ?? 0) + 1;
   for (const [src, k] of Object.entries(bySrc)) {
-    if (k > RULES.templateCap) rx(m.id, `template ${src} ${k} > ${RULES.templateCap}`);
+    const cap = VARIETY.has(src) ? RULES.varietyCap : RULES.templateCap;
+    if (k > cap) rx(m.id, `template ${src} ${k} > ${cap}`);
     if (RETIRED.has(src)) rx(m.id, `retired template ${src} (${k})`);
     const home = TEMPLATE_HOME[src];
     if (!mixed && home && order.indexOf(home) > order.indexOf(m.id)) rx(m.id, `template ${src} is taught later (${home})`);

@@ -2824,3 +2824,438 @@ modules:
     prompt: A VM moves (vMotion) from ESX1 on SW1 Gi0/1 to ESX2 on SW1 Gi0/2, keeping its IP and MAC. Put what happens in order.
     steps: [The VM's memory is copied to ESX2 while it keeps running, The VM pauses briefly and resumes on ESX2, ESX2 sends a frame (e.g. RARP or gratuitous ARP) from the VM's MAC, SW1 relearns the VM's MAC on Gi0/2, Traffic to the VM now goes out Gi0/2]
     explain: Without that announcement frame, SW1 would keep sending traffic for the VM out Gi0/1 until the old entry aged out or the VM sent something.
+  - id: u1
+    type: short
+    level: 2
+    shape: predict
+    read: Hypervisors
+    prompt: A server has 2 sockets x 16 cores, 512 GB RAM and runs ESXi directly on the hardware. An admin's laptop runs VirtualBox on Windows 11.
+    parts:
+    - type: short
+      kind: number
+      prompt: Which hypervisor type is ESXi on that server? (1 or 2)
+      answer: ['1']
+      explain: ESXi is installed straight on the hardware with no host OS underneath, so it is a type 1 (bare-metal) hypervisor.
+    - type: short
+      kind: number
+      prompt: Which type is VirtualBox on the laptop? (1 or 2)
+      answer: ['2']
+      explain: VirtualBox runs as an application on top of Windows, a host OS, so it is a type 2 (hosted) hypervisor.
+    - type: mcq
+      prompt: Which one is better suited to run 40 production servers?
+      options: [ESXi on the server, VirtualBox on the laptop, Both are equal, Neither can run servers]
+      answer: 0
+      notes: ['', A type 2 hypervisor shares the machine with a desktop OS and is meant for labs and testing., Type 1 has no host OS overhead and is built for production; they are not equal., Both can run server VMs; the question is which fits production.]
+      explain: Type 1 hypervisors run on bare metal with less overhead and better isolation, which is what data centres use for production.
+  - id: u2
+    type: short
+    level: 3
+    shape: predict
+    read: How a VM reaches the network
+    prompt: "Host ESX1 has one vSwitch with two port groups: WEB (VLAN 10) and DB (VLAN 20). Its uplink vmnic0 connects to SW1 Gi1/0/5, configured:\n\n```\ninterface Gi1/0/5\n switchport mode trunk\n switchport trunk allowed vlan 10,20\n```\n\nVM-A and VM-B are in WEB; VM-C is in DB."
+    parts:
+    - type: short
+      prompt: VM-A sends a frame to VM-B. Does SW1 see it? (yes or no)
+      answer: ['no']
+      explain: 'Same host, same port group: the vSwitch delivers the frame internally and it never leaves through vmnic0.'
+    - type: short
+      kind: number
+      prompt: VM-C sends a frame to a server behind SW1. Which VLAN tag does it carry on the uplink?
+      answer: ['20']
+      explain: The vSwitch tags frames with the VLAN of the port group, DB = VLAN 20, before sending them out the trunk uplink.
+    - type: short
+      prompt: VM-A pings VM-C. Which kind of device must route the packet? (one word, the device)
+      answer: [router, l3 switch, layer 3 switch, multilayer switch]
+      explain: VLAN 10 and VLAN 20 are different subnets. The vSwitch is layer 2 only, so a router or L3 switch (possibly a virtual one) must route between them.
+  - id: u3
+    type: match
+    level: 2
+    shape: explain
+    read: Cloud
+    prompt: Match each service to its cloud model.
+    pairs:
+    - [Microsoft 365 mailboxes, SaaS]
+    - [A Linux VM you rent and patch yourself, IaaS]
+    - [A platform where you upload code and it runs it, PaaS]
+    - [Your own servers in your own building, On-premises]
+    explain: SaaS = you use the app; PaaS = you bring code, the provider runs the platform; IaaS = you rent VMs and manage the OS up; on-premises = you run everything.
+  - id: u4
+    type: short
+    level: 3
+    shape: choose
+    read: Cloud
+    prompt: For each need, name the cloud model (IaaS, PaaS or SaaS).
+    parts:
+    - type: short
+      prompt: A team wants a CRM they log into with a browser, with no servers or code to manage.
+      answer: [saas]
+      explain: 'They only use a finished application: that is Software as a Service.'
+    - type: short
+      prompt: Developers want to push Python code and not care about the OS or runtime patches.
+      answer: [paas]
+      explain: 'The provider runs the OS and runtime; the customer brings only code and data: Platform as a Service.'
+    - type: short
+      prompt: The network team needs a virtual router image with full control of its OS and interfaces.
+      answer: [iaas]
+      explain: 'Full control of a VM and its OS means renting infrastructure: Infrastructure as a Service.'
+  - id: u5
+    type: multi
+    level: 2
+    shape: explain
+    read: Cloud
+    prompt: Which two are NIST essential characteristics of cloud computing? (Choose two.)
+    options: [On-demand self-service, Rapid elasticity, Free of charge, Runs only on type 2 hypervisors, Always in the customer's own building]
+    answer: [0, 1]
+    notes: ['', '', 'Cloud is measured service: you pay for what you use.', Clouds use bare-metal (type 1) hypervisors., 'That describes on-premises, not cloud.']
+    explain: 'NIST lists five: on-demand self-service, broad network access, resource pooling, rapid elasticity and measured service.'
+  - id: u6
+    type: short
+    level: 4
+    shape: diagnose
+    read: How a VM reaches the network
+    prompt: 'A new VM in port group APP (VLAN 50) cannot reach its gateway. Other VMs on the same host in VLAN 10 work. On the upstream switch:
+
+
+      ```
+
+      SW1# show interfaces trunk
+
+      Port        Mode   Encapsulation  Status     Native vlan
+
+      Gi1/0/5     on     802.1q         trunking   1
+
+      Port        Vlans allowed on trunk
+
+      Gi1/0/5     1-49
+
+      Port        Vlans allowed and active in management domain
+
+      Gi1/0/5     1,10,20
+
+      ```'
+    parts:
+    - type: short
+      kind: number
+      prompt: Which VLAN is the problem?
+      answer: ['50']
+      explain: The VM is in VLAN 50 and the trunk allows only 1-49, so its tagged frames are dropped at Gi1/0/5.
+    - type: short
+      prompt: Type the interface command on Gi1/0/5 that fixes it without removing other VLANs.
+      answer: [switchport trunk allowed vlan add 50]
+      explain: '"add" appends VLAN 50 to the allowed list. Without "add", the command would replace the whole list.'
+    - type: mcq
+      prompt: After the fix VLAN 50 is allowed but still not in the "allowed and active" list. Why?
+      options: [VLAN 50 does not exist on SW1 yet, The trunk is in mode on, The native VLAN is 1, The VM has no IP address]
+      answer: 0
+      notes: ['', 'Mode on trunks carry any allowed, existing VLAN.', The native VLAN does not decide which VLANs are active., The switch does not look at VM IPs to list VLANs.]
+      explain: '"Allowed and active" only lists VLANs that exist in the switch VLAN database. Create it with "vlan 50".'
+  - id: u7
+    type: order
+    level: 3
+    shape: order
+    read: Hypervisors
+    prompt: A VM sends its first packet to the Internet. Put the path in order.
+    steps: [The guest OS hands the frame to its vNIC, The vSwitch tags it with the port group VLAN, The frame leaves the host on a physical uplink, The access or distribution switch forwards it to the gateway, The router routes it toward the Internet]
+    explain: vNIC -> vSwitch (tag by port group) -> physical NIC -> physical switch -> gateway router. Everything before the uplink happens inside the host.
+  - id: u8
+    type: short
+    level: 3
+    shape: compare
+    read: VMs vs containers
+    prompt: A host runs 30 containers and also 3 VMs.
+    parts:
+    - type: short
+      kind: number
+      prompt: How many OS kernels do the 30 containers use in total?
+      answer: ['1']
+      explain: Containers share the host kernel; each one only packages the app and its libraries.
+    - type: short
+      kind: number
+      prompt: How many guest OS kernels do the 3 VMs run?
+      answer: ['3']
+      explain: Each VM boots its own full guest OS with its own kernel on virtual hardware.
+    - type: short
+      prompt: 'Which one usually starts in under a second: a container or a VM?'
+      answer: [container, a container, containers]
+      explain: A container is just a process with isolation; there is no OS to boot. A VM must boot a whole operating system.
+    - type: short
+      prompt: 'Which one gives stronger isolation between tenants: a container or a VM?'
+      answer: [vm, a vm, vms, virtual machine]
+      explain: VMs are separated by the hypervisor with separate kernels; containers share one kernel, so a kernel bug can affect all of them.
+  - id: u9
+    type: short
+    level: 4
+    shape: diagnose
+    read: How a VM reaches the network
+    prompt: 'A host connects to SW1 Gi1/0/7. After moving 6 VMs onto it, the port goes down:
+
+
+      ```
+
+      %PM-4-ERR_DISABLE: psecure-violation error detected on Gi1/0/7, putting Gi1/0/7 in err-disable state
+
+      SW1# show port-security interface Gi1/0/7
+
+      Port Security              : Enabled
+
+      Port Status                : Secure-shutdown
+
+      Violation Mode             : Shutdown
+
+      Maximum MAC Addresses      : 1
+
+      Total MAC Addresses        : 1
+
+      ```'
+    parts:
+    - type: mcq
+      prompt: Why did the port shut down?
+      options: [Each VM's vNIC has its own MAC and the maximum is 1, A VM sent a BPDU, The host NIC is broken, The VLAN on the port does not exist]
+      answer: 0
+      notes: ['', 'That would be a bpduguard err-disable, not psecure-violation.', A broken NIC does not cause a port-security violation., 'A missing VLAN makes the port inactive, not err-disabled.']
+      explain: Every vNIC has a unique MAC. The second MAC seen on a port with maximum 1 triggers a violation in shutdown mode.
+    - type: short
+      prompt: Type the interface command that allows up to 10 MAC addresses.
+      answer: [switchport port-security maximum 10]
+      explain: Raise the limit to cover all VMs (plus the host itself), then recover the port with shutdown / no shutdown.
+  - id: u10
+    type: short
+    level: 2
+    shape: recall
+    read: Why virtualize
+    prompt: A company has 20 physical servers, each about 10% busy. It moves them all to VMs on 3 hosts.
+    parts:
+    - type: short
+      prompt: 'One word: what is this benefit called?'
+      answer: [consolidation, server consolidation]
+      explain: 'Putting many lightly used servers on fewer hosts is consolidation: less power, cooling, rack space and hardware.'
+    - type: short
+      kind: number
+      prompt: How many fewer physical servers does it run now?
+      answer: ['17']
+      explain: '20 servers before, 3 hosts after: 17 fewer machines to power, cool and maintain.'
+    - type: mcq
+      prompt: Which new risk must the team plan for?
+      options: [One host failure now takes down many VMs, VMs cannot use VLANs, Containers stop working, The servers need more IP addresses than before]
+      answer: 0
+      notes: ['', VMs use VLANs through port groups., Containers are not involved here., 'Each VM keeps one address, just like the physical server it replaced.']
+      explain: 'Consolidation concentrates risk: a single host failure hits all its VMs, which is why clusters use HA and migration.'
+  - id: u11
+    type: short
+    level: 3
+    shape: explain
+    read: How a VM reaches the network
+    prompt: "On SW1:\n\n```\nSW1# show mac address-table interface Gi1/0/5\nVlan    Mac Address       Type        Ports\n----    -----------       --------    -----\n  10    0050.5601.0a01    DYNAMIC     Gi1/0/5\n  10    0050.5601.0a02    DYNAMIC     Gi1/0/5\n  20    0050.5601.0b01    DYNAMIC     Gi1/0/5\n  30    0050.5601.0c01    DYNAMIC     Gi1/0/5\n```"
+    parts:
+    - type: short
+      kind: number
+      prompt: How many VMs (vNICs) are behind Gi1/0/5?
+      answer: ['4']
+      explain: Four distinct MACs, all from VMware's 0050.56 OUI, so four vNICs behind one port.
+    - type: short
+      prompt: 'What must Gi1/0/5 be configured as: access or trunk?'
+      answer: [trunk, a trunk, an 802.1q trunk]
+      explain: Frames arrive in VLANs 10, 20 and 30 on the same port, which only a trunk can carry.
+    - type: short
+      kind: number
+      prompt: How many different VLANs does this host use?
+      answer: ['3']
+      explain: 'VLANs 10, 20 and 30 appear in the table: three port groups in use.'
+  - id: u12
+    type: mcq
+    level: 3
+    shape: choose
+    read: Cloud
+    prompt: A branch must reach its company's VMs in a public cloud privately and reliably, without the Internet. What does it use?
+    options: [A private WAN connection to the cloud provider, Port forwarding on the branch router, A type 2 hypervisor at the branch, A bigger Internet link]
+    answer: 0
+    notes: ['', Port forwarding still crosses the Internet and exposes a service., A local hypervisor does not connect anything to the cloud., 'A bigger link is still the Internet, without privacy or guarantees.']
+    explain: Clouds offer private connections (dedicated circuits or MPLS/Ethernet WAN to the provider) for traffic that must not cross the Internet; a site-to-site VPN over the Internet is the cheaper alternative.
+  - id: u13
+    type: short
+    level: 4
+    shape: diagnose
+    read: How a VM reaches the network
+    prompt: VM-X migrates live from host H1 to host H2. Afterwards it can ping its gateway but nobody can reach it from outside for about 5 minutes, then it works.
+    parts:
+    - type: mcq
+      prompt: What most likely caused the gap?
+      options: [Switches still had the VM's MAC on H1's port, The VM's IP changed during migration, The VM's OS rebooted, STP blocked H2's port]
+      answer: 0
+      notes: ['', Live migration keeps the IP., Live migration does not reboot the guest., STP would also break the ping to the gateway.]
+      explain: Until the MAC table entry ages or is updated, frames for the VM go out toward the old host. Hypervisors send a gratuitous ARP/RARP after migration to fix this fast.
+    - type: short
+      prompt: What does the hypervisor normally send after migration so switches learn the new port? (two words)
+      answer: [gratuitous arp, rarp, reverse arp, a gratuitous arp]
+      explain: A gratuitous ARP (or RARP on VMware) from the VM's MAC makes every switch re-learn the MAC on the path toward H2.
+  - id: u14
+    type: match
+    level: 3
+    shape: explain
+    read: Also on the exam
+    prompt: Match each virtual network piece to its job.
+    pairs:
+    - [vNIC, The VM's network card]
+    - [vSwitch, Switches frames between vNICs and uplinks]
+    - [Port group, Sets the VLAN and policy for connected vNICs]
+    - [Uplink (vmnic), Physical NIC that connects the host to the LAN]
+    explain: 'Inside the host: vNIC -> port group on a vSwitch -> uplink. The port group is where the VLAN is set.'
+  - id: u15
+    type: short
+    level: 4
+    shape: teach
+    read: Cloud
+    prompt: 'Your manager says: "If we move our servers to IaaS, the provider takes care of security."'
+    parts:
+    - type: mcq
+      prompt: Is that right?
+      options: ['No: the customer still secures the OS, apps, data and firewall rules', 'Yes: IaaS covers all security', 'Yes, as long as the VMs use containers', 'No: the provider does nothing at all']
+      answer: 0
+      notes: ['', 'IaaS covers hardware, network and hypervisor only.', Containers do not change who is responsible., 'The provider secures the physical layer, network and hypervisor.']
+      explain: 'Shared responsibility: in IaaS the customer owns everything from the guest OS up, including patches, security groups and data.'
+    - type: multi
+      prompt: Which two remain the customer's job in IaaS? (Choose two.)
+      options: [Patching the guest OS, Security group rules for the VMs, Replacing failed disks, Physical security of the data centre]
+      answer: [0, 1]
+      notes: ['', '', Hardware is the provider's job., Buildings and access to them are the provider's job.]
+      explain: 'Above the hypervisor it is yours: OS patches, firewalls/security groups, apps and data.'
+  - id: u16
+    type: short
+    level: 3
+    shape: predict
+    read: VMs vs containers
+    prompt: A container on a Linux host is started with Docker's default bridge network. It gets 172.17.0.5/16 and the host's LAN IP is 192.168.1.20.
+    parts:
+    - type: short
+      kind: ip
+      prompt: A PC on the LAN wants to reach a web server in the container. Which IP does it connect to, if port 8080 is published?
+      answer: [192.168.1.20]
+      explain: 172.17.0.0/16 exists only inside the host. A published port maps host 192.168.1.20:8080 to the container, through NAT.
+    - type: short
+      prompt: What technique translates the host address to the container address? (acronym)
+      answer: [nat, pat, dnat]
+      explain: Docker uses NAT (destination NAT/port forwarding) on the host to reach containers on the internal bridge.
+  - id: u17
+    type: short
+    level: 2
+    shape: recall
+    read: Hypervisors
+    prompt: 'One word each: the physical machine that runs a hypervisor is the ___, and each VM running on it is a ___.'
+    parts:
+    - type: short
+      prompt: The physical machine is the...
+      answer: [host]
+      explain: The host owns the real CPU, RAM, disks and NICs and shares them through the hypervisor.
+    - type: short
+      prompt: Each VM (with its operating system) is a...
+      answer: [guest]
+      explain: 'The VM''s OS is the guest OS: it runs on virtual hardware the hypervisor provides.'
+  - id: u18
+    type: mcq
+    level: 4
+    shape: diagnose
+    read: How a VM reaches the network
+    prompt: 'Two VMs in VLAN 10 on different hosts cannot ping each other; two VMs in VLAN 10 on the same host can. Both hosts'' uplinks are trunks. On SW1: `show interfaces trunk` shows VLAN 10 allowed on host 1''s port but not on host 2''s. What is the fix?'
+    options: [Allow VLAN 10 on host 2's trunk port, Move both VMs to one host for ever, Change the native VLAN to 10 on both ports, Enable routing on the vSwitch]
+    answer: 0
+    notes: ['', That hides the problem; any migration breaks it again., A native VLAN change could make it work by accident but breaks tagging consistency., They are in the same VLAN; nothing needs routing.]
+    explain: 'Same-host traffic never touches the physical network, so it works. Cross-host VLAN 10 traffic is dropped on host 2''s trunk: switchport trunk allowed vlan add 10.'
+  - id: u19
+    type: short
+    level: 3
+    shape: predict
+    read: Also on the exam
+    prompt: Router R1 has two VRFs, CUST-A and CUST-B. Both have 10.1.1.0/24 on different interfaces.
+    parts:
+    - type: short
+      prompt: Is this overlap allowed? (yes or no)
+      answer: ['yes']
+      explain: Each VRF has its own routing table, so the same prefix can exist once per VRF.
+    - type: short
+      prompt: A host in CUST-A pings a host in CUST-B. Does R1 route it by default? (yes or no)
+      answer: ['no']
+      explain: 'VRFs are isolated: by default a route in one VRF table is never used for another, so they cannot reach each other.'
+  - id: u20
+    type: order
+    level: 3
+    shape: order
+    read: Why virtualize
+    prompt: An admin needs a test copy of a production server VM. Put the quickest safe steps in order.
+    steps: [Clone the VM from its template or snapshot, Put the clone's vNIC in an isolated test port group, Change the clone's hostname and IP, Power it on and test]
+    explain: Cloning takes minutes instead of a new server build. Isolate it first so the duplicate hostname/IP does not clash with production.
+  - id: u21
+    type: short
+    level: 3
+    shape: predict
+    read: How a VM reaches the network
+    prompt: Host H1 has two 10 Gb uplinks, vmnic0 to SW1 and vmnic1 to SW2, both trunks allowing VLANs 10-20. SW1 fails completely.
+    parts:
+    - type: short
+      prompt: Do the VMs keep network access? (yes or no)
+      answer: ['yes']
+      explain: With two uplinks in a NIC team, the vSwitch moves traffic to vmnic1 when vmnic0 goes down.
+    - type: short
+      kind: number
+      prompt: What total uplink bandwidth (in Gb/s) does the host have while SW1 is down?
+      answer: ['10']
+      explain: 'Only vmnic1 is left: 10 Gb/s. Redundancy costs half the bandwidth during a failure.'
+    - type: short
+      prompt: Both switch ports must allow the same VLANs. True or false?
+      answer: ['true']
+      explain: A VM can be moved to either uplink, so each trunk must carry every VLAN the port groups use, or failover breaks some VMs.
+  - id: u22
+    type: short
+    level: 2
+    shape: recall
+    read: VMs vs containers
+    prompt: 'One word: the tool that starts and manages many containers across many hosts (for example Kubernetes) is called a container ___.'
+    answer: [orchestrator, orchestration, orchestration platform]
+    explain: 'Kubernetes is a container orchestrator: it schedules containers across hosts, restarts failed ones and connects them with a virtual network.'
+  - id: u23
+    type: short
+    level: 4
+    shape: diagnose
+    read: Cloud
+    prompt: A cloud VM's security group allows inbound TCP 443 from 0.0.0.0/0 and inbound TCP 22 from 203.0.113.10/32. You are at home with public IP 198.51.100.7.
+    parts:
+    - type: short
+      prompt: Can you open https:// to the VM? (yes or no)
+      answer: ['yes']
+      explain: TCP 443 is allowed from 0.0.0.0/0, which means any source address.
+    - type: short
+      prompt: Can you SSH to the VM from home? (yes or no)
+      answer: ['no']
+      explain: TCP 22 is allowed only from 203.0.113.10/32 (one office address). 198.51.100.7 is not it, so SSH times out.
+    - type: short
+      kind: prefix
+      prompt: Which source prefix would allow only your home address on port 22?
+      answer: [198.51.100.7/32]
+      explain: 'A /32 is exactly one address: 198.51.100.7/32. Allowing 0.0.0.0/0 on SSH would open it to the whole Internet.'
+  - id: u24
+    type: short
+    level: 3
+    shape: explain
+    read: Hypervisors
+    prompt: A host has 64 GB RAM. It runs 10 VMs, each configured with 8 GB.
+    parts:
+    - type: short
+      kind: number
+      prompt: How many GB of RAM are configured in total?
+      answer: ['80']
+      explain: 10 VMs x 8 GB = 80 GB configured, more than the 64 GB installed.
+    - type: short
+      prompt: 'One word: giving VMs more virtual resources than the host physically has is called ___.'
+      answer: [overcommitment, overcommit, overcommitting, oversubscription]
+      explain: Hypervisors allow overcommitment because most VMs do not use all their RAM or CPU at once. Too much of it makes all VMs slow.
+  - id: u25
+    type: match
+    level: 3
+    shape: compare
+    read: VMs vs containers
+    prompt: Match each need to the best fit.
+    pairs:
+    - [Run a Windows server and a Linux server on one machine, Virtual machines]
+    - [Package one app with its libraries to run the same everywhere, Container]
+    - [Keep two customers' identical subnets apart on one router, VRF]
+    - [Run many separate OS kernels with strong isolation, Type 1 hypervisor]
+    explain: Different OSes need VMs (a container shares the host kernel). Containers package apps. VRFs virtualize the routing table, not servers.
