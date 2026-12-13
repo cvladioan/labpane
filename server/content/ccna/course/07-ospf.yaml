@@ -1391,6 +1391,71 @@ modules:
     answer: [0, 2]
     notes: ['', An ACL on traffic to PCs does not stop OSPF from advertising the subnet., '', Passive interfaces are still advertised., With different hello timers they would not be FULL.]
     explain: OSPF advertises only interfaces that are up and in OSPF. A shut interface or a missing network statement takes the LAN out of the LSA.
+  - id: u1
+    type: short
+    level: 4
+    shape: diagnose
+    read: 1. No neighbour – check the hello rules
+    prompt: "```\nR1# show ip ospf interface g0/1\nGigabitEthernet0/1 is up, line protocol is up\n  Internet Address 10.0.12.1/30, Area 0\n  Process ID 1, Router ID 1.1.1.1, Network Type BROADCAST, Cost: 1\n  Timer intervals configured, Hello 10, Dead 40\nR2# show ip ospf interface g0/1\nGigabitEthernet0/1 is up, line protocol is up\n  Internet Address 10.0.12.2/30, Area 1\n  Process ID 1, Router ID 2.2.2.2, Network Type BROADCAST, Cost: 1\n  Timer intervals configured, Hello 10, Dead 40\n```"
+    parts:
+    - type: short
+      prompt: Which hello field does not match? (one word)
+      answer: [area, area id, the area]
+      explain: R1 is in area 0 and R2 in area 1 on the same link. Area ID must match for an adjacency.
+    - type: short
+      prompt: Which log message would R2 show? (two words, ... mismatch)
+      answer: [area mismatch, mismatched area, mismatch area id]
+      explain: IOS logs "mismatched area ID" when a hello arrives from another area on that link.
+    - type: short
+      prompt: Type the router ospf command on R2 that puts 10.0.12.2 in area 0.
+      answer: [network 10.0.12.2 0.0.0.0 area 0, network 10.0.12.0 0.0.0.3 area 0]
+      explain: Remove the area 1 statement, then put the link in area 0 (or use ip ospf 1 area 0 on the interface).
+  - id: u2
+    type: short
+    level: 4
+    shape: diagnose
+    read: 2. FULL, but the route is missing
+    prompt: "R1 and R2 are FULL. R2 lacks R1's LAN 192.168.10.0/24.\n\n```\nR1# show run | section router ospf\nrouter ospf 1\n passive-interface default\n no passive-interface GigabitEthernet0/1\n network 10.0.12.0 0.0.0.3 area 0\n network 192.168.1.0 0.0.0.255 area 0\nR1# show ip interface brief | include 0/0\nGigabitEthernet0/0     192.168.10.1    YES manual up      up\n```"
+    parts:
+    - type: short
+      prompt: Which network statement is wrong? (type the network address it uses)
+      kind: ip
+      answer: [192.168.1.0]
+      explain: The LAN is 192.168.10.0/24, but the statement matches 192.168.1.0/24, so G0/0 never joins OSPF.
+    - type: short
+      prompt: Type the correct statement.
+      answer: [network 192.168.10.0 0.0.0.255 area 0]
+      explain: This puts G0/0 into area 0, so its LAN is advertised.
+    - type: short
+      prompt: Is passive-interface default a problem for the LAN being advertised? (yes or no)
+      answer: ['no']
+      explain: Passive stops hellos on the LAN but still advertises it. That is exactly what you want on a user LAN.
+  - id: u3
+    type: short
+    level: 4
+    shape: diagnose
+    read: Logs
+    prompt: '```
+
+      %OSPF-5-ADJCHG: Process 1, Nbr 2.2.2.2 on GigabitEthernet0/1 from EXSTART to DOWN, Neighbor Down: Too many retransmissions
+
+      ```
+
+      R1 G0/1 has `ip mtu 1400`. R2 G0/1 uses the default.'
+    parts:
+    - type: short
+      prompt: In which state does the adjacency get stuck? (one word)
+      answer: [exstart]
+      explain: 'MTU mismatches show up in EXSTART/EXCHANGE: the database description packets are rejected.'
+    - type: short
+      kind: number
+      prompt: What MTU does R2 use by default?
+      answer: ['1500']
+      explain: The default IP MTU on Ethernet is 1500 bytes.
+    - type: short
+      prompt: Type the interface command on R1 that removes the mismatch.
+      answer: [no ip mtu, ip mtu 1500]
+      explain: Make the IP MTU equal on both sides (ip ospf mtu-ignore only hides it).
 - id: ch07-ospfv3
   title: OSPFv3 and IPv6 routing
   topology: ccna-ipv6
@@ -1744,3 +1809,86 @@ modules:
       answer: [show ipv6 ospf neighbor]
       explain: show ipv6 ospf neighbor should list R2 (and others) in FULL or 2WAY state once the process starts.
     explain: 'NORTRID is the IPv6-only trap: everything else is right, but the process cannot start without a router ID.'
+  - id: u1
+    type: short
+    level: 3
+    shape: build
+    read: Config
+    prompt: Configure OSPFv3 (classic syntax) on R2 for G0/0 and G0/1 in area 0, router ID 2.2.2.2. One command per step.
+    parts:
+    - type: short
+      prompt: Turn on IPv6 routing (global)
+      answer: [ipv6 unicast-routing]
+      explain: Without ipv6 unicast-routing the router acts as an IPv6 host and OSPFv3 will not route.
+    - type: short
+      prompt: Start OSPFv3 process 1
+      answer: [ipv6 router ospf 1]
+      explain: ipv6 router ospf 1 enters the OSPFv3 router mode.
+    - type: short
+      prompt: Set the router ID
+      answer: [router-id 2.2.2.2]
+      explain: OSPFv3 still needs a 32-bit router ID; on an IPv6-only router it must be set by hand.
+    - type: short
+      prompt: 'On G0/0 and G0/1: enable OSPFv3 process 1 in area 0'
+      answer: [ipv6 ospf 1 area 0]
+      explain: OSPFv3 is enabled per interface; there are no network statements.
+  - id: u2
+    type: short
+    level: 4
+    shape: diagnose
+    read: What is different from OSPFv2
+    prompt: '```
+
+      R3# show ipv6 ospf
+
+      %OSPFv3: Router process 1 is not running, please configure a router-id
+
+      R3# show ip interface brief | exclude unassigned
+
+      Interface              IP-Address      OK? Method Status                Protocol
+
+      ```'
+    parts:
+    - type: short
+      prompt: 'Why is there no router ID? (one word: R3 has no ... addresses)'
+      answer: [ipv4, ipv4 address, ipv4 addresses]
+      explain: OSPFv3 picks its RID from IPv4 addresses like OSPFv2. An IPv6-only router has none, so it cannot pick one.
+    - type: short
+      prompt: Type the router-mode command that fixes it, with RID 3.3.3.3.
+      answer: [router-id 3.3.3.3]
+      explain: 'Under ipv6 router ospf 1: router-id 3.3.3.3. The ID only looks like an IPv4 address; it is just a number.'
+  - id: u3
+    type: short
+    level: 3
+    shape: explain
+    read: Also on the exam
+    prompt: "```\nR1# show ipv6 route ospf\nO   2001:DB8:3:3::/64 [110/2]\n     via FE80::3, GigabitEthernet0/1\nOI  2001:DB8:9::/64 [110/12]\n     via FE80::2, GigabitEthernet0/0\n```"
+    parts:
+    - type: short
+      kind: number
+      prompt: OSPF cost to 2001:db8:3:3::/64?
+      answer: ['2']
+      explain: 'The second bracket number is the metric: cost 2.'
+    - type: short
+      prompt: What does OI mean for 2001:db8:9::/64? (two words)
+      answer: [inter area, inter-area, interarea]
+      explain: 'OI = OSPF inter-area: the prefix comes from another area through an ABR.'
+    - type: short
+      prompt: 'Why is the next hop FE80::3 and not a global address? (one word: OSPFv3 uses ... addresses)'
+      answer: [link-local, link local]
+      explain: OSPFv3 forms neighbours and installs next hops using link-local addresses.
+  - id: u4
+    type: short
+    level: 4
+    shape: diagnose
+    read: IPv6 static and default routes
+    prompt: R2 has `ipv6 route ::/0 2001:db8:ff::1` to the ISP and OSPFv3 to R1 and R3. R1 and R3 have no default route.
+    parts:
+    - type: short
+      prompt: Type the OSPFv3 router command on R2 that advertises its default route.
+      answer: [default-information originate]
+      explain: Under ipv6 router ospf 1, default-information originate advertises ::/0 when R2 has one.
+    - type: short
+      prompt: How will it appear on R1? (code, e.g. O, OI, OE2)
+      answer: [oe2, o*e2, oe 2, ospf external type 2]
+      explain: A default originated into OSPF shows as an external type 2 route (OE2).

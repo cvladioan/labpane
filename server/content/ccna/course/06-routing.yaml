@@ -802,7 +802,7 @@ modules:
   objectives: [Explain how traceroute uses TTL and ICMP time-exceeded, Read a packet capture field by field and spot the problem, 'Pick the right tool: ping, traceroute, show commands, capture']
   generators:
   - {type: traceroute-read, cap: 15}
-  - {type: ts-routing, cap: 6}
+  - {type: ts-routing, cap: 12}
   target: 100
   items:
   - id: x1
@@ -1068,3 +1068,91 @@ modules:
     - [ERSPAN, Copy traffic across a routed network inside GRE]
     - [NetFlow, 'See who talked to whom and how much, without full packets']
     explain: SPAN, RSPAN and ERSPAN give you full packets; NetFlow gives you flow summaries (addresses, ports, bytes) that scale to a whole network.
+  - id: u1
+    type: short
+    level: 3
+    shape: explain
+    read: ping
+    prompt: '```
+
+      R1# ping 10.9.9.9
+
+      Type escape sequence to abort.
+
+      Sending 5, 100-byte ICMP Echos to 10.9.9.9, timeout is 2 seconds:
+
+      U.U.U
+
+      Success rate is 0 percent (0/5)
+
+      ```'
+    parts:
+    - type: short
+      prompt: What does U mean? (two words, destination ...)
+      answer: [destination unreachable, unreachable]
+      explain: U = an ICMP Destination Unreachable came back from a router on the path.
+    - type: short
+      prompt: Did some router answer? (yes or no)
+      answer: ['yes']
+      explain: A U means a router sent an ICMP error, often because it has no route to 10.9.9.9.
+    - type: short
+      prompt: 'Why is every other reply a dot? (one word: ICMP errors are ...-limited)'
+      answer: [rate, rate-limited, rate limited]
+      explain: IOS rate-limits ICMP unreachables (by default one per 500 ms), so alternate replies are missed and show as dots.
+  - id: u2
+    type: short
+    level: 4
+    shape: diagnose
+    read: traceroute
+    prompt: "```\nPC1> tracert 10.30.0.10\n  1    1 ms   10.1.1.1\n  2    3 ms   10.0.12.2\n  3    3 ms   10.0.23.3\n  4    5 ms   10.0.12.2\n  5    6 ms   10.0.23.3\n  6    7 ms   10.0.12.2\n```"
+    parts:
+    - type: short
+      prompt: What is happening? (two words, routing ...)
+      answer: [routing loop, a routing loop, loop]
+      explain: 'The same two routers repeat: packets bounce between 10.0.12.2 and 10.0.23.3 until TTL expires.'
+    - type: short
+      prompt: Which two routers point at each other for 10.30.0.10? (their IPs, e.g. a and b)
+      answer: [10.0.12.2 and 10.0.23.3, 10.0.23.3 and 10.0.12.2, r2 and r3]
+      explain: Each one's route for 10.30.0.0 sends traffic to the other. Check show ip route 10.30.0.10 on both.
+    - type: short
+      prompt: What finally kills each looping packet? (field name)
+      answer: [ttl, time to live]
+      explain: Every router decrements TTL; at 0 the packet is dropped and an ICMP Time Exceeded is sent back.
+  - id: u3
+    type: short
+    level: 3
+    shape: build
+    read: Packet capture
+    prompt: You need to capture traffic of the server on SW1 Gi0/5 with a laptop on Gi0/24. One command each.
+    parts:
+    - type: short
+      prompt: Source of SPAN session 1, both directions
+      answer: [monitor session 1 source interface gi0/5, monitor session 1 source interface gi0/5 both, monitor session 1 source interface gigabitethernet0/5]
+      explain: The source is the port whose traffic is copied (both directions by default).
+    - type: short
+      prompt: Destination of SPAN session 1
+      answer: [monitor session 1 destination interface gi0/24, monitor session 1 destination interface gigabitethernet0/24]
+      explain: The destination port gets a copy; it stops acting as a normal port while in use.
+    - type: short
+      prompt: Which command checks the session?
+      answer: [show monitor session 1, show monitor]
+      explain: show monitor session 1 lists the source, destination and state.
+  - id: u4
+    type: short
+    level: 4
+    shape: diagnose
+    read: Pick the tool
+    prompt: 'Users say "the CRM is slow". Ping from a PC to the CRM server: 2 ms, 0% loss. Traceroute: 3 hops, all fast.'
+    parts:
+    - type: short
+      prompt: Is the problem likely the network path? (yes or no)
+      answer: ['no']
+      explain: Fast ping and traceroute with no loss suggest the path is fine for small packets.
+    - type: short
+      prompt: Which tool shows what the application really does on the wire? (two words)
+      answer: [packet capture, wireshark, a packet capture, capture]
+      explain: A capture shows TCP handshakes, retransmissions, window sizes and server response times.
+    - type: short
+      prompt: In the capture, the server takes 4 s to answer each request with no retransmissions. Where is the problem? (server or network)
+      answer: [server, the server, application, app]
+      explain: 'Fast network, slow server response time: the application or server is the bottleneck.'
