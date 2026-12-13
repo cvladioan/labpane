@@ -2,7 +2,7 @@ import type { ChatMessage, Concept, ModuleProgress, PaneState, PracticeItemView,
 
 export interface LabInfo {
   id: string;
-  meta: { id: string; track: string; title: string; description: string; cli?: string; nodes: Record<string, { kind: string; label?: string; shell: string[] }>; sim?: boolean };
+  meta: { id: string; track: string; title: string; description: string; cli?: string; nodes: Record<string, { kind: string; label?: string; shell: string[] }>; sim?: boolean; topology?: import('./types').Topology };
   nodes: Record<string, string>;
 }
 
@@ -229,6 +229,8 @@ export const api = {
   devFiles: (lab: string, node: string) => fetch(`/api/labs/${encodeURIComponent(lab)}/nodes/${encodeURIComponent(node)}/files`).then(j<{ files: { name: string; content: string }[] }>),
   devSave: (lab: string, node: string, name: string, content: string | null) =>
     fetch(`/api/labs/${encodeURIComponent(lab)}/nodes/${encodeURIComponent(node)}/files`, { method: 'PUT', ...json({ name, content }) }).then(j<{ files: { name: string; content: string }[] }>),
+  labWalk: (id: string, body: { from: string; to: string; kind: 'ping' | 'tcp' | 'dns'; port?: number; clear?: boolean; predict?: boolean }) =>
+    fetch(`/api/sessions/${id}/lab/walk`, { method: 'POST', ...json(body) }).then(j<{ ok: boolean; summary: string; steps: number }>),
   labDestroy: (id: string) => fetch(`/api/sessions/${id}/lab/destroy`, { method: 'POST', ...json({}) }).then(j),
   setPane: (id: string, patch: Partial<Pick<PaneState, 'activeTab' | 'activeDiagram' | 'hop' | 'view'>> & { labNode?: string; dismissQuestion?: boolean; dismissPlan?: boolean }) =>
     fetch(`/api/sessions/${id}/pane`, { method: 'POST', ...json(patch) }).then(j),

@@ -34,3 +34,44 @@ Broken labs feel random, but every fault sits at one layer and one hop. Guessing
 4. **Return path.** `show ip route 192.168.10.0` on R3: "% Network not in table". The request reached SRV1, but R3 cannot send the reply back. Found it.
 5. **Why is the route missing?** R3 runs OSPF. `show ip ospf neighbor` shows R1 and R2 FULL, so the route should come from R1. On R1, `show ip ospf interface brief` lists eth1 and eth2 but not eth3: the PC1 LAN is not in OSPF.
 6. **Fix and verify.** On R1 add `network 192.168.10.0 0.0.0.255 area 0` (and make eth3 passive). On R3 the route appears as `O 192.168.10.0/24`. Ping from PC1 to SRV1 works. Run traceroute once more to confirm the expected path.
+
+### Follow the packet, device by device
+
+Every network problem is a packet that stopped somewhere. Find the device where it stopped and the reason that device had, and you have found the fault. Each kind of device asks the same few questions, always in the same order.
+
+**A PC (or any host) sending**
+
+1. Is the destination in my subnet (my IP and my mask)? Yes: the next hop is the destination itself. No: the next hop is my default gateway.
+2. Do I know the next hop's MAC (ARP cache)? No: broadcast an ARP request and hold the packet until the reply comes.
+3. Build the frame: source MAC is mine, destination MAC is the next hop's. The IP header carries the real source and the final destination.
+
+**A switch** (it reads only the Ethernet frame)
+
+1. Which VLAN is the frame in? Access port: the port's VLAN. Trunk: the 802.1Q tag, or the native VLAN if the frame is untagged.
+2. May it come in? The port must be up and STP forwarding, the VLAN must exist and be allowed, and port security, DHCP snooping and DAI must agree.
+3. Learn: the source MAC is on this port, in this VLAN.
+4. Forward: broadcast or unknown destination, flood every other port in the VLAN; known destination, out that one port; known on the same port, filter it.
+5. Out a trunk the tag goes on (not for the native VLAN); out an access port the frame leaves untagged.
+
+**A router**
+
+1. Is the frame addressed to my MAC (or broadcast)? If not, ignore it.
+2. Inbound ACL on the interface it came in on.
+3. Is the destination IP mine? Then the packet is for me. If not, lower the TTL by one; at 0 drop it and send ICMP Time Exceeded.
+4. Routing table: the longest prefix match wins. No match and no default route: drop it and send ICMP unreachable.
+5. NAT (inside to outside), then the outbound ACL on the way out.
+6. ARP for the next hop: the route's next hop, or the destination itself on a connected network. IOS drops the packet that triggered the ARP: the "." in ".!!!!".
+7. A new frame: source MAC is my outgoing interface, destination MAC is the next hop's.
+
+**What changes on the way, and what does not.** MAC addresses change at every router. IP addresses stay the same end to end, unless NAT changes them. The TTL drops by one at each router. VLAN tags exist only on trunks.
+
+**The reply is a second journey.** A ping needs the way back as well. A missing return route, missing NAT, or an ACL on the way back fails it just the same, and the walk shows that the request arrived while the reply died.
+
+### Walk a packet in the labs
+
+Every simulator lab has a **Walk a packet** button on the Lab tab. Pick the sender, a ping, a TCP connection or a DNS lookup, and a destination. The map then plays every step: the device, the port in and out, the table entry that decided it (route, MAC entry, ACL line), what the device learned, and the full headers with the changed fields marked.
+
+- Keep **Start with empty ARP caches and MAC tables** ticked to see the whole story, ARP included.
+- Tick **Let me predict** to fill in the TTL, MAC addresses, VLAN tag or NAT address before a step shows.
+- In a broken lab the walk ends at the device that stopped the packet and says why. That is where to start fixing, and after the fix, walk again to prove it.
+- If you changed a lab and want the answers below to match, press **Reset lab** first.

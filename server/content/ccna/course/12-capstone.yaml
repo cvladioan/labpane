@@ -570,3 +570,137 @@ modules:
       prompt: Does the return traffic from SRV1 also go via R2? (yes or no, R3's costs unchanged)
       answer: ['no']
       explain: 'Costs are outgoing only. R3''s eth2 still costs 10, so R3 sends replies directly to R1: asymmetric routing.'
+  - id: w1
+    type: short
+    level: 4
+    shape: diagnose
+    read: Walk a packet in the labs
+    prompt: 'Open the lab **Trunk troubleshooting: two faults** (sw-trunk-broken; Reset it if you changed it). On the Lab tab press **Walk a packet**: from PC1, a ping to 192.168.10.12 (PC2, same VLAN 10, on the other switch), empty tables ticked.'
+    parts:
+    - type: short
+      prompt: Which device stops the ARP request? (device name)
+      answer: [sw2]
+      explain: SW1 floods the ARP request in VLAN 10 and tags it for VLAN 10 out its trunk Gi0/1. SW2 receives it and drops it.
+    - type: mcq
+      prompt: Why does that device drop it?
+      options: ['Its Gi0/1 is an access port, and a frame tagged for VLAN 10 arrived on it', VLAN 10 is not in the allowed list of SW1's trunk, Spanning tree is blocking Gi0/1 on SW1 for VLAN 10, 'PC2 is in a different subnet, so PC1 should have used its gateway']
+      answer: 0
+      notes: ['', 'SW1 did send it out Gi0/1 with a VLAN 10 tag, so SW1''s trunk carries VLAN 10.', 'SW1 sent the frame out Gi0/1, which a blocking port would not do.', 192.168.10.11 and .12 with a /24 are in the same subnet; PC1 correctly ARPs for PC2 directly.]
+      explain: An access port expects untagged frames. A tagged frame arriving on it is dropped, so the two ends of the link must agree on trunking.
+    - type: short
+      prompt: Which interface command on SW2's Gi0/1 fixes this side of the link?
+      answer: [switchport mode trunk]
+      explain: With both ends trunking, the VLAN 10 tag is understood and the frame is flooded into VLAN 10 on SW2. Walk again to see whether a second fault is waiting.
+  - id: w2
+    type: short
+    level: 4
+    shape: diagnose
+    read: Walk a packet in the labs
+    prompt: 'Open the lab **Capstone troubleshooting lab** (capstone-broken; Reset it first if you changed it). Walk a ping from PC10 (VLAN 10, 192.168.10.10) to SRV 10.2.2.10 with empty tables.'
+    parts:
+    - type: short
+      prompt: Which device stops the first frame? (device name)
+      answer: [r1]
+      explain: SW1 tags PC10's ARP request for VLAN 10 out its trunk to R1, and R1 drops it.
+    - type: mcq
+      prompt: What does the walk say is missing on that device?
+      options: [A subinterface on Gi0/0 with encapsulation dot1Q 10, A route to 10.2.2.0/24, An ARP entry for PC10, An inbound ACL permit for 192.168.10.0/24]
+      answer: 0
+      notes: ['', The packet never got as far as routing. R1 dropped the frame before it even read the IP header., 'R1 has no ARP entry for PC10 because the ARP request never got in, not the other way round.', 'The frame was dropped before any ACL is checked: no layer 3 interface accepts VLAN 10 frames.']
+      explain: Router-on-a-stick needs one subinterface per VLAN with the matching dot1Q tag. A tagged frame with no matching subinterface has nowhere to go.
+    - type: short
+      prompt: Under interface Gi0/0.10, which command makes R1 accept those frames?
+      answer: [encapsulation dot1q 10]
+      explain: encapsulation dot1Q 10 binds the subinterface to VLAN 10. Then it needs ip address 192.168.10.1 255.255.255.0, the PCs' gateway.
+  - id: w3
+    type: short
+    level: 4
+    shape: diagnose
+    read: Walk a packet in the labs
+    prompt: 'Open the lab **DNS: names that do not resolve** (dns-broken). Walk a **DNS lookup** from PC1 for www.lab.local with empty tables.'
+    parts:
+    - type: short
+      prompt: Which device stops the DNS query? (device name)
+      answer: [r1]
+      explain: PC1 sends the query to its gateway R1, which routes it toward 10.2.2.53 and then stops it on the way out.
+    - type: short
+      prompt: Which ACL stops it? (its name)
+      answer: [to-servers]
+      explain: Outbound ACL TO-SERVERS on Gi0/1 has no line that matches UDP to port 53, so the implicit deny drops it.
+    - type: mcq
+      prompt: In which direction is that ACL applied, and where?
+      options: ['Outbound on Gi0/1, toward the servers', 'Inbound on Gi0/0, from the users', 'Inbound on Gi0/1, from the servers', On the VTY lines]
+      answer: 0
+      notes: ['', The packet got through Gi0/0 and was routed; it was stopped leaving Gi0/1., 'The query never reached the servers, so nothing came back in on Gi0/1.', 'VTY access-classes only filter logins to the router itself, not traffic through it.']
+      explain: The walk names the ACL, the interface and the direction in the step where the packet stops.
+    - type: short
+      prompt: Which ICMP unreachable code does PC1 get back? (number)
+      kind: number
+      answer: ['13']
+      explain: Code 13 means administratively prohibited, the router's way of saying an ACL dropped it.
+  - id: w4
+    type: short
+    level: 3
+    shape: predict
+    read: Follow the packet, device by device
+    prompt: 'Open the lab **DNS: names that do not resolve** (dns-broken). Walk a **ping** from PC1 (192.168.10.10) to WEB 10.2.2.80 with empty tables. PC1 starts with TTL 128. Answer before you step through, then check.'
+    parts:
+    - type: short
+      prompt: What TTL does the echo request have when it reaches WEB?
+      kind: number
+      answer: ['127']
+      explain: One router (R1) lies between them, and each router lowers the TTL by one. The switch SW2 does not touch the IP header.
+    - type: short
+      prompt: Whose MAC address is the destination MAC of the frame R1 sends toward WEB? (device name)
+      answer: [web]
+      explain: WEB is on R1's connected network 10.2.2.0/24, so R1 ARPs for WEB itself and sends the frame straight to WEB's MAC.
+    - type: short
+      prompt: What is the source IP of the packet in that frame?
+      kind: ip
+      answer: [192.168.10.10]
+      explain: 'The router rewrites the MAC addresses but not the IP addresses: the source is still PC1. Only NAT would change it.'
+    - type: mcq
+      prompt: Why is the first ping lost, while the next one gets through?
+      options: ['R1 has no ARP entry for WEB, so it drops that packet while it sends an ARP request', PC1 drops its first packet while it waits for the gateway's ARP reply, The ACL denies the first packet until it learns the flow, 'SW2 floods the first frame, and WEB ignores flooded frames']
+      answer: 0
+      notes: ['', 'A PC holds its packet until the ARP reply comes, then sends it. Only IOS drops it.', ACLs have no memory of flows; the same packet gets the same answer every time., 'A flooded frame still reaches WEB, and WEB accepts a frame addressed to its own MAC however it arrived.']
+      explain: That is the "." in ".!!!!" you see from IOS. The walk shows it as a step where R1 sends an ARP request instead of the echo.
+  - id: w5
+    type: short
+    level: 3
+    shape: diagnose
+    read: Walk a packet in the labs
+    prompt: 'Open the lab **Router-on-a-stick lab** (sw-roas) before you configure anything (Reset it if needed). Walk a ping from PC1 (VLAN 10) to PC2 192.168.20.12.'
+    parts:
+    - type: short
+      prompt: Which device is the last one the frame reaches? (device name)
+      answer: [sw1]
+      explain: PC1 broadcasts an ARP request for its gateway 192.168.10.1, and SW1 has nowhere to send it.
+    - type: mcq
+      prompt: Why does the ARP request for the gateway go nowhere?
+      options: ['No other port on SW1 carries VLAN 10 yet: the link to R1 is no trunk', 'SW1 has no MAC table entry for R1, so it cannot forward it', 'PC1 has no default gateway, so it cannot leave its subnet', 'R1 has no route to 192.168.20.0/24, so it has nowhere to go']
+      answer: 0
+      notes: ['', Without a MAC entry a switch floods; it only fails when there is no port to flood to., PC1 does use a gateway (192.168.10.1); that is what it is trying to ARP for., 'The packet never reached R1, so R1''s routing table did not matter yet.']
+      explain: A broadcast floods only within its VLAN. Until Gi0/1 is a trunk that carries VLAN 10 (and R1 has a subinterface for it), the gateway is unreachable.
+  - id: w6
+    type: short
+    level: 4
+    shape: diagnose
+    read: Follow the packet, device by device
+    prompt: 'Open the lab **NAT troubleshooting lab** (nat-broken). Walk a ping from PC1 (192.168.1.11) to WEB 8.8.8.8 on the Internet, with empty tables.'
+    parts:
+    - type: short
+      prompt: What is the source IP of the echo request when it leaves R1 toward the ISP?
+      kind: ip
+      answer: [192.168.1.11]
+      explain: NAT did not translate it, so the private address goes out to the Internet unchanged.
+    - type: mcq
+      prompt: Does the echo request reach WEB?
+      options: ['Yes, and WEB answers; the reply is what gets lost', 'No, the ISP drops the request because the source is private', 'No, R1 drops it with its NAT rule', 'No, WEB ignores requests from private addresses']
+      answer: 0
+      notes: ['', 'Routers forward on the destination address. The ISP has a route to 8.8.8.0/24, so the request goes through.', R1 forwards it untranslated; nothing in R1 drops it., WEB answers any echo request addressed to it.]
+      explain: This is why a failed ping is two questions, there and back. The walk shows the request arriving at WEB and the reply dying.
+    - type: short
+      prompt: Which device drops the echo reply? (device name)
+      answer: [isp]
+      explain: The ISP has no route to 192.168.1.0/24, as no Internet router should. Only after NAT changes the source to R1's public address can the reply find its way back.

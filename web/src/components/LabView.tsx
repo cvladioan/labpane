@@ -8,6 +8,7 @@ import type { PaneState } from '../types';
 import { LabTaskStrip } from './PracticeView';
 import { WlcGui } from './WlcGui';
 import { DevFiles } from './DevFiles';
+import { WalkForm } from './WalkForm';
 
 /** One live terminal bound to a lab node's shell over a websocket. Stays mounted while hidden. */
 function NodeTerminal({ lab, node, visible, epoch }: { lab: string; node: string; visible: boolean; epoch: number }) {
@@ -149,6 +150,7 @@ export function LabView({ sessionId, pane, onNode, onMap, onTab }: { sessionId: 
   const [picker, setPicker] = useState(false); // the task list while a lab runs
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
   const [gui, setGui] = useState(false); // WLC: web GUI instead of the CLI console
+  const [walking, setWalking] = useState(false); // the packet walk form
   // Each task opens in the view it needs: the WLC GUI for GUI tasks, the file editor when a file is to be written.
   const taskId = pane.practice?.item?.id;
   const taskPrompt = pane.practice?.item?.prompt ?? '';
@@ -321,6 +323,11 @@ export function LabView({ sessionId, pane, onNode, onMap, onTab }: { sessionId: 
               Tasks
             </button>
           )}
+          {running && current.meta.sim && (
+            <button className={`ghost ${walking ? 'on' : ''}`} aria-expanded={walking} onClick={() => setWalking(!walking)} title="Send one packet and follow every step on the map">
+              Walk a packet
+            </button>
+          )}
           <button className="ghost" onClick={onMap}>
             Map
           </button>
@@ -341,6 +348,18 @@ export function LabView({ sessionId, pane, onNode, onMap, onTab }: { sessionId: 
           )}
         </div>
       </div>
+      {walking && running && current.meta.sim && (
+        <WalkForm
+          sessionId={sessionId}
+          lab={current}
+          start={active}
+          onClose={() => setWalking(false)}
+          onDone={() => {
+            setWalking(false);
+            onMap();
+          }}
+        />
+      )}
       {pane.lab.task && !(pane.practice?.item?.type === 'lab' && pane.practice.item.lab === pane.lab.id) && <div className="lab-task">Task: {pane.lab.task}</div>}
       <LabTaskStrip sessionId={sessionId} pane={pane} onTab={onTab} onNextTask={nextTask ? () => startTask(nextTask) : undefined} />
       {!(pane.practice?.item?.type === 'lab' && pane.practice.item.lab === current.id) && (tasks ?? []).some((t) => t.lab === current.id) && (

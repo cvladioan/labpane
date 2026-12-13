@@ -7,7 +7,9 @@ import { db } from '../db.js';
 import type { Topology } from '../types.js';
 import { newDevice, parseIfName, findIface, type SimState, type DeviceKind } from './model.js';
 import { ospfUpdate } from './ospf.js';
-import { drainLogs } from './net.js';
+import { dnsQuery, drainLogs, routeText, routingTable, walk } from './net.js';
+import { Recorder } from './trace.js';
+import type { PacketTrace, DeviceTable } from '../types.js';
 import { execLine, newSession, prompt, help, complete, sshLogin, type Session } from './cli.js';
 import { apsOf, httpRequest, newWlc, wlcLine } from './apps.js';
 import { newDevState } from './ansible.js';
@@ -358,6 +360,126 @@ export function simShell(id: string, node: string, on: { data: (b: Buffer) => vo
       bus.off(`reset:${id}`, onReset);
     },
   };
+}
+
+// ---------- packet walk ----------
+
+const ifKey = (n: string) => {
+  const m = n.toLowerCase().replace(/\s+/g, '').match(/^([a-z]+)-?([\d/.:]+)$/);
+  return m ? m[1][0] + m[2] : n.toLowerCase();
+};
+const isIpv4 = (x: string) => /^\d{1,3}(\.\d{1,3}){3}$/.test(x);
+
+export interface WalkReq {
+  from: string;
+  to: string; // an IP address or a name
+  kind: 'ping' | 'tcp' | 'dns';
+  port?: number;
+  clear?: boolean; // empty every ARP cache and MAC table first, to see the whole story
+  predict?: boolean; // ask the learner to fill in headers at some steps first
+}
+
+/** Send one packet through a running simulator lab and return every step it took, for the map. */
+export function simWalk(id: string, req: WalkReq): { trace: PacketTrace } | { error: string } {
+  const def = simDefs().get(id);
+  const st = load(id);
+  if (!def || !st) return { error: 'The lab is not running. Start it first.' };
+  const d = st.devices[req.from];
+  if (!d) return { error: `No device ${req.from} in this lab.` };
+  const now = Date.now();
+  if (req.clear)
+    for (const x of Object.values(st.devices)) {
+      x.arp = [];
+      x.mac = [];
+    }
+  // Names: the router's own ip host table, else a DNS query (not part of the walk).
+  let dst = req.to.trim();
+  let name: string | undefined;
+  const dnsServer = d.host?.dns ?? d.extra.filter((x) => x.startsWith('ip name-server ')).flatMap((x) => x.slice(15).split(/\s+/))[0];
+  if (req.kind === 'dns') {
+    if (!dnsServer) return { error: `${d.name} has no DNS server set${d.kind === 'host' ? ' (ipconfig /dns <ip>, or DHCP option dns-server)' : ' (ip name-server <ip>)'}.` };
+    name = dst;
+    dst = dnsServer;
+  } else if (!isIpv4(dst)) {
+    const stat = d.extra.find((l) => l.toLowerCase().startsWith(`ip host ${dst.toLowerCase()} `));
+    if (stat) dst = stat.split(' ')[3];
+    else {
+      if (!dnsServer) return { error: `"${req.to}" is not an IPv4 address and ${d.name} has no DNS server to look it up.` };
+      const r = dnsQuery(st, d, dnsServer, dst, now);
+      if (typeof r !== 'object') return { error: `${d.name} could not resolve "${req.to}" (${r === 'nx' ? 'no such name' : r}). Walk a DNS lookup to see why.` };
+      name = req.to.trim();
+      dst = r.a;
+    }
+  }
+  const topo = def.topology;
+  const linkOf = (a: string, ia: string, b: string, ib: string) => {
+    const links = topo?.links ?? [];
+    const end = (n: string, i: string) => (l: (typeof links)[number]) => (l.a === n && ifKey(l.aIf ?? '') === ifKey(i)) || (l.b === n && ifKey(l.bIf ?? '') === ifKey(i));
+    const exact = links.find((l) => end(a, ia)(l) && end(b, ib)(l)) ?? links.find(end(a, ia));
+    if (exact) return exact.id;
+    const pair = links.filter((l) => (l.a === a && l.b === b) || (l.a === b && l.b === a));
+    return pair.length === 1 ? pair[0].id : undefined;
+  };
+  // The tables as they are before the walk, so the map can show what each device already knew.
+  const initialTables: DeviceTable[] = [];
+  for (const x of Object.values(st.devices)) {
+    if (x.mac.length) initialTables.push({ device: x.name, table: 'MAC table', rows: x.mac.map((e) => `VLAN ${e.vlan}  ${e.mac}  ${shortName(e.port)}`) });
+    if (x.arp.length) initialTables.push({ device: x.name, table: 'ARP cache', rows: x.arp.map((e) => `${e.ip}  ${e.mac}  ${shortName(e.iface)}`) });
+    if (x.kind === 'router' || (x.kind === 'l3switch' && x.ipRouting)) initialTables.push({ device: x.name, table: 'Routing table', rows: routingTable(st, x).filter((r) => r.code !== 'L').map(routeText) });
+  }
+  const rec = new Recorder(linkOf);
+  const res = walk(st, d, { dst, kind: req.kind, port: req.port, name, rec, now });
+  const hops = rec.hops();
+  save(id, st);
+  const what = req.kind === 'ping' ? `Ping ${req.from} → ${req.to}${name ? ` (${dst})` : ''}` : req.kind === 'tcp' ? `TCP ${req.from} → ${req.to}${name ? ` (${dst})` : ''} port ${req.port ?? 80}` : `DNS ${req.from} asks ${dst} for ${name}`;
+  // Where it went wrong: the last step that says why a packet stopped.
+  const why = /goes nowhere|implicit "deny any"|denies the packet|has no route|drops it:|cannot send|is down|blocking|no tunnel here|no free outside|does not route|no DNS server|nothing on \S+ listens|refuses|does not exist|no subinterface/;
+  let cause: { at: string; text: string } | undefined;
+  for (const h of hops) {
+    const sentence = h.action.split(/(?<=\.)\s+/).find((x) => why.test(x));
+    if (sentence && !/ARP request and drops this packet/.test(sentence)) cause = { at: h.at, text: sentence };
+  }
+  const summary =
+    res.outcome === 'ok'
+      ? `It worked${res.tries > 1 ? ` on try ${res.tries}: the first packet was lost while a router resolved ARP` : ''}. ${hops.length} steps there and back.`
+      : cause
+        ? `It failed at ${cause.at}. ${cause.text}`
+        : res.outcome === 'lost'
+          ? `No answer after 3 tries. Follow the steps to the last device the packet reached and ask what that device did with it.`
+          : `It failed. Follow the steps to see where.`;
+  if (req.predict) markPredictions(hops);
+  return {
+    trace: { id: `walk-${now.toString(36)}`, title: what, hops, initialTables, source: 'sim', lab: id, summary, ok: res.outcome === 'ok' },
+  };
+}
+
+const shortName = (n: string) => n.replace(/^GigabitEthernet/, 'Gi').replace(/^FastEthernet/, 'Fa').replace(/^Port-channel/, 'Po').replace(/^Ethernet/, 'Et');
+
+/** Pick up to six steps where the learner fills in headers first: TTL after a router, the VLAN tag
+ *  on a trunk, NAT's new source, and MAC addresses only once the walk has shown them. */
+function markPredictions(hops: PacketTrace['hops']) {
+  const seen = new Set<string>();
+  let n = 0;
+  hops.forEach((h, k) => {
+    const prev = k > 0 ? hops[k - 1] : undefined;
+    const fields: string[] = [];
+    if (h.egress && h.headers.l3 && k > 0 && n < 6) {
+      const routed = /tries to route it|builds a new frame/.test(h.action) && !/unreachable|Time Exceeded/.test(h.action);
+      if (routed) {
+        fields.push('l3.ttl');
+        if (h.headers.l2?.srcMac && seen.has(h.headers.l2.srcMac)) fields.push('l2.srcMac');
+        if (h.headers.l2?.dstMac && seen.has(h.headers.l2.dstMac)) fields.push('l2.dstMac');
+      }
+      if (/NAT, inside to outside/.test(h.action)) fields.push('l3.srcIp');
+      if (/NAT, outside to inside/.test(h.action)) fields.push('l3.dstIp');
+      if (/adds an 802\.1Q tag|native VLAN, so the frame leaves untagged/.test(h.action) && prev?.headers.l3) fields.push('l2.vlan');
+    }
+    if (fields.length) {
+      h.predict = [...new Set(fields)];
+      n++;
+    }
+    for (const m of [h.headers.l2?.srcMac, h.headers.l2?.dstMac]) if (m) seen.add(m);
+  });
 }
 
 // ---------- wireless controller web GUI ----------

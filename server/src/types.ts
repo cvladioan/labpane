@@ -77,6 +77,7 @@ export interface Hop {
   note?: string;
   tableUpdates?: TableUpdate[]; // what the devices learn/use at this hop
   predict?: string[]; // header field paths the learner must fill in before this hop is revealed
+  end?: 'delivered' | 'dropped' | 'ignored'; // packet walks: the packet's journey stops at this step
 }
 
 export interface TableUpdate {
@@ -97,6 +98,10 @@ export interface PacketTrace {
   title: string;
   hops: Hop[];
   initialTables?: DeviceTable[];
+  source?: 'sim'; // a packet walk recorded by the lab simulator (exact, no tutor needed)
+  lab?: string;
+  summary?: string; // what happened, in one or two sentences
+  ok?: boolean;
 }
 
 /** The learner's predictions for a trace, kept so a reload shows them. */

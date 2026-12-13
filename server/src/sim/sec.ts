@@ -161,8 +161,9 @@ const portHit = (p: PortSpec | undefined, n: number | undefined) => {
 };
 
 /** First matching entry decides; nothing matches = implicit deny. Counters go up like IOS. */
-export function aclCheck(acl: Acl | undefined, p: PktView): boolean {
-  if (!acl) return true; // an applied but undefined ACL permits everything
+/** The first entry that matches a packet, without counting it (for explanations). */
+export function aclMatch(acl: Acl | undefined, p: PktView): AclEntry | undefined {
+  if (!acl) return undefined;
   for (const e of acl.entries) {
     if (e.action === 'remark') continue;
     let hit: boolean;
@@ -174,10 +175,15 @@ export function aclCheck(acl: Acl | undefined, p: PktView): boolean {
       if (hit && e.proto === 'icmp' && e.icmpType) hit = e.icmpType === p.icmpType || (e.icmpType === 'unreachable' && p.icmpType === 'unreachable');
       if (hit && e.established) hit = !!p.ackOrRst;
     }
-    if (hit) {
-      e.matches++;
-      return e.action === 'permit';
-    }
+    if (hit) return e;
   }
-  return false;
+  return undefined;
+}
+
+export function aclCheck(acl: Acl | undefined, p: PktView): boolean {
+  if (!acl) return true; // an applied but undefined ACL permits everything
+  const e = aclMatch(acl, p);
+  if (!e) return false;
+  e.matches++;
+  return e.action === 'permit';
 }

@@ -41,7 +41,11 @@ export function tablesAt(trace: PacketTrace | undefined, device: string, upTo: n
       if (u.device !== device) continue;
       const t = get(u.table);
       const cur = i === upTo;
-      if (u.op === 'add') t.rows.push({ entry: u.entry, fresh: cur, hit: false });
+      if (u.op === 'add') {
+        const r = t.rows.find((x) => x.entry === u.entry);
+        if (r) r.fresh = cur;
+        else t.rows.push({ entry: u.entry, fresh: cur, hit: false });
+      }
       else if (u.op === 'remove') t.rows = t.rows.filter((r) => r.entry !== u.entry);
       else {
         const r = t.rows.find((x) => x.entry === u.entry);

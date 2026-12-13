@@ -11,8 +11,10 @@ interface Props {
   busy: boolean;
 }
 
-export function HopInspector({ trace, index, onIndex, predictions, onPredict, busy }: Props) {
+export function HopInspector({ trace, index, onIndex, predictions, onPredict, busy: tutorBusy }: Props) {
   const [playing, setPlaying] = useState(false);
+  const walk = trace.source === 'sim'; // a packet walk from the simulator: checked locally, the tutor is not involved
+  const busy = walk ? false : tutorBusy;
   const n = trace.hops.length;
   const i = Math.min(index, n - 1);
   const hop = trace.hops[i];
@@ -78,8 +80,13 @@ export function HopInspector({ trace, index, onIndex, predictions, onPredict, bu
           </button>
         </div>
       </div>
+      {walk && trace.summary && (
+        <div className={`walk-summary ${trace.ok ? 'ok' : 'bad'}`} role="status">
+          <b>{trace.ok ? '✓ Got through.' : '✗ Did not get through.'}</b> {trace.summary.replace(/^It worked\.\s*/, '')}
+        </div>
+      )}
       {mustPredict ? (
-        <PredictForm key={`${trace.id}:${i}`} hopIndex={i} at={hop.at} ingress={hop.ingress} egress={hop.egress} fields={hop.predict!} onPredict={onPredict} busy={busy} />
+        <PredictForm key={`${trace.id}:${i}`} hopIndex={i} at={hop.at} ingress={hop.ingress} egress={hop.egress} fields={hop.predict!} onPredict={onPredict} busy={busy} walk={walk} />
       ) : (
         <div className="inspector-body">
           <div className="hop-what">
@@ -87,8 +94,17 @@ export function HopInspector({ trace, index, onIndex, predictions, onPredict, bu
               <span className="hop-device">{hop.at}</span>
               {hop.ingress && <span className="pill">in {hop.ingress}</span>}
               {hop.egress && <span className="pill">out {hop.egress}</span>}
+              {hop.end && <span className={`pill walk-end ${hop.end}`}>{hop.end === 'delivered' ? 'arrives' : hop.end === 'ignored' ? 'ignored' : 'stops here'}</span>}
             </div>
-            <p>{hop.action}</p>
+            {walk ? (
+              <ol className="walk-steps">
+                {hop.action.split(/(?<=[.)])\s+(?=[A-Z(])/).map((x, k) => (
+                  <li key={k}>{x}</li>
+                ))}
+              </ol>
+            ) : (
+              <p>{hop.action}</p>
+            )}
             {hop.decidedBy && (
               <div className="decided">
                 <span className="decided-table">{hop.decidedBy.table}</span>
@@ -144,8 +160,9 @@ function PredictForm(props: {
   fields: string[];
   onPredict: Props['onPredict'];
   busy: boolean;
+  walk?: boolean;
 }) {
-  const { hopIndex, at, ingress, egress, fields, onPredict, busy } = props;
+  const { hopIndex, at, ingress, egress, fields, onPredict, busy, walk } = props;
   const [guesses, setGuesses] = useState<Record<string, string>>({});
   const [reasoning, setReasoning] = useState('');
   const [sending, setSending] = useState(false);
@@ -165,6 +182,7 @@ function PredictForm(props: {
         <span>
           The frame at <b>{at}</b>
           {egress ? <> leaving <b>{egress}</b></> : ingress ? <> arriving on <b>{ingress}</b></> : null}. Fill in the fields; leave blank or type "none" if absent.
+          {walk && ' MAC addresses you need have already shown up in earlier steps, or click a device on the map to see its tables.'}
         </span>
       </div>
       <div className="predict-grid">
@@ -182,7 +200,7 @@ function PredictForm(props: {
           </label>
         ))}
       </div>
-      <textarea className="predict-why" value={reasoning} onChange={(e) => setReasoning(e.target.value)} placeholder="Why? Think out loud: which table or rule decides each field." rows={2} />
+      {!walk && <textarea className="predict-why" value={reasoning} onChange={(e) => setReasoning(e.target.value)} placeholder="Why? Think out loud: which table or rule decides each field." rows={2} />}
       <div className="predict-actions">
         <button className="btn primary small" onClick={submit} disabled={busy || sending}>
           {sending ? 'Checking…' : 'Check my prediction'}

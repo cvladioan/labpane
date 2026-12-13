@@ -3,7 +3,8 @@ import {
   allowedSet, findIface, ipToInt, intToIp, maskToLen, network, sameNet, shortIf,
   type Device, type Iface, type SimState, type StaticRoute, type ChannelMode,
 } from './model.js';
-import { aclCheck } from './sec.js';
+import { aclCheck, aclMatch, fmtAce } from './sec.js';
+import type { Recorder } from './trace.js';
 import { activeVips, forwardSyslog, hsrpUpdate, natIn, natOut } from './svc.js';
 import { ospfUpdate } from './ospf.js';
 import { ALL_NODES, ALL_ROUTERS, fmt6, inPrefix6, isIp6, isLinkLocal, isMcastMac, isMulticast6, linkLocalOf, mcastMac, net6, norm6, parse6, solicited, withEui } from './v6.js';
@@ -548,6 +549,9 @@ export interface RouteEntry {
   candidateDefault?: boolean;
 }
 
+/** One route as a short line, the way the packet walk shows it. */
+export const routeText = (r: RouteEntry) => `${r.code}${r.ospf && r.ospf !== 'O' ? ' ' + r.ospf : ''} ${r.net}/${r.len}${r.ad || r.metric ? ` [${r.ad}/${r.metric}]` : ''}${r.nh ? ` via ${r.nh}` : ''}${r.iface ? `, ${shortIf(r.iface)}` : ''}`;
+
 /** The routing table (connected, local, static) as IOS would install it. */
 export function routingTable(st: SimState, d: Device): RouteEntry[] {
   const out: RouteEntry[] = [];
@@ -753,7 +757,7 @@ export interface Pkt6 {
 }
 export interface OspfHello { dev: string; iface: string; rid: string; ip: string; mask: string; area: string; hello: number; dead: number; prio: number; type: string; v6?: boolean }
 interface Frame { src: string; dst: string; vlan?: number; arp?: Arp; ip?: Pkt; ip6?: Pkt6; ospf?: OspfHello }
-interface Delivery { dev: string; iface: string; frame: Frame }
+interface Delivery { dev: string; iface: string; frame: Frame; hop?: number }
 
 export interface PingEvent { dev: string; id: number; type: IcmpType | 'syn-ack' | 'rst' | 'dhcp' | 'ra' | 'dns'; from: string; ttl: number; code?: number; dhcp?: Dhcp; dns?: { q: string; a?: string }; ra?: { prefixes: { a: string; len: number }[]; iface: string } }
 
@@ -784,7 +788,29 @@ export class DataPlane {
   hellos: { dev: string; iface: string; h: OspfHello }[] = [];
   steps = 0;
   storm = false;
+  /** Set for a packet walk: every decision below is written down step by step. */
+  rec?: Recorder;
   constructor(private st: SimState, private now = Date.now()) {}
+
+  private t(d: Device | string, text: string) {
+    this.rec?.note(typeof d === 'string' ? d : d.name, text);
+  }
+  private drop(d: Device | string, text: string, how: 'dropped' | 'ignored' | 'delivered' = 'dropped'): void {
+    this.rec?.finish(typeof d === 'string' ? d : d.name, how, text);
+  }
+  /** Explain an access list's verdict: the first matching line, or the implicit deny. */
+  private aclNote(d: Device, name: string, dir: 'in' | 'out', ifName: string, p: Pkt, ok: boolean) {
+    if (!this.rec) return;
+    const acl = d.acls?.[name];
+    const where = `${dir === 'in' ? 'Inbound' : 'Outbound'} ACL ${name} on ${shortIf(ifName)}`;
+    if (!acl) return this.t(d, `${where} is applied but not defined, so it permits everything.`);
+    const e = aclMatch(acl, this.view(p));
+    if (e) {
+      this.rec.decide(d.name, `ACL ${name}`, fmtAce(acl, e).trim());
+      this.rec.update(d.name, `ACL ${name}`, fmtAce(acl, e).trim(), 'hit');
+      this.t(d, `${where}: the first line that matches is "${fmtAce(acl, e).trim()}", so it ${ok ? 'permits' : 'denies'} the packet.`);
+    } else this.t(d, `${where}: no line matches, so the implicit "deny any" at the end drops the packet.`);
+  }
 
   run() {
     while (this.queue.length) {
@@ -796,7 +822,11 @@ export class DataPlane {
       const x = this.queue.shift()!;
       const d = this.st.devices[x.dev];
       const f = d && findIface(d, x.iface);
-      if (!d || !f || !protoUp(this.st, d, f)) continue;
+      this.rec?.begin(x.dev, shortIf(x.iface), x.hop);
+      if (!d || !f || !protoUp(this.st, d, f)) {
+        this.drop(x.dev, `${x.dev}'s ${shortIf(x.iface)} is down (line protocol down), so the frame is lost there.`);
+        continue;
+      }
       this.receive(d, f, x.frame);
     }
   }
@@ -810,9 +840,9 @@ export class DataPlane {
   }
 
   private wire(d: Device, f: Iface, frame: Frame) {
-    if (!physUp(this.st, d, f)) return;
-    const p = peerOf(this.st, d, f);
-    if (p) this.queue.push({ dev: p[0].name, iface: p[1].name, frame });
+    const p = physUp(this.st, d, f) ? peerOf(this.st, d, f) : undefined;
+    const hop = this.rec?.send(d.name, shortIf(f.name), frame, p ? [p[0].name, shortIf(p[1].name)] : undefined);
+    if (p) this.queue.push({ dev: p[0].name, iface: p[1].name, frame, hop });
   }
 
   private log(d: Device, line: string) {
@@ -839,24 +869,37 @@ export class DataPlane {
     }
     if (frame.ip6) return target && this.at6(d, target, { ...frame, vlan: undefined });
     if (frame.ospf) return target && (frame.ospf.v6 ? v6On(target) : target.ip) && protoUp(this.st, d, target) && this.ospfRx(d, target, frame.ospf);
-    if (!target || !target.ip || !protoUp(this.st, d, target)) return;
+    if (!target || !target.ip || !protoUp(this.st, d, target))
+      return this.drop(d, frame.vlan !== undefined ? `${d.name} drops it: no subinterface on ${shortIf(f.name)} is set for VLAN ${frame.vlan} (encapsulation dot1Q ${frame.vlan}).` : target && !target.ip ? `${d.name} drops it: ${shortIf(target.name)} has no IP address.` : `${d.name} drops it: no layer 3 interface is up on ${shortIf(f.name)} for untagged frames.`);
     this.l3Receive(d, { iface: target, ip: target.ip, mask: target.mask!, mac: f.mac }, { ...frame, vlan: undefined });
   }
 
   // --- layer 2 switching (on logical ports: a bundled EtherChannel is one port) ---
   private switchIngress(d: Device, port: Iface, frame: Frame, phys: Iface) {
     let vlan: number;
+    const P = shortIf(port.name);
     if (opMode(this.st, d, port) === 'access') {
-      if (frame.vlan !== undefined) return; // tagged frames are dropped on access ports
+      if (frame.vlan !== undefined) return this.drop(d, `${d.name} drops it: a frame tagged for VLAN ${frame.vlan} arrived on access port ${P}.`); // tagged frames are dropped on access ports
       vlan = port.accessVlan;
+      this.t(d, `${d.name} receives it on access port ${P}, so the frame belongs to VLAN ${vlan}.`);
     } else {
       vlan = frame.vlan ?? port.nativeVlan;
+      this.t(d, frame.vlan !== undefined ? `${d.name} receives it on trunk ${P} with an 802.1Q tag for VLAN ${vlan}.` : `${d.name} receives it untagged on trunk ${P}, so it belongs to the native VLAN ${vlan}.`);
     }
-    if (!carries(this.st, d, port, vlan) || !this.fwd(d, port, vlan)) return;
-    if (!this.portSecurity(d, port, frame.src, vlan)) return;
-    if (!this.snoop(d, port, vlan, frame)) return;
-    if (frame.arp && !this.dai(d, port, vlan, frame.arp)) return;
+    if (!carries(this.st, d, port, vlan))
+      return this.drop(d, !vlanExists(d, vlan) ? `${d.name} drops it: VLAN ${vlan} does not exist on ${d.name}.` : opMode(this.st, d, port) === 'trunk' ? `${d.name} drops it: VLAN ${vlan} is not in the allowed list of trunk ${P}.` : `${d.name} drops it: ${P} does not carry VLAN ${vlan}.`);
+    if (!this.fwd(d, port, vlan)) return this.drop(d, `${d.name} drops it: spanning tree has ${P} blocking for VLAN ${vlan}, so frames coming in there are discarded.`);
+    if (!this.portSecurity(d, port, frame.src, vlan)) return this.drop(d, `${d.name} drops it: port security on ${P} does not allow source MAC ${frame.src} (violation mode ${port.psec?.violation ?? 'shutdown'}${port.errDisabled ? ', the port is now err-disabled' : ''}).`);
+    if (!this.snoop(d, port, vlan, frame)) return this.drop(d, `${d.name} drops it: DHCP snooping does not trust ${P}, and only trusted ports may send DHCP server messages.`);
+    if (frame.arp && !this.dai(d, port, vlan, frame.arp)) return this.drop(d, `${d.name} drops it: Dynamic ARP Inspection found no DHCP snooping binding for ${frame.arp.sip} at ${frame.arp.smac}.`);
     void phys;
+    if (this.rec && frame.src !== BCAST && !port.psec?.on) {
+      const known = d.mac.find((e) => e.vlan === vlan && e.mac === frame.src && this.now - e.at < MAC_AGE_MS);
+      if (!known || known.port !== port.name) {
+        this.rec.update(d.name, 'MAC table', `VLAN ${vlan}  ${frame.src}  ${P}`);
+        this.t(d, `It learns the source MAC ${frame.src} on ${P}.`);
+      }
+    }
     if (frame.src !== BCAST && !port.psec?.on) {
       d.mac = d.mac.filter((e) => !(e.vlan === vlan && e.mac === frame.src));
       d.mac.push({ vlan, mac: frame.src, port: port.name, at: this.now });
@@ -935,27 +978,48 @@ export class DataPlane {
       if (frame.dst === baseMac(d)) return;
     }
     if (frame.dst === BCAST) {
+      this.t(d, `The destination MAC is broadcast (ffff.ffff.ffff), so ${d.name} floods it out every other port in VLAN ${vlan}${sviUp && from !== svi?.name ? `, and its own interface Vlan${vlan} gets a copy too` : ''}.`);
       if (from !== svi?.name) toSvi();
       return this.flood(d, vlan, frame, from);
     }
-    if (frame.dst === baseMac(d) && from !== svi?.name) return toSvi();
+    if (frame.dst === baseMac(d) && from !== svi?.name) {
+      this.t(d, `The frame is addressed to ${d.name}'s own MAC, so it goes up to its interface Vlan${vlan}.`);
+      return toSvi();
+    }
     const secure = d.ifaces.find((f) => f.psec?.on && f.psec.macs.some((m) => m.mac === frame.dst && m.vlan === vlan));
     const e = secure ? { port: secure.name } : d.mac.find((m) => m.vlan === vlan && m.mac === frame.dst && this.now - m.at < MAC_AGE_MS);
     if (e) {
-      if (e.port === from) return;
+      if (e.port === from) return this.drop(d, `${d.name}'s MAC table says ${frame.dst} is on ${shortIf(e.port)}, the port the frame came in on, so it filters (drops) it.`);
       const p = findIface(d, e.port);
-      if (p && carries(this.st, d, p, vlan) && this.fwd(d, p, vlan)) return this.egress(d, p, vlan, frame);
+      if (p && carries(this.st, d, p, vlan) && this.fwd(d, p, vlan)) {
+        this.rec?.decide(d.name, 'MAC table', `VLAN ${vlan}  ${frame.dst}  ${shortIf(e.port)}`);
+        this.rec?.update(d.name, 'MAC table', `VLAN ${vlan}  ${frame.dst}  ${shortIf(e.port)}`, 'hit');
+        this.t(d, `${d.name} finds ${frame.dst} in its MAC table on ${shortIf(e.port)}, so it forwards the frame out that port only.`);
+        return this.egress(d, p, vlan, frame);
+      }
     }
+    this.t(d, `${d.name} has no MAC table entry for ${frame.dst} in VLAN ${vlan} (unknown unicast), so it floods the frame out every other port in the VLAN.`);
     this.flood(d, vlan, frame, from);
   }
 
   private flood(d: Device, vlan: number, frame: Frame, from: string) {
-    for (const p of l2Ports(this.st, d)) if (p.name !== from && carries(this.st, d, p, vlan) && this.fwd(d, p, vlan)) this.egress(d, p, vlan, frame);
+    let n = 0;
+    for (const p of l2Ports(this.st, d))
+      if (p.name !== from && carries(this.st, d, p, vlan) && this.fwd(d, p, vlan)) {
+        n++;
+        this.egress(d, p, vlan, frame);
+      }
+    const svi = findIface(d, `Vlan${vlan}`);
+    if (!n && !(svi?.ip && protoUp(this.st, d, svi) && from !== svi.name && frame.dst === BCAST))
+      this.drop(d, `But no other port of ${d.name} is up, forwarding and carrying VLAN ${vlan}, so the frame goes nowhere. (Is the uplink a trunk? Is VLAN ${vlan} allowed on it?)`);
   }
 
   private egress(d: Device, p: Iface, vlan: number, frame: Frame) {
-    const tagged = opMode(this.st, d, p) === 'trunk' && vlan !== p.nativeVlan;
+    const trunk = opMode(this.st, d, p) === 'trunk';
+    const tagged = trunk && vlan !== p.nativeVlan;
     const out = { ...frame, vlan: tagged ? vlan : undefined };
+    if (trunk) this.t(d, tagged ? `Out trunk ${shortIf(p.name)} it adds an 802.1Q tag for VLAN ${vlan}.` : `Out trunk ${shortIf(p.name)} VLAN ${vlan} is the native VLAN, so the frame leaves untagged.`);
+    if (p.kind === 'po') this.t(d, `${shortIf(p.name)} is an EtherChannel: a hash of the source and destination MACs picks one member link.`);
     if (p.kind === 'po') {
       // Load-balance per source/destination MAC pair, like the default src-dst hashing.
       const ms = members(this.st, d, p);
@@ -996,6 +1060,7 @@ export class DataPlane {
     // Release packets that were waiting for this address (hosts queue the first packet; IOS drops it).
     const ready = this.pending.filter((p) => p.dev === d.name && p.nh === ip);
     this.pending = this.pending.filter((p) => !(p.dev === d.name && p.nh === ip));
+    if (ready.length) this.t(d, `Now it sends the packet it was holding while it waited for ${ip}'s MAC.`);
     for (const p of ready) this.l3Send(d, findIface(d, p.out)!, { src: this.l3Mac(d, findIface(d, p.out)!), dst: mac, ip: p.pkt });
   }
 
@@ -1017,25 +1082,36 @@ export class DataPlane {
     const r = unreachRate.get(d);
     if (r && r.now === this.now) {
       r.n++;
-      if (r.n % 2 === 1) return;
+      if (r.n % 2 === 1) return this.drop(d, `IOS rate-limits ICMP unreachables, so this time no error goes back to ${pkt.src}.`);
     } else unreachRate.set(d, { now: this.now, n: 0 });
+    this.t(d, `${d.name} sends an ICMP destination unreachable (${code === 13 ? 'code 13, administratively prohibited' : code === 3 ? 'code 3, port unreachable' : `code ${code}, network unreachable`}) back to ${pkt.src}.`);
     this.sendIp(d, { src: from, dst: pkt.src, ttl: 255, proto: 'icmp', id: pkt.id, icmp: { type: 'unreach', code } });
   }
 
   private l3Receive(d: Device, me: L3If, frame: Frame) {
     const vips = d.kind === 'host' ? [] : activeVips(d, me.iface);
-    if (frame.dst !== BCAST && frame.dst !== me.mac && !vips.some((v) => v.mac === frame.dst)) return;
-    if (!me.ip) return;
+    if (frame.dst !== BCAST && frame.dst !== me.mac && !vips.some((v) => v.mac === frame.dst))
+      return this.drop(d, `${d.name} ignores it: the destination MAC ${frame.dst} is not its own (${me.mac}).`, 'ignored');
+    if (!me.ip) return this.drop(d, `${d.name} has no IP address on ${shortIf(me.iface.name)}, so it cannot use the packet.`);
     if (frame.arp) {
       const a = frame.arp;
       const vip = vips.find((v) => v.ip === a.tip);
       if (vip) {
         // HSRP: the active router answers for the virtual IP with the virtual MAC
+        if (this.rec) {
+          this.rec.update(d.name, 'ARP cache', `${a.sip}  ${a.smac}  ${shortIf(me.iface.name)}`);
+          this.t(d, a.op === 'req' ? `${a.tip} is the HSRP virtual IP and ${d.name} is the active router, so it answers the ARP request with the virtual MAC ${vip.mac}.` : `${d.name} learns ${a.sip} is at ${a.smac}.`);
+        }
         this.learnArp(d, a.sip, a.smac, me.iface.name);
         if (a.op === 'req') this.l3Send(d, me.iface, { src: vip.mac, dst: a.smac, arp: { op: 'rep', sip: vip.ip, smac: vip.mac, tip: a.sip, tmac: a.smac } });
         return;
       }
-      if (a.tip !== me.ip) return;
+      if (a.tip !== me.ip) return this.drop(d, `The ARP ${a.op === 'req' ? 'request asks for' : 'reply is for'} ${a.tip}, not ${d.name}'s address ${me.ip}, so ${d.name} ignores it.`, 'ignored');
+      if (this.rec) {
+        this.rec.update(d.name, 'ARP cache', `${a.sip}  ${a.smac}  ${shortIf(me.iface.name)}`);
+        if (a.op === 'req') this.t(d, `The ARP request asks for ${me.ip}, ${d.name}'s own address. It saves ${a.sip} at ${a.smac} in its ARP cache and answers with a unicast ARP reply.`);
+        else this.drop(d, `ARP reply: ${d.name} learns that ${a.sip} is at ${a.smac} and saves it in its ARP cache.`, 'delivered');
+      }
       this.learnArp(d, a.sip, a.smac, me.iface.name);
       if (a.op === 'req') this.l3Send(d, me.iface, { src: me.mac, dst: a.smac, arp: { op: 'rep', sip: me.ip, smac: me.mac, tip: a.sip, tmac: a.smac } });
       return;
@@ -1044,18 +1120,32 @@ export class DataPlane {
     if (!pkt) return;
     // Inbound access list (applies to everything entering the interface)
     if (d.kind !== 'host' && me.iface.aclIn && !(pkt.dhcp && pkt.dst === '255.255.255.255' && false)) {
-      if (!aclCheck(d.acls?.[me.iface.aclIn], this.view(pkt))) return this.unreach(d, me.ip, pkt, 13);
+      const ok = aclCheck(d.acls?.[me.iface.aclIn], this.view(pkt));
+      this.aclNote(d, me.iface.aclIn, 'in', me.iface.name, pkt, ok);
+      if (!ok) return this.unreach(d, me.ip, pkt, 13);
     }
     if (pkt.dhcp) return this.dhcpAtL3(d, me, pkt);
     if (pkt.dst === '255.255.255.255') return;
     // NAT outside to inside happens before routing
-    if (me.iface.natSide === 'outside' && d.nat) pkt = natIn(d, pkt);
-    if (this.ownIps(d).includes(pkt.dst) || vips.some((v) => v.ip === pkt!.dst) || (d.kind === 'host' && pkt.dst === d.host?.ip)) return this.local(d, pkt);
-    if (!isRouting(d)) return;
+    if (me.iface.natSide === 'outside' && d.nat) {
+      const before = pkt.dst;
+      pkt = natIn(d, pkt);
+      if (pkt.dst !== before) {
+        this.rec?.update(d.name, 'NAT table', `inside local ${pkt.dst} = inside global ${before}`, 'hit');
+        this.t(d, `NAT, outside to inside: the NAT table maps ${before} back to ${pkt.dst}, so the destination IP changes before routing.`);
+      }
+    }
+    if (this.ownIps(d).includes(pkt.dst) || vips.some((v) => v.ip === pkt!.dst) || (d.kind === 'host' && pkt.dst === d.host?.ip)) {
+      this.t(d, `The destination IP ${pkt.dst} is ${d.name}'s own address, so the packet is for ${d.name}.`);
+      return this.local(d, pkt);
+    }
+    if (!isRouting(d)) return this.drop(d, `The destination IP ${pkt.dst} is not ${d.name}'s, and ${d.name} does not route, so it drops the packet.`);
     if (pkt.ttl <= 1) {
+      this.t(d, `The TTL is ${pkt.ttl} and would reach 0 here, so ${d.name} drops the packet and sends ICMP Time Exceeded back to ${pkt.src}.`);
       if (pkt.icmp?.type === 'echo' || pkt.proto !== 'icmp') this.sendIp(d, { src: me.ip, dst: pkt.src, ttl: 255, proto: 'icmp', id: pkt.id, icmp: { type: 'ttl-exceeded' } });
       return;
     }
+    this.t(d, `The packet is not for ${d.name}, so ${d.name} tries to route it: the TTL goes from ${pkt.ttl} to ${pkt.ttl - 1}.`);
     const ok = this.sendIp(d, { ...pkt, ttl: pkt.ttl - 1 }, me);
     if (ok === 'no-route') this.unreach(d, me.ip, pkt, 0);
     if (ok === 'denied') this.unreach(d, me.ip, pkt, 13);
@@ -1077,14 +1167,20 @@ export class DataPlane {
   /** GRE arriving at a tunnel endpoint: find the matching tunnel and hand the inner packet in on it. */
   private greIn(d: Device, pkt: Pkt): void {
     const t = d.ifaces.find((f) => f.kind === 'tunnel' && f.tunDst === pkt.src && tunnelSrcIp(this.st, d, f) === pkt.dst && protoUp(this.st, d, f));
-    if (!t || !t.ip || !t.mask) return;
+    if (!t || !t.ip || !t.mask) return this.drop(d, `GRE from ${pkt.src} reaches ${d.name}, but no tunnel here has destination ${pkt.src} and source ${pkt.dst}, so it is dropped.`);
     const me: L3If = { iface: t, ip: t.ip, mask: t.mask, mac: '0000.0000.0000' };
     if (pkt.gre?.ospf) return this.ospfRx(d, t, pkt.gre.ospf);
     const inner = pkt.gre?.inner;
     if (!inner) return;
-    if (t.aclIn && !aclCheck(d.acls?.[t.aclIn], this.view(inner))) return this.unreach(d, me.ip, inner, 13);
+    this.t(d, `${d.name} is the far end of ${t.name}: it removes the outer IP and GRE headers and handles the inner packet ${inner.src} → ${inner.dst} as if it came in on ${t.name}.`);
+    if (t.aclIn) {
+      const ok = aclCheck(d.acls?.[t.aclIn], this.view(inner));
+      this.aclNote(d, t.aclIn, 'in', t.name, inner, ok);
+      if (!ok) return this.unreach(d, me.ip, inner, 13);
+    }
     if (this.ownIps(d).includes(inner.dst)) return this.local(d, inner);
     if (!isRouting(d)) return;
+    this.t(d, `The inner packet is not for ${d.name}, so ${d.name} tries to route it: the TTL goes from ${inner.ttl} to ${inner.ttl - 1}.`);
     if (inner.ttl <= 1) {
       if (inner.icmp?.type === 'echo' || inner.proto !== 'icmp') this.sendIp(d, { src: me.ip, dst: inner.src, ttl: 255, proto: 'icmp', id: inner.id, icmp: { type: 'ttl-exceeded' } });
       return;
@@ -1098,23 +1194,32 @@ export class DataPlane {
     const ttl0 = d.kind === 'host' ? 128 : 255;
     if (pkt.proto === 'gre') return d.kind === 'host' ? undefined : this.greIn(d, pkt);
     if (pkt.proto === 'icmp') {
-      if (pkt.icmp!.type === 'echo') this.sendIp(d, { src: pkt.dst, dst: pkt.src, ttl: ttl0, proto: 'icmp', id: pkt.id, icmp: { type: 'echo-reply' } });
-      else this.events.push({ dev: d.name, id: pkt.id, type: pkt.icmp!.type, from: pkt.src, ttl: pkt.ttl, code: pkt.icmp!.code });
+      if (pkt.icmp!.type === 'echo') {
+        this.t(d, `It is an ICMP echo request, so ${d.name} answers with an echo reply to ${pkt.src}.`);
+        this.sendIp(d, { src: pkt.dst, dst: pkt.src, ttl: ttl0, proto: 'icmp', id: pkt.id, icmp: { type: 'echo-reply' } });
+      } else {
+        const ty = pkt.icmp!.type;
+        this.drop(d, ty === 'echo-reply' ? `The echo reply from ${pkt.src} is back at ${d.name}: the ping worked (a "!").` : ty === 'ttl-exceeded' ? `ICMP Time Exceeded from ${pkt.src} reaches ${d.name}: the packet's TTL ran out at ${pkt.src}.` : `ICMP unreachable from ${pkt.src} reaches ${d.name}: the original packet did not get through${pkt.icmp!.code === 13 ? ' (an ACL blocked it)' : pkt.icmp!.code === 3 ? ' (nothing listens on that port)' : ' (that router had no route)'}.`, 'delivered');
+        this.events.push({ dev: d.name, id: pkt.id, type: pkt.icmp!.type, from: pkt.src, ttl: pkt.ttl, code: pkt.icmp!.code });
+      }
       return;
     }
     if (pkt.proto === 'udp' && pkt.dns) {
       if (pkt.l4?.sport === 53) {
+        this.drop(d, pkt.dns.a ? `The DNS answer reaches ${d.name}: ${pkt.dns.q} is ${pkt.dns.a}.` : `The DNS answer reaches ${d.name}: ${pkt.dns.q} does not exist.`, 'delivered');
         this.events.push({ dev: d.name, id: pkt.id, type: 'dns', from: pkt.src, ttl: pkt.ttl, dns: pkt.dns });
         return;
       }
       // A DNS server answers from its records; anything else answers port unreachable.
       const serves = d.kind === 'host' ? (d.host?.services ?? []).includes(53) : false;
       if (!serves) {
+        this.t(d, `${d.name} runs no DNS server (nothing listens on UDP 53).`);
         this.unreach(d, pkt.dst, pkt, 3);
         return;
       }
       const recs = d.host?.records ?? {};
       const key = Object.keys(recs).find((k) => k.toLowerCase() === pkt.dns!.q.toLowerCase().replace(/\.$/, ''));
+      this.t(d, key ? `${d.name} is a DNS server: it finds ${pkt.dns.q} = ${recs[key]} in its records and answers.` : `${d.name} is a DNS server but has no record for ${pkt.dns.q}, so it answers "no such name".`);
       this.sendIp(d, { src: pkt.dst, dst: pkt.src, ttl: ttl0, proto: 'udp', id: pkt.id, l4: { sport: 53, dport: pkt.l4!.sport }, dns: { q: pkt.dns.q, a: key ? recs[key] : '' } });
       return;
     }
@@ -1125,8 +1230,12 @@ export class DataPlane {
         const can = (p: string) => !ti || ti.includes(p) || ti.includes('all');
         const listening = d.kind === 'host' ? (d.host?.services ?? []).includes(dport) : (dport === 23 && can('telnet')) || (dport === 22 && can('ssh') && !!d.ssh?.on);
         const allowed = d.kind === 'host' || (dport !== 23 && dport !== 22) || vtyAllows(d, pkt.src);
+        this.t(d, listening && allowed ? `TCP SYN to port ${dport}: ${d.name} listens there, so it answers SYN-ACK.` : !listening ? `TCP SYN to port ${dport}: nothing on ${d.name} listens there, so it answers RST.` : `TCP SYN to port ${dport}: the VTY access-class on ${d.name} refuses ${pkt.src}, so it answers RST.`);
         this.sendIp(d, { src: pkt.dst, dst: pkt.src, ttl: ttl0, proto: 'tcp', id: pkt.id, l4: { sport: dport, dport: sport, flags: listening && allowed ? 'SA' : 'R' } });
-      } else this.events.push({ dev: d.name, id: pkt.id, type: flags === 'SA' ? 'syn-ack' : 'rst', from: pkt.src, ttl: pkt.ttl });
+      } else {
+        this.drop(d, flags === 'SA' ? `The SYN-ACK from ${pkt.src} reaches ${d.name}: port ${sport} is open, the connection can start.` : `The RST from ${pkt.src} reaches ${d.name}: the connection is refused.`, 'delivered');
+        this.events.push({ dev: d.name, id: pkt.id, type: flags === 'SA' ? 'syn-ack' : 'rst', from: pkt.src, ttl: pkt.ttl });
+      }
     }
   }
 
@@ -1170,10 +1279,11 @@ export class DataPlane {
     const l3 = l3Ifaces(this.st, d);
     const local = l3.find((x) => sameNet(pkt.dst, x.ip, x.mask));
     if (d.kind === 'host') {
-      if (!l3.length) return 'no-route';
+      if (!l3.length) return this.drop(d, `${d.name} has no IP address, so it cannot send.`), 'no-route';
       out = l3[0];
       nh = local ? pkt.dst : d.host?.gw;
-      if (!nh) return 'no-route';
+      if (!nh) return this.drop(d, `${pkt.dst} is in another subnet and ${d.name} has no default gateway, so it cannot send the packet.`), 'no-route';
+      this.t(d, local ? `${pkt.dst} is in ${d.name}'s own subnet (${network(out.ip, out.mask)}/${maskToLen(out.mask)}), so ${d.name} sends it straight to ${pkt.dst}.` : `${pkt.dst} is not in ${d.name}'s subnet (${network(out.ip, out.mask)}/${maskToLen(out.mask)}), so ${d.name} sends it to its default gateway ${nh}.`);
     } else if (!isRouting(d)) {
       if (local) {
         out = local;
@@ -1185,8 +1295,15 @@ export class DataPlane {
       if (!out || !nh) return 'no-route';
     } else {
       const hits = lookup(routingTable(this.st, d), pkt.dst);
-      if (!hits.length) return 'no-route';
+      if (!hits.length) return this.drop(d, `${d.name}'s routing table has no route for ${pkt.dst} and no default route, so it cannot forward the packet.`), 'no-route';
       const r = hits[pkt.id % hits.length];
+      if (this.rec) {
+        const txt = routeText(r);
+        this.rec.decide(d.name, 'Routing table', txt);
+        this.rec.update(d.name, 'Routing table', txt, 'hit');
+        const kind = r.code === 'C' || r.code === 'L' ? `a connected network on ${shortIf(r.iface ?? '')}, so the destination is on that link` : r.nh ? `${r.code === 'S' ? 'a static route' : 'an OSPF route'} with next hop ${r.nh}` : `a static route out ${shortIf(r.iface ?? '')}`;
+        this.t(d, `Routing table lookup for ${pkt.dst}: the longest match is ${r.net}/${r.len}, ${kind}.${hits.length > 1 ? ` (${hits.length} equal-cost routes share the load; this packet takes one.)` : ''}`);
+      }
       if (r.code === 'C' || r.code === 'L') {
         out = l3.find((x) => x.iface.name === r.iface);
         nh = pkt.dst;
@@ -1207,17 +1324,31 @@ export class DataPlane {
     // NAT inside to outside happens after routing, before the outbound ACL
     if (via && via.iface.natSide === 'inside' && out.iface.natSide === 'outside' && d.nat) {
       const t = natOut(d, pkt, out, this.now);
-      if (!t) return 'sent'; // no address left in the pool: dropped silently
+      if (!t) return this.drop(d, `NAT has no free outside address left in the pool, so ${d.name} drops the packet.`), 'sent'; // no address left in the pool: dropped silently
+      if (t.src !== pkt.src || t.l4?.sport !== pkt.l4?.sport) {
+        this.rec?.update(d.name, 'NAT table', `inside local ${pkt.src}${pkt.l4 ? ':' + pkt.l4.sport : ''} = inside global ${t.src}${t.l4 ? ':' + t.l4.sport : ''}`);
+        this.t(d, `NAT, inside to outside: the source ${pkt.src}${pkt.l4 ? ':' + pkt.l4.sport : ''} becomes ${t.src}${t.l4 ? ':' + t.l4.sport : ''} (${shortIf(via.iface.name)} is ip nat inside, ${shortIf(out.iface.name)} is ip nat outside).`);
+      } else if (this.rec) this.t(d, `NAT does not translate it: the source ${pkt.src} is not matched by the NAT access list.`);
       pkt = t;
     }
     // Outbound access list: only for packets being routed through, never the router's own traffic
-    if (via && out.iface.aclOut && !aclCheck(d.acls?.[out.iface.aclOut], this.view(pkt))) return 'denied';
+    if (via && out.iface.aclOut) {
+      const ok = aclCheck(d.acls?.[out.iface.aclOut], this.view(pkt));
+      this.aclNote(d, out.iface.aclOut, 'out', out.iface.name, pkt, ok);
+      if (!ok) return 'denied';
+    }
+    if (out.iface.kind === 'tunnel') this.t(d, `The way out is ${out.iface.name}, a GRE tunnel: ${d.name} puts the whole packet inside a new IP packet from ${tunnelSrcIp(this.st, d, out.iface) ?? '?'} to ${out.iface.tunDst ?? '?'} (protocol 47) and routes that one.`);
     if (out.iface.kind === 'tunnel') return this.greSend(d, out.iface, { inner: pkt.src ? pkt : { ...pkt, src: out.ip } }, pkt.id);
     const e = d.arp.find((a) => a.ip === nh && a.iface === out!.iface.name);
     if (e) {
+      if (this.rec) {
+        this.rec.update(d.name, 'ARP cache', `${nh}  ${e.mac}  ${shortIf(e.iface)}`, 'hit');
+        this.t(d, `Its ARP cache has ${nh} at ${e.mac}, so it builds a new frame: source MAC ${out.mac} (its own ${shortIf(out.iface.name)}), destination MAC ${e.mac}.`);
+      }
       this.l3Send(d, out.iface, { src: out.mac, dst: e.mac, ip: pkt });
       return 'sent';
     }
+    this.t(d, d.kind === 'host' ? `${d.name} does not know ${nh}'s MAC yet, so it holds the packet and broadcasts an ARP request for ${nh}.` : `${d.name} has no ARP entry for ${nh}, so it broadcasts an ARP request and drops this packet (IOS does not hold it: that is the "." in ".!!!!").`);
     // ARP for the next hop. Hosts hold the packet until the reply; IOS devices drop it (the "." in ".!!!!").
     if (d.kind === 'host') this.pending.push({ dev: d.name, nh, pkt, out: out.iface.name });
     this.l3Send(d, out.iface, { src: out.mac, dst: BCAST, arp: { op: 'req', sip: out.ip, smac: out.mac, tip: nh, tmac: '0000.0000.0000' } });
@@ -1434,6 +1565,39 @@ export function probe(st: SimState, d: Device, dst: string, opts: { ttl?: number
   if (r === 'no-route') return undefined;
   dp.run();
   return dp.events.find((e) => e.dev === d.name && e.id === id);
+}
+
+/** A packet walk: send one packet (ping, TCP SYN or DNS query) with every decision written down.
+ *  Like the real tools it tries again when the first packet is lost (IOS drops it while it ARPs). */
+export function walk(st: SimState, d: Device, w: { dst: string; kind: 'ping' | 'tcp' | 'dns'; port?: number; name?: string; rec: Recorder; now?: number }): { outcome: 'ok' | 'failed' | 'lost'; event?: PingEvent; tries: number } {
+  const id = nextId();
+  const ttl = d.kind === 'host' ? 128 : 255;
+  const pkt: Pkt =
+    w.kind === 'ping'
+      ? { src: '', dst: w.dst, ttl, proto: 'icmp', id, icmp: { type: 'echo' } }
+      : w.kind === 'tcp'
+        ? { src: '', dst: w.dst, ttl, proto: 'tcp', id, l4: { sport: 49152 + (id % 16000), dport: w.port ?? 80, flags: 'S' } }
+        : { src: '', dst: w.dst, ttl, proto: 'udp', id, l4: { sport: 49152 + (id % 16000), dport: 53 }, dns: { q: w.name ?? '' } };
+  const what = w.kind === 'ping' ? `a ping (ICMP echo request) to ${w.dst}` : w.kind === 'tcp' ? `a TCP SYN to ${w.dst} port ${w.port ?? 80}` : `a DNS query for ${w.name} to the DNS server ${w.dst}`;
+  for (let i = 0; i < 3; i++) {
+    const dp = new DataPlane(st, w.now ?? Date.now());
+    dp.rec = w.rec;
+    w.rec.note(d.name, i === 0 ? `${d.name} sends ${what}.` : `Try ${i + 1}: no answer came back, so ${d.name} sends ${what} again.`);
+    const drops = w.rec.drops;
+    const r = dp.sendIp(d, { ...pkt, src: '', l4: pkt.l4 && { ...pkt.l4 } });
+    fixSource(st, d, dp, w.dst);
+    if (r === 'no-route') return { outcome: 'failed', tries: i + 1 };
+    dp.run();
+    w.rec.end();
+    const ev = dp.events.find((e) => e.dev === d.name && e.id === id);
+    if (ev) {
+      const ok = ev.type === 'echo-reply' || ev.type === 'syn-ack' || (ev.type === 'dns' && !!ev.dns?.a);
+      return { outcome: ok ? 'ok' : 'failed', event: ev, tries: i + 1 };
+    }
+    // Sending again only helps when the packet was lost to ARP; a real drop would just repeat.
+    if (w.rec.drops > drops) return { outcome: 'lost', tries: i + 1 };
+  }
+  return { outcome: 'lost', tries: 3 };
 }
 
 /** One TCP connection attempt: 'open', 'refused', 'timeout' or 'unreachable'.

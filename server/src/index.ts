@@ -1,5 +1,5 @@
 import Fastify from 'fastify';
-import { devFiles, devHttp, devSave, devSsh, wlcApply, wlcView } from './sim/labs.js';
+import { devFiles, devHttp, devSave, devSsh, simDefs, simWalk, wlcApply, wlcView } from './sim/labs.js';
 import websocket from '@fastify/websocket';
 import fastifyStatic from '@fastify/static';
 import { existsSync } from 'node:fs';
@@ -322,15 +322,44 @@ app.post<{ Params: { id: string }; Body: { hop: number; guesses: Record<string, 
   async (req, reply) => {
     const { id } = req.params;
     if (!store.getSession(id)) return reply.code(404).send({ error: 'Not found' });
-    if (isRunning(id)) return reply.code(409).send({ error: 'A reply is already in progress' });
     const pane = store.getPane(id);
+    const walk = pane.trace?.source === 'sim'; // packet walks are checked here, no tutor turn
+    if (!walk && isRunning(id)) return reply.code(409).send({ error: 'A reply is already in progress' });
     const result = checkPrediction(pane, req.body.hop, req.body.guesses ?? {});
     if (typeof result === 'string') return reply.code(400).send({ error: result });
     pane.predictions = [...(pane.predictions ?? []).filter((p) => p.hop !== result.hop), result];
     store.savePane(id, pane);
     broadcast(id)({ type: 'pane', pane: publicPane(pane) });
-    startTurn(id, predictionMessage(pane, result, req.body.reasoning?.trim() ?? ''));
+    if (!walk) startTurn(id, predictionMessage(pane, result, req.body.reasoning?.trim() ?? ''));
     return { result };
+  },
+);
+
+// Packet walk: send one packet through the running simulator lab and show every step on the lab's map.
+app.post<{ Params: { id: string }; Body: { from?: string; to?: string; kind?: string; port?: number; clear?: boolean; predict?: boolean } }>(
+  '/api/sessions/:id/lab/walk',
+  async (req, reply) => {
+    const { id } = req.params;
+    if (!store.getSession(id)) return reply.code(404).send({ error: 'Not found' });
+    const pane = store.getPane(id);
+    const lab = pane.lab?.id;
+    const def = lab ? simDefs().get(lab) : undefined;
+    if (!lab || !def) return reply.code(400).send({ error: 'Open a simulator lab first.' });
+    const b = req.body ?? {};
+    const kind = b.kind === 'tcp' || b.kind === 'dns' ? b.kind : 'ping';
+    if (typeof b.from !== 'string' || typeof b.to !== 'string' || !b.to.trim()) return reply.code(400).send({ error: 'Pick a device to send from and a destination.' });
+    const port = kind === 'tcp' ? Math.trunc(Number(b.port)) : undefined;
+    if (kind === 'tcp' && !(port! >= 1 && port! <= 65535)) return reply.code(400).send({ error: 'Give a TCP port from 1 to 65535.' });
+    const r = simWalk(lab, { from: b.from, to: b.to, kind, port, clear: !!b.clear, predict: !!b.predict });
+    if ('error' in r) return reply.code(400).send(r);
+    if (def.topology) pane.topology = def.topology;
+    pane.trace = r.trace;
+    pane.predictions = [];
+    pane.highlight = undefined;
+    pane.activeTab = 'topology';
+    store.savePane(id, pane);
+    broadcast(id)({ type: 'pane', pane: publicPane(pane) });
+    return { ok: true, summary: r.trace.summary, steps: r.trace.hops.length };
   },
 );
 
