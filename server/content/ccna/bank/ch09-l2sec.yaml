@@ -19,20 +19,34 @@
   explain: "Maximum 2, 3 MACs: violation, mode restrict. shutdown = err-disable (default); restrict = drop + log + count; protect = drop only."
   tags:
     - port-security
+  notes:
+    - ""
+    - Only violation mode shutdown (the default) err-disables the port.
+    - "Count the MACs against the maximum: a violation happens only beyond it."
+    - restrict drops, logs and counts; protect only drops silently.
+  shape: predict
+  concept: port-security
   id: bank1
   level: 2
   source: port-security
 - type: mcq
   prompt: "`storm-control broadcast level 5.00` is on Gi0/5 with the default action. Broadcast traffic exceeds the level. What happens?"
   options:
-    - 'Nothing happens: it only logs a message'
+    - Nothing, it only logs
     - The port goes err-disabled
     - All traffic is dropped forever
-    - Excess broadcasts are dropped until the level falls
+    - Broadcast traffic above the level is dropped until it falls below
   answer: 3
   explain: Default action is to filter the excess; `storm-control action shutdown` would err-disable the port instead.
   tags:
     - l2-security
+  notes:
+    - The default action filters (drops) the excess; logging alone is not an action.
+    - This event does not err-disable the port. Only a rate-limit violation, or storm-control action shutdown, does that.
+    - Storm control filters only the excess broadcast traffic, and only while it stays above the level.
+    - ""
+  shape: predict
+  concept: dhcp-snoop-dai
   id: bank2
   level: 2
   source: dhcp-snoop-dai
@@ -41,17 +55,44 @@
     ```
     %PM-4-ERR_DISABLE: link-flap error detected on Gi0/15, putting Gi0/15 in err-disable state
     ```
-    What caused this?
-  options:
+  options: &a1
     - The link went up and down too often (bad cable/NIC)
     - Port security saw too many or unknown MACs (violation mode shutdown)
     - "Too many DHCP packets: DHCP snooping rate limit exceeded (possible starvation attack)"
     - "BPDU guard: a switch was plugged into a PortFast edge port"
   answer: 0
-  explain: The link went up and down too often (bad cable/NIC). Fix the cause first, then shut/no shut (or errdisable recovery).
+  explain: "A link that flaps repeatedly destabilises the network, so the switch disables it. The evidence: %PM-4-ERR_DISABLE: link-flap."
   tags:
     - l2-security
   level: 4
+  notes: &a2
+    - ""
+    - "If it were this, you would see %PM-4-ERR_DISABLE: psecure-violation. Look again at the evidence."
+    - "If it were this, you would see %PM-4-ERR_DISABLE: dhcp-rate-limit. Look again at the evidence."
+    - If it were this, you would see %SPANTREE-2-BLOCK_BPDUGUARD. Look again at the evidence.
+  shape: diagnose
+  concept: ts-errdisable
+  parts:
+    - type: mcq
+      prompt: What caused this?
+      options: *a1
+      answer: 0
+      notes: *a2
+      explain: "A link that flaps repeatedly destabilises the network, so the switch disables it. The evidence: %PM-4-ERR_DISABLE: link-flap."
+    - type: mcq
+      prompt: What fixes it?
+      options:
+        - Find the flooding host, then shutdown / no shutdown (raise the limit only if the traffic is legitimate)
+        - Remove the switch (or make the port a proper uplink), then shutdown / no shutdown
+        - Remove the extra device, then shutdown / no shutdown
+        - Replace the cable or NIC, then shutdown / no shutdown
+      answer: 3
+      notes:
+        - "That fixes a different fault: %PM-4-ERR_DISABLE: dhcp-rate-limit."
+        - "That fixes a different fault: %SPANTREE-2-BLOCK_BPDUGUARD."
+        - "That fixes a different fault: %PM-4-ERR_DISABLE: psecure-violation."
+        - ""
+      explain: Replace the cable or NIC, then shutdown / no shutdown. A link that flaps repeatedly destabilises the network, so the switch disables it.
   id: bank3
   source: ts-errdisable
 - type: mcq
@@ -75,6 +116,13 @@
   explain: "Maximum 2, 2 MACs: no violation. shutdown = err-disable (default); restrict = drop + log + count; protect = drop only."
   tags:
     - port-security
+  notes:
+    - ""
+    - restrict drops, logs and counts; protect only drops silently.
+    - Only violation mode shutdown (the default) err-disables the port.
+    - restrict drops, logs and counts; protect only drops silently.
+  shape: predict
+  concept: port-security
   id: bank4
   level: 2
   source: port-security
@@ -89,6 +137,13 @@
   explain: All ports are untrusted by default, so the real server's OFFERs were being dropped.
   tags:
     - l2-security
+  notes:
+    - ""
+    - Snooping is enabled per VLAN; the fix is to trust the port the real server sits behind.
+    - DAI checks ARP; it would not make DHCP OFFERs pass.
+    - Port security on the uplink would limit MACs there; the OFFERs are dropped because Gi0/1 is untrusted.
+  shape: predict
+  concept: dhcp-snoop-dai
   id: bank5
   level: 2
   source: dhcp-snoop-dai
@@ -97,17 +152,44 @@
     ```
     %PM-4-ERR_DISABLE: arp-inspection error detected on Gi0/10, putting Gi0/10 in err-disable state
     ```
-    What caused this?
-  options:
+  options: &a3
     - "DAI rate limit exceeded: too many ARP packets on an untrusted port"
     - The link went up and down too often (bad cable/NIC)
     - "Too many DHCP packets: DHCP snooping rate limit exceeded (possible starvation attack)"
     - "BPDU guard: a switch was plugged into a PortFast edge port"
   answer: 0
-  explain: "DAI rate limit exceeded: too many ARP packets on an untrusted port. Fix the cause first, then shut/no shut (or errdisable recovery)."
+  explain: "DAI limits ARP packets per second on untrusted ports (15 pps by default) and err-disables ports that exceed it. The evidence: %PM-4-ERR_DISABLE: arp-inspection."
   tags:
     - l2-security
   level: 4
+  notes: &a4
+    - ""
+    - "If it were this, you would see %PM-4-ERR_DISABLE: link-flap. Look again at the evidence."
+    - "If it were this, you would see %PM-4-ERR_DISABLE: dhcp-rate-limit. Look again at the evidence."
+    - If it were this, you would see %SPANTREE-2-BLOCK_BPDUGUARD. Look again at the evidence.
+  shape: diagnose
+  concept: ts-errdisable
+  parts:
+    - type: mcq
+      prompt: What caused this?
+      options: *a3
+      answer: 0
+      notes: *a4
+      explain: "DAI limits ARP packets per second on untrusted ports (15 pps by default) and err-disables ports that exceed it. The evidence: %PM-4-ERR_DISABLE: arp-inspection."
+    - type: mcq
+      prompt: What fixes it?
+      options:
+        - Find the flooding host, then shutdown / no shutdown (raise the limit only if the traffic is legitimate)
+        - Remove the switch (or make the port a proper uplink), then shutdown / no shutdown
+        - Find the ARP source, then shutdown / no shutdown (or raise ip arp inspection limit rate)
+        - Replace the cable or NIC, then shutdown / no shutdown
+      answer: 2
+      notes:
+        - "That fixes a different fault: %PM-4-ERR_DISABLE: dhcp-rate-limit."
+        - "That fixes a different fault: %SPANTREE-2-BLOCK_BPDUGUARD."
+        - ""
+        - "That fixes a different fault: %PM-4-ERR_DISABLE: link-flap."
+      explain: Find the ARP source, then shutdown / no shutdown (or raise ip arp inspection limit rate). DAI limits ARP packets per second on untrusted ports (15 pps by default) and err-disables ports that exceed it.
   id: bank6
   source: ts-errdisable
 - type: mcq
@@ -131,20 +213,34 @@
   explain: "Maximum 3, 4 MACs: violation, mode restrict. shutdown = err-disable (default); restrict = drop + log + count; protect = drop only."
   tags:
     - port-security
+  notes:
+    - Only violation mode shutdown (the default) err-disables the port.
+    - "Count the MACs against the maximum: a violation happens only beyond it."
+    - ""
+    - restrict drops, logs and counts; protect only drops silently.
+  shape: predict
+  concept: port-security
   id: bank7
   level: 2
   source: port-security
 - type: mcq
   prompt: DAI is on for VLAN 10 and uses the DHCP snooping binding table. A host sends a gratuitous ARP claiming the gateway IP with its own MAC. What happens?
   options:
-    - 'Dropped: the IP-MAC pair is not in the binding table'
+    - The ARP is dropped because the IP-MAC pair is not in the binding table
     - All hosts update their ARP caches
     - The gateway is shut down
-    - The switch learns a new binding from it
+    - The switch learns a new binding
   answer: 0
   explain: "DAI checks ARP on untrusted ports against snooping bindings: this stops ARP spoofing / man-in-the-middle."
   tags:
     - l2-security
+  notes:
+    - ""
+    - "That is exactly the spoofing DAI stops: the ARP is checked against the binding table and dropped."
+    - DAI drops the bad ARP; it does nothing to the real gateway.
+    - Bindings come only from real DHCP exchanges that snooping watched, never from ARP.
+  shape: predict
+  concept: dhcp-snoop-dai
   id: bank8
   level: 2
   source: dhcp-snoop-dai
@@ -153,17 +249,44 @@
     ```
     %PM-4-ERR_DISABLE: link-flap error detected on Gi0/20, putting Gi0/20 in err-disable state
     ```
-    What caused this?
-  options:
+  options: &a5
     - "DAI rate limit exceeded: too many ARP packets on an untrusted port"
     - "Too many DHCP packets: DHCP snooping rate limit exceeded (possible starvation attack)"
     - The link went up and down too often (bad cable/NIC)
     - "BPDU guard: a switch was plugged into a PortFast edge port"
   answer: 2
-  explain: The link went up and down too often (bad cable/NIC). Fix the cause first, then shut/no shut (or errdisable recovery).
+  explain: "A link that flaps repeatedly destabilises the network, so the switch disables it. The evidence: %PM-4-ERR_DISABLE: link-flap."
   tags:
     - l2-security
   level: 4
+  notes: &a6
+    - "If it were this, you would see %PM-4-ERR_DISABLE: arp-inspection. Look again at the evidence."
+    - "If it were this, you would see %PM-4-ERR_DISABLE: dhcp-rate-limit. Look again at the evidence."
+    - ""
+    - If it were this, you would see %SPANTREE-2-BLOCK_BPDUGUARD. Look again at the evidence.
+  shape: diagnose
+  concept: ts-errdisable
+  parts:
+    - type: mcq
+      prompt: What caused this?
+      options: *a5
+      answer: 2
+      notes: *a6
+      explain: "A link that flaps repeatedly destabilises the network, so the switch disables it. The evidence: %PM-4-ERR_DISABLE: link-flap."
+    - type: mcq
+      prompt: What fixes it?
+      options:
+        - Remove the switch (or make the port a proper uplink), then shutdown / no shutdown
+        - Replace the cable or NIC, then shutdown / no shutdown
+        - Find the flooding host, then shutdown / no shutdown (raise the limit only if the traffic is legitimate)
+        - Find the ARP source, then shutdown / no shutdown (or raise ip arp inspection limit rate)
+      answer: 1
+      notes:
+        - "That fixes a different fault: %SPANTREE-2-BLOCK_BPDUGUARD."
+        - ""
+        - "That fixes a different fault: %PM-4-ERR_DISABLE: dhcp-rate-limit."
+        - "That fixes a different fault: %PM-4-ERR_DISABLE: arp-inspection."
+      explain: Replace the cable or NIC, then shutdown / no shutdown. A link that flaps repeatedly destabilises the network, so the switch disables it.
   id: bank9
   source: ts-errdisable
 - type: mcq
@@ -187,6 +310,13 @@
   explain: "Maximum 1, 1 MACs: no violation. shutdown = err-disable (default); restrict = drop + log + count; protect = drop only."
   tags:
     - port-security
+  notes:
+    - Only violation mode shutdown (the default) err-disables the port.
+    - ""
+    - restrict drops, logs and counts; protect only drops silently.
+    - restrict drops, logs and counts; protect only drops silently.
+  shape: predict
+  concept: port-security
   id: bank10
   level: 2
   source: port-security
@@ -201,6 +331,13 @@
   explain: RA guard stops a host from posing as an IPv6 router (bad default gateway / prefix).
   tags:
     - l2-security
+  notes:
+    - DHCP snooping filters IPv4 DHCP server messages, not IPv6 Router Advertisements.
+    - BPDU guard reacts to STP BPDUs, not to IPv6 RAs.
+    - Port security limits MAC addresses; it does not look at RAs.
+    - ""
+  shape: predict
+  concept: dhcp-snoop-dai
   id: bank11
   level: 2
   source: dhcp-snoop-dai
@@ -220,6 +357,13 @@
   tags:
     - l2-security
   level: 4
+  notes:
+    - "No reload needed: shutdown / no shutdown on the port, or errdisable recovery, brings it back."
+    - ""
+    - That clears learned secure MACs; it does not re-enable an err-disabled port.
+    - There is no such interface command. An err-disabled port comes back with shutdown / no shutdown, or errdisable recovery.
+  shape: fix
+  concept: ts-errdisable
   id: bank12
   source: ts-errdisable
 - type: mcq
@@ -243,6 +387,13 @@
   explain: "Maximum 1, 2 MACs: violation, mode shutdown. shutdown = err-disable (default); restrict = drop + log + count; protect = drop only."
   tags:
     - port-security
+  notes:
+    - restrict drops, logs and counts; protect only drops silently.
+    - restrict drops, logs and counts; protect only drops silently.
+    - ""
+    - "Count the MACs against the maximum: a violation happens only beyond it."
+  shape: predict
+  concept: port-security
   id: bank13
   level: 2
   source: port-security
@@ -251,12 +402,19 @@
   options:
     - The switch drops it
     - The port goes err-disabled
-    - 'Forwarded: clients may send DISCOVER on untrusted ports'
-    - The switch answers it with its own OFFER
+    - It is forwarded normally (clients may send DISCOVER/REQUEST on untrusted ports)
+    - It is answered by the switch
   answer: 2
   explain: Untrusted ports may send client messages; only server messages are blocked.
   tags:
     - l2-security
+  notes:
+    - Client messages (DISCOVER, REQUEST) are allowed on untrusted ports; only server messages are blocked.
+    - This event does not err-disable the port. Only a rate-limit violation, or storm-control action shutdown, does that.
+    - ""
+    - The switch is not a DHCP server here; it only filters. The DISCOVER goes on to the real server.
+  shape: predict
+  concept: dhcp-snoop-dai
   id: bank14
   level: 2
   source: dhcp-snoop-dai
@@ -265,17 +423,44 @@
     ```
     %SPANTREE-2-BLOCK_BPDUGUARD: Received BPDU on port Gi0/9 with BPDU Guard enabled. Disabling port.
     ```
-    What caused this?
-  options:
+  options: &a7
     - Port security saw too many or unknown MACs (violation mode shutdown)
     - "DAI rate limit exceeded: too many ARP packets on an untrusted port"
     - "BPDU guard: a switch was plugged into a PortFast edge port"
     - "Too many DHCP packets: DHCP snooping rate limit exceeded (possible starvation attack)"
   answer: 2
-  explain: "BPDU guard: a switch was plugged into a PortFast edge port. Fix the cause first, then shut/no shut (or errdisable recovery)."
+  explain: "Edge ports expect end devices. A BPDU means a switch was connected, so BPDU guard shuts the port to protect STP. The evidence: %SPANTREE-2-BLOCK_BPDUGUARD."
   tags:
     - l2-security
   level: 4
+  notes: &a8
+    - "If it were this, you would see %PM-4-ERR_DISABLE: psecure-violation. Look again at the evidence."
+    - "If it were this, you would see %PM-4-ERR_DISABLE: arp-inspection. Look again at the evidence."
+    - ""
+    - "If it were this, you would see %PM-4-ERR_DISABLE: dhcp-rate-limit. Look again at the evidence."
+  shape: diagnose
+  concept: ts-errdisable
+  parts:
+    - type: mcq
+      prompt: What caused this?
+      options: *a7
+      answer: 2
+      notes: *a8
+      explain: "Edge ports expect end devices. A BPDU means a switch was connected, so BPDU guard shuts the port to protect STP. The evidence: %SPANTREE-2-BLOCK_BPDUGUARD."
+    - type: mcq
+      prompt: What fixes it?
+      options:
+        - Remove the switch (or make the port a proper uplink), then shutdown / no shutdown
+        - Find the ARP source, then shutdown / no shutdown (or raise ip arp inspection limit rate)
+        - Find the flooding host, then shutdown / no shutdown (raise the limit only if the traffic is legitimate)
+        - Remove the extra device, then shutdown / no shutdown
+      answer: 0
+      notes:
+        - ""
+        - "That fixes a different fault: %PM-4-ERR_DISABLE: arp-inspection."
+        - "That fixes a different fault: %PM-4-ERR_DISABLE: dhcp-rate-limit."
+        - "That fixes a different fault: %PM-4-ERR_DISABLE: psecure-violation."
+      explain: Remove the switch (or make the port a proper uplink), then shutdown / no shutdown. Edge ports expect end devices. A BPDU means a switch was connected, so BPDU guard shuts the port to protect STP.
   id: bank15
   source: ts-errdisable
 - type: mcq
@@ -299,6 +484,13 @@
   explain: "Maximum 1, 1 MACs: no violation. shutdown = err-disable (default); restrict = drop + log + count; protect = drop only."
   tags:
     - port-security
+  notes:
+    - restrict drops, logs and counts; protect only drops silently.
+    - restrict drops, logs and counts; protect only drops silently.
+    - ""
+    - Only violation mode shutdown (the default) err-disables the port.
+  shape: predict
+  concept: port-security
   id: bank16
   level: 2
   source: port-security
@@ -313,6 +505,13 @@
   explain: Server messages (OFFER, ACK) are only allowed on trusted ports, e.g. the uplink toward the real server.
   tags:
     - l2-security
+  notes:
+    - Trust is only ever set by an admin (ip dhcp snooping trust). An attack never promotes a port.
+    - Server messages (OFFER/ACK) are dropped on untrusted ports. That is the whole point of snooping.
+    - The switch only filters frames on its own ports; it cannot disable a remote server.
+    - ""
+  shape: predict
+  concept: dhcp-snoop-dai
   id: bank17
   level: 2
   source: dhcp-snoop-dai
@@ -332,6 +531,13 @@
   tags:
     - l2-security
   level: 4
+  notes:
+    - "No reload needed: shutdown / no shutdown on the port, or errdisable recovery, brings it back."
+    - That clears learned secure MACs; it does not re-enable an err-disabled port.
+    - There is no such interface command. An err-disabled port comes back with shutdown / no shutdown, or errdisable recovery.
+    - ""
+  shape: fix
+  concept: ts-errdisable
   id: bank18
   source: ts-errdisable
 - type: mcq
@@ -355,40 +561,60 @@
   explain: "Maximum 1, 2 MACs: violation, mode shutdown. shutdown = err-disable (default); restrict = drop + log + count; protect = drop only."
   tags:
     - port-security
+  notes:
+    - restrict drops, logs and counts; protect only drops silently.
+    - "Count the MACs against the maximum: a violation happens only beyond it."
+    - ""
+    - restrict drops, logs and counts; protect only drops silently.
+  shape: predict
+  concept: port-security
   id: bank19
   level: 2
   source: port-security
-- type: mcq
-  prompt: "`storm-control broadcast level 10.00` is on Gi0/5 with the default action. Broadcast traffic exceeds the level. What happens?"
-  options:
-    - Excess broadcasts are dropped until the level falls
-    - All traffic is dropped forever
-    - The port goes err-disabled
-    - 'Nothing happens: it only logs a message'
-  answer: 0
-  explain: Default action is to filter the excess; `storm-control action shutdown` would err-disable the port instead.
-  tags:
-    - l2-security
-  id: bank20
-  level: 2
-  source: dhcp-snoop-dai
 - type: mcq
   prompt: |-
     ```
     %PM-4-ERR_DISABLE: psecure-violation error detected on Gi0/2, putting Gi0/2 in err-disable state
     ```
-    What caused this?
-  options:
+  options: &a9
     - The link went up and down too often (bad cable/NIC)
     - "DAI rate limit exceeded: too many ARP packets on an untrusted port"
     - Port security saw too many or unknown MACs (violation mode shutdown)
     - "BPDU guard: a switch was plugged into a PortFast edge port"
   answer: 2
-  explain: Port security saw too many or unknown MACs (violation mode shutdown). Fix the cause first, then shut/no shut (or errdisable recovery).
+  explain: "With violation mode shutdown, one MAC too many err-disables the whole port. The evidence: %PM-4-ERR_DISABLE: psecure-violation."
   tags:
     - l2-security
   level: 4
-  id: bank21
+  notes: &a10
+    - "If it were this, you would see %PM-4-ERR_DISABLE: link-flap. Look again at the evidence."
+    - "If it were this, you would see %PM-4-ERR_DISABLE: arp-inspection. Look again at the evidence."
+    - ""
+    - If it were this, you would see %SPANTREE-2-BLOCK_BPDUGUARD. Look again at the evidence.
+  shape: diagnose
+  concept: ts-errdisable
+  parts:
+    - type: mcq
+      prompt: What caused this?
+      options: *a9
+      answer: 2
+      notes: *a10
+      explain: "With violation mode shutdown, one MAC too many err-disables the whole port. The evidence: %PM-4-ERR_DISABLE: psecure-violation."
+    - type: mcq
+      prompt: What fixes it?
+      options:
+        - Replace the cable or NIC, then shutdown / no shutdown
+        - Remove the extra device, then shutdown / no shutdown
+        - Find the ARP source, then shutdown / no shutdown (or raise ip arp inspection limit rate)
+        - Remove the switch (or make the port a proper uplink), then shutdown / no shutdown
+      answer: 1
+      notes:
+        - "That fixes a different fault: %PM-4-ERR_DISABLE: link-flap."
+        - ""
+        - "That fixes a different fault: %PM-4-ERR_DISABLE: arp-inspection."
+        - "That fixes a different fault: %SPANTREE-2-BLOCK_BPDUGUARD."
+      explain: Remove the extra device, then shutdown / no shutdown. With violation mode shutdown, one MAC too many err-disables the whole port.
+  id: bank20
   source: ts-errdisable
 - type: mcq
   prompt: |-
@@ -411,40 +637,60 @@
   explain: "Maximum 1, 1 MACs: no violation. shutdown = err-disable (default); restrict = drop + log + count; protect = drop only."
   tags:
     - port-security
-  id: bank22
+  notes:
+    - Only violation mode shutdown (the default) err-disables the port.
+    - restrict drops, logs and counts; protect only drops silently.
+    - restrict drops, logs and counts; protect only drops silently.
+    - ""
+  shape: predict
+  concept: port-security
+  id: bank21
   level: 2
   source: port-security
-- type: mcq
-  prompt: "`storm-control broadcast level 1.00` is on Gi0/5 with the default action. Broadcast traffic exceeds the level. What happens?"
-  options:
-    - 'Nothing happens: it only logs a message'
-    - All traffic is dropped forever
-    - Excess broadcasts are dropped until the level falls
-    - The port goes err-disabled
-  answer: 2
-  explain: Default action is to filter the excess; `storm-control action shutdown` would err-disable the port instead.
-  tags:
-    - l2-security
-  id: bank23
-  level: 2
-  source: dhcp-snoop-dai
 - type: mcq
   prompt: |-
     ```
     %PM-4-ERR_DISABLE: psecure-violation error detected on Gi0/5, putting Gi0/5 in err-disable state
     ```
-    What caused this?
-  options:
+  options: &a11
     - "DAI rate limit exceeded: too many ARP packets on an untrusted port"
     - The link went up and down too often (bad cable/NIC)
     - "Too many DHCP packets: DHCP snooping rate limit exceeded (possible starvation attack)"
     - Port security saw too many or unknown MACs (violation mode shutdown)
   answer: 3
-  explain: Port security saw too many or unknown MACs (violation mode shutdown). Fix the cause first, then shut/no shut (or errdisable recovery).
+  explain: "With violation mode shutdown, one MAC too many err-disables the whole port. The evidence: %PM-4-ERR_DISABLE: psecure-violation."
   tags:
     - l2-security
   level: 4
-  id: bank24
+  notes: &a12
+    - "If it were this, you would see %PM-4-ERR_DISABLE: arp-inspection. Look again at the evidence."
+    - "If it were this, you would see %PM-4-ERR_DISABLE: link-flap. Look again at the evidence."
+    - "If it were this, you would see %PM-4-ERR_DISABLE: dhcp-rate-limit. Look again at the evidence."
+    - ""
+  shape: diagnose
+  concept: ts-errdisable
+  parts:
+    - type: mcq
+      prompt: What caused this?
+      options: *a11
+      answer: 3
+      notes: *a12
+      explain: "With violation mode shutdown, one MAC too many err-disables the whole port. The evidence: %PM-4-ERR_DISABLE: psecure-violation."
+    - type: mcq
+      prompt: What fixes it?
+      options:
+        - Find the flooding host, then shutdown / no shutdown (raise the limit only if the traffic is legitimate)
+        - Find the ARP source, then shutdown / no shutdown (or raise ip arp inspection limit rate)
+        - Replace the cable or NIC, then shutdown / no shutdown
+        - Remove the extra device, then shutdown / no shutdown
+      answer: 3
+      notes:
+        - "That fixes a different fault: %PM-4-ERR_DISABLE: dhcp-rate-limit."
+        - "That fixes a different fault: %PM-4-ERR_DISABLE: arp-inspection."
+        - "That fixes a different fault: %PM-4-ERR_DISABLE: link-flap."
+        - ""
+      explain: Remove the extra device, then shutdown / no shutdown. With violation mode shutdown, one MAC too many err-disables the whole port.
+  id: bank22
   source: ts-errdisable
 - type: mcq
   prompt: |-
@@ -467,27 +713,16 @@
   explain: "Maximum 3, 3 MACs: no violation. shutdown = err-disable (default); restrict = drop + log + count; protect = drop only."
   tags:
     - port-security
-  id: bank25
+  notes:
+    - Only violation mode shutdown (the default) err-disables the port.
+    - restrict drops, logs and counts; protect only drops silently.
+    - ""
+    - restrict drops, logs and counts; protect only drops silently.
+  shape: predict
+  concept: port-security
+  id: bank23
   level: 2
   source: port-security
-- type: mcq
-  prompt: |-
-    ```
-    %PM-4-ERR_DISABLE: psecure-violation error detected on Gi0/23, putting Gi0/23 in err-disable state
-    ```
-    You fixed the cause. How do you bring Gi0/23 back by hand?
-  options:
-    - Reload the switch, there is no other way
-    - "`shutdown` then `no shutdown` on the interface"
-    - "`no errdisable` on the interface"
-    - "`clear port-security`"
-  answer: 1
-  explain: "Or configure automatic recovery: errdisable recovery cause <cause> + errdisable recovery interval."
-  tags:
-    - l2-security
-  level: 4
-  id: bank26
-  source: ts-errdisable
 - type: mcq
   prompt: |-
     ```
@@ -509,27 +744,16 @@
   explain: "Maximum 1, 1 MACs: no violation. shutdown = err-disable (default); restrict = drop + log + count; protect = drop only."
   tags:
     - port-security
-  id: bank27
+  notes:
+    - Only violation mode shutdown (the default) err-disables the port.
+    - restrict drops, logs and counts; protect only drops silently.
+    - restrict drops, logs and counts; protect only drops silently.
+    - ""
+  shape: predict
+  concept: port-security
+  id: bank24
   level: 2
   source: port-security
-- type: mcq
-  prompt: |-
-    ```
-    %PM-4-ERR_DISABLE: arp-inspection error detected on Gi0/3, putting Gi0/3 in err-disable state
-    ```
-    You fixed the cause. How do you bring Gi0/3 back by hand?
-  options:
-    - "`clear port-security`"
-    - Reload the switch, there is no other way
-    - "`shutdown` then `no shutdown` on the interface"
-    - "`no errdisable` on the interface"
-  answer: 2
-  explain: "Or configure automatic recovery: errdisable recovery cause <cause> + errdisable recovery interval."
-  tags:
-    - l2-security
-  level: 4
-  id: bank28
-  source: ts-errdisable
 - type: mcq
   prompt: |-
     ```
@@ -551,27 +775,16 @@
   explain: "Maximum 3, 4 MACs: violation, mode protect. shutdown = err-disable (default); restrict = drop + log + count; protect = drop only."
   tags:
     - port-security
-  id: bank29
+  notes:
+    - Only violation mode shutdown (the default) err-disables the port.
+    - restrict drops, logs and counts; protect only drops silently.
+    - ""
+    - "Count the MACs against the maximum: a violation happens only beyond it."
+  shape: predict
+  concept: port-security
+  id: bank25
   level: 2
   source: port-security
-- type: mcq
-  prompt: |-
-    ```
-    %PM-4-ERR_DISABLE: dhcp-rate-limit error detected on Gi0/22, putting Gi0/22 in err-disable state
-    ```
-    What caused this?
-  options:
-    - Port security saw too many or unknown MACs (violation mode shutdown)
-    - "DAI rate limit exceeded: too many ARP packets on an untrusted port"
-    - "Too many DHCP packets: DHCP snooping rate limit exceeded (possible starvation attack)"
-    - The link went up and down too often (bad cable/NIC)
-  answer: 2
-  explain: "Too many DHCP packets: DHCP snooping rate limit exceeded (possible starvation attack). Fix the cause first, then shut/no shut (or errdisable recovery)."
-  tags:
-    - l2-security
-  level: 4
-  id: bank30
-  source: ts-errdisable
 - type: mcq
   prompt: |-
     ```
@@ -593,864 +806,13 @@
   explain: "Maximum 3, 4 MACs: violation, mode protect. shutdown = err-disable (default); restrict = drop + log + count; protect = drop only."
   tags:
     - port-security
-  id: bank31
+  notes:
+    - restrict drops, logs and counts; protect only drops silently.
+    - Only violation mode shutdown (the default) err-disables the port.
+    - "Count the MACs against the maximum: a violation happens only beyond it."
+    - ""
+  shape: predict
+  concept: port-security
+  id: bank26
   level: 2
   source: port-security
-- type: mcq
-  prompt: |-
-    ```
-    %PM-4-ERR_DISABLE: arp-inspection error detected on Gi0/20, putting Gi0/20 in err-disable state
-    ```
-    What caused this?
-  options:
-    - "BPDU guard: a switch was plugged into a PortFast edge port"
-    - "Too many DHCP packets: DHCP snooping rate limit exceeded (possible starvation attack)"
-    - The link went up and down too often (bad cable/NIC)
-    - "DAI rate limit exceeded: too many ARP packets on an untrusted port"
-  answer: 3
-  explain: "DAI rate limit exceeded: too many ARP packets on an untrusted port. Fix the cause first, then shut/no shut (or errdisable recovery)."
-  tags:
-    - l2-security
-  level: 4
-  id: bank32
-  source: ts-errdisable
-- type: mcq
-  prompt: |-
-    ```
-    interface Gi0/6
-     switchport mode access
-     switchport port-security
-     switchport port-security maximum 1
-     switchport port-security violation protect
-     switchport port-security mac-address sticky
-    ```
-
-    2 different devices (MACs) send frames on Gi0/6 through a small hub. What happens when the second MAC appears?
-  options:
-    - "Nothing: all MACs are within the maximum and are learned"
-    - Frames from the new MAC are dropped silently (no log, no counter)
-    - The port goes err-disabled and the violation counter goes up
-    - Frames from the new MAC are dropped, a syslog/SNMP message is sent and the counter goes up
-  answer: 1
-  explain: "Maximum 1, 2 MACs: violation, mode protect. shutdown = err-disable (default); restrict = drop + log + count; protect = drop only."
-  tags:
-    - port-security
-  id: bank33
-  level: 2
-  source: port-security
-- type: mcq
-  prompt: |-
-    ```
-    %PM-4-ERR_DISABLE: arp-inspection error detected on Gi0/2, putting Gi0/2 in err-disable state
-    ```
-    What caused this?
-  options:
-    - The link went up and down too often (bad cable/NIC)
-    - "DAI rate limit exceeded: too many ARP packets on an untrusted port"
-    - "Too many DHCP packets: DHCP snooping rate limit exceeded (possible starvation attack)"
-    - "BPDU guard: a switch was plugged into a PortFast edge port"
-  answer: 1
-  explain: "DAI rate limit exceeded: too many ARP packets on an untrusted port. Fix the cause first, then shut/no shut (or errdisable recovery)."
-  tags:
-    - l2-security
-  level: 4
-  id: bank34
-  source: ts-errdisable
-- type: mcq
-  prompt: |-
-    ```
-    interface Gi0/4
-     switchport mode access
-     switchport port-security
-     switchport port-security maximum 1
-     switchport port-security violation shutdown
-     switchport port-security mac-address sticky
-    ```
-
-    1 different devices (MACs) send frames on Gi0/4 through a small hub. What happens when the first MAC appears?
-  options:
-    - Frames from the new MAC are dropped silently (no log, no counter)
-    - "Nothing: all MACs are within the maximum and are learned"
-    - The port goes err-disabled and the violation counter goes up
-    - Frames from the new MAC are dropped, a syslog/SNMP message is sent and the counter goes up
-  answer: 1
-  explain: "Maximum 1, 1 MACs: no violation. shutdown = err-disable (default); restrict = drop + log + count; protect = drop only."
-  tags:
-    - port-security
-  id: bank35
-  level: 2
-  source: port-security
-- type: mcq
-  prompt: |-
-    ```
-    %SPANTREE-2-BLOCK_BPDUGUARD: Received BPDU on port Gi0/8 with BPDU Guard enabled. Disabling port.
-    ```
-    What caused this?
-  options:
-    - "Too many DHCP packets: DHCP snooping rate limit exceeded (possible starvation attack)"
-    - "BPDU guard: a switch was plugged into a PortFast edge port"
-    - "DAI rate limit exceeded: too many ARP packets on an untrusted port"
-    - The link went up and down too often (bad cable/NIC)
-  answer: 1
-  explain: "BPDU guard: a switch was plugged into a PortFast edge port. Fix the cause first, then shut/no shut (or errdisable recovery)."
-  tags:
-    - l2-security
-  level: 4
-  id: bank36
-  source: ts-errdisable
-- type: mcq
-  prompt: |-
-    ```
-    interface Gi0/6
-     switchport mode access
-     switchport port-security
-     switchport port-security maximum 3
-     switchport port-security violation restrict
-     switchport port-security mac-address sticky
-    ```
-
-    4 different devices (MACs) send frames on Gi0/6 through a small hub. What happens when the fourth MAC appears?
-  options:
-    - The port goes err-disabled and the violation counter goes up
-    - "Nothing: all MACs are within the maximum and are learned"
-    - Frames from the new MAC are dropped, a syslog/SNMP message is sent and the counter goes up
-    - Frames from the new MAC are dropped silently (no log, no counter)
-  answer: 2
-  explain: "Maximum 3, 4 MACs: violation, mode restrict. shutdown = err-disable (default); restrict = drop + log + count; protect = drop only."
-  tags:
-    - port-security
-  id: bank37
-  level: 2
-  source: port-security
-- type: mcq
-  prompt: |-
-    ```
-    %PM-4-ERR_DISABLE: dhcp-rate-limit error detected on Gi0/20, putting Gi0/20 in err-disable state
-    ```
-    What caused this?
-  options:
-    - "DAI rate limit exceeded: too many ARP packets on an untrusted port"
-    - The link went up and down too often (bad cable/NIC)
-    - "Too many DHCP packets: DHCP snooping rate limit exceeded (possible starvation attack)"
-    - "BPDU guard: a switch was plugged into a PortFast edge port"
-  answer: 2
-  explain: "Too many DHCP packets: DHCP snooping rate limit exceeded (possible starvation attack). Fix the cause first, then shut/no shut (or errdisable recovery)."
-  tags:
-    - l2-security
-  level: 4
-  id: bank38
-  source: ts-errdisable
-- type: mcq
-  prompt: |-
-    ```
-    interface Gi0/18
-     switchport mode access
-     switchport port-security
-     switchport port-security maximum 1
-     switchport port-security violation shutdown
-     switchport port-security mac-address sticky
-    ```
-
-    1 different devices (MACs) send frames on Gi0/18 through a small hub. What happens when the first MAC appears?
-  options:
-    - Frames from the new MAC are dropped silently (no log, no counter)
-    - "Nothing: all MACs are within the maximum and are learned"
-    - The port goes err-disabled and the violation counter goes up
-    - Frames from the new MAC are dropped, a syslog/SNMP message is sent and the counter goes up
-  answer: 1
-  explain: "Maximum 1, 1 MACs: no violation. shutdown = err-disable (default); restrict = drop + log + count; protect = drop only."
-  tags:
-    - port-security
-  id: bank39
-  level: 2
-  source: port-security
-- type: mcq
-  prompt: |-
-    ```
-    %PM-4-ERR_DISABLE: psecure-violation error detected on Gi0/3, putting Gi0/3 in err-disable state
-    ```
-    You fixed the cause. How do you bring Gi0/3 back by hand?
-  options:
-    - Reload the switch, there is no other way
-    - "`shutdown` then `no shutdown` on the interface"
-    - "`no errdisable` on the interface"
-    - "`clear port-security`"
-  answer: 1
-  explain: "Or configure automatic recovery: errdisable recovery cause <cause> + errdisable recovery interval."
-  tags:
-    - l2-security
-  level: 4
-  id: bank40
-  source: ts-errdisable
-- type: mcq
-  prompt: |-
-    ```
-    interface Gi0/10
-     switchport mode access
-     switchport port-security
-     switchport port-security maximum 3
-     switchport port-security violation shutdown
-     switchport port-security mac-address sticky
-    ```
-
-    3 different devices (MACs) send frames on Gi0/10 through a small hub. What happens when the third MAC appears?
-  options:
-    - Frames from the new MAC are dropped silently (no log, no counter)
-    - Frames from the new MAC are dropped, a syslog/SNMP message is sent and the counter goes up
-    - The port goes err-disabled and the violation counter goes up
-    - "Nothing: all MACs are within the maximum and are learned"
-  answer: 3
-  explain: "Maximum 3, 3 MACs: no violation. shutdown = err-disable (default); restrict = drop + log + count; protect = drop only."
-  tags:
-    - port-security
-  id: bank41
-  level: 2
-  source: port-security
-- type: mcq
-  prompt: |-
-    ```
-    %PM-4-ERR_DISABLE: psecure-violation error detected on Gi0/18, putting Gi0/18 in err-disable state
-    ```
-    What caused this?
-  options:
-    - "Too many DHCP packets: DHCP snooping rate limit exceeded (possible starvation attack)"
-    - "DAI rate limit exceeded: too many ARP packets on an untrusted port"
-    - "BPDU guard: a switch was plugged into a PortFast edge port"
-    - Port security saw too many or unknown MACs (violation mode shutdown)
-  answer: 3
-  explain: Port security saw too many or unknown MACs (violation mode shutdown). Fix the cause first, then shut/no shut (or errdisable recovery).
-  tags:
-    - l2-security
-  level: 4
-  id: bank42
-  source: ts-errdisable
-- type: mcq
-  prompt: |-
-    ```
-    interface Gi0/18
-     switchport mode access
-     switchport port-security
-     switchport port-security maximum 1
-     switchport port-security violation restrict
-     switchport port-security mac-address sticky
-    ```
-
-    1 different devices (MACs) send frames on Gi0/18 through a small hub. What happens when the first MAC appears?
-  options:
-    - Frames from the new MAC are dropped silently (no log, no counter)
-    - "Nothing: all MACs are within the maximum and are learned"
-    - The port goes err-disabled and the violation counter goes up
-    - Frames from the new MAC are dropped, a syslog/SNMP message is sent and the counter goes up
-  answer: 1
-  explain: "Maximum 1, 1 MACs: no violation. shutdown = err-disable (default); restrict = drop + log + count; protect = drop only."
-  tags:
-    - port-security
-  id: bank43
-  level: 2
-  source: port-security
-- type: mcq
-  prompt: |-
-    ```
-    %PM-4-ERR_DISABLE: link-flap error detected on Gi0/4, putting Gi0/4 in err-disable state
-    ```
-    You fixed the cause. How do you bring Gi0/4 back by hand?
-  options:
-    - "`shutdown` then `no shutdown` on the interface"
-    - "`clear port-security`"
-    - Reload the switch, there is no other way
-    - "`no errdisable` on the interface"
-  answer: 0
-  explain: "Or configure automatic recovery: errdisable recovery cause <cause> + errdisable recovery interval."
-  tags:
-    - l2-security
-  level: 4
-  id: bank44
-  source: ts-errdisable
-- type: mcq
-  prompt: |-
-    ```
-    interface Gi0/16
-     switchport mode access
-     switchport port-security
-     switchport port-security maximum 2
-     switchport port-security violation protect
-     switchport port-security mac-address sticky
-    ```
-
-    3 different devices (MACs) send frames on Gi0/16 through a small hub. What happens when the third MAC appears?
-  options:
-    - The port goes err-disabled and the violation counter goes up
-    - Frames from the new MAC are dropped, a syslog/SNMP message is sent and the counter goes up
-    - Frames from the new MAC are dropped silently (no log, no counter)
-    - "Nothing: all MACs are within the maximum and are learned"
-  answer: 2
-  explain: "Maximum 2, 3 MACs: violation, mode protect. shutdown = err-disable (default); restrict = drop + log + count; protect = drop only."
-  tags:
-    - port-security
-  id: bank45
-  level: 2
-  source: port-security
-- type: mcq
-  prompt: |-
-    ```
-    %PM-4-ERR_DISABLE: dhcp-rate-limit error detected on Gi0/9, putting Gi0/9 in err-disable state
-    ```
-    What caused this?
-  options:
-    - Port security saw too many or unknown MACs (violation mode shutdown)
-    - "BPDU guard: a switch was plugged into a PortFast edge port"
-    - "Too many DHCP packets: DHCP snooping rate limit exceeded (possible starvation attack)"
-    - "DAI rate limit exceeded: too many ARP packets on an untrusted port"
-  answer: 2
-  explain: "Too many DHCP packets: DHCP snooping rate limit exceeded (possible starvation attack). Fix the cause first, then shut/no shut (or errdisable recovery)."
-  tags:
-    - l2-security
-  level: 4
-  id: bank46
-  source: ts-errdisable
-- type: mcq
-  prompt: |-
-    ```
-    interface Gi0/19
-     switchport mode access
-     switchport port-security
-     switchport port-security maximum 3
-     switchport port-security violation restrict
-     switchport port-security mac-address sticky
-    ```
-
-    4 different devices (MACs) send frames on Gi0/19 through a small hub. What happens when the fourth MAC appears?
-  options:
-    - Frames from the new MAC are dropped, a syslog/SNMP message is sent and the counter goes up
-    - Frames from the new MAC are dropped silently (no log, no counter)
-    - The port goes err-disabled and the violation counter goes up
-    - "Nothing: all MACs are within the maximum and are learned"
-  answer: 0
-  explain: "Maximum 3, 4 MACs: violation, mode restrict. shutdown = err-disable (default); restrict = drop + log + count; protect = drop only."
-  tags:
-    - port-security
-  id: bank47
-  level: 2
-  source: port-security
-- type: mcq
-  prompt: |-
-    ```
-    %PM-4-ERR_DISABLE: link-flap error detected on Gi0/18, putting Gi0/18 in err-disable state
-    ```
-    What caused this?
-  options:
-    - The link went up and down too often (bad cable/NIC)
-    - "BPDU guard: a switch was plugged into a PortFast edge port"
-    - Port security saw too many or unknown MACs (violation mode shutdown)
-    - "Too many DHCP packets: DHCP snooping rate limit exceeded (possible starvation attack)"
-  answer: 0
-  explain: The link went up and down too often (bad cable/NIC). Fix the cause first, then shut/no shut (or errdisable recovery).
-  tags:
-    - l2-security
-  level: 4
-  id: bank48
-  source: ts-errdisable
-- type: mcq
-  prompt: |-
-    ```
-    interface Gi0/13
-     switchport mode access
-     switchport port-security
-     switchport port-security maximum 1
-     switchport port-security violation shutdown
-     switchport port-security mac-address sticky
-    ```
-
-    1 different devices (MACs) send frames on Gi0/13 through a small hub. What happens when the first MAC appears?
-  options:
-    - "Nothing: all MACs are within the maximum and are learned"
-    - The port goes err-disabled and the violation counter goes up
-    - Frames from the new MAC are dropped silently (no log, no counter)
-    - Frames from the new MAC are dropped, a syslog/SNMP message is sent and the counter goes up
-  answer: 0
-  explain: "Maximum 1, 1 MACs: no violation. shutdown = err-disable (default); restrict = drop + log + count; protect = drop only."
-  tags:
-    - port-security
-  id: bank49
-  level: 2
-  source: port-security
-- type: mcq
-  prompt: |-
-    ```
-    %PM-4-ERR_DISABLE: psecure-violation error detected on Gi0/9, putting Gi0/9 in err-disable state
-    ```
-    What caused this?
-  options:
-    - Port security saw too many or unknown MACs (violation mode shutdown)
-    - "BPDU guard: a switch was plugged into a PortFast edge port"
-    - "DAI rate limit exceeded: too many ARP packets on an untrusted port"
-    - The link went up and down too often (bad cable/NIC)
-  answer: 0
-  explain: Port security saw too many or unknown MACs (violation mode shutdown). Fix the cause first, then shut/no shut (or errdisable recovery).
-  tags:
-    - l2-security
-  level: 4
-  id: bank50
-  source: ts-errdisable
-- type: mcq
-  prompt: |-
-    ```
-    interface Gi0/8
-     switchport mode access
-     switchport port-security
-     switchport port-security maximum 3
-     switchport port-security violation restrict
-     switchport port-security mac-address sticky
-    ```
-
-    4 different devices (MACs) send frames on Gi0/8 through a small hub. What happens when the fourth MAC appears?
-  options:
-    - Frames from the new MAC are dropped silently (no log, no counter)
-    - "Nothing: all MACs are within the maximum and are learned"
-    - The port goes err-disabled and the violation counter goes up
-    - Frames from the new MAC are dropped, a syslog/SNMP message is sent and the counter goes up
-  answer: 3
-  explain: "Maximum 3, 4 MACs: violation, mode restrict. shutdown = err-disable (default); restrict = drop + log + count; protect = drop only."
-  tags:
-    - port-security
-  id: bank51
-  level: 2
-  source: port-security
-- type: mcq
-  prompt: |-
-    ```
-    %SPANTREE-2-BLOCK_BPDUGUARD: Received BPDU on port Gi0/23 with BPDU Guard enabled. Disabling port.
-    ```
-    What caused this?
-  options:
-    - "DAI rate limit exceeded: too many ARP packets on an untrusted port"
-    - "Too many DHCP packets: DHCP snooping rate limit exceeded (possible starvation attack)"
-    - Port security saw too many or unknown MACs (violation mode shutdown)
-    - "BPDU guard: a switch was plugged into a PortFast edge port"
-  answer: 3
-  explain: "BPDU guard: a switch was plugged into a PortFast edge port. Fix the cause first, then shut/no shut (or errdisable recovery)."
-  tags:
-    - l2-security
-  level: 4
-  id: bank52
-  source: ts-errdisable
-- type: mcq
-  prompt: |-
-    ```
-    interface Gi0/6
-     switchport mode access
-     switchport port-security
-     switchport port-security maximum 2
-     switchport port-security violation protect
-     switchport port-security mac-address sticky
-    ```
-
-    2 different devices (MACs) send frames on Gi0/6 through a small hub. What happens when the second MAC appears?
-  options:
-    - "Nothing: all MACs are within the maximum and are learned"
-    - Frames from the new MAC are dropped silently (no log, no counter)
-    - Frames from the new MAC are dropped, a syslog/SNMP message is sent and the counter goes up
-    - The port goes err-disabled and the violation counter goes up
-  answer: 0
-  explain: "Maximum 2, 2 MACs: no violation. shutdown = err-disable (default); restrict = drop + log + count; protect = drop only."
-  tags:
-    - port-security
-  id: bank53
-  level: 2
-  source: port-security
-- type: mcq
-  prompt: |-
-    ```
-    %PM-4-ERR_DISABLE: arp-inspection error detected on Gi0/10, putting Gi0/10 in err-disable state
-    ```
-    You fixed the cause. How do you bring Gi0/10 back by hand?
-  options:
-    - "`no errdisable` on the interface"
-    - "`clear port-security`"
-    - "`shutdown` then `no shutdown` on the interface"
-    - Reload the switch, there is no other way
-  answer: 2
-  explain: "Or configure automatic recovery: errdisable recovery cause <cause> + errdisable recovery interval."
-  tags:
-    - l2-security
-  level: 4
-  id: bank54
-  source: ts-errdisable
-- type: mcq
-  prompt: |-
-    ```
-    interface Gi0/16
-     switchport mode access
-     switchport port-security
-     switchport port-security maximum 3
-     switchport port-security violation protect
-     switchport port-security mac-address sticky
-    ```
-
-    4 different devices (MACs) send frames on Gi0/16 through a small hub. What happens when the fourth MAC appears?
-  options:
-    - The port goes err-disabled and the violation counter goes up
-    - Frames from the new MAC are dropped silently (no log, no counter)
-    - Frames from the new MAC are dropped, a syslog/SNMP message is sent and the counter goes up
-    - "Nothing: all MACs are within the maximum and are learned"
-  answer: 1
-  explain: "Maximum 3, 4 MACs: violation, mode protect. shutdown = err-disable (default); restrict = drop + log + count; protect = drop only."
-  tags:
-    - port-security
-  id: bank55
-  level: 2
-  source: port-security
-- type: mcq
-  prompt: |-
-    ```
-    %PM-4-ERR_DISABLE: dhcp-rate-limit error detected on Gi0/21, putting Gi0/21 in err-disable state
-    ```
-    What caused this?
-  options:
-    - Port security saw too many or unknown MACs (violation mode shutdown)
-    - "Too many DHCP packets: DHCP snooping rate limit exceeded (possible starvation attack)"
-    - "BPDU guard: a switch was plugged into a PortFast edge port"
-    - "DAI rate limit exceeded: too many ARP packets on an untrusted port"
-  answer: 1
-  explain: "Too many DHCP packets: DHCP snooping rate limit exceeded (possible starvation attack). Fix the cause first, then shut/no shut (or errdisable recovery)."
-  tags:
-    - l2-security
-  level: 4
-  id: bank56
-  source: ts-errdisable
-- type: mcq
-  prompt: |-
-    ```
-    interface Gi0/23
-     switchport mode access
-     switchport port-security
-     switchport port-security maximum 2
-     switchport port-security violation shutdown
-     switchport port-security mac-address sticky
-    ```
-
-    3 different devices (MACs) send frames on Gi0/23 through a small hub. What happens when the third MAC appears?
-  options:
-    - Frames from the new MAC are dropped silently (no log, no counter)
-    - The port goes err-disabled and the violation counter goes up
-    - "Nothing: all MACs are within the maximum and are learned"
-    - Frames from the new MAC are dropped, a syslog/SNMP message is sent and the counter goes up
-  answer: 1
-  explain: "Maximum 2, 3 MACs: violation, mode shutdown. shutdown = err-disable (default); restrict = drop + log + count; protect = drop only."
-  tags:
-    - port-security
-  id: bank57
-  level: 2
-  source: port-security
-- type: mcq
-  prompt: |-
-    ```
-    %PM-4-ERR_DISABLE: psecure-violation error detected on Gi0/12, putting Gi0/12 in err-disable state
-    ```
-    What caused this?
-  options:
-    - The link went up and down too often (bad cable/NIC)
-    - Port security saw too many or unknown MACs (violation mode shutdown)
-    - "Too many DHCP packets: DHCP snooping rate limit exceeded (possible starvation attack)"
-    - "BPDU guard: a switch was plugged into a PortFast edge port"
-  answer: 1
-  explain: Port security saw too many or unknown MACs (violation mode shutdown). Fix the cause first, then shut/no shut (or errdisable recovery).
-  tags:
-    - l2-security
-  level: 4
-  id: bank58
-  source: ts-errdisable
-- type: mcq
-  prompt: |-
-    ```
-    interface Gi0/20
-     switchport mode access
-     switchport port-security
-     switchport port-security maximum 1
-     switchport port-security violation restrict
-     switchport port-security mac-address sticky
-    ```
-
-    1 different devices (MACs) send frames on Gi0/20 through a small hub. What happens when the first MAC appears?
-  options:
-    - Frames from the new MAC are dropped silently (no log, no counter)
-    - The port goes err-disabled and the violation counter goes up
-    - Frames from the new MAC are dropped, a syslog/SNMP message is sent and the counter goes up
-    - "Nothing: all MACs are within the maximum and are learned"
-  answer: 3
-  explain: "Maximum 1, 1 MACs: no violation. shutdown = err-disable (default); restrict = drop + log + count; protect = drop only."
-  tags:
-    - port-security
-  id: bank59
-  level: 2
-  source: port-security
-- type: mcq
-  prompt: |-
-    ```
-    %PM-4-ERR_DISABLE: dhcp-rate-limit error detected on Gi0/4, putting Gi0/4 in err-disable state
-    ```
-    What caused this?
-  options:
-    - The link went up and down too often (bad cable/NIC)
-    - Port security saw too many or unknown MACs (violation mode shutdown)
-    - "BPDU guard: a switch was plugged into a PortFast edge port"
-    - "Too many DHCP packets: DHCP snooping rate limit exceeded (possible starvation attack)"
-  answer: 3
-  explain: "Too many DHCP packets: DHCP snooping rate limit exceeded (possible starvation attack). Fix the cause first, then shut/no shut (or errdisable recovery)."
-  tags:
-    - l2-security
-  level: 4
-  id: bank60
-  source: ts-errdisable
-- type: mcq
-  prompt: |-
-    ```
-    interface Gi0/16
-     switchport mode access
-     switchport port-security
-     switchport port-security maximum 1
-     switchport port-security violation protect
-     switchport port-security mac-address sticky
-    ```
-
-    1 different devices (MACs) send frames on Gi0/16 through a small hub. What happens when the first MAC appears?
-  options:
-    - "Nothing: all MACs are within the maximum and are learned"
-    - The port goes err-disabled and the violation counter goes up
-    - Frames from the new MAC are dropped, a syslog/SNMP message is sent and the counter goes up
-    - Frames from the new MAC are dropped silently (no log, no counter)
-  answer: 0
-  explain: "Maximum 1, 1 MACs: no violation. shutdown = err-disable (default); restrict = drop + log + count; protect = drop only."
-  tags:
-    - port-security
-  id: bank61
-  level: 2
-  source: port-security
-- type: mcq
-  prompt: |-
-    ```
-    %PM-4-ERR_DISABLE: psecure-violation error detected on Gi0/20, putting Gi0/20 in err-disable state
-    ```
-    What caused this?
-  options:
-    - "Too many DHCP packets: DHCP snooping rate limit exceeded (possible starvation attack)"
-    - Port security saw too many or unknown MACs (violation mode shutdown)
-    - "DAI rate limit exceeded: too many ARP packets on an untrusted port"
-    - "BPDU guard: a switch was plugged into a PortFast edge port"
-  answer: 1
-  explain: Port security saw too many or unknown MACs (violation mode shutdown). Fix the cause first, then shut/no shut (or errdisable recovery).
-  tags:
-    - l2-security
-  level: 4
-  id: bank62
-  source: ts-errdisable
-- type: mcq
-  prompt: |-
-    ```
-    interface Gi0/9
-     switchport mode access
-     switchport port-security
-     switchport port-security maximum 3
-     switchport port-security violation shutdown
-     switchport port-security mac-address sticky
-    ```
-
-    4 different devices (MACs) send frames on Gi0/9 through a small hub. What happens when the fourth MAC appears?
-  options:
-    - "Nothing: all MACs are within the maximum and are learned"
-    - The port goes err-disabled and the violation counter goes up
-    - Frames from the new MAC are dropped silently (no log, no counter)
-    - Frames from the new MAC are dropped, a syslog/SNMP message is sent and the counter goes up
-  answer: 1
-  explain: "Maximum 3, 4 MACs: violation, mode shutdown. shutdown = err-disable (default); restrict = drop + log + count; protect = drop only."
-  tags:
-    - port-security
-  id: bank63
-  level: 2
-  source: port-security
-- type: mcq
-  prompt: |-
-    ```
-    %PM-4-ERR_DISABLE: psecure-violation error detected on Gi0/17, putting Gi0/17 in err-disable state
-    ```
-    What caused this?
-  options:
-    - "BPDU guard: a switch was plugged into a PortFast edge port"
-    - The link went up and down too often (bad cable/NIC)
-    - Port security saw too many or unknown MACs (violation mode shutdown)
-    - "DAI rate limit exceeded: too many ARP packets on an untrusted port"
-  answer: 2
-  explain: Port security saw too many or unknown MACs (violation mode shutdown). Fix the cause first, then shut/no shut (or errdisable recovery).
-  tags:
-    - l2-security
-  level: 4
-  id: bank64
-  source: ts-errdisable
-- type: mcq
-  prompt: |-
-    ```
-    interface Gi0/18
-     switchport mode access
-     switchport port-security
-     switchport port-security maximum 2
-     switchport port-security violation shutdown
-     switchport port-security mac-address sticky
-    ```
-
-    3 different devices (MACs) send frames on Gi0/18 through a small hub. What happens when the third MAC appears?
-  options:
-    - Frames from the new MAC are dropped, a syslog/SNMP message is sent and the counter goes up
-    - Frames from the new MAC are dropped silently (no log, no counter)
-    - The port goes err-disabled and the violation counter goes up
-    - "Nothing: all MACs are within the maximum and are learned"
-  answer: 2
-  explain: "Maximum 2, 3 MACs: violation, mode shutdown. shutdown = err-disable (default); restrict = drop + log + count; protect = drop only."
-  tags:
-    - port-security
-  id: bank65
-  level: 2
-  source: port-security
-- type: mcq
-  prompt: |-
-    ```
-    %PM-4-ERR_DISABLE: dhcp-rate-limit error detected on Gi0/14, putting Gi0/14 in err-disable state
-    ```
-    You fixed the cause. How do you bring Gi0/14 back by hand?
-  options:
-    - "`no errdisable` on the interface"
-    - "`shutdown` then `no shutdown` on the interface"
-    - Reload the switch, there is no other way
-    - "`clear port-security`"
-  answer: 1
-  explain: "Or configure automatic recovery: errdisable recovery cause <cause> + errdisable recovery interval."
-  tags:
-    - l2-security
-  level: 4
-  id: bank66
-  source: ts-errdisable
-- type: mcq
-  prompt: |-
-    ```
-    interface Gi0/2
-     switchport mode access
-     switchport port-security
-     switchport port-security maximum 3
-     switchport port-security violation shutdown
-     switchport port-security mac-address sticky
-    ```
-
-    4 different devices (MACs) send frames on Gi0/2 through a small hub. What happens when the fourth MAC appears?
-  options:
-    - The port goes err-disabled and the violation counter goes up
-    - "Nothing: all MACs are within the maximum and are learned"
-    - Frames from the new MAC are dropped, a syslog/SNMP message is sent and the counter goes up
-    - Frames from the new MAC are dropped silently (no log, no counter)
-  answer: 0
-  explain: "Maximum 3, 4 MACs: violation, mode shutdown. shutdown = err-disable (default); restrict = drop + log + count; protect = drop only."
-  tags:
-    - port-security
-  id: bank67
-  level: 2
-  source: port-security
-- type: mcq
-  prompt: |-
-    ```
-    %PM-4-ERR_DISABLE: psecure-violation error detected on Gi0/22, putting Gi0/22 in err-disable state
-    ```
-    What caused this?
-  options:
-    - "Too many DHCP packets: DHCP snooping rate limit exceeded (possible starvation attack)"
-    - Port security saw too many or unknown MACs (violation mode shutdown)
-    - "BPDU guard: a switch was plugged into a PortFast edge port"
-    - The link went up and down too often (bad cable/NIC)
-  answer: 1
-  explain: Port security saw too many or unknown MACs (violation mode shutdown). Fix the cause first, then shut/no shut (or errdisable recovery).
-  tags:
-    - l2-security
-  level: 4
-  id: bank68
-  source: ts-errdisable
-- type: mcq
-  prompt: |-
-    ```
-    interface Gi0/7
-     switchport mode access
-     switchport port-security
-     switchport port-security maximum 2
-     switchport port-security violation shutdown
-     switchport port-security mac-address sticky
-    ```
-
-    2 different devices (MACs) send frames on Gi0/7 through a small hub. What happens when the second MAC appears?
-  options:
-    - "Nothing: all MACs are within the maximum and are learned"
-    - Frames from the new MAC are dropped, a syslog/SNMP message is sent and the counter goes up
-    - The port goes err-disabled and the violation counter goes up
-    - Frames from the new MAC are dropped silently (no log, no counter)
-  answer: 0
-  explain: "Maximum 2, 2 MACs: no violation. shutdown = err-disable (default); restrict = drop + log + count; protect = drop only."
-  tags:
-    - port-security
-  id: bank69
-  level: 2
-  source: port-security
-- type: mcq
-  prompt: |-
-    ```
-    %SPANTREE-2-BLOCK_BPDUGUARD: Received BPDU on port Gi0/11 with BPDU Guard enabled. Disabling port.
-    ```
-    What caused this?
-  options:
-    - "DAI rate limit exceeded: too many ARP packets on an untrusted port"
-    - "BPDU guard: a switch was plugged into a PortFast edge port"
-    - "Too many DHCP packets: DHCP snooping rate limit exceeded (possible starvation attack)"
-    - Port security saw too many or unknown MACs (violation mode shutdown)
-  answer: 1
-  explain: "BPDU guard: a switch was plugged into a PortFast edge port. Fix the cause first, then shut/no shut (or errdisable recovery)."
-  tags:
-    - l2-security
-  level: 4
-  id: bank70
-  source: ts-errdisable
-- type: mcq
-  prompt: |-
-    ```
-    interface Gi0/13
-     switchport mode access
-     switchport port-security
-     switchport port-security maximum 3
-     switchport port-security violation restrict
-     switchport port-security mac-address sticky
-    ```
-
-    4 different devices (MACs) send frames on Gi0/13 through a small hub. What happens when the fourth MAC appears?
-  options:
-    - Frames from the new MAC are dropped silently (no log, no counter)
-    - Frames from the new MAC are dropped, a syslog/SNMP message is sent and the counter goes up
-    - "Nothing: all MACs are within the maximum and are learned"
-    - The port goes err-disabled and the violation counter goes up
-  answer: 1
-  explain: "Maximum 3, 4 MACs: violation, mode restrict. shutdown = err-disable (default); restrict = drop + log + count; protect = drop only."
-  tags:
-    - port-security
-  id: bank71
-  level: 2
-  source: port-security
-- type: mcq
-  prompt: |-
-    ```
-    %SPANTREE-2-BLOCK_BPDUGUARD: Received BPDU on port Gi0/11 with BPDU Guard enabled. Disabling port.
-    ```
-    You fixed the cause. How do you bring Gi0/11 back by hand?
-  options:
-    - "`clear port-security`"
-    - "`no errdisable` on the interface"
-    - Reload the switch, there is no other way
-    - "`shutdown` then `no shutdown` on the interface"
-  answer: 3
-  explain: "Or configure automatic recovery: errdisable recovery cause <cause> + errdisable recovery interval."
-  tags:
-    - l2-security
-  level: 4
-  id: bank72
-  source: ts-errdisable

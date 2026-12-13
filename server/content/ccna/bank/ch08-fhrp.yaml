@@ -9,6 +9,13 @@
   explain: "HSRP does not preempt by default: the current active keeps the role."
   tags:
     - fhrp
+  shape: predict
+  concept: fhrp-active
+  notes:
+    - Both routers still see each other's hellos, so one stays standby. Split brain only happens when hellos are lost.
+    - HSRP does not preempt unless configured; R2 comes back as standby.
+    - ""
+    - The backup took over within the hold time; the virtual IP never needed an admin.
   id: bank1
   level: 2
   source: fhrp-active
@@ -32,20 +39,55 @@
   tags:
     - fhrp
   level: 4
+  notes:
+    - 'Check the Active column: "local" means R1 itself is active.'
+    - One HSRP group has exactly one active router. Load sharing needs a second group.
+    - The State column shows Active or Standby, so the group is up.
+    - ""
+  shape: explain
+  concept: fhrp-standby
   id: bank2
   source: fhrp-standby
 - type: mcq
   prompt: PCs in VLAN 100 use 10.100.0.1 (R1's real IP) as gateway; when R1 fails they lose access although R2 takes over HSRP.
-  options:
+  options: &a1
     - "The virtual IPs differ: both routers must use the same virtual IP"
     - Preempt is not configured on R1
     - The HSRP versions differ, so they do not see each other
     - Hosts must use the virtual IP as their default gateway, not a router's real IP
   answer: 3
-  explain: Hosts must use the virtual IP as their default gateway, not a router's real IP.
+  explain: "Only the virtual IP moves to the new Active router. A real address dies with its router. The evidence: PCs pointing at a router's real address."
   tags:
     - fhrp
   level: 4
+  notes: &a2
+    - If it were this, you would see different standby ... ip addresses. Look again at the evidence.
+    - If it were this, you would see the higher-priority router staying Standby after it returns. Look again at the evidence.
+    - If it were this, you would see standby version 2 on one router only. Look again at the evidence.
+    - ""
+  shape: diagnose
+  concept: ts-fhrp
+  parts:
+    - type: mcq
+      prompt: What is the most likely cause?
+      options: *a1
+      answer: 3
+      notes: *a2
+      explain: "Only the virtual IP moves to the new Active router. A real address dies with its router. The evidence: PCs pointing at a router's real address."
+    - type: mcq
+      prompt: What fixes it?
+      options:
+        - standby <group> preempt on R1
+        - Use the same standby version on both
+        - Configure the same virtual IP on both routers
+        - Set the hosts' gateway (DHCP default-router) to the virtual IP
+      answer: 3
+      notes:
+        - "That fixes a different fault: the higher-priority router staying Standby after it returns."
+        - "That fixes a different fault: standby version 2 on one router only."
+        - "That fixes a different fault: different standby ... ip addresses."
+        - ""
+      explain: Set the hosts' gateway (DHCP default-router) to the virtual IP. Only the virtual IP moves to the new Active router. A real address dies with its router.
   id: bank3
   source: ts-fhrp
 - type: short
@@ -79,20 +121,55 @@
   tags:
     - fhrp
   level: 4
+  notes:
+    - ""
+    - Priority is set locally on each router. P stands for preempt.
+    - There is no such thing. P stands for preempt.
+    - HSRP has no passive mode. P stands for preempt.
+  shape: explain
+  concept: fhrp-standby
   id: bank5
   source: fhrp-standby
 - type: mcq
   prompt: Both R1 and R2 show themselves as Active for HSRP group 38 on VLAN 20.
-  options:
-    - They cannot hear each other's hellos (link, VLAN or ACL)
+  options: &a3
+    - They cannot hear each other's hellos (VLAN/link between them broken, or ACL blocking 224.0.0.2 / 224.0.0.102)
     - Hosts must use the virtual IP as their default gateway, not a router's real IP
     - Preempt is not configured on R1
     - The group numbers do not match
   answer: 0
-  explain: They cannot hear each other's hellos (VLAN/link between them broken, or ACL blocking 224.0.0.2 / 224.0.0.102).
+  explain: "Each router becomes Active when it hears no better router. Two Actives means the hellos are not getting through. The evidence: both routers Active for the same group."
   tags:
     - fhrp
   level: 4
+  notes: &a4
+    - ""
+    - If it were this, you would see PCs pointing at a router's real address. Look again at the evidence.
+    - If it were this, you would see the higher-priority router staying Standby after it returns. Look again at the evidence.
+    - If it were this, you would see different group numbers in the standby commands. Look again at the evidence.
+  shape: diagnose
+  concept: ts-fhrp
+  parts:
+    - type: mcq
+      prompt: What is the most likely cause?
+      options: *a3
+      answer: 0
+      notes: *a4
+      explain: "Each router becomes Active when it hears no better router. Two Actives means the hellos are not getting through. The evidence: both routers Active for the same group."
+    - type: mcq
+      prompt: What fixes it?
+      options:
+        - standby <group> preempt on R1
+        - Use the same group number on both routers
+        - Repair the link/VLAN between them or allow the HSRP multicast
+        - Set the hosts' gateway (DHCP default-router) to the virtual IP
+      answer: 2
+      notes:
+        - "That fixes a different fault: the higher-priority router staying Standby after it returns."
+        - "That fixes a different fault: different group numbers in the standby commands."
+        - ""
+        - "That fixes a different fault: PCs pointing at a router's real address."
+      explain: Repair the link/VLAN between them or allow the HSRP multicast. Each router becomes Active when it hears no better router. Two Actives means the hellos are not getting through.
   id: bank6
   source: ts-fhrp
 - type: mcq
@@ -103,9 +180,16 @@
     - Both (they load-balance)
     - R2
   answer: 3
-  explain: Highest priority wins.
+  explain: Highest priority wins. Only one router answers for the virtual IP at a time; the other listens for hellos and takes over if they stop.
   tags:
     - fhrp
+  shape: predict
+  concept: fhrp-active
+  notes:
+    - Preempt only matters when a better router comes up LATER. At start-up an election always picks one.
+    - Its priority is lower (90 vs 100). Higher priority wins.
+    - One VRRP group has exactly one master router. Load sharing needs a second group with the other router master in it.
+    - ""
   id: bank7
   level: 2
   source: fhrp-active
@@ -129,20 +213,55 @@
   tags:
     - fhrp
   level: 4
+  notes:
+    - ""
+    - There is no such thing. P stands for preempt.
+    - Priority is set locally on each router. P stands for preempt.
+    - HSRP has no passive mode. P stands for preempt.
+  shape: explain
+  concept: fhrp-standby
   id: bank8
   source: fhrp-standby
 - type: mcq
   prompt: R1 has priority 120 but R2 (priority 100) stays Active after R1 reboots.
-  options:
+  options: &a5
     - Preempt is not configured on R1
-    - They cannot hear each other's hellos (link, VLAN or ACL)
+    - They cannot hear each other's hellos (VLAN/link between them broken, or ACL blocking 224.0.0.2 / 224.0.0.102)
     - "The virtual IPs differ: both routers must use the same virtual IP"
     - The group numbers do not match
   answer: 0
-  explain: Preempt is not configured on R1.
+  explain: "HSRP does not take back the Active role by default; only preempt lets a better router take over. The evidence: the higher-priority router staying Standby after it returns."
   tags:
     - fhrp
   level: 4
+  notes: &a6
+    - ""
+    - If it were this, you would see both routers Active for the same group. Look again at the evidence.
+    - If it were this, you would see different standby ... ip addresses. Look again at the evidence.
+    - If it were this, you would see different group numbers in the standby commands. Look again at the evidence.
+  shape: diagnose
+  concept: ts-fhrp
+  parts:
+    - type: mcq
+      prompt: What is the most likely cause?
+      options: *a5
+      answer: 0
+      notes: *a6
+      explain: "HSRP does not take back the Active role by default; only preempt lets a better router take over. The evidence: the higher-priority router staying Standby after it returns."
+    - type: mcq
+      prompt: What fixes it?
+      options:
+        - Use the same group number on both routers
+        - standby <group> preempt on R1
+        - Configure the same virtual IP on both routers
+        - Repair the link/VLAN between them or allow the HSRP multicast
+      answer: 1
+      notes:
+        - "That fixes a different fault: different group numbers in the standby commands."
+        - ""
+        - "That fixes a different fault: different standby ... ip addresses."
+        - "That fixes a different fault: both routers Active for the same group."
+      explain: standby <group> preempt on R1. HSRP does not take back the Active role by default; only preempt lets a better router take over.
   id: bank9
   source: ts-fhrp
 - type: short
@@ -176,20 +295,55 @@
   tags:
     - fhrp
   level: 4
+  notes:
+    - One HSRP group has exactly one active router. Load sharing needs a second group.
+    - ""
+    - 'Check the Active column: "local" means R1 itself is active.'
+    - The State column shows Active or Standby, so the group is up.
+  shape: explain
+  concept: fhrp-standby
   id: bank11
   source: fhrp-standby
 - type: mcq
   prompt: R1's virtual IP for group 3 is 10.10.0.254 and R2's is 10.10.0.253.
-  options:
+  options: &a7
     - Hosts must use the virtual IP as their default gateway, not a router's real IP
     - "The virtual IPs differ: both routers must use the same virtual IP"
-    - They cannot hear each other's hellos (link, VLAN or ACL)
+    - They cannot hear each other's hellos (VLAN/link between them broken, or ACL blocking 224.0.0.2 / 224.0.0.102)
     - The HSRP versions differ, so they do not see each other
   answer: 1
-  explain: "The virtual IPs differ: both routers must use the same virtual IP."
+  explain: "A group has one virtual IP; different ones make two separate gateways. The evidence: different standby ... ip addresses."
   tags:
     - fhrp
   level: 4
+  notes: &a8
+    - If it were this, you would see PCs pointing at a router's real address. Look again at the evidence.
+    - ""
+    - If it were this, you would see both routers Active for the same group. Look again at the evidence.
+    - If it were this, you would see standby version 2 on one router only. Look again at the evidence.
+  shape: diagnose
+  concept: ts-fhrp
+  parts:
+    - type: mcq
+      prompt: What is the most likely cause?
+      options: *a7
+      answer: 1
+      notes: *a8
+      explain: "A group has one virtual IP; different ones make two separate gateways. The evidence: different standby ... ip addresses."
+    - type: mcq
+      prompt: What fixes it?
+      options:
+        - Configure the same virtual IP on both routers
+        - Repair the link/VLAN between them or allow the HSRP multicast
+        - Set the hosts' gateway (DHCP default-router) to the virtual IP
+        - Use the same standby version on both
+      answer: 0
+      notes:
+        - ""
+        - "That fixes a different fault: both routers Active for the same group."
+        - "That fixes a different fault: PCs pointing at a router's real address."
+        - "That fixes a different fault: standby version 2 on one router only."
+      explain: Configure the same virtual IP on both routers. A group has one virtual IP; different ones make two separate gateways.
   id: bank12
   source: ts-fhrp
 - type: mcq
@@ -203,6 +357,13 @@
   explain: "HSRP does not preempt by default: the current active keeps the role."
   tags:
     - fhrp
+  shape: predict
+  concept: fhrp-active
+  notes:
+    - ""
+    - Both routers still see each other's hellos, so one stays standby. Split brain only happens when hellos are lost.
+    - The backup took over within the hold time; the virtual IP never needed an admin.
+    - HSRP does not preempt unless configured; R1 comes back as standby.
   id: bank13
   level: 2
   source: fhrp-active
@@ -226,20 +387,55 @@
   tags:
     - fhrp
   level: 4
+  notes:
+    - ""
+    - There is no such thing. P stands for preempt.
+    - HSRP has no passive mode. P stands for preempt.
+    - Priority is set locally on each router. P stands for preempt.
+  shape: explain
+  concept: fhrp-standby
   id: bank14
   source: fhrp-standby
 - type: mcq
   prompt: R1 has priority 110 but R2 (priority 100) stays Active after R1 reboots.
-  options:
+  options: &a9
     - Preempt is not configured on R1
     - "The virtual IPs differ: both routers must use the same virtual IP"
     - The group numbers do not match
     - The HSRP versions differ, so they do not see each other
   answer: 0
-  explain: Preempt is not configured on R1.
+  explain: "HSRP does not take back the Active role by default; only preempt lets a better router take over. The evidence: the higher-priority router staying Standby after it returns."
   tags:
     - fhrp
   level: 4
+  notes: &a10
+    - ""
+    - If it were this, you would see different standby ... ip addresses. Look again at the evidence.
+    - If it were this, you would see different group numbers in the standby commands. Look again at the evidence.
+    - If it were this, you would see standby version 2 on one router only. Look again at the evidence.
+  shape: diagnose
+  concept: ts-fhrp
+  parts:
+    - type: mcq
+      prompt: What is the most likely cause?
+      options: *a9
+      answer: 0
+      notes: *a10
+      explain: "HSRP does not take back the Active role by default; only preempt lets a better router take over. The evidence: the higher-priority router staying Standby after it returns."
+    - type: mcq
+      prompt: What fixes it?
+      options:
+        - standby <group> preempt on R1
+        - Use the same group number on both routers
+        - Use the same standby version on both
+        - Configure the same virtual IP on both routers
+      answer: 0
+      notes:
+        - ""
+        - "That fixes a different fault: different group numbers in the standby commands."
+        - "That fixes a different fault: standby version 2 on one router only."
+        - "That fixes a different fault: different standby ... ip addresses."
+      explain: standby <group> preempt on R1. HSRP does not take back the Active role by default; only preempt lets a better router take over.
   id: bank15
   source: ts-fhrp
 - type: short
@@ -273,20 +469,55 @@
   tags:
     - fhrp
   level: 4
+  notes:
+    - One HSRP group has exactly one active router. Load sharing needs a second group.
+    - R1 shows "local" in the Active column only when it is the active router. Check where "local" is.
+    - ""
+    - The State column shows Active or Standby, so the group is up.
+  shape: explain
+  concept: fhrp-standby
   id: bank17
   source: fhrp-standby
 - type: mcq
   prompt: R1 uses `standby 4 ip ...`, R2 uses `standby 5 ip ...`; both are Active.
-  options:
+  options: &a11
     - Preempt is not configured on R1
     - "The virtual IPs differ: both routers must use the same virtual IP"
     - The group numbers do not match
     - Interface tracking (track + decrement) is missing, so R1 does not lower its priority
   answer: 2
-  explain: The group numbers do not match.
+  explain: "Routers only cooperate within the same group number. The evidence: different group numbers in the standby commands."
   tags:
     - fhrp
   level: 4
+  notes: &a12
+    - If it were this, you would see the higher-priority router staying Standby after it returns. Look again at the evidence.
+    - If it were this, you would see different standby ... ip addresses. Look again at the evidence.
+    - ""
+    - If it were this, you would see the Active router keeping its priority after its uplink fails. Look again at the evidence.
+  shape: diagnose
+  concept: ts-fhrp
+  parts:
+    - type: mcq
+      prompt: What is the most likely cause?
+      options: *a11
+      answer: 2
+      notes: *a12
+      explain: "Routers only cooperate within the same group number. The evidence: different group numbers in the standby commands."
+    - type: mcq
+      prompt: What fixes it?
+      options:
+        - standby <group> preempt on R1
+        - Use the same group number on both routers
+        - Configure the same virtual IP on both routers
+        - Track the uplink and decrement the priority (with preempt on the peer)
+      answer: 1
+      notes:
+        - "That fixes a different fault: the higher-priority router staying Standby after it returns."
+        - ""
+        - "That fixes a different fault: different standby ... ip addresses."
+        - "That fixes a different fault: the Active router keeping its priority after its uplink fails."
+      explain: Use the same group number on both routers. Routers only cooperate within the same group number.
   id: bank18
   source: ts-fhrp
 - type: mcq
@@ -297,9 +528,16 @@
     - Neither until preempt is configured
     - R2
   answer: 0
-  explain: Highest priority wins.
+  explain: Highest priority wins. Only one router answers for the virtual IP at a time; the other listens for hellos and takes over if they stop.
   tags:
     - fhrp
+  shape: predict
+  concept: fhrp-active
+  notes:
+    - ""
+    - One HSRPv1 group has exactly one active router. Load sharing needs a second group with the other router active in it.
+    - Preempt only matters when a better router comes up LATER. At start-up an election always picks one.
+    - Its priority is lower (90 vs 110). Higher priority wins.
   id: bank19
   level: 2
   source: fhrp-active
@@ -323,20 +561,55 @@
   tags:
     - fhrp
   level: 4
+  notes:
+    - ""
+    - Priority is set locally on each router. P stands for preempt.
+    - HSRP has no passive mode. P stands for preempt.
+    - There is no such thing. P stands for preempt.
+  shape: explain
+  concept: fhrp-standby
   id: bank20
   source: fhrp-standby
 - type: mcq
   prompt: R1 (priority 110) is Active but its uplink to the core went down; it stays Active and VLAN 30 traffic is black-holed.
-  options:
+  options: &a13
     - Interface tracking (track + decrement) is missing, so R1 does not lower its priority
     - The group numbers do not match
     - Preempt is not configured on R1
     - Hosts must use the virtual IP as their default gateway, not a router's real IP
   answer: 0
-  explain: Interface tracking (track + decrement) is missing, so R1 does not lower its priority.
+  explain: "Without tracking, HSRP only watches the LAN side. A dead uplink does not lower the priority, so traffic is black-holed. The evidence: the Active router keeping its priority after its uplink fails."
   tags:
     - fhrp
   level: 4
+  notes: &a14
+    - ""
+    - If it were this, you would see different group numbers in the standby commands. Look again at the evidence.
+    - If it were this, you would see the higher-priority router staying Standby after it returns. Look again at the evidence.
+    - If it were this, you would see PCs pointing at a router's real address. Look again at the evidence.
+  shape: diagnose
+  concept: ts-fhrp
+  parts:
+    - type: mcq
+      prompt: What is the most likely cause?
+      options: *a13
+      answer: 0
+      notes: *a14
+      explain: "Without tracking, HSRP only watches the LAN side. A dead uplink does not lower the priority, so traffic is black-holed. The evidence: the Active router keeping its priority after its uplink fails."
+    - type: mcq
+      prompt: What fixes it?
+      options:
+        - Use the same group number on both routers
+        - Track the uplink and decrement the priority (with preempt on the peer)
+        - standby <group> preempt on R1
+        - Set the hosts' gateway (DHCP default-router) to the virtual IP
+      answer: 1
+      notes:
+        - "That fixes a different fault: different group numbers in the standby commands."
+        - ""
+        - "That fixes a different fault: the higher-priority router staying Standby after it returns."
+        - "That fixes a different fault: PCs pointing at a router's real address."
+      explain: Track the uplink and decrement the priority (with preempt on the peer). Without tracking, HSRP only watches the LAN side. A dead uplink does not lower the priority, so traffic is black-holed.
   id: bank21
   source: ts-fhrp
 - type: short
@@ -370,22 +643,15 @@
   tags:
     - fhrp
   level: 4
+  notes:
+    - That is one router's own address. If that router fails, hosts lose their gateway. Hosts use the virtual IP.
+    - That is one router's own address. If that router fails, hosts lose their gateway. Hosts use the virtual IP.
+    - That is one router's own address. If that router fails, hosts lose their gateway. Hosts use the virtual IP.
+    - ""
+  shape: explain
+  concept: fhrp-standby
   id: bank23
   source: fhrp-standby
-- type: mcq
-  prompt: Both R1 and R2 show themselves as Active for HSRP group 95 on VLAN 10.
-  options:
-    - They cannot hear each other's hellos (link, VLAN or ACL)
-    - The HSRP versions differ, so they do not see each other
-    - The group numbers do not match
-    - Preempt is not configured on R1
-  answer: 0
-  explain: They cannot hear each other's hellos (VLAN/link between them broken, or ACL blocking 224.0.0.2 / 224.0.0.102).
-  tags:
-    - fhrp
-  level: 4
-  id: bank24
-  source: ts-fhrp
 - type: short
   kind: mac
   prompt: What virtual MAC address does **VRRP group 33** use? (format xxxx.xxxx.xxxx)
@@ -394,7 +660,7 @@
   explain: HSRPv1 0000.0c07.acXX, HSRPv2 0000.0c9f.fXXX, VRRP 0000.5e00.01XX, where X is the group number in hex (33 = 0x21).
   tags:
     - fhrp
-  id: bank25
+  id: bank24
   level: 2
   source: fhrp-active
 - type: mcq
@@ -417,22 +683,15 @@
   tags:
     - fhrp
   level: 4
-  id: bank26
+  notes:
+    - ""
+    - Priority is set locally on each router. P stands for preempt.
+    - HSRP has no passive mode. P stands for preempt.
+    - There is no such thing. P stands for preempt.
+  shape: explain
+  concept: fhrp-standby
+  id: bank25
   source: fhrp-standby
-- type: mcq
-  prompt: R1 uses `standby 8 ip ...`, R2 uses `standby 9 ip ...`; both are Active.
-  options:
-    - Preempt is not configured on R1
-    - The group numbers do not match
-    - Hosts must use the virtual IP as their default gateway, not a router's real IP
-    - Interface tracking (track + decrement) is missing, so R1 does not lower its priority
-  answer: 1
-  explain: The group numbers do not match.
-  tags:
-    - fhrp
-  level: 4
-  id: bank27
-  source: ts-fhrp
 - type: short
   kind: mac
   prompt: What virtual MAC address does **HSRPv1 group 253** use? (format xxxx.xxxx.xxxx)
@@ -441,7 +700,7 @@
   explain: HSRPv1 0000.0c07.acXX, HSRPv2 0000.0c9f.fXXX, VRRP 0000.5e00.01XX, where X is the group number in hex (253 = 0xfd).
   tags:
     - fhrp
-  id: bank28
+  id: bank26
   level: 2
   source: fhrp-active
 - type: mcq
@@ -464,22 +723,15 @@
   tags:
     - fhrp
   level: 4
-  id: bank29
+  notes:
+    - That is one router's own address. If that router fails, hosts lose their gateway. Hosts use the virtual IP.
+    - ""
+    - That is one router's own address. If that router fails, hosts lose their gateway. Hosts use the virtual IP.
+    - That is one router's own address. If that router fails, hosts lose their gateway. Hosts use the virtual IP.
+  shape: explain
+  concept: fhrp-standby
+  id: bank27
   source: fhrp-standby
-- type: mcq
-  prompt: R1 has priority 200 but R2 (priority 100) stays Active after R1 reboots.
-  options:
-    - Preempt is not configured on R1
-    - Interface tracking (track + decrement) is missing, so R1 does not lower its priority
-    - Hosts must use the virtual IP as their default gateway, not a router's real IP
-    - The group numbers do not match
-  answer: 0
-  explain: Preempt is not configured on R1.
-  tags:
-    - fhrp
-  level: 4
-  id: bank30
-  source: ts-fhrp
 - type: mcq
   prompt: "VRRP on VLAN 10. R1: 10.1.1.2, priority 100. R2: 10.1.1.3, priority 90. Both boot at the same time. Which router becomes master?"
   options:
@@ -488,10 +740,17 @@
     - Both (they load-balance)
     - R2
   answer: 0
-  explain: Highest priority wins.
+  explain: Highest priority wins. Only one router answers for the virtual IP at a time; the other listens for hellos and takes over if they stop.
   tags:
     - fhrp
-  id: bank31
+  shape: predict
+  concept: fhrp-active
+  notes:
+    - ""
+    - Preempt only matters when a better router comes up LATER. At start-up an election always picks one.
+    - One VRRP group has exactly one master router. Load sharing needs a second group with the other router master in it.
+    - Its priority is lower (90 vs 100). Higher priority wins.
+  id: bank28
   level: 2
   source: fhrp-active
 - type: mcq
@@ -514,22 +773,15 @@
   tags:
     - fhrp
   level: 4
-  id: bank32
+  notes:
+    - ""
+    - The State column shows Active or Standby, so the group is up.
+    - 'Check the Active column: "local" means R1 itself is active.'
+    - One HSRP group has exactly one active router. Load sharing needs a second group.
+  shape: explain
+  concept: fhrp-standby
+  id: bank29
   source: fhrp-standby
-- type: mcq
-  prompt: Both R1 and R2 show themselves as Active for HSRP group 81 on VLAN 30.
-  options:
-    - The HSRP versions differ, so they do not see each other
-    - The group numbers do not match
-    - They cannot hear each other's hellos (link, VLAN or ACL)
-    - "The virtual IPs differ: both routers must use the same virtual IP"
-  answer: 2
-  explain: They cannot hear each other's hellos (VLAN/link between them broken, or ACL blocking 224.0.0.2 / 224.0.0.102).
-  tags:
-    - fhrp
-  level: 4
-  id: bank33
-  source: ts-fhrp
 - type: mcq
   prompt: "VRRP on VLAN 10. R1: 10.1.1.3, priority 90. R2: 10.1.1.2, priority 110. Both boot at the same time. Which router becomes master?"
   options:
@@ -538,10 +790,17 @@
     - Neither until preempt is configured
     - Both (they load-balance)
   answer: 1
-  explain: Highest priority wins.
+  explain: Highest priority wins. Only one router answers for the virtual IP at a time; the other listens for hellos and takes over if they stop.
   tags:
     - fhrp
-  id: bank34
+  shape: predict
+  concept: fhrp-active
+  notes:
+    - Its priority is lower (90 vs 110). Higher priority wins.
+    - ""
+    - Preempt only matters when a better router comes up LATER. At start-up an election always picks one.
+    - One VRRP group has exactly one master router. Load sharing needs a second group with the other router master in it.
+  id: bank30
   level: 2
   source: fhrp-active
 - type: mcq
@@ -564,22 +823,15 @@
   tags:
     - fhrp
   level: 4
-  id: bank35
+  notes:
+    - That is one router's own address. If that router fails, hosts lose their gateway. Hosts use the virtual IP.
+    - That is one router's own address. If that router fails, hosts lose their gateway. Hosts use the virtual IP.
+    - ""
+    - That is one router's own address. If that router fails, hosts lose their gateway. Hosts use the virtual IP.
+  shape: explain
+  concept: fhrp-standby
+  id: bank31
   source: fhrp-standby
-- type: mcq
-  prompt: Both R1 and R2 show themselves as Active for HSRP group 28 on VLAN 20.
-  options:
-    - "The virtual IPs differ: both routers must use the same virtual IP"
-    - They cannot hear each other's hellos (link, VLAN or ACL)
-    - Interface tracking (track + decrement) is missing, so R1 does not lower its priority
-    - Preempt is not configured on R1
-  answer: 1
-  explain: They cannot hear each other's hellos (VLAN/link between them broken, or ACL blocking 224.0.0.2 / 224.0.0.102).
-  tags:
-    - fhrp
-  level: 4
-  id: bank36
-  source: ts-fhrp
 - type: mcq
   prompt: "HSRPv1: R2 (priority 110) is active, R1 (priority 100) is backup. R2 reloads, R1 takes over, then R2 comes back. Nobody has preempt configured. What happens?"
   options:
@@ -591,45 +843,16 @@
   explain: "HSRP does not preempt by default: the current active keeps the role."
   tags:
     - fhrp
-  id: bank37
+  shape: predict
+  concept: fhrp-active
+  notes:
+    - HSRP does not preempt unless configured; R2 comes back as standby.
+    - ""
+    - Both routers still see each other's hellos, so one stays standby. Split brain only happens when hellos are lost.
+    - The backup took over within the hold time; the virtual IP never needed an admin.
+  id: bank32
   level: 2
   source: fhrp-active
-- type: mcq
-  prompt: |-
-    `show standby brief` on R1:
-
-    ```
-    Interface   Grp  Pri P State   Active          Standby         Virtual IP
-    Vl10       1    90 P Active  local           10.83.97.3      10.83.97.254
-    ```
-
-    What does the "P" column mean?
-  options:
-    - Preemption is configured
-    - Priority was learned from the peer
-    - The router is passive
-    - The port is a priority port
-  answer: 0
-  explain: "P = preempt: this router takes over when its priority is higher than the active one."
-  tags:
-    - fhrp
-  level: 4
-  id: bank38
-  source: fhrp-standby
-- type: mcq
-  prompt: R1 has priority 150 but R2 (priority 100) stays Active after R1 reboots.
-  options:
-    - Hosts must use the virtual IP as their default gateway, not a router's real IP
-    - Preempt is not configured on R1
-    - They cannot hear each other's hellos (link, VLAN or ACL)
-    - The group numbers do not match
-  answer: 1
-  explain: Preempt is not configured on R1.
-  tags:
-    - fhrp
-  level: 4
-  id: bank39
-  source: ts-fhrp
 - type: mcq
   prompt: "HSRPv1 on VLAN 10. R1: 10.1.1.2, priority 90. R2: 10.1.1.3, priority 100. Both boot at the same time. Which router becomes active?"
   options:
@@ -638,48 +861,19 @@
     - Neither until preempt is configured
     - R2
   answer: 3
-  explain: Highest priority wins.
+  explain: Highest priority wins. Only one router answers for the virtual IP at a time; the other listens for hellos and takes over if they stop.
   tags:
     - fhrp
-  id: bank40
+  shape: predict
+  concept: fhrp-active
+  notes:
+    - One HSRPv1 group has exactly one active router. Load sharing needs a second group with the other router active in it.
+    - Its priority is lower (90 vs 100). Higher priority wins.
+    - Preempt only matters when a better router comes up LATER. At start-up an election always picks one.
+    - ""
+  id: bank33
   level: 2
   source: fhrp-active
-- type: mcq
-  prompt: |-
-    `show standby brief` on R1:
-
-    ```
-    Interface   Grp  Pri P State   Active          Standby         Virtual IP
-    Vl140       14    90 P Active  local           10.31.41.3      10.31.41.254
-    ```
-
-    Which router forwards traffic sent to 10.31.41.254 right now?
-  options:
-    - Neither, the group is down
-    - R1 (this router)
-    - Both, they load-balance
-    - The router at 10.31.41.3
-  answer: 1
-  explain: The Active column names the active router ("local" = this one).
-  tags:
-    - fhrp
-  level: 4
-  id: bank41
-  source: fhrp-standby
-- type: mcq
-  prompt: R1's virtual IP for group 5 is 10.10.0.254 and R2's is 10.10.0.253.
-  options:
-    - Interface tracking (track + decrement) is missing, so R1 does not lower its priority
-    - Preempt is not configured on R1
-    - They cannot hear each other's hellos (link, VLAN or ACL)
-    - "The virtual IPs differ: both routers must use the same virtual IP"
-  answer: 3
-  explain: "The virtual IPs differ: both routers must use the same virtual IP."
-  tags:
-    - fhrp
-  level: 4
-  id: bank42
-  source: ts-fhrp
 - type: mcq
   prompt: "VRRP on VLAN 10. R1: 10.1.1.3, priority 100. R2: 10.1.1.2, priority 100. Both boot at the same time. Which router becomes master?"
   options:
@@ -688,522 +882,16 @@
     - Neither until preempt is configured
     - R1
   answer: 3
-  explain: Highest priority wins; on a tie, the highest interface IP wins.
+  explain: Highest priority wins; on a tie, the highest interface IP wins. Only one router answers for the virtual IP at a time; the other listens for hellos and takes over if they stop.
   tags:
     - fhrp
-  id: bank43
+  shape: predict
+  concept: fhrp-active
+  notes:
+    - One VRRP group has exactly one master router. Load sharing needs a second group with the other router master in it.
+    - "Priorities tie at 100, so the higher interface IP wins: 10.1.1.3."
+    - Preempt only matters when a better router comes up LATER. At start-up an election always picks one.
+    - ""
+  id: bank34
   level: 2
   source: fhrp-active
-- type: mcq
-  prompt: |-
-    `show standby brief` on R1:
-
-    ```
-    Interface   Grp  Pri P State   Active          Standby         Virtual IP
-    Vl410       41    90   Active  local           10.61.54.3      10.61.54.254
-    ```
-
-    What does the "P" column mean?
-  options:
-    - Priority was learned from the peer
-    - Preemption is configured
-    - The port is a priority port
-    - The router is passive
-  answer: 1
-  explain: "P = preempt: this router takes over when its priority is higher than the active one."
-  tags:
-    - fhrp
-  level: 4
-  id: bank44
-  source: fhrp-standby
-- type: mcq
-  prompt: R1 uses `standby 72 ip ...`, R2 uses `standby 73 ip ...`; both are Active.
-  options:
-    - "The virtual IPs differ: both routers must use the same virtual IP"
-    - Interface tracking (track + decrement) is missing, so R1 does not lower its priority
-    - The HSRP versions differ, so they do not see each other
-    - The group numbers do not match
-  answer: 3
-  explain: The group numbers do not match.
-  tags:
-    - fhrp
-  level: 4
-  id: bank45
-  source: ts-fhrp
-- type: short
-  kind: mac
-  prompt: What virtual MAC address does **HSRPv1 group 6** use? (format xxxx.xxxx.xxxx)
-  answer:
-    - 0000.0c07.ac06
-  explain: HSRPv1 0000.0c07.acXX, HSRPv2 0000.0c9f.fXXX, VRRP 0000.5e00.01XX, where X is the group number in hex (6 = 0x06).
-  tags:
-    - fhrp
-  id: bank46
-  level: 2
-  source: fhrp-active
-- type: mcq
-  prompt: |-
-    `show standby brief` on R1:
-
-    ```
-    Interface   Grp  Pri P State   Active          Standby         Virtual IP
-    Vl30       3    110   Standby 10.3.17.2       local           10.3.17.254
-    ```
-
-    Which router forwards traffic sent to 10.3.17.254 right now?
-  options:
-    - Neither, the group is down
-    - Both, they load-balance
-    - R1 (this router)
-    - The router at 10.3.17.2
-  answer: 3
-  explain: The Active column names the active router ("local" = this one).
-  tags:
-    - fhrp
-  level: 4
-  id: bank47
-  source: fhrp-standby
-- type: mcq
-  prompt: R1's virtual IP for group 10 is 10.20.0.254 and R2's is 10.20.0.253.
-  options:
-    - They cannot hear each other's hellos (link, VLAN or ACL)
-    - The group numbers do not match
-    - "The virtual IPs differ: both routers must use the same virtual IP"
-    - The HSRP versions differ, so they do not see each other
-  answer: 2
-  explain: "The virtual IPs differ: both routers must use the same virtual IP."
-  tags:
-    - fhrp
-  level: 4
-  id: bank48
-  source: ts-fhrp
-- type: mcq
-  prompt: "VRRP on VLAN 10. R1: 10.1.1.2, priority 100. R2: 10.1.1.3, priority 150. Both boot at the same time. Which router becomes master?"
-  options:
-    - Neither until preempt is configured
-    - R1
-    - R2
-    - Both (they load-balance)
-  answer: 2
-  explain: Highest priority wins.
-  tags:
-    - fhrp
-  id: bank49
-  level: 2
-  source: fhrp-active
-- type: mcq
-  prompt: |-
-    `show standby brief` on R1:
-
-    ```
-    Interface   Grp  Pri P State   Active          Standby         Virtual IP
-    Vl370       37    100 P Standby 10.13.39.2      local           10.13.39.254
-    ```
-
-    What default gateway should the PCs in this VLAN use?
-  options:
-    - 10.13.39.3
-    - 10.13.39.2
-    - 10.13.39.1
-    - 10.13.39.254
-  answer: 3
-  explain: Hosts use the virtual IP; whichever router is active answers for it.
-  tags:
-    - fhrp
-  level: 4
-  id: bank50
-  source: fhrp-standby
-- type: mcq
-  prompt: R1 (priority 200) is Active but its uplink to the core went down; it stays Active and VLAN 100 traffic is black-holed.
-  options:
-    - Preempt is not configured on R1
-    - They cannot hear each other's hellos (link, VLAN or ACL)
-    - Interface tracking (track + decrement) is missing, so R1 does not lower its priority
-    - The group numbers do not match
-  answer: 2
-  explain: Interface tracking (track + decrement) is missing, so R1 does not lower its priority.
-  tags:
-    - fhrp
-  level: 4
-  id: bank51
-  source: ts-fhrp
-- type: short
-  kind: mac
-  prompt: What virtual MAC address does **HSRPv1 group 130** use? (format xxxx.xxxx.xxxx)
-  answer:
-    - 0000.0c07.ac82
-  explain: HSRPv1 0000.0c07.acXX, HSRPv2 0000.0c9f.fXXX, VRRP 0000.5e00.01XX, where X is the group number in hex (130 = 0x82).
-  tags:
-    - fhrp
-  id: bank52
-  level: 2
-  source: fhrp-active
-- type: mcq
-  prompt: |-
-    `show standby brief` on R1:
-
-    ```
-    Interface   Grp  Pri P State   Active          Standby         Virtual IP
-    Vl50       5    110 P Standby 10.51.27.2      local           10.51.27.254
-    ```
-
-    Which router forwards traffic sent to 10.51.27.254 right now?
-  options:
-    - R1 (this router)
-    - Neither, the group is down
-    - The router at 10.51.27.2
-    - Both, they load-balance
-  answer: 2
-  explain: The Active column names the active router ("local" = this one).
-  tags:
-    - fhrp
-  level: 4
-  id: bank53
-  source: fhrp-standby
-- type: mcq
-  prompt: R1's virtual IP for group 73 is 10.30.0.254 and R2's is 10.30.0.253.
-  options:
-    - The group numbers do not match
-    - They cannot hear each other's hellos (link, VLAN or ACL)
-    - Interface tracking (track + decrement) is missing, so R1 does not lower its priority
-    - "The virtual IPs differ: both routers must use the same virtual IP"
-  answer: 3
-  explain: "The virtual IPs differ: both routers must use the same virtual IP."
-  tags:
-    - fhrp
-  level: 4
-  id: bank54
-  source: ts-fhrp
-- type: mcq
-  prompt: "HSRPv2: R1 (priority 120) is active, R2 (priority 110) is backup. R1 reloads, R2 takes over, then R1 comes back. Nobody has preempt configured. What happens?"
-  options:
-    - R1 takes over again
-    - Both become active (split brain)
-    - R2 stays active
-    - The virtual IP goes down until an admin intervenes
-  answer: 2
-  explain: "HSRP does not preempt by default: the current active keeps the role."
-  tags:
-    - fhrp
-  id: bank55
-  level: 2
-  source: fhrp-active
-- type: mcq
-  prompt: |-
-    `show standby brief` on R1:
-
-    ```
-    Interface   Grp  Pri P State   Active          Standby         Virtual IP
-    Vl180       18    110   Standby 10.77.82.2      local           10.77.82.254
-    ```
-
-    What does the "P" column mean?
-  options:
-    - The router is passive
-    - The port is a priority port
-    - Preemption is configured
-    - Priority was learned from the peer
-  answer: 2
-  explain: "P = preempt: this router takes over when its priority is higher than the active one."
-  tags:
-    - fhrp
-  level: 4
-  id: bank56
-  source: fhrp-standby
-- type: mcq
-  prompt: R1 runs HSRP version 2 for group 32, R2 version 1; both claim Active.
-  options:
-    - Preempt is not configured on R1
-    - They cannot hear each other's hellos (link, VLAN or ACL)
-    - The group numbers do not match
-    - The HSRP versions differ, so they do not see each other
-  answer: 3
-  explain: The HSRP versions differ, so they do not see each other.
-  tags:
-    - fhrp
-  level: 4
-  id: bank57
-  source: ts-fhrp
-- type: mcq
-  prompt: "VRRP on VLAN 10. R1: 10.1.1.3, priority 120. R2: 10.1.1.2, priority 100. Both boot at the same time. Which router becomes master?"
-  options:
-    - R2
-    - Neither until preempt is configured
-    - R1
-    - Both (they load-balance)
-  answer: 2
-  explain: Highest priority wins.
-  tags:
-    - fhrp
-  id: bank58
-  level: 2
-  source: fhrp-active
-- type: mcq
-  prompt: |-
-    `show standby brief` on R1:
-
-    ```
-    Interface   Grp  Pri P State   Active          Standby         Virtual IP
-    Vl370       37    150   Active  local           10.55.53.3      10.55.53.254
-    ```
-
-    Which router forwards traffic sent to 10.55.53.254 right now?
-  options:
-    - Neither, the group is down
-    - The router at 10.55.53.3
-    - Both, they load-balance
-    - R1 (this router)
-  answer: 3
-  explain: The Active column names the active router ("local" = this one).
-  tags:
-    - fhrp
-  level: 4
-  id: bank59
-  source: fhrp-standby
-- type: mcq
-  prompt: R1 (priority 150) is Active but its uplink to the core went down; it stays Active and VLAN 100 traffic is black-holed.
-  options:
-    - Interface tracking (track + decrement) is missing, so R1 does not lower its priority
-    - The HSRP versions differ, so they do not see each other
-    - Hosts must use the virtual IP as their default gateway, not a router's real IP
-    - The group numbers do not match
-  answer: 0
-  explain: Interface tracking (track + decrement) is missing, so R1 does not lower its priority.
-  tags:
-    - fhrp
-  level: 4
-  id: bank60
-  source: ts-fhrp
-- type: mcq
-  prompt: "HSRPv1 on VLAN 10. R1: 10.1.1.3, priority 110. R2: 10.1.1.2, priority 110. Both boot at the same time. Which router becomes active?"
-  options:
-    - R2
-    - Both (they load-balance)
-    - R1
-    - Neither until preempt is configured
-  answer: 2
-  explain: Highest priority wins; on a tie, the highest interface IP wins.
-  tags:
-    - fhrp
-  id: bank61
-  level: 2
-  source: fhrp-active
-- type: mcq
-  prompt: |-
-    `show standby brief` on R1:
-
-    ```
-    Interface   Grp  Pri P State   Active          Standby         Virtual IP
-    Vl160       16    110   Standby 10.3.45.2       local           10.3.45.254
-    ```
-
-    What does the "P" column mean?
-  options:
-    - The router is passive
-    - The port is a priority port
-    - Priority was learned from the peer
-    - Preemption is configured
-  answer: 3
-  explain: "P = preempt: this router takes over when its priority is higher than the active one."
-  tags:
-    - fhrp
-  level: 4
-  id: bank62
-  source: fhrp-standby
-- type: mcq
-  prompt: R1's virtual IP for group 11 is 10.20.0.254 and R2's is 10.20.0.253.
-  options:
-    - "The virtual IPs differ: both routers must use the same virtual IP"
-    - Preempt is not configured on R1
-    - The HSRP versions differ, so they do not see each other
-    - The group numbers do not match
-  answer: 0
-  explain: "The virtual IPs differ: both routers must use the same virtual IP."
-  tags:
-    - fhrp
-  level: 4
-  id: bank63
-  source: ts-fhrp
-- type: mcq
-  prompt: "VRRP: R1 (priority 120) is master, R2 (priority 100) is backup. R1 reloads, R2 takes over, then R1 comes back. Preemption is left at its default. What happens?"
-  options:
-    - The virtual IP goes down until an admin intervenes
-    - R2 stays master
-    - R1 takes over again
-    - Both become active (split brain)
-  answer: 2
-  explain: VRRP preempts by default, so the higher priority router takes back the master role.
-  tags:
-    - fhrp
-  id: bank64
-  level: 2
-  source: fhrp-active
-- type: mcq
-  prompt: |-
-    `show standby brief` on R1:
-
-    ```
-    Interface   Grp  Pri P State   Active          Standby         Virtual IP
-    Vl470       47    100   Standby 10.37.84.2      local           10.37.84.254
-    ```
-
-    What default gateway should the PCs in this VLAN use?
-  options:
-    - 10.37.84.2
-    - 10.37.84.254
-    - 10.37.84.3
-    - 10.37.84.1
-  answer: 1
-  explain: Hosts use the virtual IP; whichever router is active answers for it.
-  tags:
-    - fhrp
-  level: 4
-  id: bank65
-  source: fhrp-standby
-- type: mcq
-  prompt: R1 (priority 200) is Active but its uplink to the core went down; it stays Active and VLAN 10 traffic is black-holed.
-  options:
-    - "The virtual IPs differ: both routers must use the same virtual IP"
-    - Interface tracking (track + decrement) is missing, so R1 does not lower its priority
-    - They cannot hear each other's hellos (link, VLAN or ACL)
-    - Hosts must use the virtual IP as their default gateway, not a router's real IP
-  answer: 1
-  explain: Interface tracking (track + decrement) is missing, so R1 does not lower its priority.
-  tags:
-    - fhrp
-  level: 4
-  id: bank66
-  source: ts-fhrp
-- type: short
-  kind: mac
-  prompt: What virtual MAC address does **HSRPv2 group 211** use? (format xxxx.xxxx.xxxx)
-  answer:
-    - 0000.0c9f.f0d3
-  explain: HSRPv1 0000.0c07.acXX, HSRPv2 0000.0c9f.fXXX, VRRP 0000.5e00.01XX, where X is the group number in hex (211 = 0xd3).
-  tags:
-    - fhrp
-  id: bank67
-  level: 2
-  source: fhrp-active
-- type: mcq
-  prompt: |-
-    `show standby brief` on R1:
-
-    ```
-    Interface   Grp  Pri P State   Active          Standby         Virtual IP
-    Vl190       19    90   Active  local           10.82.14.3      10.82.14.254
-    ```
-
-    What default gateway should the PCs in this VLAN use?
-  options:
-    - 10.82.14.1
-    - 10.82.14.2
-    - 10.82.14.254
-    - 10.82.14.3
-  answer: 2
-  explain: Hosts use the virtual IP; whichever router is active answers for it.
-  tags:
-    - fhrp
-  level: 4
-  id: bank68
-  source: fhrp-standby
-- type: mcq
-  prompt: R1 uses `standby 80 ip ...`, R2 uses `standby 81 ip ...`; both are Active.
-  options:
-    - The group numbers do not match
-    - They cannot hear each other's hellos (link, VLAN or ACL)
-    - "The virtual IPs differ: both routers must use the same virtual IP"
-    - Interface tracking (track + decrement) is missing, so R1 does not lower its priority
-  answer: 0
-  explain: The group numbers do not match.
-  tags:
-    - fhrp
-  level: 4
-  id: bank69
-  source: ts-fhrp
-- type: mcq
-  prompt: "VRRP: R2 (priority 110) is master, R1 (priority 90) is backup. R2 reloads, R1 takes over, then R2 comes back. Preemption is left at its default. What happens?"
-  options:
-    - The virtual IP goes down until an admin intervenes
-    - R2 takes over again
-    - Both become active (split brain)
-    - R1 stays master
-  answer: 1
-  explain: VRRP preempts by default, so the higher priority router takes back the master role.
-  tags:
-    - fhrp
-  id: bank70
-  level: 2
-  source: fhrp-active
-- type: mcq
-  prompt: |-
-    `show standby brief` on R1:
-
-    ```
-    Interface   Grp  Pri P State   Active          Standby         Virtual IP
-    Vl440       44    110   Active  local           10.71.80.3      10.71.80.254
-    ```
-
-    Which router forwards traffic sent to 10.71.80.254 right now?
-  options:
-    - R1 (this router)
-    - Both, they load-balance
-    - The router at 10.71.80.3
-    - Neither, the group is down
-  answer: 0
-  explain: The Active column names the active router ("local" = this one).
-  tags:
-    - fhrp
-  level: 4
-  id: bank71
-  source: fhrp-standby
-- type: mcq
-  prompt: R1's virtual IP for group 66 is 10.100.0.254 and R2's is 10.100.0.253.
-  options:
-    - The HSRP versions differ, so they do not see each other
-    - "The virtual IPs differ: both routers must use the same virtual IP"
-    - The group numbers do not match
-    - They cannot hear each other's hellos (link, VLAN or ACL)
-  answer: 1
-  explain: "The virtual IPs differ: both routers must use the same virtual IP."
-  tags:
-    - fhrp
-  level: 4
-  id: bank72
-  source: ts-fhrp
-- type: mcq
-  prompt: "HSRPv2: R2 (priority 150) is active, R1 (priority 100) is backup. R2 reloads, R1 takes over, then R2 comes back. Nobody has preempt configured. What happens?"
-  options:
-    - R1 stays active
-    - Both become active (split brain)
-    - R2 takes over again
-    - The virtual IP goes down until an admin intervenes
-  answer: 0
-  explain: "HSRP does not preempt by default: the current active keeps the role."
-  tags:
-    - fhrp
-  id: bank73
-  level: 2
-  source: fhrp-active
-- type: mcq
-  prompt: |-
-    `show standby brief` on R1:
-
-    ```
-    Interface   Grp  Pri P State   Active          Standby         Virtual IP
-    Vl240       24    150 P Active  local           10.11.96.3      10.11.96.254
-    ```
-
-    What does the "P" column mean?
-  options:
-    - The port is a priority port
-    - Preemption is configured
-    - The router is passive
-    - Priority was learned from the peer
-  answer: 1
-  explain: "P = preempt: this router takes over when its priority is higher than the active one."
-  tags:
-    - fhrp
-  level: 4
-  id: bank74
-  source: fhrp-standby

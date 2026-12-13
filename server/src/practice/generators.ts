@@ -27,6 +27,49 @@ const mcq = (r: Rng, prompt: string, right: string, wrong: string[], explain: st
 const macOf = (r: Rng) => Array.from({ length: 3 }, () => r.int(0, 0xffff).toString(16).padStart(4, '0')).join('.');
 const hex2 = (n: number) => n.toString(16).padStart(2, '0');
 
+function macForward(r: Rng, vlans: boolean): Omit<PracticeItem, 'id'> {
+      const ports = ['Fa0/1', 'Fa0/2', 'Fa0/3', 'Fa0/4', 'Fa0/5'];
+      const vlanOf: Record<string, number> = {};
+      for (const p of ports) vlanOf[p] = vlans ? r.pick([10, 10, 20]) : 1;
+      const macs = ports.map(() => macOf(r));
+      const table = ports.filter(() => r.next() < 0.6).map((p) => ({ mac: macs[ports.indexOf(p)], port: p, vlan: vlanOf[p] }));
+      const inPort = r.pick(ports);
+      const v = vlanOf[inPort];
+      const inV = vlans ? ` in VLAN ${v}` : '';
+      const onV = vlans ? `, VLAN ${v}` : '';
+      const candidates = ports.filter((p) => p !== inPort && vlanOf[p] === v);
+      const kind = r.pick(['known', 'unknown', 'broadcast'] as const);
+      let dst: string, out: string[];
+      const known = table.filter((e) => e.vlan === v && e.port !== inPort);
+      if (kind === 'known' && known.length) {
+        const e = r.pick(known);
+        dst = e.mac;
+        out = [e.port];
+      } else if (kind === 'broadcast') {
+        dst = 'ffff.ffff.ffff';
+        out = candidates;
+      } else {
+        dst = macOf(r);
+        out = candidates;
+      }
+      const rows = table.map((e) => `| ${e.vlan} | ${e.mac} | ${e.port} |`).join('\n') || '| | (empty) | |';
+      const vlanRows = vlans ? `Access ports: ${ports.map((p) => `${p}: VLAN ${vlanOf[p]}`).join(', ')}.` : `PCs on ports ${ports.join(', ')} (one LAN, no VLANs configured).`;
+      const src = macs[ports.indexOf(inPort)];
+      const step1 = {
+        type: 'short' as const, kind: 'list' as const,
+        prompt: `A frame arrives on **${inPort}** from **${src}** to destination MAC **${dst}**. Out which port(s) does the switch send it? (comma-separated, or "none")`,
+        answer: out.length ? [out.join(',')] : ['none'],
+        explain: dst === 'ffff.ffff.ffff' ? `Broadcast: flooded to every other port${inV}, never back out ${inPort}${vlans ? ' and never into another VLAN' : ''}.` : out.length === 1 && table.some((e) => e.mac === dst) ? `Known unicast: ${dst} is in the table on ${out[0]}${inV}, so the frame goes only there.` : `Unknown unicast: ${dst} is not in the table${vlans ? ` for VLAN ${v}` : ''}, so it is flooded to every other port${inV}${out.length ? '' : ' (there are none)'}.${vlans ? ' Entries in other VLANs do not count.' : ''}`,
+      };
+      const base = { prompt: `${vlanRows}\n\nMAC table:\n\n| VLAN | MAC | Port |\n|---|---|---|\n${rows}`, shape: 'predict' as const, concept: 'mac-forward', tags: ['switching'] };
+      const learned = table.some((e) => e.mac === src);
+      const step2 = noted(
+        mcq(r, 'What does the switch do with the **source** MAC of that frame?', learned ? `Refreshes the entry ${src} on ${inPort}${onV}` : `Adds ${src} on ${inPort}${onV}`, [learned ? `Adds ${src} on ${inPort}${onV}` : `Refreshes the entry ${src} on ${inPort}${onV}`, `Adds ${dst === 'ffff.ffff.ffff' ? 'ffff.ffff.ffff' : dst} on ${inPort}`, 'Nothing: switches learn from destination MACs only'], `Switches learn from the SOURCE MAC of every frame, on the port (and VLAN) it arrived on. ${learned ? 'It was already there, so the aging timer restarts.' : 'It was not in the table yet, so it is added.'} A reply to ${src} will now go only out ${inPort}.`),
+        (o) => (/destination/.test(o) ? 'Learning uses the source MAC; the destination is only used to look up where to send.' : !o.includes(src) ? 'A frame teaches the switch only where its SENDER is. The destination MAC is learned when that host sends a frame of its own.' : learned ? `${src} is already in the table on ${inPort}, so it is refreshed, not added.` : `${src} is not in the table yet, so there is nothing to refresh.`),
+      );
+      return { ...step1, ...base, parts: [step1, step2] };
+}
+
 export const generators: Record<string, { title: string; gen: Gen }> = {
   'subnet-facts': {
     title: 'Subnet facts (network, broadcast, hosts)',
@@ -127,49 +170,8 @@ export const generators: Record<string, { title: string; gen: Gen }> = {
         : { type: 'short', kind: 'text', prompt: `Convert **${n}** to an 8-bit binary number.`, answer: [b], explain: `${n} = ${b}.` };
     },
   },
-  'mac-forward': {
-    title: 'Switch forwarding decision (MAC table)',
-    gen: (r) => {
-      const ports = ['Fa0/1', 'Fa0/2', 'Fa0/3', 'Fa0/4', 'Fa0/5'];
-      const vlanOf: Record<string, number> = {};
-      for (const p of ports) vlanOf[p] = r.pick([10, 10, 20]);
-      const macs = ports.map(() => macOf(r));
-      const table = ports.filter(() => r.next() < 0.6).map((p) => ({ mac: macs[ports.indexOf(p)], port: p, vlan: vlanOf[p] }));
-      const inPort = r.pick(ports);
-      const v = vlanOf[inPort];
-      const candidates = ports.filter((p) => p !== inPort && vlanOf[p] === v);
-      const kind = r.pick(['known', 'unknown', 'broadcast'] as const);
-      let dst: string, out: string[];
-      const known = table.filter((e) => e.vlan === v && e.port !== inPort);
-      if (kind === 'known' && known.length) {
-        const e = r.pick(known);
-        dst = e.mac;
-        out = [e.port];
-      } else if (kind === 'broadcast') {
-        dst = 'ffff.ffff.ffff';
-        out = candidates;
-      } else {
-        dst = macOf(r);
-        out = candidates;
-      }
-      const rows = table.map((e) => `| ${e.vlan} | ${e.mac} | ${e.port} |`).join('\n') || '| | (empty) | |';
-      const vlanRows = ports.map((p) => `${p}: VLAN ${vlanOf[p]}`).join(', ');
-      const src = macs[ports.indexOf(inPort)];
-      const step1 = {
-        type: 'short' as const, kind: 'list' as const,
-        prompt: `A frame arrives on **${inPort}** from **${src}** to destination MAC **${dst}**. Out which port(s) does the switch send it? (comma-separated, or "none")`,
-        answer: out.length ? [out.join(',')] : ['none'],
-        explain: dst === 'ffff.ffff.ffff' ? `Broadcast: flooded to every other port in VLAN ${v}, never back out ${inPort} and never into another VLAN.` : out.length === 1 && table.some((e) => e.mac === dst) ? `Known unicast: ${dst} is in the table on ${out[0]} in VLAN ${v}, so the frame goes only there.` : `Unknown unicast: ${dst} is not in the table for VLAN ${v}, so it is flooded to every other port in VLAN ${v}${out.length ? '' : ' (there are none)'}. Entries in other VLANs do not count.`,
-      };
-      const base = { prompt: `Access ports: ${vlanRows}.\n\nMAC table:\n\n| VLAN | MAC | Port |\n|---|---|---|\n${rows}`, shape: 'predict' as const, concept: 'mac-forward', tags: ['switching'] };
-      const learned = table.some((e) => e.mac === src);
-      const step2 = noted(
-        mcq(r, 'What does the switch do with the **source** MAC of that frame?', learned ? `Refreshes the entry ${src} on ${inPort}, VLAN ${v}` : `Adds ${src} on ${inPort}, VLAN ${v}`, [learned ? `Adds ${src} on ${inPort}, VLAN ${v}` : `Refreshes the entry ${src} on ${inPort}, VLAN ${v}`, `Adds ${dst === 'ffff.ffff.ffff' ? 'ffff.ffff.ffff' : dst} on ${inPort}`, 'Nothing: switches learn from destination MACs only'], `Switches learn from the SOURCE MAC of every frame, on the port and VLAN it arrived on. ${learned ? 'It was already there, so the aging timer restarts.' : 'It was not in the table yet, so it is added.'} A reply to ${src} will now go only out ${inPort}.`),
-        (o) => (/destination/.test(o) ? 'Learning uses the source MAC; the destination is only used to look up where to send.' : !o.includes(src) ? 'A frame teaches the switch only where its SENDER is. The destination MAC is learned when that host sends a frame of its own.' : learned ? `${src} is already in the table on ${inPort}, so it is refreshed, not added.` : `${src} is not in the table yet, so there is nothing to refresh.`),
-      );
-      return { ...step1, ...base, parts: [step1, step2] };
-    },
-  },
+  'mac-forward': { title: 'Switch forwarding decision (MAC table, VLANs)', gen: (r) => macForward(r, true) },
+  'mac-learn': { title: 'Switch learning and forwarding (one LAN)', gen: (r) => macForward(r, false) },
   'trunk-pass': {
     title: 'Does the frame cross the trunk, tagged or not?',
     gen: (r) => {

@@ -23,17 +23,44 @@
     R1# show ip ospf neighbor
     (no output)
     ```
-    Why is there no FULL adjacency?
-  options:
-    - MTU mismatch (stuck in EXSTART/EXCHANGE)
+  options: &a1
+    - "MTU mismatch: the neighbours get stuck in EXSTART/EXCHANGE"
     - R2's interface is passive, so it sends no hellos
     - The two interfaces are in different subnets
     - The interfaces are in different areas
   answer: 1
-  explain: "R2's interface is passive, so it sends no hellos. Neighbours must agree on: area, subnet/mask, hello/dead timers, authentication, MTU (else EXSTART), and have unique router IDs; passive interfaces send no hellos."
+  explain: 'A passive interface still advertises its subnet but sends and accepts no hellos, so no neighbour can form on it. The evidence: "No Hellos (Passive interface)" on one side.'
   tags:
     - ospf
   level: 4
+  notes: &a2
+    - If it were this, you would see IP MTU values that differ, and the neighbour stuck in EXSTART/EXCHANGE. Look again at the evidence.
+    - ""
+    - If it were this, you would see Internet Address values in different subnets. Look again at the evidence.
+    - If it were this, you would see different Area numbers on the two interfaces. Look again at the evidence.
+  shape: diagnose
+  concept: ts-ospf-neighbor
+  parts:
+    - type: mcq
+      prompt: Why is there no FULL adjacency?
+      options: *a1
+      answer: 1
+      notes: *a2
+      explain: 'A passive interface still advertises its subnet but sends and accepts no hellos, so no neighbour can form on it. The evidence: "No Hellos (Passive interface)" on one side.'
+    - type: mcq
+      prompt: What fixes it?
+      options:
+        - Readdress one side into the same /30
+        - Put both interfaces in the same area
+        - Set the same MTU on both interfaces (or ip ospf mtu-ignore)
+        - no passive-interface on that interface
+      answer: 3
+      notes:
+        - "That fixes a different fault: Internet Address values in different subnets."
+        - "That fixes a different fault: different Area numbers on the two interfaces."
+        - "That fixes a different fault: IP MTU values that differ, and the neighbour stuck in EXSTART/EXCHANGE."
+        - ""
+      explain: no passive-interface on that interface. A passive interface still advertises its subnet but sends and accepts no hellos, so no neighbour can form on it.
   id: bank1
   source: ts-ospf-neighbor
 - type: lab
@@ -62,30 +89,6 @@
   source: lab-ospf-cost
 - type: lab
   lab: ccna-routing
-  prompt: "With OSPF on all links and no static routes: today **R1** reaches 192.168.30.0/24 over the direct R1-R3 link. Make it go **via R2 (10.0.12.2)** instead by setting OSPF cost **173** on R1 eth2. Confirm with traceroute from PC1."
-  checks:
-    - node: R1
-      command: show ip ospf interface eth2
-      expect: "Cost: 173\\b"
-      label: R1 eth2 has OSPF cost 173
-    - node: R1
-      command: show ip route
-      expect: O>\* 192\.168\.30\.0/24 .*via 10\.0\.12\.2
-      label: R1 now reaches 192.168.30.0/24 via R2
-    - node: PC1
-      command: ping 192.168.30.50
-      expect: "[1-9] packets received"
-      label: PC1 still reaches SRV1
-  hints:
-    - "R1: interface eth2 / ip ospf cost 173"
-    - "Path costs: direct = cost(eth2) + LAN (10); via R2 = 10 + 10 + LAN (10) = 30. Default cost per link here is 10."
-  level: 4
-  tags:
-    - ospf
-  id: bank3
-  source: lab-ospf-cost
-- type: lab
-  lab: ccna-routing
   prompt: OSPF should be running (area 0 on the router links). Set **R2**'s OSPF router ID to **58.201.219.28** and make it take effect. Its neighbours must come back to FULL.
   checks:
     - node: R2
@@ -103,28 +106,7 @@
   level: 3
   tags:
     - ospf
-  id: bank4
-  source: lab-ospf-rid
-- type: lab
-  lab: ccna-routing
-  prompt: OSPF should be running (area 0 on the router links). Set **R2**'s OSPF router ID to **84.79.23.102** and make it take effect. Its neighbours must come back to FULL.
-  checks:
-    - node: R2
-      command: show ip ospf
-      expect: "Router ID: 84\\.79\\.23\\.102"
-      label: R2's router ID is 84.79.23.102
-    - node: R2
-      command: show ip ospf neighbor
-      expect: Full/
-      label: R2 has a FULL neighbour again
-  hints:
-    - "R2: configure terminal / router ospf / ospf router-id 84.79.23.102"
-    - "Then in enable mode: clear ip ospf process"
-    - "If OSPF is not running yet: router ospf / network 10.0.0.0/16 area 0 on every router"
-  level: 3
-  tags:
-    - ospf
-  id: bank5
+  id: bank3
   source: lab-ospf-rid
 - type: mcq
   prompt: |-
@@ -134,16 +116,47 @@
     - R2: priority 10, router ID 6.6.8.1
     - R3: priority 255, router ID 2.3.1.1
     - R4: priority 1, router ID 5.2.4.5
-
-    Which router becomes the **DR**?
-  options:
+  options: &a3
     - R2
     - R4
     - R1
     - R3
   answer: 3
-  explain: "Highest priority wins, then highest router ID. Priority 0 never becomes DR or BDR. (Elections are not pre-emptive: this assumes they start together.)"
-  id: bank6
+  explain: "Highest priority wins, then highest router ID. Priority 0 never becomes DR or BDR. Order here: R3 (255, 2.3.1.1) > R2 (10, 6.6.8.1) > R4 (1, 5.2.4.5). (Elections are not pre-emptive: this assumes they start together.)"
+  shape: predict
+  concept: ospf-dr
+  tags: &a4
+    - ospf
+  notes: &a5
+    - Priority 10 is lower than R3's 255. Priority is compared before the router ID.
+    - Priority 1 is lower than R3's 255. Priority is compared before the router ID.
+    - "R1 has priority 0: it never becomes DR or BDR."
+    - ""
+  parts:
+    - type: mcq
+      prompt: Which router becomes the **DR**?
+      options: *a3
+      answer: 3
+      explain: "Highest priority wins, then highest router ID. Priority 0 never becomes DR or BDR. Order here: R3 (255, 2.3.1.1) > R2 (10, 6.6.8.1) > R4 (1, 5.2.4.5). (Elections are not pre-emptive: this assumes they start together.)"
+      shape: predict
+      concept: ospf-dr
+      tags: *a4
+      notes: *a5
+    - type: mcq
+      prompt: Later, **R3** (the DR) loses power. Which router is DR now?
+      options:
+        - R3
+        - R2
+        - R4
+        - R1
+      answer: 1
+      explain: "The BDR (R2) takes over as DR at once; that is what the BDR is for. A new BDR is then elected among the rest. Nothing pre-empts: even a higher priority router joining later waits."
+      notes:
+        - R3 is down, so it cannot be DR.
+        - ""
+        - R4 is not the BDR. The BDR is promoted, there is no new DR election.
+        - "R1 has priority 0: never DR or BDR."
+  id: bank4
   level: 2
   source: ospf-dr
 - type: mcq
@@ -170,18 +183,183 @@
     R1# show ip ospf neighbor
     (no output)
     ```
-    Why is there no FULL adjacency?
-  options:
+  options: &a6
     - The two interfaces are in different subnets
     - Both routers have the same router ID
     - R2's interface is passive, so it sends no hellos
-    - MTU mismatch (stuck in EXSTART/EXCHANGE)
+    - "MTU mismatch: the neighbours get stuck in EXSTART/EXCHANGE"
   answer: 0
-  explain: "The two interfaces are in different subnets. Neighbours must agree on: area, subnet/mask, hello/dead timers, authentication, MTU (else EXSTART), and have unique router IDs; passive interfaces send no hellos."
+  explain: "On broadcast links OSPF checks the subnet and mask in the hello; different subnets never become neighbours. The evidence: Internet Address values in different subnets."
   tags:
     - ospf
   level: 4
+  notes: &a7
+    - ""
+    - If it were this, you would see the same Router ID on both sides (and DUP_RTRID logs). Look again at the evidence.
+    - If it were this, you would see "No Hellos (Passive interface)" on one side. Look again at the evidence.
+    - If it were this, you would see IP MTU values that differ, and the neighbour stuck in EXSTART/EXCHANGE. Look again at the evidence.
+  shape: diagnose
+  concept: ts-ospf-neighbor
+  parts:
+    - type: mcq
+      prompt: Why is there no FULL adjacency?
+      options: *a6
+      answer: 0
+      notes: *a7
+      explain: "On broadcast links OSPF checks the subnet and mask in the hello; different subnets never become neighbours. The evidence: Internet Address values in different subnets."
+    - type: mcq
+      prompt: What fixes it?
+      options:
+        - no passive-interface on that interface
+        - Set the same MTU on both interfaces (or ip ospf mtu-ignore)
+        - Readdress one side into the same /30
+        - Set a unique router-id and clear ip ospf process
+      answer: 2
+      notes:
+        - 'That fixes a different fault: "No Hellos (Passive interface)" on one side.'
+        - "That fixes a different fault: IP MTU values that differ, and the neighbour stuck in EXSTART/EXCHANGE."
+        - ""
+        - "That fixes a different fault: the same Router ID on both sides (and DUP_RTRID logs)."
+      explain: Readdress one side into the same /30. On broadcast links OSPF checks the subnet and mask in the hello; different subnets never become neighbours.
+  id: bank5
+  source: ts-ospf-neighbor
+- type: lab
+  lab: ccna-routing
+  prompt: "With OSPF on all links and no static routes: today **R1** reaches 192.168.30.0/24 over the direct R1-R3 link. Make it go **via R2 (10.0.12.2)** instead by setting OSPF cost **173** on R1 eth2. Confirm with traceroute from PC1."
+  checks:
+    - node: R1
+      command: show ip ospf interface eth2
+      expect: "Cost: 173\\b"
+      label: R1 eth2 has OSPF cost 173
+    - node: R1
+      command: show ip route
+      expect: O>\* 192\.168\.30\.0/24 .*via 10\.0\.12\.2
+      label: R1 now reaches 192.168.30.0/24 via R2
+    - node: PC1
+      command: ping 192.168.30.50
+      expect: "[1-9] packets received"
+      label: PC1 still reaches SRV1
+  hints:
+    - "R1: interface eth2 / ip ospf cost 173"
+    - "Path costs: direct = cost(eth2) + LAN (10); via R2 = 10 + 10 + LAN (10) = 30. Default cost per link here is 10."
+  level: 4
+  tags:
+    - ospf
+  id: bank6
+  source: lab-ospf-cost
+- type: lab
+  lab: ccna-routing
+  prompt: OSPF should be running (area 0 on the router links). Set **R2**'s OSPF router ID to **84.79.23.102** and make it take effect. Its neighbours must come back to FULL.
+  checks:
+    - node: R2
+      command: show ip ospf
+      expect: "Router ID: 84\\.79\\.23\\.102"
+      label: R2's router ID is 84.79.23.102
+    - node: R2
+      command: show ip ospf neighbor
+      expect: Full/
+      label: R2 has a FULL neighbour again
+  hints:
+    - "R2: configure terminal / router ospf / ospf router-id 84.79.23.102"
+    - "Then in enable mode: clear ip ospf process"
+    - "If OSPF is not running yet: router ospf / network 10.0.0.0/16 area 0 on every router"
+  level: 3
+  tags:
+    - ospf
   id: bank7
+  source: lab-ospf-rid
+- type: mcq
+  prompt: |-
+    Four routers come up at the same time on one Ethernet segment:
+
+    - R1: priority 1, router ID 8.3.1.4
+    - R2: priority 255, router ID 8.6.9.7
+    - R3: priority 0, router ID 8.8.2.9
+    - R4: priority 255, router ID 7.7.3.6
+
+    Which router becomes the **DR**?
+  options:
+    - R1
+    - R3
+    - R4
+    - R2
+  answer: 3
+  explain: "Highest priority wins, then highest router ID. Priority 0 never becomes DR or BDR. Order here: R2 (255, 8.6.9.7) > R4 (255, 7.7.3.6) > R1 (1, 8.3.1.4). (Elections are not pre-emptive: this assumes they start together.)"
+  shape: predict
+  concept: ospf-dr
+  tags:
+    - ospf
+  notes:
+    - Priority 1 is lower than R2's 255. Priority is compared before the router ID.
+    - "R3 has priority 0: it never becomes DR or BDR."
+    - "Same priority as R2 (255), so the router ID decides: 7.7.3.6 is lower than 8.6.9.7."
+    - ""
+  id: bank8
+  level: 2
+  source: ospf-dr
+- type: mcq
+  prompt: |-
+    R1 and R2 should be OSPF neighbours on G0/1.
+
+    ```
+    R1# show ip ospf interface g0/1
+    GigabitEthernet0/1 is up, line protocol is up
+      Internet Address 10.0.12.1/30, Area 0
+      Router ID 1.1.1.1, Network Type BROADCAST, Cost: 1
+      Timer intervals configured, Hello 10, Dead 40
+      IP MTU 1500
+    ```
+    ```
+    R2# show ip ospf interface g0/1
+    GigabitEthernet0/1 is up, line protocol is up
+      Internet Address 10.0.12.2/30, Area 0
+      Router ID 1.1.1.1, Network Type BROADCAST, Cost: 1
+      Timer intervals configured, Hello 10, Dead 40
+      IP MTU 1500
+    ```
+    ```
+    R1# show ip ospf neighbor
+    (no output)
+    ```
+  options: &a8
+    - Authentication is on only on R2
+    - The two interfaces are in different subnets
+    - Both routers have the same router ID
+    - "MTU mismatch: the neighbours get stuck in EXSTART/EXCHANGE"
+  answer: 2
+  explain: "Router IDs must be unique; a router ignores hellos that carry its own ID. The evidence: the same Router ID on both sides (and DUP_RTRID logs)."
+  tags:
+    - ospf
+  level: 4
+  notes: &a9
+    - If it were this, you would see an authentication line on one side only. Look again at the evidence.
+    - If it were this, you would see Internet Address values in different subnets. Look again at the evidence.
+    - ""
+    - If it were this, you would see IP MTU values that differ, and the neighbour stuck in EXSTART/EXCHANGE. Look again at the evidence.
+  shape: diagnose
+  concept: ts-ospf-neighbor
+  parts:
+    - type: mcq
+      prompt: Why is there no FULL adjacency?
+      options: *a8
+      answer: 2
+      notes: *a9
+      explain: "Router IDs must be unique; a router ignores hellos that carry its own ID. The evidence: the same Router ID on both sides (and DUP_RTRID logs)."
+    - type: mcq
+      prompt: What fixes it?
+      options:
+        - Set the same MTU on both interfaces (or ip ospf mtu-ignore)
+        - Set a unique router-id and clear ip ospf process
+        - Readdress one side into the same /30
+        - Configure the same authentication on both sides
+      answer: 1
+      notes:
+        - "That fixes a different fault: IP MTU values that differ, and the neighbour stuck in EXSTART/EXCHANGE."
+        - ""
+        - "That fixes a different fault: Internet Address values in different subnets."
+        - "That fixes a different fault: an authentication line on one side only."
+      explain: Set a unique router-id and clear ip ospf process. Router IDs must be unique; a router ignores hellos that carry its own ID.
+  id: bank9
   source: ts-ospf-neighbor
 - type: lab
   lab: ccna-routing
@@ -205,31 +383,7 @@
   level: 4
   tags:
     - ospf
-  id: bank8
-  source: lab-ospf-cost
-- type: lab
-  lab: ccna-routing
-  prompt: "With OSPF on all links and no static routes: today **R1** reaches 192.168.30.0/24 over the direct R1-R3 link. Make it go **via R2 (10.0.12.2)** instead by setting OSPF cost **155** on R1 eth2. Confirm with traceroute from PC1."
-  checks:
-    - node: R1
-      command: show ip ospf interface eth2
-      expect: "Cost: 155\\b"
-      label: R1 eth2 has OSPF cost 155
-    - node: R1
-      command: show ip route
-      expect: O>\* 192\.168\.30\.0/24 .*via 10\.0\.12\.2
-      label: R1 now reaches 192.168.30.0/24 via R2
-    - node: PC1
-      command: ping 192.168.30.50
-      expect: "[1-9] packets received"
-      label: PC1 still reaches SRV1
-  hints:
-    - "R1: interface eth2 / ip ospf cost 155"
-    - "Path costs: direct = cost(eth2) + LAN (10); via R2 = 10 + 10 + LAN (10) = 30. Default cost per link here is 10."
-  level: 4
-  tags:
-    - ospf
-  id: bank9
+  id: bank10
   source: lab-ospf-cost
 - type: lab
   lab: ccna-routing
@@ -250,175 +404,7 @@
   level: 3
   tags:
     - ospf
-  id: bank10
-  source: lab-ospf-rid
-- type: lab
-  lab: ccna-routing
-  prompt: OSPF should be running (area 0 on the router links). Set **R1**'s OSPF router ID to **73.63.196.56** and make it take effect. Its neighbours must come back to FULL.
-  checks:
-    - node: R1
-      command: show ip ospf
-      expect: "Router ID: 73\\.63\\.196\\.56"
-      label: R1's router ID is 73.63.196.56
-    - node: R1
-      command: show ip ospf neighbor
-      expect: Full/
-      label: R1 has a FULL neighbour again
-  hints:
-    - "R1: configure terminal / router ospf / ospf router-id 73.63.196.56"
-    - "Then in enable mode: clear ip ospf process"
-    - "If OSPF is not running yet: router ospf / network 10.0.0.0/16 area 0 on every router"
-  level: 3
-  tags:
-    - ospf
   id: bank11
-  source: lab-ospf-rid
-- type: mcq
-  prompt: |-
-    Four routers come up at the same time on one Ethernet segment:
-
-    - R1: priority 1, router ID 8.3.1.4
-    - R2: priority 255, router ID 8.6.9.7
-    - R3: priority 0, router ID 8.8.2.9
-    - R4: priority 255, router ID 7.7.3.6
-
-    Which router becomes the **DR**?
-  options:
-    - R1
-    - R3
-    - R4
-    - R2
-  answer: 3
-  explain: "Highest priority wins, then highest router ID. Priority 0 never becomes DR or BDR. (Elections are not pre-emptive: this assumes they start together.)"
-  id: bank12
-  level: 2
-  source: ospf-dr
-- type: mcq
-  prompt: |-
-    R1 and R2 should be OSPF neighbours on G0/1.
-
-    ```
-    R1# show ip ospf interface g0/1
-    GigabitEthernet0/1 is up, line protocol is up
-      Internet Address 10.0.12.1/30, Area 0
-      Router ID 1.1.1.1, Network Type BROADCAST, Cost: 1
-      Timer intervals configured, Hello 10, Dead 40
-      IP MTU 1500
-    ```
-    ```
-    R2# show ip ospf interface g0/1
-    GigabitEthernet0/1 is up, line protocol is up
-      Internet Address 10.0.12.2/30, Area 0
-      Router ID 1.1.1.1, Network Type BROADCAST, Cost: 1
-      Timer intervals configured, Hello 10, Dead 40
-      IP MTU 1500
-    ```
-    ```
-    R1# show ip ospf neighbor
-    (no output)
-    ```
-    Why is there no FULL adjacency?
-  options:
-    - Authentication is on only on R2
-    - The two interfaces are in different subnets
-    - Both routers have the same router ID
-    - MTU mismatch (stuck in EXSTART/EXCHANGE)
-  answer: 2
-  explain: "Both routers have the same router ID. Neighbours must agree on: area, subnet/mask, hello/dead timers, authentication, MTU (else EXSTART), and have unique router IDs; passive interfaces send no hellos."
-  tags:
-    - ospf
-  level: 4
-  id: bank13
-  source: ts-ospf-neighbor
-- type: lab
-  lab: ccna-routing
-  prompt: "With OSPF on all links and no static routes: today **R1** reaches 192.168.30.0/24 over the direct R1-R3 link. Make it go **via R2 (10.0.12.2)** instead by setting OSPF cost **69** on R1 eth2. Confirm with traceroute from PC1."
-  checks:
-    - node: R1
-      command: show ip ospf interface eth2
-      expect: "Cost: 69\\b"
-      label: R1 eth2 has OSPF cost 69
-    - node: R1
-      command: show ip route
-      expect: O>\* 192\.168\.30\.0/24 .*via 10\.0\.12\.2
-      label: R1 now reaches 192.168.30.0/24 via R2
-    - node: PC1
-      command: ping 192.168.30.50
-      expect: "[1-9] packets received"
-      label: PC1 still reaches SRV1
-  hints:
-    - "R1: interface eth2 / ip ospf cost 69"
-    - "Path costs: direct = cost(eth2) + LAN (10); via R2 = 10 + 10 + LAN (10) = 30. Default cost per link here is 10."
-  level: 4
-  tags:
-    - ospf
-  id: bank14
-  source: lab-ospf-cost
-- type: lab
-  lab: ccna-routing
-  prompt: "With OSPF on all links and no static routes: today **R1** reaches 192.168.30.0/24 over the direct R1-R3 link. Make it go **via R2 (10.0.12.2)** instead by setting OSPF cost **99** on R1 eth2. Confirm with traceroute from PC1."
-  checks:
-    - node: R1
-      command: show ip ospf interface eth2
-      expect: "Cost: 99\\b"
-      label: R1 eth2 has OSPF cost 99
-    - node: R1
-      command: show ip route
-      expect: O>\* 192\.168\.30\.0/24 .*via 10\.0\.12\.2
-      label: R1 now reaches 192.168.30.0/24 via R2
-    - node: PC1
-      command: ping 192.168.30.50
-      expect: "[1-9] packets received"
-      label: PC1 still reaches SRV1
-  hints:
-    - "R1: interface eth2 / ip ospf cost 99"
-    - "Path costs: direct = cost(eth2) + LAN (10); via R2 = 10 + 10 + LAN (10) = 30. Default cost per link here is 10."
-  level: 4
-  tags:
-    - ospf
-  id: bank15
-  source: lab-ospf-cost
-- type: lab
-  lab: ccna-routing
-  prompt: OSPF should be running (area 0 on the router links). Set **R1**'s OSPF router ID to **23.182.64.238** and make it take effect. Its neighbours must come back to FULL.
-  checks:
-    - node: R1
-      command: show ip ospf
-      expect: "Router ID: 23\\.182\\.64\\.238"
-      label: R1's router ID is 23.182.64.238
-    - node: R1
-      command: show ip ospf neighbor
-      expect: Full/
-      label: R1 has a FULL neighbour again
-  hints:
-    - "R1: configure terminal / router ospf / ospf router-id 23.182.64.238"
-    - "Then in enable mode: clear ip ospf process"
-    - "If OSPF is not running yet: router ospf / network 10.0.0.0/16 area 0 on every router"
-  level: 3
-  tags:
-    - ospf
-  id: bank16
-  source: lab-ospf-rid
-- type: lab
-  lab: ccna-routing
-  prompt: OSPF should be running (area 0 on the router links). Set **R1**'s OSPF router ID to **41.10.96.212** and make it take effect. Its neighbours must come back to FULL.
-  checks:
-    - node: R1
-      command: show ip ospf
-      expect: "Router ID: 41\\.10\\.96\\.212"
-      label: R1's router ID is 41.10.96.212
-    - node: R1
-      command: show ip ospf neighbor
-      expect: Full/
-      label: R1 has a FULL neighbour again
-  hints:
-    - "R1: configure terminal / router ospf / ospf router-id 41.10.96.212"
-    - "Then in enable mode: clear ip ospf process"
-    - "If OSPF is not running yet: router ospf / network 10.0.0.0/16 area 0 on every router"
-  level: 3
-  tags:
-    - ospf
-  id: bank17
   source: lab-ospf-rid
 - type: mcq
   prompt: |-
@@ -428,16 +414,47 @@
     - R2: priority 0, router ID 9.3.2.4
     - R3: priority 10, router ID 9.4.7.3
     - R4: priority 1, router ID 2.7.3.9
-
-    Which router becomes the **DR**?
-  options:
+  options: &a10
     - R2
     - R4
     - R3
     - R1
   answer: 2
-  explain: "Highest priority wins, then highest router ID. Priority 0 never becomes DR or BDR. (Elections are not pre-emptive: this assumes they start together.)"
-  id: bank18
+  explain: "Highest priority wins, then highest router ID. Priority 0 never becomes DR or BDR. Order here: R3 (10, 9.4.7.3) > R1 (10, 4.6.2.5) > R4 (1, 2.7.3.9). (Elections are not pre-emptive: this assumes they start together.)"
+  shape: predict
+  concept: ospf-dr
+  tags: &a11
+    - ospf
+  notes: &a12
+    - "R2 has priority 0: it never becomes DR or BDR."
+    - Priority 1 is lower than R3's 10. Priority is compared before the router ID.
+    - ""
+    - "Same priority as R3 (10), so the router ID decides: 4.6.2.5 is lower than 9.4.7.3."
+  parts:
+    - type: mcq
+      prompt: Which router becomes the **DR**?
+      options: *a10
+      answer: 2
+      explain: "Highest priority wins, then highest router ID. Priority 0 never becomes DR or BDR. Order here: R3 (10, 9.4.7.3) > R1 (10, 4.6.2.5) > R4 (1, 2.7.3.9). (Elections are not pre-emptive: this assumes they start together.)"
+      shape: predict
+      concept: ospf-dr
+      tags: *a11
+      notes: *a12
+    - type: mcq
+      prompt: Later, **R3** (the DR) loses power. Which router is DR now?
+      options:
+        - R4
+        - R2
+        - R3
+        - R1
+      answer: 3
+      explain: "The BDR (R1) takes over as DR at once; that is what the BDR is for. A new BDR is then elected among the rest. Nothing pre-empts: even a higher priority router joining later waits."
+      notes:
+        - R4 is not the BDR. The BDR is promoted, there is no new DR election.
+        - "R2 has priority 0: never DR or BDR."
+        - R3 is down, so it cannot be DR.
+        - ""
+  id: bank12
   level: 2
   source: ospf-dr
 - type: mcq
@@ -464,27 +481,54 @@
     R1# show ip ospf neighbor
     (no output)
     ```
-    Why is there no FULL adjacency?
-  options:
+  options: &a13
     - Authentication is on only on R2
     - R2's interface is passive, so it sends no hellos
     - Hello/dead timers do not match
     - Both routers have the same router ID
   answer: 2
-  explain: "Hello/dead timers do not match. Neighbours must agree on: area, subnet/mask, hello/dead timers, authentication, MTU (else EXSTART), and have unique router IDs; passive interfaces send no hellos."
+  explain: "Hello and dead timers are carried in every hello and must match exactly, or the hello is ignored. The evidence: different Hello/Dead values in show ip ospf interface."
   tags:
     - ospf
   level: 4
-  id: bank19
+  notes: &a14
+    - If it were this, you would see an authentication line on one side only. Look again at the evidence.
+    - If it were this, you would see "No Hellos (Passive interface)" on one side. Look again at the evidence.
+    - ""
+    - If it were this, you would see the same Router ID on both sides (and DUP_RTRID logs). Look again at the evidence.
+  shape: diagnose
+  concept: ts-ospf-neighbor
+  parts:
+    - type: mcq
+      prompt: Why is there no FULL adjacency?
+      options: *a13
+      answer: 2
+      notes: *a14
+      explain: "Hello and dead timers are carried in every hello and must match exactly, or the hello is ignored. The evidence: different Hello/Dead values in show ip ospf interface."
+    - type: mcq
+      prompt: What fixes it?
+      options:
+        - Set the same ip ospf hello-interval (and dead-interval) on both sides
+        - no passive-interface on that interface
+        - Configure the same authentication on both sides
+        - Set a unique router-id and clear ip ospf process
+      answer: 0
+      notes:
+        - ""
+        - 'That fixes a different fault: "No Hellos (Passive interface)" on one side.'
+        - "That fixes a different fault: an authentication line on one side only."
+        - "That fixes a different fault: the same Router ID on both sides (and DUP_RTRID logs)."
+      explain: Set the same ip ospf hello-interval (and dead-interval) on both sides. Hello and dead timers are carried in every hello and must match exactly, or the hello is ignored.
+  id: bank13
   source: ts-ospf-neighbor
 - type: lab
   lab: ccna-routing
-  prompt: "With OSPF on all links and no static routes: today **R1** reaches 192.168.30.0/24 over the direct R1-R3 link. Make it go **via R2 (10.0.12.2)** instead by setting OSPF cost **30** on R1 eth2. Confirm with traceroute from PC1."
+  prompt: "With OSPF on all links and no static routes: today **R1** reaches 192.168.30.0/24 over the direct R1-R3 link. Make it go **via R2 (10.0.12.2)** instead by setting OSPF cost **155** on R1 eth2. Confirm with traceroute from PC1."
   checks:
     - node: R1
       command: show ip ospf interface eth2
-      expect: "Cost: 30\\b"
-      label: R1 eth2 has OSPF cost 30
+      expect: "Cost: 155\\b"
+      label: R1 eth2 has OSPF cost 155
     - node: R1
       command: show ip route
       expect: O>\* 192\.168\.30\.0/24 .*via 10\.0\.12\.2
@@ -494,78 +538,33 @@
       expect: "[1-9] packets received"
       label: PC1 still reaches SRV1
   hints:
-    - "R1: interface eth2 / ip ospf cost 30"
+    - "R1: interface eth2 / ip ospf cost 155"
     - "Path costs: direct = cost(eth2) + LAN (10); via R2 = 10 + 10 + LAN (10) = 30. Default cost per link here is 10."
   level: 4
   tags:
     - ospf
-  id: bank20
+  id: bank14
   source: lab-ospf-cost
 - type: lab
   lab: ccna-routing
-  prompt: "With OSPF on all links and no static routes: today **R1** reaches 192.168.30.0/24 over the direct R1-R3 link. Make it go **via R2 (10.0.12.2)** instead by setting OSPF cost **35** on R1 eth2. Confirm with traceroute from PC1."
-  checks:
-    - node: R1
-      command: show ip ospf interface eth2
-      expect: "Cost: 35\\b"
-      label: R1 eth2 has OSPF cost 35
-    - node: R1
-      command: show ip route
-      expect: O>\* 192\.168\.30\.0/24 .*via 10\.0\.12\.2
-      label: R1 now reaches 192.168.30.0/24 via R2
-    - node: PC1
-      command: ping 192.168.30.50
-      expect: "[1-9] packets received"
-      label: PC1 still reaches SRV1
-  hints:
-    - "R1: interface eth2 / ip ospf cost 35"
-    - "Path costs: direct = cost(eth2) + LAN (10); via R2 = 10 + 10 + LAN (10) = 30. Default cost per link here is 10."
-  level: 4
-  tags:
-    - ospf
-  id: bank21
-  source: lab-ospf-cost
-- type: lab
-  lab: ccna-routing
-  prompt: OSPF should be running (area 0 on the router links). Set **R1**'s OSPF router ID to **1.161.160.32** and make it take effect. Its neighbours must come back to FULL.
+  prompt: OSPF should be running (area 0 on the router links). Set **R1**'s OSPF router ID to **73.63.196.56** and make it take effect. Its neighbours must come back to FULL.
   checks:
     - node: R1
       command: show ip ospf
-      expect: "Router ID: 1\\.161\\.160\\.32"
-      label: R1's router ID is 1.161.160.32
+      expect: "Router ID: 73\\.63\\.196\\.56"
+      label: R1's router ID is 73.63.196.56
     - node: R1
       command: show ip ospf neighbor
       expect: Full/
       label: R1 has a FULL neighbour again
   hints:
-    - "R1: configure terminal / router ospf / ospf router-id 1.161.160.32"
+    - "R1: configure terminal / router ospf / ospf router-id 73.63.196.56"
     - "Then in enable mode: clear ip ospf process"
     - "If OSPF is not running yet: router ospf / network 10.0.0.0/16 area 0 on every router"
   level: 3
   tags:
     - ospf
-  id: bank22
-  source: lab-ospf-rid
-- type: lab
-  lab: ccna-routing
-  prompt: OSPF should be running (area 0 on the router links). Set **R1**'s OSPF router ID to **4.81.42.56** and make it take effect. Its neighbours must come back to FULL.
-  checks:
-    - node: R1
-      command: show ip ospf
-      expect: "Router ID: 4\\.81\\.42\\.56"
-      label: R1's router ID is 4.81.42.56
-    - node: R1
-      command: show ip ospf neighbor
-      expect: Full/
-      label: R1 has a FULL neighbour again
-  hints:
-    - "R1: configure terminal / router ospf / ospf router-id 4.81.42.56"
-    - "Then in enable mode: clear ip ospf process"
-    - "If OSPF is not running yet: router ospf / network 10.0.0.0/16 area 0 on every router"
-  level: 3
-  tags:
-    - ospf
-  id: bank23
+  id: bank15
   source: lab-ospf-rid
 - type: mcq
   prompt: |-
@@ -575,16 +574,47 @@
     - R2: priority 0, router ID 5.4.1.4
     - R3: priority 10, router ID 5.8.8.9
     - R4: priority 1, router ID 3.4.6.3
-
-    Which router becomes the **BDR**?
-  options:
+  options: &a15
     - R2
     - R4
     - R3
     - R1
   answer: 3
-  explain: "Highest priority wins, then highest router ID. Priority 0 never becomes DR or BDR. (Elections are not pre-emptive: this assumes they start together.)"
-  id: bank24
+  explain: "Highest priority wins, then highest router ID. Priority 0 never becomes DR or BDR. Order here: R3 (10, 5.8.8.9) > R1 (1, 7.3.7.2) > R4 (1, 3.4.6.3). (Elections are not pre-emptive: this assumes they start together.)"
+  shape: predict
+  concept: ospf-dr
+  tags: &a16
+    - ospf
+  notes: &a17
+    - "R2 has priority 0: it never becomes DR or BDR."
+    - "Same priority as R1 (1), so the router ID decides: 3.4.6.3 is lower than 7.3.7.2."
+    - R3 has the best priority/router ID, so it becomes the DR, not the BDR. The BDR is the runner-up.
+    - ""
+  parts:
+    - type: mcq
+      prompt: Which router becomes the **BDR**?
+      options: *a15
+      answer: 3
+      explain: "Highest priority wins, then highest router ID. Priority 0 never becomes DR or BDR. Order here: R3 (10, 5.8.8.9) > R1 (1, 7.3.7.2) > R4 (1, 3.4.6.3). (Elections are not pre-emptive: this assumes they start together.)"
+      shape: predict
+      concept: ospf-dr
+      tags: *a16
+      notes: *a17
+    - type: mcq
+      prompt: Later, **R3** (the DR) loses power. Which router is DR now?
+      options:
+        - R1
+        - R2
+        - R4
+        - R3
+      answer: 0
+      explain: "The BDR (R1) takes over as DR at once; that is what the BDR is for. A new BDR is then elected among the rest. Nothing pre-empts: even a higher priority router joining later waits."
+      notes:
+        - ""
+        - "R2 has priority 0: never DR or BDR."
+        - R4 is not the BDR. The BDR is promoted, there is no new DR election.
+        - R3 is down, so it cannot be DR.
+  id: bank16
   level: 2
   source: ospf-dr
 - type: mcq
@@ -611,51 +641,54 @@
     R1# show ip ospf neighbor
     (no output)
     ```
-    Why is there no FULL adjacency?
-  options:
+  options: &a18
     - R2's interface is passive, so it sends no hellos
     - Hello/dead timers do not match
     - Authentication is on only on R2
     - The two interfaces are in different subnets
   answer: 3
-  explain: "The two interfaces are in different subnets. Neighbours must agree on: area, subnet/mask, hello/dead timers, authentication, MTU (else EXSTART), and have unique router IDs; passive interfaces send no hellos."
+  explain: "On broadcast links OSPF checks the subnet and mask in the hello; different subnets never become neighbours. The evidence: Internet Address values in different subnets."
   tags:
     - ospf
   level: 4
-  id: bank25
+  notes: &a19
+    - If it were this, you would see "No Hellos (Passive interface)" on one side. Look again at the evidence.
+    - If it were this, you would see different Hello/Dead values in show ip ospf interface. Look again at the evidence.
+    - If it were this, you would see an authentication line on one side only. Look again at the evidence.
+    - ""
+  shape: diagnose
+  concept: ts-ospf-neighbor
+  parts:
+    - type: mcq
+      prompt: Why is there no FULL adjacency?
+      options: *a18
+      answer: 3
+      notes: *a19
+      explain: "On broadcast links OSPF checks the subnet and mask in the hello; different subnets never become neighbours. The evidence: Internet Address values in different subnets."
+    - type: mcq
+      prompt: What fixes it?
+      options:
+        - Readdress one side into the same /30
+        - Set the same ip ospf hello-interval (and dead-interval) on both sides
+        - Configure the same authentication on both sides
+        - no passive-interface on that interface
+      answer: 0
+      notes:
+        - ""
+        - "That fixes a different fault: different Hello/Dead values in show ip ospf interface."
+        - "That fixes a different fault: an authentication line on one side only."
+        - 'That fixes a different fault: "No Hellos (Passive interface)" on one side.'
+      explain: Readdress one side into the same /30. On broadcast links OSPF checks the subnet and mask in the hello; different subnets never become neighbours.
+  id: bank17
   source: ts-ospf-neighbor
 - type: lab
   lab: ccna-routing
-  prompt: "With OSPF on all links and no static routes: today **R3** reaches 192.168.10.0/24 over the direct R1-R3 link. Make it go **via R2 (10.0.23.1)** instead by setting OSPF cost **52** on R3 eth2. Confirm with traceroute from SRV1."
-  checks:
-    - node: R3
-      command: show ip ospf interface eth2
-      expect: "Cost: 52\\b"
-      label: R3 eth2 has OSPF cost 52
-    - node: R3
-      command: show ip route
-      expect: O>\* 192\.168\.10\.0/24 .*via 10\.0\.23\.1
-      label: R3 now reaches 192.168.10.0/24 via R2
-    - node: SRV1
-      command: ping 192.168.10.10
-      expect: "[1-9] packets received"
-      label: SRV1 still reaches PC1
-  hints:
-    - "R3: interface eth2 / ip ospf cost 52"
-    - "Path costs: direct = cost(eth2) + LAN (10); via R2 = 10 + 10 + LAN (10) = 30. Default cost per link here is 10."
-  level: 4
-  tags:
-    - ospf
-  id: bank26
-  source: lab-ospf-cost
-- type: lab
-  lab: ccna-routing
-  prompt: "With OSPF on all links and no static routes: today **R1** reaches 192.168.30.0/24 over the direct R1-R3 link. Make it go **via R2 (10.0.12.2)** instead by setting OSPF cost **199** on R1 eth2. Confirm with traceroute from PC1."
+  prompt: "With OSPF on all links and no static routes: today **R1** reaches 192.168.30.0/24 over the direct R1-R3 link. Make it go **via R2 (10.0.12.2)** instead by setting OSPF cost **69** on R1 eth2. Confirm with traceroute from PC1."
   checks:
     - node: R1
       command: show ip ospf interface eth2
-      expect: "Cost: 199\\b"
-      label: R1 eth2 has OSPF cost 199
+      expect: "Cost: 69\\b"
+      label: R1 eth2 has OSPF cost 69
     - node: R1
       command: show ip route
       expect: O>\* 192\.168\.30\.0/24 .*via 10\.0\.12\.2
@@ -665,54 +698,33 @@
       expect: "[1-9] packets received"
       label: PC1 still reaches SRV1
   hints:
-    - "R1: interface eth2 / ip ospf cost 199"
+    - "R1: interface eth2 / ip ospf cost 69"
     - "Path costs: direct = cost(eth2) + LAN (10); via R2 = 10 + 10 + LAN (10) = 30. Default cost per link here is 10."
   level: 4
   tags:
     - ospf
-  id: bank27
+  id: bank18
   source: lab-ospf-cost
 - type: lab
   lab: ccna-routing
-  prompt: OSPF should be running (area 0 on the router links). Set **R3**'s OSPF router ID to **13.48.29.190** and make it take effect. Its neighbours must come back to FULL.
-  checks:
-    - node: R3
-      command: show ip ospf
-      expect: "Router ID: 13\\.48\\.29\\.190"
-      label: R3's router ID is 13.48.29.190
-    - node: R3
-      command: show ip ospf neighbor
-      expect: Full/
-      label: R3 has a FULL neighbour again
-  hints:
-    - "R3: configure terminal / router ospf / ospf router-id 13.48.29.190"
-    - "Then in enable mode: clear ip ospf process"
-    - "If OSPF is not running yet: router ospf / network 10.0.0.0/16 area 0 on every router"
-  level: 3
-  tags:
-    - ospf
-  id: bank28
-  source: lab-ospf-rid
-- type: lab
-  lab: ccna-routing
-  prompt: OSPF should be running (area 0 on the router links). Set **R1**'s OSPF router ID to **99.65.84.101** and make it take effect. Its neighbours must come back to FULL.
+  prompt: OSPF should be running (area 0 on the router links). Set **R1**'s OSPF router ID to **23.182.64.238** and make it take effect. Its neighbours must come back to FULL.
   checks:
     - node: R1
       command: show ip ospf
-      expect: "Router ID: 99\\.65\\.84\\.101"
-      label: R1's router ID is 99.65.84.101
+      expect: "Router ID: 23\\.182\\.64\\.238"
+      label: R1's router ID is 23.182.64.238
     - node: R1
       command: show ip ospf neighbor
       expect: Full/
       label: R1 has a FULL neighbour again
   hints:
-    - "R1: configure terminal / router ospf / ospf router-id 99.65.84.101"
+    - "R1: configure terminal / router ospf / ospf router-id 23.182.64.238"
     - "Then in enable mode: clear ip ospf process"
     - "If OSPF is not running yet: router ospf / network 10.0.0.0/16 area 0 on every router"
   level: 3
   tags:
     - ospf
-  id: bank29
+  id: bank19
   source: lab-ospf-rid
 - type: mcq
   prompt: |-
@@ -722,16 +734,47 @@
     - R2: priority 1, router ID 8.1.8.3
     - R3: priority 10, router ID 8.9.8.8
     - R4: priority 0, router ID 4.5.5.7
-
-    Which router becomes the **DR**?
-  options:
+  options: &a20
     - R2
     - R4
     - R3
     - R1
   answer: 2
-  explain: "Highest priority wins, then highest router ID. Priority 0 never becomes DR or BDR. (Elections are not pre-emptive: this assumes they start together.)"
-  id: bank30
+  explain: "Highest priority wins, then highest router ID. Priority 0 never becomes DR or BDR. Order here: R3 (10, 8.9.8.8) > R2 (1, 8.1.8.3) > R1 (1, 3.7.3.9). (Elections are not pre-emptive: this assumes they start together.)"
+  shape: predict
+  concept: ospf-dr
+  tags: &a21
+    - ospf
+  notes: &a22
+    - Priority 1 is lower than R3's 10. Priority is compared before the router ID.
+    - "R4 has priority 0: it never becomes DR or BDR."
+    - ""
+    - Priority 1 is lower than R3's 10. Priority is compared before the router ID.
+  parts:
+    - type: mcq
+      prompt: Which router becomes the **DR**?
+      options: *a20
+      answer: 2
+      explain: "Highest priority wins, then highest router ID. Priority 0 never becomes DR or BDR. Order here: R3 (10, 8.9.8.8) > R2 (1, 8.1.8.3) > R1 (1, 3.7.3.9). (Elections are not pre-emptive: this assumes they start together.)"
+      shape: predict
+      concept: ospf-dr
+      tags: *a21
+      notes: *a22
+    - type: mcq
+      prompt: Later, **R3** (the DR) loses power. Which router is DR now?
+      options:
+        - R1
+        - R4
+        - R3
+        - R2
+      answer: 3
+      explain: "The BDR (R2) takes over as DR at once; that is what the BDR is for. A new BDR is then elected among the rest. Nothing pre-empts: even a higher priority router joining later waits."
+      notes:
+        - R1 is not the BDR. The BDR is promoted, there is no new DR election.
+        - "R4 has priority 0: never DR or BDR."
+        - R3 is down, so it cannot be DR.
+        - ""
+  id: bank20
   level: 2
   source: ospf-dr
 - type: mcq
@@ -758,127 +801,118 @@
     R1# show ip ospf neighbor
     (no output)
     ```
-    Why is there no FULL adjacency?
-  options:
+  options: &a23
     - Both routers have the same router ID
     - Authentication is on only on R2
     - Hello/dead timers do not match
     - R2's interface is passive, so it sends no hellos
   answer: 2
-  explain: "Hello/dead timers do not match. Neighbours must agree on: area, subnet/mask, hello/dead timers, authentication, MTU (else EXSTART), and have unique router IDs; passive interfaces send no hellos."
+  explain: "Hello and dead timers are carried in every hello and must match exactly, or the hello is ignored. The evidence: different Hello/Dead values in show ip ospf interface."
   tags:
     - ospf
   level: 4
-  id: bank31
+  notes: &a24
+    - If it were this, you would see the same Router ID on both sides (and DUP_RTRID logs). Look again at the evidence.
+    - If it were this, you would see an authentication line on one side only. Look again at the evidence.
+    - ""
+    - If it were this, you would see "No Hellos (Passive interface)" on one side. Look again at the evidence.
+  shape: diagnose
+  concept: ts-ospf-neighbor
+  parts:
+    - type: mcq
+      prompt: Why is there no FULL adjacency?
+      options: *a23
+      answer: 2
+      notes: *a24
+      explain: "Hello and dead timers are carried in every hello and must match exactly, or the hello is ignored. The evidence: different Hello/Dead values in show ip ospf interface."
+    - type: mcq
+      prompt: What fixes it?
+      options:
+        - Set a unique router-id and clear ip ospf process
+        - Set the same ip ospf hello-interval (and dead-interval) on both sides
+        - Configure the same authentication on both sides
+        - no passive-interface on that interface
+      answer: 1
+      notes:
+        - "That fixes a different fault: the same Router ID on both sides (and DUP_RTRID logs)."
+        - ""
+        - "That fixes a different fault: an authentication line on one side only."
+        - 'That fixes a different fault: "No Hellos (Passive interface)" on one side.'
+      explain: Set the same ip ospf hello-interval (and dead-interval) on both sides. Hello and dead timers are carried in every hello and must match exactly, or the hello is ignored.
+  id: bank21
   source: ts-ospf-neighbor
 - type: lab
   lab: ccna-routing
-  prompt: "With OSPF on all links and no static routes: today **R3** reaches 192.168.10.0/24 over the direct R1-R3 link. Make it go **via R2 (10.0.23.1)** instead by setting OSPF cost **160** on R3 eth2. Confirm with traceroute from SRV1."
+  prompt: "With OSPF on all links and no static routes: today **R1** reaches 192.168.30.0/24 over the direct R1-R3 link. Make it go **via R2 (10.0.12.2)** instead by setting OSPF cost **99** on R1 eth2. Confirm with traceroute from PC1."
   checks:
-    - node: R3
+    - node: R1
       command: show ip ospf interface eth2
-      expect: "Cost: 160\\b"
-      label: R3 eth2 has OSPF cost 160
-    - node: R3
+      expect: "Cost: 99\\b"
+      label: R1 eth2 has OSPF cost 99
+    - node: R1
       command: show ip route
-      expect: O>\* 192\.168\.10\.0/24 .*via 10\.0\.23\.1
-      label: R3 now reaches 192.168.10.0/24 via R2
-    - node: SRV1
-      command: ping 192.168.10.10
+      expect: O>\* 192\.168\.30\.0/24 .*via 10\.0\.12\.2
+      label: R1 now reaches 192.168.30.0/24 via R2
+    - node: PC1
+      command: ping 192.168.30.50
       expect: "[1-9] packets received"
-      label: SRV1 still reaches PC1
+      label: PC1 still reaches SRV1
   hints:
-    - "R3: interface eth2 / ip ospf cost 160"
+    - "R1: interface eth2 / ip ospf cost 99"
     - "Path costs: direct = cost(eth2) + LAN (10); via R2 = 10 + 10 + LAN (10) = 30. Default cost per link here is 10."
   level: 4
   tags:
     - ospf
-  id: bank32
+  id: bank22
   source: lab-ospf-cost
 - type: lab
   lab: ccna-routing
-  prompt: "With OSPF on all links and no static routes: today **R3** reaches 192.168.10.0/24 over the direct R1-R3 link. Make it go **via R2 (10.0.23.1)** instead by setting OSPF cost **185** on R3 eth2. Confirm with traceroute from SRV1."
+  prompt: OSPF should be running (area 0 on the router links). Set **R1**'s OSPF router ID to **41.10.96.212** and make it take effect. Its neighbours must come back to FULL.
   checks:
-    - node: R3
-      command: show ip ospf interface eth2
-      expect: "Cost: 185\\b"
-      label: R3 eth2 has OSPF cost 185
-    - node: R3
-      command: show ip route
-      expect: O>\* 192\.168\.10\.0/24 .*via 10\.0\.23\.1
-      label: R3 now reaches 192.168.10.0/24 via R2
-    - node: SRV1
-      command: ping 192.168.10.10
-      expect: "[1-9] packets received"
-      label: SRV1 still reaches PC1
-  hints:
-    - "R3: interface eth2 / ip ospf cost 185"
-    - "Path costs: direct = cost(eth2) + LAN (10); via R2 = 10 + 10 + LAN (10) = 30. Default cost per link here is 10."
-  level: 4
-  tags:
-    - ospf
-  id: bank33
-  source: lab-ospf-cost
-- type: lab
-  lab: ccna-routing
-  prompt: OSPF should be running (area 0 on the router links). Set **R3**'s OSPF router ID to **76.146.71.3** and make it take effect. Its neighbours must come back to FULL.
-  checks:
-    - node: R3
+    - node: R1
       command: show ip ospf
-      expect: "Router ID: 76\\.146\\.71\\.3"
-      label: R3's router ID is 76.146.71.3
-    - node: R3
+      expect: "Router ID: 41\\.10\\.96\\.212"
+      label: R1's router ID is 41.10.96.212
+    - node: R1
       command: show ip ospf neighbor
       expect: Full/
-      label: R3 has a FULL neighbour again
+      label: R1 has a FULL neighbour again
   hints:
-    - "R3: configure terminal / router ospf / ospf router-id 76.146.71.3"
+    - "R1: configure terminal / router ospf / ospf router-id 41.10.96.212"
     - "Then in enable mode: clear ip ospf process"
     - "If OSPF is not running yet: router ospf / network 10.0.0.0/16 area 0 on every router"
   level: 3
   tags:
     - ospf
-  id: bank34
-  source: lab-ospf-rid
-- type: lab
-  lab: ccna-routing
-  prompt: OSPF should be running (area 0 on the router links). Set **R3**'s OSPF router ID to **90.149.2.133** and make it take effect. Its neighbours must come back to FULL.
-  checks:
-    - node: R3
-      command: show ip ospf
-      expect: "Router ID: 90\\.149\\.2\\.133"
-      label: R3's router ID is 90.149.2.133
-    - node: R3
-      command: show ip ospf neighbor
-      expect: Full/
-      label: R3 has a FULL neighbour again
-  hints:
-    - "R3: configure terminal / router ospf / ospf router-id 90.149.2.133"
-    - "Then in enable mode: clear ip ospf process"
-    - "If OSPF is not running yet: router ospf / network 10.0.0.0/16 area 0 on every router"
-  level: 3
-  tags:
-    - ospf
-  id: bank35
+  id: bank23
   source: lab-ospf-rid
 - type: mcq
   prompt: |-
     Four routers come up at the same time on one Ethernet segment:
 
-    - R1: priority 1, router ID 4.1.4.8
-    - R2: priority 1, router ID 6.3.3.7
-    - R3: priority 1, router ID 2.7.9.5
-    - R4: priority 10, router ID 8.3.8.1
+    - R1: priority 1, router ID 1.6.6.2
+    - R2: priority 255, router ID 8.3.6.9
+    - R3: priority 255, router ID 7.8.9.4
+    - R4: priority 10, router ID 4.4.8.7
 
     Which router becomes the **BDR**?
   options:
-    - R1
+    - R4
     - R2
     - R3
-    - R4
-  answer: 1
-  explain: "Highest priority wins, then highest router ID. Priority 0 never becomes DR or BDR. (Elections are not pre-emptive: this assumes they start together.)"
-  id: bank36
+    - R1
+  answer: 2
+  explain: "Highest priority wins, then highest router ID. Priority 0 never becomes DR or BDR. Order here: R2 (255, 8.3.6.9) > R3 (255, 7.8.9.4) > R4 (10, 4.4.8.7) > R1 (1, 1.6.6.2). (Elections are not pre-emptive: this assumes they start together.)"
+  shape: predict
+  concept: ospf-dr
+  tags:
+    - ospf
+  notes:
+    - Priority 10 is lower than R3's 255. Priority is compared before the router ID.
+    - R2 has the best priority/router ID, so it becomes the DR, not the BDR. The BDR is the runner-up.
+    - ""
+    - Priority 1 is lower than R3's 255. Priority is compared before the router ID.
+  id: bank24
   level: 2
   source: ospf-dr
 - type: mcq
@@ -905,27 +939,54 @@
     R1# show ip ospf neighbor
     (no output)
     ```
-    Why is there no FULL adjacency?
-  options:
-    - MTU mismatch (stuck in EXSTART/EXCHANGE)
+  options: &a25
+    - "MTU mismatch: the neighbours get stuck in EXSTART/EXCHANGE"
     - Hello/dead timers do not match
     - The interfaces are in different areas
     - Both routers have the same router ID
   answer: 2
-  explain: "The interfaces are in different areas. Neighbours must agree on: area, subnet/mask, hello/dead timers, authentication, MTU (else EXSTART), and have unique router IDs; passive interfaces send no hellos."
+  explain: "The area ID is in the hello header; routers in different areas on one link discard each other's hellos. The evidence: different Area numbers on the two interfaces."
   tags:
     - ospf
   level: 4
-  id: bank37
+  notes: &a26
+    - If it were this, you would see IP MTU values that differ, and the neighbour stuck in EXSTART/EXCHANGE. Look again at the evidence.
+    - If it were this, you would see different Hello/Dead values in show ip ospf interface. Look again at the evidence.
+    - ""
+    - If it were this, you would see the same Router ID on both sides (and DUP_RTRID logs). Look again at the evidence.
+  shape: diagnose
+  concept: ts-ospf-neighbor
+  parts:
+    - type: mcq
+      prompt: Why is there no FULL adjacency?
+      options: *a25
+      answer: 2
+      notes: *a26
+      explain: "The area ID is in the hello header; routers in different areas on one link discard each other's hellos. The evidence: different Area numbers on the two interfaces."
+    - type: mcq
+      prompt: What fixes it?
+      options:
+        - Set a unique router-id and clear ip ospf process
+        - Set the same MTU on both interfaces (or ip ospf mtu-ignore)
+        - Set the same ip ospf hello-interval (and dead-interval) on both sides
+        - Put both interfaces in the same area
+      answer: 3
+      notes:
+        - "That fixes a different fault: the same Router ID on both sides (and DUP_RTRID logs)."
+        - "That fixes a different fault: IP MTU values that differ, and the neighbour stuck in EXSTART/EXCHANGE."
+        - "That fixes a different fault: different Hello/Dead values in show ip ospf interface."
+        - ""
+      explain: Put both interfaces in the same area. The area ID is in the hello header; routers in different areas on one link discard each other's hellos.
+  id: bank25
   source: ts-ospf-neighbor
 - type: lab
   lab: ccna-routing
-  prompt: "With OSPF on all links and no static routes: today **R1** reaches 192.168.30.0/24 over the direct R1-R3 link. Make it go **via R2 (10.0.12.2)** instead by setting OSPF cost **172** on R1 eth2. Confirm with traceroute from PC1."
+  prompt: "With OSPF on all links and no static routes: today **R1** reaches 192.168.30.0/24 over the direct R1-R3 link. Make it go **via R2 (10.0.12.2)** instead by setting OSPF cost **30** on R1 eth2. Confirm with traceroute from PC1."
   checks:
     - node: R1
       command: show ip ospf interface eth2
-      expect: "Cost: 172\\b"
-      label: R1 eth2 has OSPF cost 172
+      expect: "Cost: 30\\b"
+      label: R1 eth2 has OSPF cost 30
     - node: R1
       command: show ip route
       expect: O>\* 192\.168\.30\.0/24 .*via 10\.0\.12\.2
@@ -935,873 +996,76 @@
       expect: "[1-9] packets received"
       label: PC1 still reaches SRV1
   hints:
-    - "R1: interface eth2 / ip ospf cost 172"
+    - "R1: interface eth2 / ip ospf cost 30"
     - "Path costs: direct = cost(eth2) + LAN (10); via R2 = 10 + 10 + LAN (10) = 30. Default cost per link here is 10."
   level: 4
   tags:
     - ospf
-  id: bank38
+  id: bank26
   source: lab-ospf-cost
 - type: lab
   lab: ccna-routing
-  prompt: "With OSPF on all links and no static routes: today **R1** reaches 192.168.30.0/24 over the direct R1-R3 link. Make it go **via R2 (10.0.12.2)** instead by setting OSPF cost **82** on R1 eth2. Confirm with traceroute from PC1."
-  checks:
-    - node: R1
-      command: show ip ospf interface eth2
-      expect: "Cost: 82\\b"
-      label: R1 eth2 has OSPF cost 82
-    - node: R1
-      command: show ip route
-      expect: O>\* 192\.168\.30\.0/24 .*via 10\.0\.12\.2
-      label: R1 now reaches 192.168.30.0/24 via R2
-    - node: PC1
-      command: ping 192.168.30.50
-      expect: "[1-9] packets received"
-      label: PC1 still reaches SRV1
-  hints:
-    - "R1: interface eth2 / ip ospf cost 82"
-    - "Path costs: direct = cost(eth2) + LAN (10); via R2 = 10 + 10 + LAN (10) = 30. Default cost per link here is 10."
-  level: 4
-  tags:
-    - ospf
-  id: bank39
-  source: lab-ospf-cost
-- type: lab
-  lab: ccna-routing
-  prompt: OSPF should be running (area 0 on the router links). Set **R1**'s OSPF router ID to **83.250.47.102** and make it take effect. Its neighbours must come back to FULL.
+  prompt: OSPF should be running (area 0 on the router links). Set **R1**'s OSPF router ID to **1.161.160.32** and make it take effect. Its neighbours must come back to FULL.
   checks:
     - node: R1
       command: show ip ospf
-      expect: "Router ID: 83\\.250\\.47\\.102"
-      label: R1's router ID is 83.250.47.102
+      expect: "Router ID: 1\\.161\\.160\\.32"
+      label: R1's router ID is 1.161.160.32
     - node: R1
       command: show ip ospf neighbor
       expect: Full/
       label: R1 has a FULL neighbour again
   hints:
-    - "R1: configure terminal / router ospf / ospf router-id 83.250.47.102"
+    - "R1: configure terminal / router ospf / ospf router-id 1.161.160.32"
     - "Then in enable mode: clear ip ospf process"
     - "If OSPF is not running yet: router ospf / network 10.0.0.0/16 area 0 on every router"
   level: 3
   tags:
     - ospf
-  id: bank40
+  id: bank27
   source: lab-ospf-rid
 - type: lab
   lab: ccna-routing
-  prompt: OSPF should be running (area 0 on the router links). Set **R1**'s OSPF router ID to **31.104.29.74** and make it take effect. Its neighbours must come back to FULL.
+  prompt: "With OSPF on all links and no static routes: today **R1** reaches 192.168.30.0/24 over the direct R1-R3 link. Make it go **via R2 (10.0.12.2)** instead by setting OSPF cost **35** on R1 eth2. Confirm with traceroute from PC1."
+  checks:
+    - node: R1
+      command: show ip ospf interface eth2
+      expect: "Cost: 35\\b"
+      label: R1 eth2 has OSPF cost 35
+    - node: R1
+      command: show ip route
+      expect: O>\* 192\.168\.30\.0/24 .*via 10\.0\.12\.2
+      label: R1 now reaches 192.168.30.0/24 via R2
+    - node: PC1
+      command: ping 192.168.30.50
+      expect: "[1-9] packets received"
+      label: PC1 still reaches SRV1
+  hints:
+    - "R1: interface eth2 / ip ospf cost 35"
+    - "Path costs: direct = cost(eth2) + LAN (10); via R2 = 10 + 10 + LAN (10) = 30. Default cost per link here is 10."
+  level: 4
+  tags:
+    - ospf
+  id: bank28
+  source: lab-ospf-cost
+- type: lab
+  lab: ccna-routing
+  prompt: OSPF should be running (area 0 on the router links). Set **R1**'s OSPF router ID to **4.81.42.56** and make it take effect. Its neighbours must come back to FULL.
   checks:
     - node: R1
       command: show ip ospf
-      expect: "Router ID: 31\\.104\\.29\\.74"
-      label: R1's router ID is 31.104.29.74
+      expect: "Router ID: 4\\.81\\.42\\.56"
+      label: R1's router ID is 4.81.42.56
     - node: R1
       command: show ip ospf neighbor
       expect: Full/
       label: R1 has a FULL neighbour again
   hints:
-    - "R1: configure terminal / router ospf / ospf router-id 31.104.29.74"
+    - "R1: configure terminal / router ospf / ospf router-id 4.81.42.56"
     - "Then in enable mode: clear ip ospf process"
     - "If OSPF is not running yet: router ospf / network 10.0.0.0/16 area 0 on every router"
   level: 3
   tags:
     - ospf
-  id: bank41
+  id: bank29
   source: lab-ospf-rid
-- type: mcq
-  prompt: |-
-    Four routers come up at the same time on one Ethernet segment:
-
-    - R1: priority 1, router ID 1.6.6.2
-    - R2: priority 255, router ID 8.3.6.9
-    - R3: priority 255, router ID 7.8.9.4
-    - R4: priority 10, router ID 4.4.8.7
-
-    Which router becomes the **BDR**?
-  options:
-    - R4
-    - R2
-    - R3
-    - R1
-  answer: 2
-  explain: "Highest priority wins, then highest router ID. Priority 0 never becomes DR or BDR. (Elections are not pre-emptive: this assumes they start together.)"
-  id: bank42
-  level: 2
-  source: ospf-dr
-- type: mcq
-  prompt: |-
-    R1 and R2 should be OSPF neighbours on G0/1.
-
-    ```
-    R1# show ip ospf interface g0/1
-    GigabitEthernet0/1 is up, line protocol is up
-      Internet Address 10.0.12.1/30, Area 0
-      Router ID 1.1.1.1, Network Type BROADCAST, Cost: 1
-      Timer intervals configured, Hello 10, Dead 40
-      IP MTU 1500
-    ```
-    ```
-    R2# show ip ospf interface g0/1
-    GigabitEthernet0/1 is up, line protocol is up
-      Internet Address 10.0.12.2/30, Area 0
-      Router ID 2.2.2.2, Network Type BROADCAST, Cost: 1
-      Timer intervals configured, Hello 10, Dead 40
-      IP MTU 1500
-      Simple password authentication enabled
-    ```
-    ```
-    R1# show ip ospf neighbor
-    (no output)
-    ```
-    Why is there no FULL adjacency?
-  options:
-    - R2's interface is passive, so it sends no hellos
-    - Both routers have the same router ID
-    - Authentication is on only on R2
-    - MTU mismatch (stuck in EXSTART/EXCHANGE)
-  answer: 2
-  explain: "Authentication is on only on R2. Neighbours must agree on: area, subnet/mask, hello/dead timers, authentication, MTU (else EXSTART), and have unique router IDs; passive interfaces send no hellos."
-  tags:
-    - ospf
-  level: 4
-  id: bank43
-  source: ts-ospf-neighbor
-- type: lab
-  lab: ccna-routing
-  prompt: "With OSPF on all links and no static routes: today **R3** reaches 192.168.10.0/24 over the direct R1-R3 link. Make it go **via R2 (10.0.23.1)** instead by setting OSPF cost **133** on R3 eth2. Confirm with traceroute from SRV1."
-  checks:
-    - node: R3
-      command: show ip ospf interface eth2
-      expect: "Cost: 133\\b"
-      label: R3 eth2 has OSPF cost 133
-    - node: R3
-      command: show ip route
-      expect: O>\* 192\.168\.10\.0/24 .*via 10\.0\.23\.1
-      label: R3 now reaches 192.168.10.0/24 via R2
-    - node: SRV1
-      command: ping 192.168.10.10
-      expect: "[1-9] packets received"
-      label: SRV1 still reaches PC1
-  hints:
-    - "R3: interface eth2 / ip ospf cost 133"
-    - "Path costs: direct = cost(eth2) + LAN (10); via R2 = 10 + 10 + LAN (10) = 30. Default cost per link here is 10."
-  level: 4
-  tags:
-    - ospf
-  id: bank44
-  source: lab-ospf-cost
-- type: lab
-  lab: ccna-routing
-  prompt: "With OSPF on all links and no static routes: today **R1** reaches 192.168.30.0/24 over the direct R1-R3 link. Make it go **via R2 (10.0.12.2)** instead by setting OSPF cost **33** on R1 eth2. Confirm with traceroute from PC1."
-  checks:
-    - node: R1
-      command: show ip ospf interface eth2
-      expect: "Cost: 33\\b"
-      label: R1 eth2 has OSPF cost 33
-    - node: R1
-      command: show ip route
-      expect: O>\* 192\.168\.30\.0/24 .*via 10\.0\.12\.2
-      label: R1 now reaches 192.168.30.0/24 via R2
-    - node: PC1
-      command: ping 192.168.30.50
-      expect: "[1-9] packets received"
-      label: PC1 still reaches SRV1
-  hints:
-    - "R1: interface eth2 / ip ospf cost 33"
-    - "Path costs: direct = cost(eth2) + LAN (10); via R2 = 10 + 10 + LAN (10) = 30. Default cost per link here is 10."
-  level: 4
-  tags:
-    - ospf
-  id: bank45
-  source: lab-ospf-cost
-- type: lab
-  lab: ccna-routing
-  prompt: OSPF should be running (area 0 on the router links). Set **R3**'s OSPF router ID to **61.138.48.120** and make it take effect. Its neighbours must come back to FULL.
-  checks:
-    - node: R3
-      command: show ip ospf
-      expect: "Router ID: 61\\.138\\.48\\.120"
-      label: R3's router ID is 61.138.48.120
-    - node: R3
-      command: show ip ospf neighbor
-      expect: Full/
-      label: R3 has a FULL neighbour again
-  hints:
-    - "R3: configure terminal / router ospf / ospf router-id 61.138.48.120"
-    - "Then in enable mode: clear ip ospf process"
-    - "If OSPF is not running yet: router ospf / network 10.0.0.0/16 area 0 on every router"
-  level: 3
-  tags:
-    - ospf
-  id: bank46
-  source: lab-ospf-rid
-- type: lab
-  lab: ccna-routing
-  prompt: OSPF should be running (area 0 on the router links). Set **R1**'s OSPF router ID to **3.43.184.218** and make it take effect. Its neighbours must come back to FULL.
-  checks:
-    - node: R1
-      command: show ip ospf
-      expect: "Router ID: 3\\.43\\.184\\.218"
-      label: R1's router ID is 3.43.184.218
-    - node: R1
-      command: show ip ospf neighbor
-      expect: Full/
-      label: R1 has a FULL neighbour again
-  hints:
-    - "R1: configure terminal / router ospf / ospf router-id 3.43.184.218"
-    - "Then in enable mode: clear ip ospf process"
-    - "If OSPF is not running yet: router ospf / network 10.0.0.0/16 area 0 on every router"
-  level: 3
-  tags:
-    - ospf
-  id: bank47
-  source: lab-ospf-rid
-- type: mcq
-  prompt: |-
-    Four routers come up at the same time on one Ethernet segment:
-
-    - R1: priority 1, router ID 1.3.2.2
-    - R2: priority 0, router ID 2.6.7.2
-    - R3: priority 1, router ID 6.6.8.8
-    - R4: priority 1, router ID 4.1.5.9
-
-    Which router becomes the **DR**?
-  options:
-    - R4
-    - R1
-    - R3
-    - R2
-  answer: 2
-  explain: "Highest priority wins, then highest router ID. Priority 0 never becomes DR or BDR. (Elections are not pre-emptive: this assumes they start together.)"
-  id: bank48
-  level: 2
-  source: ospf-dr
-- type: mcq
-  prompt: |-
-    R1 and R2 should be OSPF neighbours on G0/1.
-
-    ```
-    R1# show ip ospf interface g0/1
-    GigabitEthernet0/1 is up, line protocol is up
-      Internet Address 10.0.12.1/30, Area 0
-      Router ID 1.1.1.1, Network Type BROADCAST, Cost: 1
-      Timer intervals configured, Hello 5, Dead 20
-      IP MTU 1500
-    ```
-    ```
-    R2# show ip ospf interface g0/1
-    GigabitEthernet0/1 is up, line protocol is up
-      Internet Address 10.0.12.2/30, Area 0
-      Router ID 2.2.2.2, Network Type BROADCAST, Cost: 1
-      Timer intervals configured, Hello 5, Dead 20
-      IP MTU 1500
-      Simple password authentication enabled
-    ```
-    ```
-    R1# show ip ospf neighbor
-    (no output)
-    ```
-    Why is there no FULL adjacency?
-  options:
-    - MTU mismatch (stuck in EXSTART/EXCHANGE)
-    - Both routers have the same router ID
-    - The two interfaces are in different subnets
-    - Authentication is on only on R2
-  answer: 3
-  explain: "Authentication is on only on R2. Neighbours must agree on: area, subnet/mask, hello/dead timers, authentication, MTU (else EXSTART), and have unique router IDs; passive interfaces send no hellos."
-  tags:
-    - ospf
-  level: 4
-  id: bank49
-  source: ts-ospf-neighbor
-- type: lab
-  lab: ccna-routing
-  prompt: "With OSPF on all links and no static routes: today **R1** reaches 192.168.30.0/24 over the direct R1-R3 link. Make it go **via R2 (10.0.12.2)** instead by setting OSPF cost **116** on R1 eth2. Confirm with traceroute from PC1."
-  checks:
-    - node: R1
-      command: show ip ospf interface eth2
-      expect: "Cost: 116\\b"
-      label: R1 eth2 has OSPF cost 116
-    - node: R1
-      command: show ip route
-      expect: O>\* 192\.168\.30\.0/24 .*via 10\.0\.12\.2
-      label: R1 now reaches 192.168.30.0/24 via R2
-    - node: PC1
-      command: ping 192.168.30.50
-      expect: "[1-9] packets received"
-      label: PC1 still reaches SRV1
-  hints:
-    - "R1: interface eth2 / ip ospf cost 116"
-    - "Path costs: direct = cost(eth2) + LAN (10); via R2 = 10 + 10 + LAN (10) = 30. Default cost per link here is 10."
-  level: 4
-  tags:
-    - ospf
-  id: bank50
-  source: lab-ospf-cost
-- type: lab
-  lab: ccna-routing
-  prompt: "With OSPF on all links and no static routes: today **R1** reaches 192.168.30.0/24 over the direct R1-R3 link. Make it go **via R2 (10.0.12.2)** instead by setting OSPF cost **161** on R1 eth2. Confirm with traceroute from PC1."
-  checks:
-    - node: R1
-      command: show ip ospf interface eth2
-      expect: "Cost: 161\\b"
-      label: R1 eth2 has OSPF cost 161
-    - node: R1
-      command: show ip route
-      expect: O>\* 192\.168\.30\.0/24 .*via 10\.0\.12\.2
-      label: R1 now reaches 192.168.30.0/24 via R2
-    - node: PC1
-      command: ping 192.168.30.50
-      expect: "[1-9] packets received"
-      label: PC1 still reaches SRV1
-  hints:
-    - "R1: interface eth2 / ip ospf cost 161"
-    - "Path costs: direct = cost(eth2) + LAN (10); via R2 = 10 + 10 + LAN (10) = 30. Default cost per link here is 10."
-  level: 4
-  tags:
-    - ospf
-  id: bank51
-  source: lab-ospf-cost
-- type: lab
-  lab: ccna-routing
-  prompt: OSPF should be running (area 0 on the router links). Set **R3**'s OSPF router ID to **13.98.89.214** and make it take effect. Its neighbours must come back to FULL.
-  checks:
-    - node: R3
-      command: show ip ospf
-      expect: "Router ID: 13\\.98\\.89\\.214"
-      label: R3's router ID is 13.98.89.214
-    - node: R3
-      command: show ip ospf neighbor
-      expect: Full/
-      label: R3 has a FULL neighbour again
-  hints:
-    - "R3: configure terminal / router ospf / ospf router-id 13.98.89.214"
-    - "Then in enable mode: clear ip ospf process"
-    - "If OSPF is not running yet: router ospf / network 10.0.0.0/16 area 0 on every router"
-  level: 3
-  tags:
-    - ospf
-  id: bank52
-  source: lab-ospf-rid
-- type: lab
-  lab: ccna-routing
-  prompt: OSPF should be running (area 0 on the router links). Set **R1**'s OSPF router ID to **51.67.184.237** and make it take effect. Its neighbours must come back to FULL.
-  checks:
-    - node: R1
-      command: show ip ospf
-      expect: "Router ID: 51\\.67\\.184\\.237"
-      label: R1's router ID is 51.67.184.237
-    - node: R1
-      command: show ip ospf neighbor
-      expect: Full/
-      label: R1 has a FULL neighbour again
-  hints:
-    - "R1: configure terminal / router ospf / ospf router-id 51.67.184.237"
-    - "Then in enable mode: clear ip ospf process"
-    - "If OSPF is not running yet: router ospf / network 10.0.0.0/16 area 0 on every router"
-  level: 3
-  tags:
-    - ospf
-  id: bank53
-  source: lab-ospf-rid
-- type: mcq
-  prompt: |-
-    Four routers come up at the same time on one Ethernet segment:
-
-    - R1: priority 255, router ID 2.2.2.7
-    - R2: priority 0, router ID 9.3.1.8
-    - R3: priority 0, router ID 7.3.5.3
-    - R4: priority 255, router ID 1.7.1.4
-
-    Which router becomes the **DR**?
-  options:
-    - R1
-    - R4
-    - R3
-    - R2
-  answer: 0
-  explain: "Highest priority wins, then highest router ID. Priority 0 never becomes DR or BDR. (Elections are not pre-emptive: this assumes they start together.)"
-  id: bank54
-  level: 2
-  source: ospf-dr
-- type: mcq
-  prompt: |-
-    R1 and R2 should be OSPF neighbours on G0/1.
-
-    ```
-    R1# show ip ospf interface g0/1
-    GigabitEthernet0/1 is up, line protocol is up
-      Internet Address 10.0.12.1/30, Area 0
-      Router ID 1.1.1.1, Network Type BROADCAST, Cost: 1
-      Timer intervals configured, Hello 5, Dead 20
-      IP MTU 1500
-    ```
-    ```
-    R2# show ip ospf interface g0/1
-    GigabitEthernet0/1 is up, line protocol is up
-      Internet Address 10.0.12.2/30, Area 0
-      Router ID 1.1.1.1, Network Type BROADCAST, Cost: 1
-      Timer intervals configured, Hello 5, Dead 20
-      IP MTU 1500
-    ```
-    ```
-    R1# show ip ospf neighbor
-    (no output)
-    ```
-    Why is there no FULL adjacency?
-  options:
-    - Authentication is on only on R2
-    - Both routers have the same router ID
-    - MTU mismatch (stuck in EXSTART/EXCHANGE)
-    - The interfaces are in different areas
-  answer: 1
-  explain: "Both routers have the same router ID. Neighbours must agree on: area, subnet/mask, hello/dead timers, authentication, MTU (else EXSTART), and have unique router IDs; passive interfaces send no hellos."
-  tags:
-    - ospf
-  level: 4
-  id: bank55
-  source: ts-ospf-neighbor
-- type: lab
-  lab: ccna-routing
-  prompt: "With OSPF on all links and no static routes: today **R3** reaches 192.168.10.0/24 over the direct R1-R3 link. Make it go **via R2 (10.0.23.1)** instead by setting OSPF cost **123** on R3 eth2. Confirm with traceroute from SRV1."
-  checks:
-    - node: R3
-      command: show ip ospf interface eth2
-      expect: "Cost: 123\\b"
-      label: R3 eth2 has OSPF cost 123
-    - node: R3
-      command: show ip route
-      expect: O>\* 192\.168\.10\.0/24 .*via 10\.0\.23\.1
-      label: R3 now reaches 192.168.10.0/24 via R2
-    - node: SRV1
-      command: ping 192.168.10.10
-      expect: "[1-9] packets received"
-      label: SRV1 still reaches PC1
-  hints:
-    - "R3: interface eth2 / ip ospf cost 123"
-    - "Path costs: direct = cost(eth2) + LAN (10); via R2 = 10 + 10 + LAN (10) = 30. Default cost per link here is 10."
-  level: 4
-  tags:
-    - ospf
-  id: bank56
-  source: lab-ospf-cost
-- type: lab
-  lab: ccna-routing
-  prompt: "With OSPF on all links and no static routes: today **R1** reaches 192.168.30.0/24 over the direct R1-R3 link. Make it go **via R2 (10.0.12.2)** instead by setting OSPF cost **34** on R1 eth2. Confirm with traceroute from PC1."
-  checks:
-    - node: R1
-      command: show ip ospf interface eth2
-      expect: "Cost: 34\\b"
-      label: R1 eth2 has OSPF cost 34
-    - node: R1
-      command: show ip route
-      expect: O>\* 192\.168\.30\.0/24 .*via 10\.0\.12\.2
-      label: R1 now reaches 192.168.30.0/24 via R2
-    - node: PC1
-      command: ping 192.168.30.50
-      expect: "[1-9] packets received"
-      label: PC1 still reaches SRV1
-  hints:
-    - "R1: interface eth2 / ip ospf cost 34"
-    - "Path costs: direct = cost(eth2) + LAN (10); via R2 = 10 + 10 + LAN (10) = 30. Default cost per link here is 10."
-  level: 4
-  tags:
-    - ospf
-  id: bank57
-  source: lab-ospf-cost
-- type: lab
-  lab: ccna-routing
-  prompt: OSPF should be running (area 0 on the router links). Set **R2**'s OSPF router ID to **77.211.159.210** and make it take effect. Its neighbours must come back to FULL.
-  checks:
-    - node: R2
-      command: show ip ospf
-      expect: "Router ID: 77\\.211\\.159\\.210"
-      label: R2's router ID is 77.211.159.210
-    - node: R2
-      command: show ip ospf neighbor
-      expect: Full/
-      label: R2 has a FULL neighbour again
-  hints:
-    - "R2: configure terminal / router ospf / ospf router-id 77.211.159.210"
-    - "Then in enable mode: clear ip ospf process"
-    - "If OSPF is not running yet: router ospf / network 10.0.0.0/16 area 0 on every router"
-  level: 3
-  tags:
-    - ospf
-  id: bank58
-  source: lab-ospf-rid
-- type: lab
-  lab: ccna-routing
-  prompt: OSPF should be running (area 0 on the router links). Set **R3**'s OSPF router ID to **55.136.196.80** and make it take effect. Its neighbours must come back to FULL.
-  checks:
-    - node: R3
-      command: show ip ospf
-      expect: "Router ID: 55\\.136\\.196\\.80"
-      label: R3's router ID is 55.136.196.80
-    - node: R3
-      command: show ip ospf neighbor
-      expect: Full/
-      label: R3 has a FULL neighbour again
-  hints:
-    - "R3: configure terminal / router ospf / ospf router-id 55.136.196.80"
-    - "Then in enable mode: clear ip ospf process"
-    - "If OSPF is not running yet: router ospf / network 10.0.0.0/16 area 0 on every router"
-  level: 3
-  tags:
-    - ospf
-  id: bank59
-  source: lab-ospf-rid
-- type: mcq
-  prompt: |-
-    Four routers come up at the same time on one Ethernet segment:
-
-    - R1: priority 1, router ID 9.3.3.4
-    - R2: priority 255, router ID 2.2.3.9
-    - R3: priority 10, router ID 1.5.1.6
-    - R4: priority 1, router ID 8.6.7.8
-
-    Which router becomes the **BDR**?
-  options:
-    - R2
-    - R4
-    - R3
-    - R1
-  answer: 2
-  explain: "Highest priority wins, then highest router ID. Priority 0 never becomes DR or BDR. (Elections are not pre-emptive: this assumes they start together.)"
-  id: bank60
-  level: 2
-  source: ospf-dr
-- type: mcq
-  prompt: |-
-    R1 and R2 should be OSPF neighbours on G0/1.
-
-    ```
-    R1# show ip ospf interface g0/1
-    GigabitEthernet0/1 is up, line protocol is up
-      Internet Address 10.0.12.1/30, Area 0
-      Router ID 1.1.1.1, Network Type BROADCAST, Cost: 1
-      Timer intervals configured, Hello 10, Dead 40
-      IP MTU 1500
-    ```
-    ```
-    R2# show ip ospf interface g0/1
-    GigabitEthernet0/1 is up, line protocol is up
-      Internet Address 10.0.12.2/30, Area 0
-      Router ID 2.2.2.2, Network Type BROADCAST, Cost: 1
-      Timer intervals configured, Hello 10, Dead 40
-      No Hellos (Passive interface)
-      IP MTU 1500
-    ```
-    ```
-    R1# show ip ospf neighbor
-    (no output)
-    ```
-    Why is there no FULL adjacency?
-  options:
-    - The interfaces are in different areas
-    - The two interfaces are in different subnets
-    - R2's interface is passive, so it sends no hellos
-    - MTU mismatch (stuck in EXSTART/EXCHANGE)
-  answer: 2
-  explain: "R2's interface is passive, so it sends no hellos. Neighbours must agree on: area, subnet/mask, hello/dead timers, authentication, MTU (else EXSTART), and have unique router IDs; passive interfaces send no hellos."
-  tags:
-    - ospf
-  level: 4
-  id: bank61
-  source: ts-ospf-neighbor
-- type: lab
-  lab: ccna-routing
-  prompt: "With OSPF on all links and no static routes: today **R3** reaches 192.168.10.0/24 over the direct R1-R3 link. Make it go **via R2 (10.0.23.1)** instead by setting OSPF cost **93** on R3 eth2. Confirm with traceroute from SRV1."
-  checks:
-    - node: R3
-      command: show ip ospf interface eth2
-      expect: "Cost: 93\\b"
-      label: R3 eth2 has OSPF cost 93
-    - node: R3
-      command: show ip route
-      expect: O>\* 192\.168\.10\.0/24 .*via 10\.0\.23\.1
-      label: R3 now reaches 192.168.10.0/24 via R2
-    - node: SRV1
-      command: ping 192.168.10.10
-      expect: "[1-9] packets received"
-      label: SRV1 still reaches PC1
-  hints:
-    - "R3: interface eth2 / ip ospf cost 93"
-    - "Path costs: direct = cost(eth2) + LAN (10); via R2 = 10 + 10 + LAN (10) = 30. Default cost per link here is 10."
-  level: 4
-  tags:
-    - ospf
-  id: bank62
-  source: lab-ospf-cost
-- type: lab
-  lab: ccna-routing
-  prompt: "With OSPF on all links and no static routes: today **R1** reaches 192.168.30.0/24 over the direct R1-R3 link. Make it go **via R2 (10.0.12.2)** instead by setting OSPF cost **171** on R1 eth2. Confirm with traceroute from PC1."
-  checks:
-    - node: R1
-      command: show ip ospf interface eth2
-      expect: "Cost: 171\\b"
-      label: R1 eth2 has OSPF cost 171
-    - node: R1
-      command: show ip route
-      expect: O>\* 192\.168\.30\.0/24 .*via 10\.0\.12\.2
-      label: R1 now reaches 192.168.30.0/24 via R2
-    - node: PC1
-      command: ping 192.168.30.50
-      expect: "[1-9] packets received"
-      label: PC1 still reaches SRV1
-  hints:
-    - "R1: interface eth2 / ip ospf cost 171"
-    - "Path costs: direct = cost(eth2) + LAN (10); via R2 = 10 + 10 + LAN (10) = 30. Default cost per link here is 10."
-  level: 4
-  tags:
-    - ospf
-  id: bank63
-  source: lab-ospf-cost
-- type: lab
-  lab: ccna-routing
-  prompt: OSPF should be running (area 0 on the router links). Set **R1**'s OSPF router ID to **3.114.133.167** and make it take effect. Its neighbours must come back to FULL.
-  checks:
-    - node: R1
-      command: show ip ospf
-      expect: "Router ID: 3\\.114\\.133\\.167"
-      label: R1's router ID is 3.114.133.167
-    - node: R1
-      command: show ip ospf neighbor
-      expect: Full/
-      label: R1 has a FULL neighbour again
-  hints:
-    - "R1: configure terminal / router ospf / ospf router-id 3.114.133.167"
-    - "Then in enable mode: clear ip ospf process"
-    - "If OSPF is not running yet: router ospf / network 10.0.0.0/16 area 0 on every router"
-  level: 3
-  tags:
-    - ospf
-  id: bank64
-  source: lab-ospf-rid
-- type: lab
-  lab: ccna-routing
-  prompt: OSPF should be running (area 0 on the router links). Set **R3**'s OSPF router ID to **37.215.70.208** and make it take effect. Its neighbours must come back to FULL.
-  checks:
-    - node: R3
-      command: show ip ospf
-      expect: "Router ID: 37\\.215\\.70\\.208"
-      label: R3's router ID is 37.215.70.208
-    - node: R3
-      command: show ip ospf neighbor
-      expect: Full/
-      label: R3 has a FULL neighbour again
-  hints:
-    - "R3: configure terminal / router ospf / ospf router-id 37.215.70.208"
-    - "Then in enable mode: clear ip ospf process"
-    - "If OSPF is not running yet: router ospf / network 10.0.0.0/16 area 0 on every router"
-  level: 3
-  tags:
-    - ospf
-  id: bank65
-  source: lab-ospf-rid
-- type: mcq
-  prompt: |-
-    Four routers come up at the same time on one Ethernet segment:
-
-    - R1: priority 255, router ID 7.6.3.1
-    - R2: priority 1, router ID 5.2.7.7
-    - R3: priority 255, router ID 9.3.6.1
-    - R4: priority 10, router ID 1.7.6.4
-
-    Which router becomes the **BDR**?
-  options:
-    - R3
-    - R4
-    - R2
-    - R1
-  answer: 3
-  explain: "Highest priority wins, then highest router ID. Priority 0 never becomes DR or BDR. (Elections are not pre-emptive: this assumes they start together.)"
-  id: bank66
-  level: 2
-  source: ospf-dr
-- type: mcq
-  prompt: |-
-    R1 and R2 should be OSPF neighbours on G0/1.
-
-    ```
-    R1# show ip ospf interface g0/1
-    GigabitEthernet0/1 is up, line protocol is up
-      Internet Address 10.0.12.1/30, Area 0
-      Router ID 1.1.1.1, Network Type BROADCAST, Cost: 1
-      Timer intervals configured, Hello 10, Dead 40
-      IP MTU 1500
-    ```
-    ```
-    R2# show ip ospf interface g0/1
-    GigabitEthernet0/1 is up, line protocol is up
-      Internet Address 10.0.12.2/30, Area 0
-      Router ID 2.2.2.2, Network Type BROADCAST, Cost: 1
-      Timer intervals configured, Hello 10, Dead 40
-      IP MTU 9000
-    ```
-    ```
-    R1# show ip ospf neighbor
-    Neighbor ID  Pri  State        Dead Time  Address    Interface
-    2.2.2.2      1    EXSTART/DR   00:00:35   10.0.12.2  Gi0/1
-    ```
-    Why is there no FULL adjacency?
-  options:
-    - Authentication is on only on R2
-    - The interfaces are in different areas
-    - The two interfaces are in different subnets
-    - MTU mismatch (stuck in EXSTART/EXCHANGE)
-  answer: 3
-  explain: "MTU mismatch: the neighbours get stuck in EXSTART/EXCHANGE. Neighbours must agree on: area, subnet/mask, hello/dead timers, authentication, MTU (else EXSTART), and have unique router IDs; passive interfaces send no hellos."
-  tags:
-    - ospf
-  level: 4
-  id: bank67
-  source: ts-ospf-neighbor
-- type: lab
-  lab: ccna-routing
-  prompt: "With OSPF on all links and no static routes: today **R3** reaches 192.168.10.0/24 over the direct R1-R3 link. Make it go **via R2 (10.0.23.1)** instead by setting OSPF cost **151** on R3 eth2. Confirm with traceroute from SRV1."
-  checks:
-    - node: R3
-      command: show ip ospf interface eth2
-      expect: "Cost: 151\\b"
-      label: R3 eth2 has OSPF cost 151
-    - node: R3
-      command: show ip route
-      expect: O>\* 192\.168\.10\.0/24 .*via 10\.0\.23\.1
-      label: R3 now reaches 192.168.10.0/24 via R2
-    - node: SRV1
-      command: ping 192.168.10.10
-      expect: "[1-9] packets received"
-      label: SRV1 still reaches PC1
-  hints:
-    - "R3: interface eth2 / ip ospf cost 151"
-    - "Path costs: direct = cost(eth2) + LAN (10); via R2 = 10 + 10 + LAN (10) = 30. Default cost per link here is 10."
-  level: 4
-  tags:
-    - ospf
-  id: bank68
-  source: lab-ospf-cost
-- type: lab
-  lab: ccna-routing
-  prompt: "With OSPF on all links and no static routes: today **R1** reaches 192.168.30.0/24 over the direct R1-R3 link. Make it go **via R2 (10.0.12.2)** instead by setting OSPF cost **48** on R1 eth2. Confirm with traceroute from PC1."
-  checks:
-    - node: R1
-      command: show ip ospf interface eth2
-      expect: "Cost: 48\\b"
-      label: R1 eth2 has OSPF cost 48
-    - node: R1
-      command: show ip route
-      expect: O>\* 192\.168\.30\.0/24 .*via 10\.0\.12\.2
-      label: R1 now reaches 192.168.30.0/24 via R2
-    - node: PC1
-      command: ping 192.168.30.50
-      expect: "[1-9] packets received"
-      label: PC1 still reaches SRV1
-  hints:
-    - "R1: interface eth2 / ip ospf cost 48"
-    - "Path costs: direct = cost(eth2) + LAN (10); via R2 = 10 + 10 + LAN (10) = 30. Default cost per link here is 10."
-  level: 4
-  tags:
-    - ospf
-  id: bank69
-  source: lab-ospf-cost
-- type: lab
-  lab: ccna-routing
-  prompt: OSPF should be running (area 0 on the router links). Set **R2**'s OSPF router ID to **82.35.48.110** and make it take effect. Its neighbours must come back to FULL.
-  checks:
-    - node: R2
-      command: show ip ospf
-      expect: "Router ID: 82\\.35\\.48\\.110"
-      label: R2's router ID is 82.35.48.110
-    - node: R2
-      command: show ip ospf neighbor
-      expect: Full/
-      label: R2 has a FULL neighbour again
-  hints:
-    - "R2: configure terminal / router ospf / ospf router-id 82.35.48.110"
-    - "Then in enable mode: clear ip ospf process"
-    - "If OSPF is not running yet: router ospf / network 10.0.0.0/16 area 0 on every router"
-  level: 3
-  tags:
-    - ospf
-  id: bank70
-  source: lab-ospf-rid
-- type: lab
-  lab: ccna-routing
-  prompt: OSPF should be running (area 0 on the router links). Set **R3**'s OSPF router ID to **71.206.162.1** and make it take effect. Its neighbours must come back to FULL.
-  checks:
-    - node: R3
-      command: show ip ospf
-      expect: "Router ID: 71\\.206\\.162\\.1"
-      label: R3's router ID is 71.206.162.1
-    - node: R3
-      command: show ip ospf neighbor
-      expect: Full/
-      label: R3 has a FULL neighbour again
-  hints:
-    - "R3: configure terminal / router ospf / ospf router-id 71.206.162.1"
-    - "Then in enable mode: clear ip ospf process"
-    - "If OSPF is not running yet: router ospf / network 10.0.0.0/16 area 0 on every router"
-  level: 3
-  tags:
-    - ospf
-  id: bank71
-  source: lab-ospf-rid
-- type: mcq
-  prompt: |-
-    Four routers come up at the same time on one Ethernet segment:
-
-    - R1: priority 10, router ID 9.6.1.5
-    - R2: priority 0, router ID 2.7.7.4
-    - R3: priority 1, router ID 2.3.1.3
-    - R4: priority 0, router ID 9.7.6.7
-
-    Which router becomes the **DR**?
-  options:
-    - R4
-    - R1
-    - R2
-    - R3
-  answer: 1
-  explain: "Highest priority wins, then highest router ID. Priority 0 never becomes DR or BDR. (Elections are not pre-emptive: this assumes they start together.)"
-  id: bank72
-  level: 2
-  source: ospf-dr
-- type: mcq
-  prompt: |-
-    R1 and R2 should be OSPF neighbours on G0/1.
-
-    ```
-    R1# show ip ospf interface g0/1
-    GigabitEthernet0/1 is up, line protocol is up
-      Internet Address 10.0.12.1/30, Area 0
-      Router ID 1.1.1.1, Network Type BROADCAST, Cost: 1
-      Timer intervals configured, Hello 5, Dead 20
-      IP MTU 1500
-    ```
-    ```
-    R2# show ip ospf interface g0/1
-    GigabitEthernet0/1 is up, line protocol is up
-      Internet Address 10.0.12.2/30, Area 0
-      Router ID 2.2.2.2, Network Type BROADCAST, Cost: 1
-      Timer intervals configured, Hello 5, Dead 20
-      IP MTU 1400
-    ```
-    ```
-    R1# show ip ospf neighbor
-    Neighbor ID  Pri  State        Dead Time  Address    Interface
-    2.2.2.2      1    EXSTART/DR   00:00:35   10.0.12.2  Gi0/1
-    ```
-    Why is there no FULL adjacency?
-  options:
-    - Both routers have the same router ID
-    - MTU mismatch (stuck in EXSTART/EXCHANGE)
-    - Hello/dead timers do not match
-    - Authentication is on only on R2
-  answer: 1
-  explain: "MTU mismatch: the neighbours get stuck in EXSTART/EXCHANGE. Neighbours must agree on: area, subnet/mask, hello/dead timers, authentication, MTU (else EXSTART), and have unique router IDs; passive interfaces send no hellos."
-  tags:
-    - ospf
-  level: 4
-  id: bank73
-  source: ts-ospf-neighbor

@@ -12,28 +12,138 @@
      encapsulation dot1Q 20
      ip address 192.168.20.1 255.255.255.0
     ```
-    What is wrong?
-  options:
+  options: &a1
     - Every address in the pool is excluded
     - There is no ip helper-address on G0/0.20, so DISCOVER broadcasts never leave the VLAN
     - ip helper-address is on G0/1; it must be on G0/0.20, the interface facing the clients
     - The default-router is wrong
   answer: 0
-  explain: Every address in the pool is excluded. 169.254.x.x (APIPA) means no OFFER reached the client.
+  explain: "Excluded addresses are never offered; with all of them excluded there is nothing to lease. The evidence: excluded-address covering the whole pool range."
   tags:
     - dhcp
   level: 4
+  notes: &a2
+    - ""
+    - If it were this, you would see a remote DHCP server and no helper on the client-facing interface. Look again at the evidence.
+    - If it were this, you would see a helper on the uplink, none on the client subinterface. Look again at the evidence.
+    - If it were this, you would see clients with addresses but no way off the subnet. Look again at the evidence.
+  shape: diagnose
+  concept: ts-dhcp
+  parts:
+    - type: mcq
+      prompt: What is wrong?
+      options: *a1
+      answer: 0
+      notes: *a2
+      explain: "Excluded addresses are never offered; with all of them excluded there is nothing to lease. The evidence: excluded-address covering the whole pool range."
+    - type: mcq
+      prompt: What fixes it?
+      options:
+        - Move ip helper-address to G0/0.20
+        - Set default-router to the gateway address
+        - ip helper-address 10.9.9.9 on G0/0.20
+        - Shrink the excluded range (for example .1 to .10)
+      answer: 3
+      notes:
+        - "That fixes a different fault: a helper on the uplink, none on the client subinterface."
+        - "That fixes a different fault: clients with addresses but no way off the subnet."
+        - "That fixes a different fault: a remote DHCP server and no helper on the client-facing interface."
+        - ""
+      explain: Shrink the excluded range (for example .1 to .10). Excluded addresses are never offered; with all of them excluded there is nothing to lease.
   id: bank1
   source: ts-dhcp
-- type: short
-  kind: number
-  prompt: What destination port does **SNMP agent (get/set)** use?
-  answer:
-    - "161"
-  explain: "SNMP agent (get/set): UDP 161."
+- type: order
+  prompt: PCs in VLAN 30 (10.30.0.0/24) get addresses from a DHCP server at **10.99.6.42** in another subnet. R1 G0/0.30 is 10.30.0.1/24, the PCs' gateway. The server has pools for 10.10.0.0/24, 10.20.0.0/24, 10.30.0.0/24 and 10.40.0.0/24.
+  steps: &a3
+    - DISCOVER (client broadcast)
+    - OFFER (server proposes an address)
+    - REQUEST (client asks for that address)
+    - ACK (server confirms the lease)
+  explain: "DORA: Discover, Offer, Request, Acknowledge. The client keeps using broadcasts until it has an address."
+  parts:
+    - type: order
+      prompt: Put the DHCP exchange in order.
+      steps: *a3
+      explain: "DORA: Discover, Offer, Request, Acknowledge. The client keeps using broadcasts until it has an address."
+    - type: short
+      kind: text
+      prompt: What command on R1 G0/0.30 lets the PCs' DISCOVER reach 10.99.6.42?
+      answer:
+        - ip helper-address 10.99.6.42
+      explain: Routers do not forward broadcasts. ip helper-address 10.99.6.42 turns the DISCOVER into a unicast to the server, sourced from 10.30.0.1.
+    - type: mcq
+      prompt: How does the server know which pool to use?
+      options:
+        - The 10.20.0.0/24 pool
+        - The 10.10.0.0/24 pool
+        - The 10.30.0.0/24 pool
+        - The 10.40.0.0/24 pool
+      notes:
+        - The relay writes its own interface address (10.30.0.1) in the giaddr field; 10.30.0.1 is in 10.30.0.0/24, not this pool.
+        - The relay writes its own interface address (10.30.0.1) in the giaddr field; 10.30.0.1 is in 10.30.0.0/24, not this pool.
+        - ""
+        - The relay writes its own interface address (10.30.0.1) in the giaddr field; 10.30.0.1 is in 10.30.0.0/24, not this pool.
+      answer: 2
+      explain: "R1 puts 10.30.0.1 in the giaddr field. The server picks the pool whose subnet contains giaddr: 10.30.0.0/24."
+  level: 3
+  shape: order
+  concept: dhcp-walk
+  tags:
+    - dhcp
   id: bank2
-  level: 1
-  source: port-numbers
+  source: dhcp-walk
+- type: mcq
+  prompt: |-
+    Users cannot open **wiki.corp.example**. The server really is at **10.20.29.160**, and `ping 10.20.29.160` works from PC1.
+
+    PC1 ipconfig /all: DNS Servers . . . : (none)
+
+    ```
+    C:\> nslookup wiki.corp.example
+    *** Default servers are not available
+    Server:  UnKnown
+    Address: 127.0.0.1
+    ```
+  options: &a4
+    - PC1 has no DNS server configured
+    - PC1 asks a public DNS server that cannot know internal names
+    - The A record points to the wrong address
+    - The internal DNS server has no record for the name
+  notes: &a5
+    - ""
+    - "If it were this, nslookup would show Server: dns.google, and the answer is NXDOMAIN."
+    - If it were this, nslookup would show DNS answers, but with 10.20.93.30.
+    - If it were this, nslookup would show NXDOMAIN (Non-existent domain) from the internal server.
+  answer: 0
+  explain: 'The evidence: "Default servers are not available". Ping by IP works, so the network is fine; only name resolution fails.'
+  parts:
+    - type: mcq
+      prompt: What is the cause?
+      options: *a4
+      notes: *a5
+      answer: 0
+      explain: 'The evidence: "Default servers are not available". Ping by IP works, so the network is fine; only name resolution fails.'
+    - type: mcq
+      prompt: What fixes it?
+      options:
+        - Update the A record for wiki.corp.example to 10.20.29.160
+        - Set PC1's DNS server to 10.0.0.53 (fix the DHCP pool's dns-server)
+        - Add an A record for wiki.corp.example -> 10.20.29.160 on 10.0.0.53
+        - "Give PC1 a DNS server: 10.0.0.53 (dns-server in the DHCP pool)"
+      notes:
+        - That fixes a different fault (DNS answers, but with 10.20.93.30).
+        - "That fixes a different fault (Server: dns.google, and the answer is NXDOMAIN)."
+        - That fixes a different fault (NXDOMAIN (Non-existent domain) from the internal server).
+        - ""
+      answer: 3
+      explain: "Give PC1 a DNS server: 10.0.0.53 (dns-server in the DHCP pool). Then ipconfig /flushdns on the PC and test with nslookup again."
+  level: 4
+  shape: diagnose
+  concept: dns-fault
+  tags:
+    - dns
+  id: bank3
+  source: dns-fault
 - type: mcq
   prompt: |-
     PCs in VLAN 20 get 169.254.x.x addresses. The DHCP server is **10.9.9.9** in the data centre, not on R1.
@@ -48,214 +158,43 @@
      ip address 10.0.12.1 255.255.255.252
      ip helper-address 10.9.9.9
     ```
-    What is wrong?
-  options:
+  options: &a6
     - ip helper-address is on G0/1; it must be on G0/0.20, the interface facing the clients
     - The pool network (192.168.21.0) does not match the interface subnet
     - SW1's uplink to R1 is untrusted, so DHCP snooping drops the OFFERs
     - There is no ip helper-address on G0/0.20, so DISCOVER broadcasts never leave the VLAN
   answer: 0
-  explain: ip helper-address is on G0/1; it must be on G0/0.20, the interface facing the clients. 169.254.x.x (APIPA) means no OFFER reached the client.
+  explain: "The helper acts on broadcasts that ARRIVE on its interface. The clients' broadcasts arrive on G0/0.20. The evidence: a helper on the uplink, none on the client subinterface."
   tags:
     - dhcp
   level: 4
-  id: bank3
-  source: ts-dhcp
-- type: mcq
-  prompt: Which transport does **HTTP** use by default?
-  options:
-    - UDP
-    - "Neither: it runs directly over IP"
-    - TCP
-  answer: 2
-  explain: "HTTP: TCP 80."
+  notes: &a7
+    - ""
+    - If it were this, you would see a pool network that differs from the interface subnet. Look again at the evidence.
+    - If it were this, you would see snooping enabled and the uplink toward the server untrusted. Look again at the evidence.
+    - If it were this, you would see a remote DHCP server and no helper on the client-facing interface. Look again at the evidence.
+  shape: diagnose
+  concept: ts-dhcp
+  parts:
+    - type: mcq
+      prompt: What is wrong?
+      options: *a6
+      answer: 0
+      notes: *a7
+      explain: "The helper acts on broadcasts that ARRIVE on its interface. The clients' broadcasts arrive on G0/0.20. The evidence: a helper on the uplink, none on the client subinterface."
+    - type: mcq
+      prompt: What fixes it?
+      options:
+        - ip dhcp snooping trust on SW1's uplink to R1
+        - ip helper-address 10.9.9.9 on G0/0.20
+        - Move ip helper-address to G0/0.20
+        - Set network 192.168.20.0 255.255.255.0 in the pool
+      answer: 2
+      notes:
+        - "That fixes a different fault: snooping enabled and the uplink toward the server untrusted."
+        - "That fixes a different fault: a remote DHCP server and no helper on the client-facing interface."
+        - ""
+        - "That fixes a different fault: a pool network that differs from the interface subnet."
+      explain: Move ip helper-address to G0/0.20. The helper acts on broadcasts that ARRIVE on its interface. The clients' broadcasts arrive on G0/0.20.
   id: bank4
-  level: 1
-  source: port-numbers
-- type: mcq
-  prompt: |-
-    PCs in VLAN 20 get 169.254.x.x addresses. R1 is the DHCP server.
-
-    ```
-    R1# show running-config | section interface|dhcp
-    ip dhcp excluded-address 192.168.20.1 192.168.20.10
-    ip dhcp pool VLAN20
-     network 192.168.20.0 255.255.255.0
-     default-router 192.168.20.1
-    interface G0/0.20
-     encapsulation dot1Q 20
-     ip address 192.168.20.1 255.255.255.0
-    ```
-    ```
-    SW1# show ip dhcp snooping
-    Switch DHCP snooping is enabled
-    DHCP snooping is configured on following VLANs: 20
-    Interface    Trusted
-    ---------    -------
-    Gi0/1        no
-    ```
-    (Gi0/1 is SW1's uplink to R1.)
-    What is wrong?
-  options:
-    - ip helper-address is on G0/1; it must be on G0/0.20, the interface facing the clients
-    - SW1's uplink to R1 is untrusted, so DHCP snooping drops the OFFERs
-    - There is no ip helper-address on G0/0.20, so DISCOVER broadcasts never leave the VLAN
-    - The pool network (192.168.21.0) does not match the interface subnet
-  answer: 1
-  explain: SW1's uplink to R1 is untrusted, so DHCP snooping drops the OFFERs. 169.254.x.x (APIPA) means no OFFER reached the client.
-  tags:
-    - dhcp
-  level: 4
-  id: bank5
   source: ts-dhcp
-- type: short
-  kind: number
-  prompt: What destination port does **TACACS+** use?
-  answer:
-    - "49"
-  explain: "TACACS+: TCP 49."
-  id: bank6
-  level: 1
-  source: port-numbers
-- type: mcq
-  prompt: |-
-    PCs in VLAN 20 get 169.254.x.x addresses. The DHCP server is **10.9.9.9** in the data centre, not on R1.
-
-    ```
-    R1# show running-config interface G0/0.20
-    interface G0/0.20
-     encapsulation dot1Q 20
-     ip address 192.168.20.1 255.255.255.0
-    !
-    interface G0/1
-     ip address 10.0.12.1 255.255.255.252
-    ```
-    What is wrong?
-  options:
-    - SW1's uplink to R1 is untrusted, so DHCP snooping drops the OFFERs
-    - There is no ip helper-address on G0/0.20, so DISCOVER broadcasts never leave the VLAN
-    - Every address in the pool is excluded
-    - The default-router is wrong
-  answer: 1
-  explain: There is no ip helper-address on G0/0.20, so DISCOVER broadcasts never leave the VLAN. 169.254.x.x (APIPA) means no OFFER reached the client.
-  tags:
-    - dhcp
-  level: 4
-  id: bank7
-  source: ts-dhcp
-- type: mcq
-  prompt: Which transport does **SSH** use by default?
-  options:
-    - "Neither: it runs directly over IP"
-    - UDP
-    - TCP
-  answer: 2
-  explain: "SSH: TCP 22."
-  id: bank8
-  level: 1
-  source: port-numbers
-- type: mcq
-  prompt: |-
-    PCs in VLAN 20 get 169.254.x.x addresses. R1 is the DHCP server.
-
-    ```
-    R1# show running-config | section interface|dhcp
-    ip dhcp excluded-address 192.168.20.1 192.168.20.10
-    ip dhcp pool VLAN20
-     network 192.168.21.0 255.255.255.0
-     default-router 192.168.20.1
-    interface G0/0.20
-     encapsulation dot1Q 20
-     ip address 192.168.20.1 255.255.255.0
-    ```
-    What is wrong?
-  options:
-    - Every address in the pool is excluded
-    - The pool network (192.168.21.0) does not match the interface subnet
-    - SW1's uplink to R1 is untrusted, so DHCP snooping drops the OFFERs
-    - ip helper-address is on G0/1; it must be on G0/0.20, the interface facing the clients
-  answer: 1
-  explain: The pool network (192.168.21.0) does not match the interface subnet. 169.254.x.x (APIPA) means no OFFER reached the client.
-  tags:
-    - dhcp
-  level: 4
-  id: bank9
-  source: ts-dhcp
-- type: short
-  kind: number
-  prompt: What destination port does **TFTP** use?
-  answer:
-    - "69"
-  explain: "TFTP: UDP 69."
-  id: bank10
-  level: 1
-  source: port-numbers
-- type: short
-  kind: number
-  prompt: What destination port does **SSH** use?
-  answer:
-    - "22"
-  explain: "SSH: TCP 22."
-  id: bank11
-  level: 1
-  source: port-numbers
-- type: short
-  kind: number
-  prompt: What destination port does **DNS queries** use?
-  answer:
-    - "53"
-  explain: "DNS queries: UDP 53."
-  id: bank12
-  level: 1
-  source: port-numbers
-- type: short
-  kind: number
-  prompt: What destination port does **BGP** use?
-  answer:
-    - "179"
-  explain: "BGP: TCP 179."
-  id: bank13
-  level: 1
-  source: port-numbers
-- type: mcq
-  prompt: Which transport does **Telnet** use by default?
-  options:
-    - UDP
-    - "Neither: it runs directly over IP"
-    - TCP
-  answer: 2
-  explain: "Telnet: TCP 23."
-  id: bank14
-  level: 1
-  source: port-numbers
-- type: mcq
-  prompt: Which transport does **FTP control** use by default?
-  options:
-    - "Neither: it runs directly over IP"
-    - TCP
-    - UDP
-  answer: 1
-  explain: "FTP control: TCP 21."
-  id: bank15
-  level: 1
-  source: port-numbers
-- type: mcq
-  prompt: Which transport does **TACACS+** use by default?
-  options:
-    - "Neither: it runs directly over IP"
-    - TCP
-    - UDP
-  answer: 1
-  explain: "TACACS+: TCP 49."
-  id: bank16
-  level: 1
-  source: port-numbers
-- type: short
-  kind: number
-  prompt: What destination port does **DHCP client** use?
-  answer:
-    - "68"
-  explain: "DHCP client: UDP 68."
-  id: bank17
-  level: 1
-  source: port-numbers

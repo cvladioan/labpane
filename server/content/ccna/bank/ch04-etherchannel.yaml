@@ -9,6 +9,13 @@
   explain: At least one side (desirable) actively negotiates PAgP.
   tags:
     - etherchannel
+  notes:
+    - ""
+    - LACP needs at least one side in active, and both sides must run LACP.
+    - This applies only when one side is set to on.
+    - passive and auto only answer. Look for a side that actively asks.
+  shape: predict
+  concept: etherchannel-modes
   id: bank1
   level: 2
   source: etherchannel-modes
@@ -35,20 +42,6 @@
   level: 3
   source: etherchannel-summary
 - type: mcq
-  prompt: You need neighbor discovery with a **Linux server running lldpd**. What do you enable?
-  options:
-    - CDP (`cdp run`), it works with every vendor
-    - "Nothing: CDP is on by default and sees all devices"
-    - SNMP
-    - LLDP (`lldp run`), the open IEEE 802.1AB standard
-  answer: 3
-  explain: CDP is Cisco-proprietary (on by default); LLDP is the standard (off by default on IOS).
-  tags:
-    - lldp
-  id: bank3
-  level: 3
-  source: cdp-lldp-read
-- type: mcq
   prompt: |-
     SW1 Po7 has Gi0/7 and Gi0/19 (channel-group 7 mode active on both). `show etherchannel summary` shows Gi0/7(P) and Gi0/19(s).
 
@@ -60,30 +53,85 @@
      duplex half
      switchport mode trunk
     ```
-    Why is Gi0/19 suspended?
-  options:
+  options: &a1
     - One member is an access port and the other a trunk
     - The member ports have different speeds
     - The native VLAN differs between the member ports
     - The member ports have different duplex settings
   answer: 3
-  explain: The member ports have different duplex settings. Members must match speed, duplex, mode (access/trunk), access VLAN or allowed/native VLANs.
+  explain: "Duplex must match on every member. The evidence: duplex full on one member, half on the other."
   tags:
     - etherchannel
   level: 4
-  id: bank4
+  notes: &a2
+    - If it were this, you would see switchport mode access on one member and trunk on the other. Look again at the evidence.
+    - If it were this, you would see different speed lines on the members. Look again at the evidence.
+    - If it were this, you would see different native vlan lines. Look again at the evidence.
+    - ""
+  shape: diagnose
+  concept: ts-etherchannel
+  parts:
+    - type: mcq
+      prompt: Why is Gi0/19 suspended?
+      options: *a1
+      answer: 3
+      notes: *a2
+      explain: "Duplex must match on every member. The evidence: duplex full on one member, half on the other."
+    - type: mcq
+      prompt: What fixes it?
+      options:
+        - Set the same speed on both members
+        - Set the same native VLAN on both members
+        - Make both members trunks (configure it on the Port-channel)
+        - Set full duplex on both members
+      answer: 3
+      notes:
+        - "That fixes a different fault: different speed lines on the members."
+        - "That fixes a different fault: different native vlan lines."
+        - "That fixes a different fault: switchport mode access on one member and trunk on the other."
+        - ""
+      explain: Set full duplex on both members. Duplex must match on every member.
+  id: bank3
   source: ts-etherchannel
+- type: mcq
+  prompt: You need neighbor discovery with a **Linux server running lldpd**. What do you enable?
+  options:
+    - CDP (`cdp run`), it works with every vendor
+    - "Nothing: CDP is on by default and sees all devices"
+    - SNMP
+    - LLDP (`lldp run`), the open IEEE 802.1AB standard
+  answer: 3
+  explain: CDP is Cisco-proprietary (on by default); LLDP is the standard (off by default on IOS).
+  tags:
+    - lldp
+  shape: justify
+  concept: cdp-lldp-read
+  notes:
+    - "CDP is Cisco-proprietary: other vendors do not send or read it."
+    - CDP is on by default, but only Cisco devices speak it, so this neighbor stays invisible.
+    - SNMP reads data from a device you already know; it does not discover directly connected neighbors.
+    - ""
+  id: bank4
+  level: 3
+  source: cdp-lldp-read
 - type: mcq
   prompt: "SW1: `channel-group 1 mode passive` on Gi0/1-2. SW2: `channel-group 1 mode on` on its two links. All other settings match. Result?"
   options:
     - Does not form (on only works with on)
     - Does not form (both sides only wait)
-    - Does not form (LACP and PAgP do not mix)
+    - Does not form (LACP and PAgP do not talk to each other)
     - Forms, with no negotiation protocol
   answer: 0
   explain: "`on` sends no LACP/PAgP, so the other end must also be `on`."
   tags:
     - etherchannel
+  notes:
+    - ""
+    - passive and auto only answer. Look for a side that actively asks.
+    - "Check which protocol each mode belongs to: active/passive are LACP, desirable/auto are PAgP."
+    - on only bundles with on at the other end.
+  shape: predict
+  concept: etherchannel-modes
   id: bank5
   level: 2
   source: etherchannel-modes
@@ -106,12 +154,71 @@
     - "Down: the physical link is down"
     - Bundled and forwarding
   answer: 0
-  explain: P = bundled, s = suspended (mismatch), I = stand-alone (no negotiation partner), D = down.
+  explain: "The flag is (s). P = bundled, s = suspended (settings mismatch: check speed, duplex, allowed VLANs and trunk mode against the other members), I = stand-alone (no negotiation partner: check the mode on the far end), D = down (check the cable and shutdown)."
   tags:
     - etherchannel
+  shape: explain
+  concept: etherchannel-summary
+  notes:
+    - ""
+    - "That would show (I): no LACP/PAgP partner answered, so the port runs alone."
+    - "That would show (D): the link itself is down (cable, shutdown, far end off)."
+    - Bundled ports show (P). This one shows a different letter.
   id: bank6
   level: 3
   source: etherchannel-summary
+- type: mcq
+  prompt: |-
+    SW1 Po3 has Gi0/5 and Gi0/23 (channel-group 3 mode active on both). `show etherchannel summary` shows Gi0/5(P) and Gi0/23(s).
+
+    ```
+    interface Gi0/5
+     duplex full
+     switchport mode trunk
+    interface Gi0/23
+     duplex half
+     switchport mode trunk
+    ```
+  options: &a3
+    - The member ports have different duplex settings
+    - The member ports have different speeds
+    - The allowed VLAN lists differ between the member ports
+    - One member is an access port and the other a trunk
+  answer: 0
+  explain: "Duplex must match on every member. The evidence: duplex full on one member, half on the other."
+  tags:
+    - etherchannel
+  level: 4
+  notes: &a4
+    - ""
+    - If it were this, you would see different speed lines on the members. Look again at the evidence.
+    - If it were this, you would see different switchport trunk allowed vlan lines on the members. Look again at the evidence.
+    - If it were this, you would see switchport mode access on one member and trunk on the other. Look again at the evidence.
+  shape: diagnose
+  concept: ts-etherchannel
+  parts:
+    - type: mcq
+      prompt: Why is Gi0/23 suspended?
+      options: *a3
+      answer: 0
+      notes: *a4
+      explain: "Duplex must match on every member. The evidence: duplex full on one member, half on the other."
+    - type: mcq
+      prompt: What fixes it?
+      options:
+        - Configure the same allowed list on both members (or on the Port-channel)
+        - Make both members trunks (configure it on the Port-channel)
+        - Set full duplex on both members
+        - Set the same speed on both members
+      answer: 2
+      notes:
+        - "That fixes a different fault: different switchport trunk allowed vlan lines on the members."
+        - "That fixes a different fault: switchport mode access on one member and trunk on the other."
+        - ""
+        - "That fixes a different fault: different speed lines on the members."
+      explain: Set full duplex on both members. Duplex must match on every member.
+  id: bank7
+  source: ts-etherchannel
 - type: mcq
   prompt: |-
     On SW1, `show lldp neighbors`:
@@ -131,34 +238,16 @@
   explain: '"Local Intf" is the port on the device where you ran the command.'
   tags:
     - cdp
-  id: bank7
+  shape: explain
+  concept: cdp-lldp-read
+  notes:
+    - ""
+    - "Gi0/1 is the Port ID: R2's own port, not SW1's."
+    - CDP/LLDP run per physical link, so neighbors are listed on physical ports, never on SVIs.
+    - That port is not in the output. Read the Local Intf column.
+  id: bank8
   level: 3
   source: cdp-lldp-read
-- type: mcq
-  prompt: |-
-    SW1 Po3 has Gi0/5 and Gi0/23 (channel-group 3 mode active on both). `show etherchannel summary` shows Gi0/5(P) and Gi0/23(s).
-
-    ```
-    interface Gi0/5
-     duplex full
-     switchport mode trunk
-    interface Gi0/23
-     duplex half
-     switchport mode trunk
-    ```
-    Why is Gi0/23 suspended?
-  options:
-    - The member ports have different duplex settings
-    - The member ports have different speeds
-    - The allowed VLAN lists differ between the member ports
-    - One member is an access port and the other a trunk
-  answer: 0
-  explain: The member ports have different duplex settings. Members must match speed, duplex, mode (access/trunk), access VLAN or allowed/native VLANs.
-  tags:
-    - etherchannel
-  level: 4
-  id: bank8
-  source: ts-etherchannel
 - type: mcq
   prompt: "SW1: `channel-group 1 mode auto` on Gi0/1-2. SW2: `channel-group 1 mode desirable` on its two links. All other settings match. Result?"
   options:
@@ -170,6 +259,13 @@
   explain: At least one side (desirable) actively negotiates PAgP.
   tags:
     - etherchannel
+  notes:
+    - on only bundles with on at the other end.
+    - This applies only when one side is set to on.
+    - ""
+    - passive and auto only answer. Look for a side that actively asks.
+  shape: predict
+  concept: etherchannel-modes
   id: bank9
   level: 2
   source: etherchannel-modes
@@ -192,12 +288,69 @@
     - "Down: the physical link is down"
     - "Suspended: its settings do not match the bundle (speed, duplex, VLANs, trunk mode)"
   answer: 3
-  explain: P = bundled, s = suspended (mismatch), I = stand-alone (no negotiation partner), D = down.
+  explain: "The flag is (s). P = bundled, s = suspended (settings mismatch: check speed, duplex, allowed VLANs and trunk mode against the other members), I = stand-alone (no negotiation partner: check the mode on the far end), D = down (check the cable and shutdown)."
   tags:
     - etherchannel
+  shape: explain
+  concept: etherchannel-summary
+  notes:
+    - Bundled ports show (P). This one shows a different letter.
+    - "That would show (I): no LACP/PAgP partner answered, so the port runs alone."
+    - "That would show (D): the link itself is down (cable, shutdown, far end off)."
+    - ""
   id: bank10
   level: 3
   source: etherchannel-summary
+- type: mcq
+  prompt: |-
+    SW1 Po6 has Gi0/10 and Gi0/17 (channel-group 6 mode active on both). `show etherchannel summary` shows Gi0/10(P) and Gi0/17(s).
+
+    ```
+    interface Gi0/10
+     speed 1000
+     switchport mode trunk
+    interface Gi0/17
+     speed 100
+     switchport mode trunk
+    ```
+  options: &a5
+    - EtherChannel supports only one active link
+    - The member ports have different speeds
+    - One member is an access port and the other a trunk
+    - The allowed VLAN lists differ between the member ports
+  answer: 1
+  explain: "A bundle shares load across identical links; a member at another speed is suspended. The evidence: different speed lines on the members."
+  tags:
+    - etherchannel
+  level: 4
+  notes: &a6
+    - "If it were this, you would see (never true: up to 8 active links). Look again at the evidence."
+    - ""
+    - If it were this, you would see switchport mode access on one member and trunk on the other. Look again at the evidence.
+    - If it were this, you would see different switchport trunk allowed vlan lines on the members. Look again at the evidence.
+  shape: diagnose
+  concept: ts-etherchannel
+  parts:
+    - type: mcq
+      prompt: Why is Gi0/17 suspended?
+      options: *a5
+      answer: 1
+      notes: *a6
+      explain: "A bundle shares load across identical links; a member at another speed is suspended. The evidence: different speed lines on the members."
+    - type: mcq
+      prompt: What fixes it?
+      options:
+        - Make both members trunks (configure it on the Port-channel)
+        - Configure the same allowed list on both members (or on the Port-channel)
+        - Set the same speed on both members
+      answer: 2
+      notes:
+        - "That fixes a different fault: switchport mode access on one member and trunk on the other."
+        - "That fixes a different fault: different switchport trunk allowed vlan lines on the members."
+        - ""
+      explain: Set the same speed on both members. A bundle shares load across identical links; a member at another speed is suspended.
+  id: bank11
+  source: ts-etherchannel
 - type: mcq
   prompt: |-
     On SW1, `show lldp neighbors`:
@@ -217,45 +370,34 @@
   explain: '"Local Intf" is the port on the device where you ran the command.'
   tags:
     - cdp
-  id: bank11
+  shape: explain
+  concept: cdp-lldp-read
+  notes:
+    - That port is not in the output. Read the Local Intf column.
+    - CDP/LLDP run per physical link, so neighbors are listed on physical ports, never on SVIs.
+    - ""
+    - "Gi0/2 is the Port ID: AP-3F's own port, not SW1's."
+  id: bank12
   level: 3
   source: cdp-lldp-read
-- type: mcq
-  prompt: |-
-    SW1 Po6 has Gi0/10 and Gi0/17 (channel-group 6 mode active on both). `show etherchannel summary` shows Gi0/10(P) and Gi0/17(s).
-
-    ```
-    interface Gi0/10
-     speed 1000
-     switchport mode trunk
-    interface Gi0/17
-     speed 100
-     switchport mode trunk
-    ```
-    Why is Gi0/17 suspended?
-  options:
-    - EtherChannel supports only one active link
-    - The member ports have different speeds
-    - One member is an access port and the other a trunk
-    - The allowed VLAN lists differ between the member ports
-  answer: 1
-  explain: The member ports have different speeds. Members must match speed, duplex, mode (access/trunk), access VLAN or allowed/native VLANs.
-  tags:
-    - etherchannel
-  level: 4
-  id: bank12
-  source: ts-etherchannel
 - type: mcq
   prompt: "SW1: `channel-group 1 mode active` on Gi0/1-2. SW2: `channel-group 1 mode auto` on its two links. All other settings match. Result?"
   options:
     - Forms, using LACP
-    - Does not form (LACP and PAgP do not mix)
+    - Does not form (LACP and PAgP do not talk to each other)
     - Does not form (both sides only wait)
     - Forms, with no negotiation protocol
   answer: 1
   explain: active is LACP, auto is PAgP.
   tags:
     - etherchannel
+  notes:
+    - LACP needs at least one side in active, and both sides must run LACP.
+    - ""
+    - passive and auto only answer. Look for a side that actively asks.
+    - on only bundles with on at the other end.
+  shape: predict
+  concept: etherchannel-modes
   id: bank13
   level: 2
   source: etherchannel-modes
@@ -278,12 +420,69 @@
     - Bundled and forwarding
     - "Down: the physical link is down"
   answer: 3
-  explain: P = bundled, s = suspended (mismatch), I = stand-alone (no negotiation partner), D = down.
+  explain: "The flag is (D). P = bundled, s = suspended (settings mismatch: check speed, duplex, allowed VLANs and trunk mode against the other members), I = stand-alone (no negotiation partner: check the mode on the far end), D = down (check the cable and shutdown)."
   tags:
     - etherchannel
+  shape: explain
+  concept: etherchannel-summary
+  notes:
+    - "That would show (I): no LACP/PAgP partner answered, so the port runs alone."
+    - "That would show (s): the port negotiated but its settings differ from the other members."
+    - Bundled ports show (P). This one shows a different letter.
+    - ""
   id: bank14
   level: 3
   source: etherchannel-summary
+- type: mcq
+  prompt: |-
+    SW1 Po2 has Gi0/1 and Gi0/21 (channel-group 2 mode active on both). `show etherchannel summary` shows Gi0/1(P) and Gi0/21(s).
+
+    ```
+    interface Gi0/1
+     switchport mode trunk
+     switchport trunk allowed vlan 20,30
+    interface Gi0/21
+     switchport mode trunk
+     switchport trunk allowed vlan 20,30,50
+    ```
+  options: &a7
+    - The member ports have different speeds
+    - The member ports have different duplex settings
+    - The allowed VLAN lists differ between the member ports
+    - EtherChannel supports only one active link
+  answer: 2
+  explain: "All members of a bundle must carry the same VLANs; a member that differs is suspended. The evidence: different switchport trunk allowed vlan lines on the members."
+  tags:
+    - etherchannel
+  level: 4
+  notes: &a8
+    - If it were this, you would see different speed lines on the members. Look again at the evidence.
+    - If it were this, you would see duplex full on one member, half on the other. Look again at the evidence.
+    - ""
+    - "If it were this, you would see (never true: up to 8 active links). Look again at the evidence."
+  shape: diagnose
+  concept: ts-etherchannel
+  parts:
+    - type: mcq
+      prompt: Why is Gi0/21 suspended?
+      options: *a7
+      answer: 2
+      notes: *a8
+      explain: "All members of a bundle must carry the same VLANs; a member that differs is suspended. The evidence: different switchport trunk allowed vlan lines on the members."
+    - type: mcq
+      prompt: What fixes it?
+      options:
+        - Configure the same allowed list on both members (or on the Port-channel)
+        - Set full duplex on both members
+        - Set the same speed on both members
+      answer: 0
+      notes:
+        - ""
+        - "That fixes a different fault: duplex full on one member, half on the other."
+        - "That fixes a different fault: different speed lines on the members."
+      explain: Configure the same allowed list on both members (or on the Port-channel). All members of a bundle must carry the same VLANs; a member that differs is suspended.
+  id: bank15
+  source: ts-etherchannel
 - type: mcq
   prompt: |-
     On SW1, `show cdp neighbors`:
@@ -302,34 +501,15 @@
   explain: '"Local Intf" is the port on the device where you ran the command.'
   tags:
     - cdp
-  id: bank15
+  shape: explain
+  concept: cdp-lldp-read
+  notes:
+    - CDP/LLDP run per physical link, so neighbors are listed on physical ports, never on SVIs.
+    - ""
+    - "Gi0/0 is the Port ID: SW2's own port, not SW1's."
+  id: bank16
   level: 3
   source: cdp-lldp-read
-- type: mcq
-  prompt: |-
-    SW1 Po2 has Gi0/1 and Gi0/21 (channel-group 2 mode active on both). `show etherchannel summary` shows Gi0/1(P) and Gi0/21(s).
-
-    ```
-    interface Gi0/1
-     switchport mode trunk
-     switchport trunk allowed vlan 20,30
-    interface Gi0/21
-     switchport mode trunk
-     switchport trunk allowed vlan 20,30,50
-    ```
-    Why is Gi0/21 suspended?
-  options:
-    - The member ports have different speeds
-    - The member ports have different duplex settings
-    - The allowed VLAN lists differ between the member ports
-    - EtherChannel supports only one active link
-  answer: 2
-  explain: The allowed VLAN lists differ between the member ports. Members must match speed, duplex, mode (access/trunk), access VLAN or allowed/native VLANs.
-  tags:
-    - etherchannel
-  level: 4
-  id: bank16
-  source: ts-etherchannel
 - type: mcq
   prompt: "SW1: `channel-group 1 mode passive` on Gi0/1-2. SW2: `channel-group 1 mode passive` on its two links. All other settings match. Result?"
   options:
@@ -341,6 +521,13 @@
   explain: "passive/passive: neither side starts the negotiation."
   tags:
     - etherchannel
+  notes:
+    - LACP needs at least one side in active, and both sides must run LACP.
+    - on only bundles with on at the other end.
+    - ""
+    - This applies only when one side is set to on.
+  shape: predict
+  concept: etherchannel-modes
   id: bank17
   level: 2
   source: etherchannel-modes
@@ -367,20 +554,6 @@
   level: 3
   source: etherchannel-summary
 - type: mcq
-  prompt: You need neighbor discovery with a **non-Cisco IP phone**. What do you enable?
-  options:
-    - CDP (`cdp run`), it works with every vendor
-    - "Nothing: CDP is on by default and sees all devices"
-    - LLDP (`lldp run`), the open IEEE 802.1AB standard
-    - SNMP
-  answer: 2
-  explain: CDP is Cisco-proprietary (on by default); LLDP is the standard (off by default on IOS).
-  tags:
-    - lldp
-  id: bank19
-  level: 3
-  source: cdp-lldp-read
-- type: mcq
   prompt: |-
     SW1 Po6 has Gi0/4 and Gi0/15 (channel-group 6 mode active on both). `show etherchannel summary` shows Gi0/4(P) and Gi0/15(s).
 
@@ -392,30 +565,83 @@
      duplex half
      switchport mode trunk
     ```
-    Why is Gi0/15 suspended?
-  options:
+  options: &a9
     - EtherChannel supports only one active link
     - The member ports have different duplex settings
     - The allowed VLAN lists differ between the member ports
     - One member is an access port and the other a trunk
   answer: 1
-  explain: The member ports have different duplex settings. Members must match speed, duplex, mode (access/trunk), access VLAN or allowed/native VLANs.
+  explain: "Duplex must match on every member. The evidence: duplex full on one member, half on the other."
   tags:
     - etherchannel
   level: 4
-  id: bank20
+  notes: &a10
+    - "If it were this, you would see (never true: up to 8 active links). Look again at the evidence."
+    - ""
+    - If it were this, you would see different switchport trunk allowed vlan lines on the members. Look again at the evidence.
+    - If it were this, you would see switchport mode access on one member and trunk on the other. Look again at the evidence.
+  shape: diagnose
+  concept: ts-etherchannel
+  parts:
+    - type: mcq
+      prompt: Why is Gi0/15 suspended?
+      options: *a9
+      answer: 1
+      notes: *a10
+      explain: "Duplex must match on every member. The evidence: duplex full on one member, half on the other."
+    - type: mcq
+      prompt: What fixes it?
+      options:
+        - Configure the same allowed list on both members (or on the Port-channel)
+        - Set full duplex on both members
+        - Make both members trunks (configure it on the Port-channel)
+      answer: 1
+      notes:
+        - "That fixes a different fault: different switchport trunk allowed vlan lines on the members."
+        - ""
+        - "That fixes a different fault: switchport mode access on one member and trunk on the other."
+      explain: Set full duplex on both members. Duplex must match on every member.
+  id: bank19
   source: ts-etherchannel
+- type: mcq
+  prompt: You need neighbor discovery with a **non-Cisco IP phone**. What do you enable?
+  options:
+    - CDP (`cdp run`), it works with every vendor
+    - "Nothing: CDP is on by default and sees all devices"
+    - LLDP (`lldp run`), the open IEEE 802.1AB standard
+    - SNMP
+  answer: 2
+  explain: CDP is Cisco-proprietary (on by default); LLDP is the standard (off by default on IOS).
+  tags:
+    - lldp
+  shape: justify
+  concept: cdp-lldp-read
+  notes:
+    - "CDP is Cisco-proprietary: other vendors do not send or read it."
+    - CDP is on by default, but only Cisco devices speak it, so this neighbor stays invisible.
+    - ""
+    - SNMP reads data from a device you already know; it does not discover directly connected neighbors.
+  id: bank20
+  level: 3
+  source: cdp-lldp-read
 - type: mcq
   prompt: "SW1: `channel-group 1 mode active` on Gi0/1-2. SW2: `channel-group 1 mode desirable` on its two links. All other settings match. Result?"
   options:
     - Does not form (on only works with on)
     - Does not form (both sides only wait)
-    - Does not form (LACP and PAgP do not mix)
+    - Does not form (LACP and PAgP do not talk to each other)
     - Forms, with no negotiation protocol
   answer: 2
   explain: active is LACP, desirable is PAgP.
   tags:
     - etherchannel
+  notes:
+    - This applies only when one side is set to on.
+    - passive and auto only answer. Look for a side that actively asks.
+    - ""
+    - on only bundles with on at the other end.
+  shape: predict
+  concept: etherchannel-modes
   id: bank21
   level: 2
   source: etherchannel-modes
@@ -442,20 +668,6 @@
   level: 3
   source: etherchannel-summary
 - type: mcq
-  prompt: You need neighbor discovery with a **multi-vendor network**. What do you enable?
-  options:
-    - LLDP (`lldp run`), the open IEEE 802.1AB standard
-    - SNMP
-    - "Nothing: CDP is on by default and sees all devices"
-    - CDP (`cdp run`), it works with every vendor
-  answer: 0
-  explain: CDP is Cisco-proprietary (on by default); LLDP is the standard (off by default on IOS).
-  tags:
-    - lldp
-  id: bank23
-  level: 3
-  source: cdp-lldp-read
-- type: mcq
   prompt: |-
     SW1 Po1 has Gi0/1 and Gi0/17 (channel-group 1 mode active on both). `show etherchannel summary` shows Gi0/1(P) and Gi0/17(s).
 
@@ -467,19 +679,67 @@
      speed 100
      switchport mode trunk
     ```
-    Why is Gi0/17 suspended?
-  options:
+  options: &a11
     - The member ports have different speeds
     - The member ports are in different access VLANs
     - The native VLAN differs between the member ports
     - One member is an access port and the other a trunk
   answer: 0
-  explain: The member ports have different speeds. Members must match speed, duplex, mode (access/trunk), access VLAN or allowed/native VLANs.
+  explain: "A bundle shares load across identical links; a member at another speed is suspended. The evidence: different speed lines on the members."
   tags:
     - etherchannel
   level: 4
-  id: bank24
+  notes: &a12
+    - ""
+    - If it were this, you would see different switchport access vlan lines. Look again at the evidence.
+    - If it were this, you would see different native vlan lines. Look again at the evidence.
+    - If it were this, you would see switchport mode access on one member and trunk on the other. Look again at the evidence.
+  shape: diagnose
+  concept: ts-etherchannel
+  parts:
+    - type: mcq
+      prompt: Why is Gi0/17 suspended?
+      options: *a11
+      answer: 0
+      notes: *a12
+      explain: "A bundle shares load across identical links; a member at another speed is suspended. The evidence: different speed lines on the members."
+    - type: mcq
+      prompt: What fixes it?
+      options:
+        - Put both members in the same access VLAN
+        - Set the same speed on both members
+        - Set the same native VLAN on both members
+        - Make both members trunks (configure it on the Port-channel)
+      answer: 1
+      notes:
+        - "That fixes a different fault: different switchport access vlan lines."
+        - ""
+        - "That fixes a different fault: different native vlan lines."
+        - "That fixes a different fault: switchport mode access on one member and trunk on the other."
+      explain: Set the same speed on both members. A bundle shares load across identical links; a member at another speed is suspended.
+  id: bank23
   source: ts-etherchannel
+- type: mcq
+  prompt: You need neighbor discovery with a **multi-vendor network**. What do you enable?
+  options:
+    - LLDP (`lldp run`), the open IEEE 802.1AB standard
+    - SNMP
+    - "Nothing: CDP is on by default and sees all devices"
+    - CDP (`cdp run`), it works with every vendor
+  answer: 0
+  explain: CDP is Cisco-proprietary (on by default); LLDP is the standard (off by default on IOS).
+  tags:
+    - lldp
+  shape: justify
+  concept: cdp-lldp-read
+  notes:
+    - ""
+    - SNMP reads data from a device you already know; it does not discover directly connected neighbors.
+    - CDP is on by default, but only Cisco devices speak it, so this neighbor stays invisible.
+    - "CDP is Cisco-proprietary: other vendors do not send or read it."
+  id: bank24
+  level: 3
+  source: cdp-lldp-read
 - type: mcq
   prompt: "SW1: `channel-group 1 mode active` on Gi0/1-2. SW2: `channel-group 1 mode active` on its two links. All other settings match. Result?"
   options:
@@ -491,6 +751,13 @@
   explain: At least one side (active) actively negotiates LACP.
   tags:
     - etherchannel
+  notes:
+    - passive and auto only answer. Look for a side that actively asks.
+    - on only bundles with on at the other end.
+    - ""
+    - PAgP needs at least one side in desirable, and both sides must run PAgP.
+  shape: predict
+  concept: etherchannel-modes
   id: bank25
   level: 2
   source: etherchannel-modes
@@ -513,12 +780,71 @@
     - Bundled and forwarding
     - "Suspended: its settings do not match the bundle (speed, duplex, VLANs, trunk mode)"
   answer: 0
-  explain: P = bundled, s = suspended (mismatch), I = stand-alone (no negotiation partner), D = down.
+  explain: "The flag is (I). P = bundled, s = suspended (settings mismatch: check speed, duplex, allowed VLANs and trunk mode against the other members), I = stand-alone (no negotiation partner: check the mode on the far end), D = down (check the cable and shutdown)."
   tags:
     - etherchannel
+  shape: explain
+  concept: etherchannel-summary
+  notes:
+    - ""
+    - "That would show (D): the link itself is down (cable, shutdown, far end off)."
+    - Bundled ports show (P). This one shows a different letter.
+    - "That would show (s): the port negotiated but its settings differ from the other members."
   id: bank26
   level: 3
   source: etherchannel-summary
+- type: mcq
+  prompt: |-
+    SW1 Po6 has Gi0/1 and Gi0/13 (channel-group 6 mode active on both). `show etherchannel summary` shows Gi0/1(P) and Gi0/13(s).
+
+    ```
+    interface Gi0/1
+     switchport mode trunk
+     switchport trunk native vlan 1
+    interface Gi0/13
+     switchport mode trunk
+     switchport trunk native vlan 99
+    ```
+  options: &a13
+    - One member is an access port and the other a trunk
+    - The native VLAN differs between the member ports
+    - The member ports have different speeds
+    - The allowed VLAN lists differ between the member ports
+  answer: 1
+  explain: "Native VLAN is part of the trunk settings every member must share. The evidence: different native vlan lines."
+  tags:
+    - etherchannel
+  level: 4
+  notes: &a14
+    - If it were this, you would see switchport mode access on one member and trunk on the other. Look again at the evidence.
+    - ""
+    - If it were this, you would see different speed lines on the members. Look again at the evidence.
+    - If it were this, you would see different switchport trunk allowed vlan lines on the members. Look again at the evidence.
+  shape: diagnose
+  concept: ts-etherchannel
+  parts:
+    - type: mcq
+      prompt: Why is Gi0/13 suspended?
+      options: *a13
+      answer: 1
+      notes: *a14
+      explain: "Native VLAN is part of the trunk settings every member must share. The evidence: different native vlan lines."
+    - type: mcq
+      prompt: What fixes it?
+      options:
+        - Make both members trunks (configure it on the Port-channel)
+        - Set the same native VLAN on both members
+        - Set the same speed on both members
+        - Configure the same allowed list on both members (or on the Port-channel)
+      answer: 1
+      notes:
+        - "That fixes a different fault: switchport mode access on one member and trunk on the other."
+        - ""
+        - "That fixes a different fault: different speed lines on the members."
+        - "That fixes a different fault: different switchport trunk allowed vlan lines on the members."
+      explain: Set the same native VLAN on both members. Native VLAN is part of the trunk settings every member must share.
+  id: bank27
+  source: ts-etherchannel
 - type: mcq
   prompt: |-
     On SW1, `show lldp neighbors`:
@@ -535,41 +861,23 @@
     - Gi0/1 on SW1
     - Gi1/0/2
   answer: 1
-  explain: "\"Local Intf\" is SW1's own port; \"Port ID\" is the neighbor's port."
+  explain: "\"Local Intf\" is SW1's own port; \"Port ID\" is the neighbor's port, learned from the neighbor's own advertisement."
   tags:
     - cdp
-  id: bank27
+  shape: explain
+  concept: cdp-lldp-read
+  notes:
+    - "It can: the Port ID column is the neighbor telling you which of its ports sent the advertisement."
+    - ""
+    - The question asks about the neighbor's port, which is in the Port ID column.
+    - "Gi1/0/2 is under \"Local Intf\": that is SW1's port, not the neighbor's."
+  id: bank28
   level: 3
   source: cdp-lldp-read
 - type: mcq
-  prompt: |-
-    SW1 Po6 has Gi0/1 and Gi0/13 (channel-group 6 mode active on both). `show etherchannel summary` shows Gi0/1(P) and Gi0/13(s).
-
-    ```
-    interface Gi0/1
-     switchport mode trunk
-     switchport trunk native vlan 1
-    interface Gi0/13
-     switchport mode trunk
-     switchport trunk native vlan 99
-    ```
-    Why is Gi0/13 suspended?
-  options:
-    - One member is an access port and the other a trunk
-    - The native VLAN differs between the member ports
-    - The member ports have different speeds
-    - The allowed VLAN lists differ between the member ports
-  answer: 1
-  explain: The native VLAN differs between the member ports. Members must match speed, duplex, mode (access/trunk), access VLAN or allowed/native VLANs.
-  tags:
-    - etherchannel
-  level: 4
-  id: bank28
-  source: ts-etherchannel
-- type: mcq
   prompt: "SW1: `channel-group 1 mode on` on Gi0/1-2. SW2: `channel-group 1 mode active` on its two links. All other settings match. Result?"
   options:
-    - Does not form (LACP and PAgP do not mix)
+    - Does not form (LACP and PAgP do not talk to each other)
     - Forms, using PAgP
     - Does not form (on only works with on)
     - Does not form (both sides only wait)
@@ -577,6 +885,13 @@
   explain: "`on` sends no LACP/PAgP, so the other end must also be `on`."
   tags:
     - etherchannel
+  notes:
+    - "Check which protocol each mode belongs to: active/passive are LACP, desirable/auto are PAgP."
+    - PAgP needs at least one side in desirable, and both sides must run PAgP.
+    - ""
+    - passive and auto only answer. Look for a side that actively asks.
+  shape: predict
+  concept: etherchannel-modes
   id: bank29
   level: 2
   source: etherchannel-modes
@@ -599,9 +914,16 @@
     - "Suspended: its settings do not match the bundle (speed, duplex, VLANs, trunk mode)"
     - "Down: the physical link is down"
   answer: 2
-  explain: P = bundled, s = suspended (mismatch), I = stand-alone (no negotiation partner), D = down.
+  explain: "The flag is (s). P = bundled, s = suspended (settings mismatch: check speed, duplex, allowed VLANs and trunk mode against the other members), I = stand-alone (no negotiation partner: check the mode on the far end), D = down (check the cable and shutdown)."
   tags:
     - etherchannel
+  shape: explain
+  concept: etherchannel-summary
+  notes:
+    - Bundled ports show (P). This one shows a different letter.
+    - "That would show (I): no LACP/PAgP partner answered, so the port runs alone."
+    - ""
+    - "That would show (D): the link itself is down (cable, shutdown, far end off)."
   id: bank30
   level: 3
   source: etherchannel-summary
@@ -624,46 +946,35 @@
   explain: '"Local Intf" is the port on the device where you ran the command.'
   tags:
     - cdp
+  shape: explain
+  concept: cdp-lldp-read
+  notes:
+    - "Gi0/1 is the Port ID: SW2's own port, not SW1's."
+    - That port is not in the output. Read the Local Intf column.
+    - CDP/LLDP run per physical link, so neighbors are listed on physical ports, never on SVIs.
+    - ""
   id: bank31
   level: 3
   source: cdp-lldp-read
-- type: mcq
-  prompt: |-
-    SW1 Po3 has Gi0/3 and Gi0/13 (channel-group 3 mode active on both). `show etherchannel summary` shows Gi0/3(P) and Gi0/13(s).
-
-    ```
-    interface Gi0/3
-     switchport mode access
-     switchport access vlan 20
-    interface Gi0/13
-     switchport mode access
-     switchport access vlan 30
-    ```
-    Why is Gi0/13 suspended?
-  options:
-    - The native VLAN differs between the member ports
-    - The member ports are in different access VLANs
-    - The allowed VLAN lists differ between the member ports
-    - The member ports have different duplex settings
-  answer: 1
-  explain: The member ports are in different access VLANs. Members must match speed, duplex, mode (access/trunk), access VLAN or allowed/native VLANs.
-  tags:
-    - etherchannel
-  level: 4
-  id: bank32
-  source: ts-etherchannel
 - type: mcq
   prompt: "SW1: `channel-group 1 mode active` on Gi0/1-2. SW2: `channel-group 1 mode on` on its two links. All other settings match. Result?"
   options:
     - Forms, using LACP
     - Does not form (both sides only wait)
-    - Does not form (LACP and PAgP do not mix)
+    - Does not form (LACP and PAgP do not talk to each other)
     - Does not form (on only works with on)
   answer: 3
   explain: "`on` sends no LACP/PAgP, so the other end must also be `on`."
   tags:
     - etherchannel
-  id: bank33
+  notes:
+    - LACP needs at least one side in active, and both sides must run LACP.
+    - passive and auto only answer. Look for a side that actively asks.
+    - "Check which protocol each mode belongs to: active/passive are LACP, desirable/auto are PAgP."
+    - ""
+  shape: predict
+  concept: etherchannel-modes
+  id: bank32
   level: 2
   source: etherchannel-modes
 - type: mcq
@@ -685,10 +996,17 @@
     - "Stand-alone: it gets no LACP/PAgP from the other side, so it works as a normal port"
     - "Suspended: its settings do not match the bundle (speed, duplex, VLANs, trunk mode)"
   answer: 3
-  explain: P = bundled, s = suspended (mismatch), I = stand-alone (no negotiation partner), D = down.
+  explain: "The flag is (s). P = bundled, s = suspended (settings mismatch: check speed, duplex, allowed VLANs and trunk mode against the other members), I = stand-alone (no negotiation partner: check the mode on the far end), D = down (check the cable and shutdown)."
   tags:
     - etherchannel
-  id: bank34
+  shape: explain
+  concept: etherchannel-summary
+  notes:
+    - Bundled ports show (P). This one shows a different letter.
+    - "That would show (D): the link itself is down (cable, shutdown, far end off)."
+    - "That would show (I): no LACP/PAgP partner answered, so the port runs alone."
+    - ""
+  id: bank33
   level: 3
   source: etherchannel-summary
 - type: mcq
@@ -707,49 +1025,38 @@
     - It cannot be told from this output
     - Gi0/2
   answer: 3
-  explain: "\"Local Intf\" is SW1's own port; \"Port ID\" is the neighbor's port."
+  explain: "\"Local Intf\" is SW1's own port; \"Port ID\" is the neighbor's port, learned from the neighbor's own advertisement."
   tags:
     - cdp
-  id: bank35
+  shape: explain
+  concept: cdp-lldp-read
+  notes:
+    - The question asks about the neighbor's port, which is in the Port ID column.
+    - "Gi1/0/37 is under \"Local Intf\": that is SW1's port, not the neighbor's."
+    - "It can: the Port ID column is the neighbor telling you which of its ports sent the advertisement."
+    - ""
+  id: bank34
   level: 3
   source: cdp-lldp-read
-- type: mcq
-  prompt: |-
-    SW1 Po2 has Gi0/12 and Gi0/14 (channel-group 2 mode active on both). `show etherchannel summary` shows Gi0/12(P) and Gi0/14(s).
-
-    ```
-    interface Gi0/12
-     switchport mode trunk
-     switchport trunk allowed vlan 20,40
-    interface Gi0/14
-     switchport mode trunk
-     switchport trunk allowed vlan 20,40,50
-    ```
-    Why is Gi0/14 suspended?
-  options:
-    - The member ports have different speeds
-    - The allowed VLAN lists differ between the member ports
-    - One member is an access port and the other a trunk
-    - The native VLAN differs between the member ports
-  answer: 1
-  explain: The allowed VLAN lists differ between the member ports. Members must match speed, duplex, mode (access/trunk), access VLAN or allowed/native VLANs.
-  tags:
-    - etherchannel
-  level: 4
-  id: bank36
-  source: ts-etherchannel
 - type: mcq
   prompt: "SW1: `channel-group 1 mode on` on Gi0/1-2. SW2: `channel-group 1 mode auto` on its two links. All other settings match. Result?"
   options:
     - Forms, using LACP
-    - Does not form (LACP and PAgP do not mix)
+    - Does not form (LACP and PAgP do not talk to each other)
     - Does not form (on only works with on)
     - Forms, with no negotiation protocol
   answer: 2
   explain: "`on` sends no LACP/PAgP, so the other end must also be `on`."
   tags:
     - etherchannel
-  id: bank37
+  notes:
+    - LACP needs at least one side in active, and both sides must run LACP.
+    - "Check which protocol each mode belongs to: active/passive are LACP, desirable/auto are PAgP."
+    - ""
+    - on only bundles with on at the other end.
+  shape: predict
+  concept: etherchannel-modes
+  id: bank35
   level: 2
   source: etherchannel-modes
 - type: mcq
@@ -771,10 +1078,17 @@
     - Bundled and forwarding
     - "Suspended: its settings do not match the bundle (speed, duplex, VLANs, trunk mode)"
   answer: 3
-  explain: P = bundled, s = suspended (mismatch), I = stand-alone (no negotiation partner), D = down.
+  explain: "The flag is (s). P = bundled, s = suspended (settings mismatch: check speed, duplex, allowed VLANs and trunk mode against the other members), I = stand-alone (no negotiation partner: check the mode on the far end), D = down (check the cable and shutdown)."
   tags:
     - etherchannel
-  id: bank38
+  shape: explain
+  concept: etherchannel-summary
+  notes:
+    - "That would show (I): no LACP/PAgP partner answered, so the port runs alone."
+    - "That would show (D): the link itself is down (cable, shutdown, far end off)."
+    - Bundled ports show (P). This one shows a different letter.
+    - ""
+  id: bank36
   level: 3
   source: etherchannel-summary
 - type: mcq
@@ -796,46 +1110,35 @@
   explain: '"Local Intf" is the port on the device where you ran the command.'
   tags:
     - cdp
-  id: bank39
+  shape: explain
+  concept: cdp-lldp-read
+  notes:
+    - CDP/LLDP run per physical link, so neighbors are listed on physical ports, never on SVIs.
+    - ""
+    - "Gi0/2 is the Port ID: AP-3F's own port, not SW1's."
+    - That port is not in the output. Read the Local Intf column.
+  id: bank37
   level: 3
   source: cdp-lldp-read
-- type: mcq
-  prompt: |-
-    SW1 Po3 has Gi0/1 and Gi0/24 (channel-group 3 mode active on both). `show etherchannel summary` shows Gi0/1(P) and Gi0/24(s).
-
-    ```
-    interface Gi0/1
-     speed 1000
-     switchport mode trunk
-    interface Gi0/24
-     speed 100
-     switchport mode trunk
-    ```
-    Why is Gi0/24 suspended?
-  options:
-    - The member ports have different speeds
-    - One member is an access port and the other a trunk
-    - The native VLAN differs between the member ports
-    - The member ports have different duplex settings
-  answer: 0
-  explain: The member ports have different speeds. Members must match speed, duplex, mode (access/trunk), access VLAN or allowed/native VLANs.
-  tags:
-    - etherchannel
-  level: 4
-  id: bank40
-  source: ts-etherchannel
 - type: mcq
   prompt: "SW1: `channel-group 1 mode on` on Gi0/1-2. SW2: `channel-group 1 mode on` on its two links. All other settings match. Result?"
   options:
     - Forms, using PAgP
     - Does not form (on only works with on)
-    - Does not form (LACP and PAgP do not mix)
+    - Does not form (LACP and PAgP do not talk to each other)
     - Forms, with no negotiation protocol
   answer: 3
   explain: "`on` sends no LACP/PAgP, so the other end must also be `on`."
   tags:
     - etherchannel
-  id: bank41
+  notes:
+    - PAgP needs at least one side in desirable, and both sides must run PAgP.
+    - This applies only when one side is set to on.
+    - "Check which protocol each mode belongs to: active/passive are LACP, desirable/auto are PAgP."
+    - ""
+  shape: predict
+  concept: etherchannel-modes
+  id: bank38
   level: 2
   source: etherchannel-modes
 - type: mcq
@@ -857,71 +1160,38 @@
     - "Down: the physical link is down"
     - "Stand-alone: it gets no LACP/PAgP from the other side, so it works as a normal port"
   answer: 0
-  explain: P = bundled, s = suspended (mismatch), I = stand-alone (no negotiation partner), D = down.
+  explain: "The flag is (s). P = bundled, s = suspended (settings mismatch: check speed, duplex, allowed VLANs and trunk mode against the other members), I = stand-alone (no negotiation partner: check the mode on the far end), D = down (check the cable and shutdown)."
   tags:
     - etherchannel
-  id: bank42
+  shape: explain
+  concept: etherchannel-summary
+  notes:
+    - ""
+    - Bundled ports show (P). This one shows a different letter.
+    - "That would show (D): the link itself is down (cable, shutdown, far end off)."
+    - "That would show (I): no LACP/PAgP partner answered, so the port runs alone."
+  id: bank39
   level: 3
   source: etherchannel-summary
-- type: mcq
-  prompt: |-
-    On SW1, `show lldp neighbors`:
-
-    ```
-    Device ID      Local Intf     Hold-time  Capability      Port ID
-    SW2            Gi1/0/40       120        B               Gi0/3
-    ```
-
-    Which SW1 interface leads to SW2?
-  options:
-    - Vlan1
-    - Gi0/3
-    - Gi1/0/40
-    - Gi0/0
-  answer: 2
-  explain: '"Local Intf" is the port on the device where you ran the command.'
-  tags:
-    - cdp
-  id: bank43
-  level: 3
-  source: cdp-lldp-read
-- type: mcq
-  prompt: |-
-    SW1 Po5 has Gi0/11 and Gi0/22 (channel-group 5 mode active on both). `show etherchannel summary` shows Gi0/11(P) and Gi0/22(s).
-
-    ```
-    interface Gi0/11
-     switchport mode access
-     switchport access vlan 30
-    interface Gi0/22
-     switchport mode access
-     switchport access vlan 40
-    ```
-    Why is Gi0/22 suspended?
-  options:
-    - One member is an access port and the other a trunk
-    - The allowed VLAN lists differ between the member ports
-    - The member ports have different speeds
-    - The member ports are in different access VLANs
-  answer: 3
-  explain: The member ports are in different access VLANs. Members must match speed, duplex, mode (access/trunk), access VLAN or allowed/native VLANs.
-  tags:
-    - etherchannel
-  level: 4
-  id: bank44
-  source: ts-etherchannel
 - type: mcq
   prompt: "SW1: `channel-group 1 mode auto` on Gi0/1-2. SW2: `channel-group 1 mode active` on its two links. All other settings match. Result?"
   options:
     - Does not form (both sides only wait)
     - Does not form (on only works with on)
     - Forms, using LACP
-    - Does not form (LACP and PAgP do not mix)
+    - Does not form (LACP and PAgP do not talk to each other)
   answer: 3
   explain: auto is PAgP, active is LACP.
   tags:
     - etherchannel
-  id: bank45
+  notes:
+    - passive and auto only answer. Look for a side that actively asks.
+    - This applies only when one side is set to on.
+    - LACP needs at least one side in active, and both sides must run LACP.
+    - ""
+  shape: predict
+  concept: etherchannel-modes
+  id: bank40
   level: 2
   source: etherchannel-modes
 - type: mcq
@@ -943,231 +1213,65 @@
     - Bundled and forwarding
     - "Down: the physical link is down"
   answer: 1
-  explain: P = bundled, s = suspended (mismatch), I = stand-alone (no negotiation partner), D = down.
+  explain: "The flag is (s). P = bundled, s = suspended (settings mismatch: check speed, duplex, allowed VLANs and trunk mode against the other members), I = stand-alone (no negotiation partner: check the mode on the far end), D = down (check the cable and shutdown)."
   tags:
     - etherchannel
-  id: bank46
+  shape: explain
+  concept: etherchannel-summary
+  notes:
+    - "That would show (I): no LACP/PAgP partner answered, so the port runs alone."
+    - ""
+    - Bundled ports show (P). This one shows a different letter.
+    - "That would show (D): the link itself is down (cable, shutdown, far end off)."
+  id: bank41
   level: 3
   source: etherchannel-summary
-- type: mcq
-  prompt: |-
-    On SW1, `show lldp neighbors`:
-
-    ```
-    Device ID      Local Intf     Hold-time  Capability      Port ID
-    R1             Gi1/0/15       120        R               Gi0/1
-    ```
-
-    Which interface on **the neighbor** connects to SW1?
-  options:
-    - Gi1/0/15
-    - Gi0/1 on SW1
-    - Gi0/1
-    - It cannot be told from this output
-  answer: 2
-  explain: "\"Local Intf\" is SW1's own port; \"Port ID\" is the neighbor's port."
-  tags:
-    - cdp
-  id: bank47
-  level: 3
-  source: cdp-lldp-read
-- type: mcq
-  prompt: |-
-    SW1 Po5 has Gi0/10 and Gi0/23 (channel-group 5 mode active on both). `show etherchannel summary` shows Gi0/10(P) and Gi0/23(s).
-
-    ```
-    interface Gi0/10
-     switchport mode access
-     switchport access vlan 20
-    interface Gi0/23
-     switchport mode access
-     switchport access vlan 40
-    ```
-    Why is Gi0/23 suspended?
-  options:
-    - The member ports are in different access VLANs
-    - EtherChannel supports only one active link
-    - The native VLAN differs between the member ports
-    - The member ports have different speeds
-  answer: 0
-  explain: The member ports are in different access VLANs. Members must match speed, duplex, mode (access/trunk), access VLAN or allowed/native VLANs.
-  tags:
-    - etherchannel
-  level: 4
-  id: bank48
-  source: ts-etherchannel
 - type: mcq
   prompt: "SW1: `channel-group 1 mode passive` on Gi0/1-2. SW2: `channel-group 1 mode auto` on its two links. All other settings match. Result?"
   options:
     - Forms, using LACP
     - Forms, using PAgP
-    - Does not form (LACP and PAgP do not mix)
+    - Does not form (LACP and PAgP do not talk to each other)
     - Does not form (on only works with on)
   answer: 2
   explain: passive is LACP, auto is PAgP.
   tags:
     - etherchannel
-  id: bank49
+  notes:
+    - LACP needs at least one side in active, and both sides must run LACP.
+    - PAgP needs at least one side in desirable, and both sides must run PAgP.
+    - ""
+    - This applies only when one side is set to on.
+  shape: predict
+  concept: etherchannel-modes
+  id: bank42
   level: 2
   source: etherchannel-modes
-- type: short
-  kind: number
-  prompt: |-
-    ```
-    Flags:  D - down        P - bundled in port-channel
-            I - stand-alone s - suspended
-            S - Layer2      U - in use      R - Layer3
-
-    Group  Port-channel  Protocol    Ports
-    ------+-------------+-----------+--------------------------
-    1      Po1(SU)       LACP        Gi0/1(P) Gi0/8(P)
-    ```
-
-    How many physical links are actually bundled (carrying traffic) in Po1?
-  answer:
-    - "2"
-  explain: Only (P) ports are bundled. Gi0/1(P), Gi0/8(P).
-  tags:
-    - etherchannel
-  id: bank50
-  level: 3
-  source: etherchannel-summary
-- type: mcq
-  prompt: |-
-    On SW1, `show lldp neighbors`:
-
-    ```
-    Device ID      Local Intf     Hold-time  Capability      Port ID
-    AP-3F          Gi1/0/30       120        W               Gi0/2
-    ```
-
-    Which SW1 interface leads to AP-3F?
-  options:
-    - Vlan1
-    - Gi0/0
-    - Gi1/0/30
-    - Gi0/2
-  answer: 2
-  explain: '"Local Intf" is the port on the device where you ran the command.'
-  tags:
-    - cdp
-  id: bank51
-  level: 3
-  source: cdp-lldp-read
-- type: mcq
-  prompt: |-
-    SW1 Po8 has Gi0/1 and Gi0/22 (channel-group 8 mode active on both). `show etherchannel summary` shows Gi0/1(P) and Gi0/22(s).
-
-    ```
-    interface Gi0/1
-     switchport mode trunk
-     switchport trunk allowed vlan 30,40
-    interface Gi0/22
-     switchport mode trunk
-     switchport trunk allowed vlan 30,40,50
-    ```
-    Why is Gi0/22 suspended?
-  options:
-    - The member ports have different duplex settings
-    - One member is an access port and the other a trunk
-    - The member ports have different speeds
-    - The allowed VLAN lists differ between the member ports
-  answer: 3
-  explain: The allowed VLAN lists differ between the member ports. Members must match speed, duplex, mode (access/trunk), access VLAN or allowed/native VLANs.
-  tags:
-    - etherchannel
-  level: 4
-  id: bank52
-  source: ts-etherchannel
 - type: mcq
   prompt: "SW1: `channel-group 1 mode passive` on Gi0/1-2. SW2: `channel-group 1 mode active` on its two links. All other settings match. Result?"
   options:
     - Forms, using LACP
     - Forms, using PAgP
-    - Does not form (LACP and PAgP do not mix)
+    - Does not form (LACP and PAgP do not talk to each other)
     - Does not form (both sides only wait)
   answer: 0
   explain: At least one side (active) actively negotiates LACP.
   tags:
     - etherchannel
-  id: bank53
+  notes:
+    - ""
+    - PAgP needs at least one side in desirable, and both sides must run PAgP.
+    - "Check which protocol each mode belongs to: active/passive are LACP, desirable/auto are PAgP."
+    - passive and auto only answer. Look for a side that actively asks.
+  shape: predict
+  concept: etherchannel-modes
+  id: bank43
   level: 2
   source: etherchannel-modes
 - type: mcq
-  prompt: |-
-    ```
-    Flags:  D - down        P - bundled in port-channel
-            I - stand-alone s - suspended
-            S - Layer2      U - in use      R - Layer3
-
-    Group  Port-channel  Protocol    Ports
-    ------+-------------+-----------+--------------------------
-    1      Po1(SU)       LACP        Gi0/2(P) Gi0/6(s)
-    ```
-
-    What does the flag on **Gi0/6** tell you?
-  options:
-    - "Down: the physical link is down"
-    - "Stand-alone: it gets no LACP/PAgP from the other side, so it works as a normal port"
-    - Bundled and forwarding
-    - "Suspended: its settings do not match the bundle (speed, duplex, VLANs, trunk mode)"
-  answer: 3
-  explain: P = bundled, s = suspended (mismatch), I = stand-alone (no negotiation partner), D = down.
-  tags:
-    - etherchannel
-  id: bank54
-  level: 3
-  source: etherchannel-summary
-- type: mcq
-  prompt: |-
-    On SW1, `show cdp neighbors`:
-
-    ```
-    Device ID   Local Intrfce   Holdtme   Capability   Platform    Port ID
-    SW2         Gig 1/0/2       171       S I          WS-C2960X   Gig 0/0
-    ```
-
-    Which SW1 interface leads to SW2?
-  options:
-    - Vlan1
-    - Gi1/0/2
-    - Gi0/0
-  answer: 1
-  explain: '"Local Intf" is the port on the device where you ran the command.'
-  tags:
-    - cdp
-  id: bank55
-  level: 3
-  source: cdp-lldp-read
-- type: mcq
-  prompt: |-
-    SW1 Po4 has Gi0/4 and Gi0/16 (channel-group 4 mode active on both). `show etherchannel summary` shows Gi0/4(P) and Gi0/16(s).
-
-    ```
-    interface Gi0/4
-     speed 1000
-     switchport mode trunk
-    interface Gi0/16
-     speed 100
-     switchport mode trunk
-    ```
-    Why is Gi0/16 suspended?
-  options:
-    - The member ports have different speeds
-    - EtherChannel supports only one active link
-    - The native VLAN differs between the member ports
-    - The allowed VLAN lists differ between the member ports
-  answer: 0
-  explain: The member ports have different speeds. Members must match speed, duplex, mode (access/trunk), access VLAN or allowed/native VLANs.
-  tags:
-    - etherchannel
-  level: 4
-  id: bank56
-  source: ts-etherchannel
-- type: mcq
   prompt: "SW1: `channel-group 1 mode on` on Gi0/1-2. SW2: `channel-group 1 mode passive` on its two links. All other settings match. Result?"
   options:
-    - Does not form (LACP and PAgP do not mix)
+    - Does not form (LACP and PAgP do not talk to each other)
     - Does not form (both sides only wait)
     - Forms, using LACP
     - Does not form (on only works with on)
@@ -1175,321 +1279,13 @@
   explain: "`on` sends no LACP/PAgP, so the other end must also be `on`."
   tags:
     - etherchannel
-  id: bank57
+  notes:
+    - "Check which protocol each mode belongs to: active/passive are LACP, desirable/auto are PAgP."
+    - passive and auto only answer. Look for a side that actively asks.
+    - LACP needs at least one side in active, and both sides must run LACP.
+    - ""
+  shape: predict
+  concept: etherchannel-modes
+  id: bank44
   level: 2
   source: etherchannel-modes
-- type: mcq
-  prompt: |-
-    ```
-    Flags:  D - down        P - bundled in port-channel
-            I - stand-alone s - suspended
-            S - Layer2      U - in use      R - Layer3
-
-    Group  Port-channel  Protocol    Ports
-    ------+-------------+-----------+--------------------------
-    1      Po1(SU)       LACP        Gi0/4(P) Gi0/7(s)
-    ```
-
-    What does the flag on **Gi0/7** tell you?
-  options:
-    - "Down: the physical link is down"
-    - "Stand-alone: it gets no LACP/PAgP from the other side, so it works as a normal port"
-    - Bundled and forwarding
-    - "Suspended: its settings do not match the bundle (speed, duplex, VLANs, trunk mode)"
-  answer: 3
-  explain: P = bundled, s = suspended (mismatch), I = stand-alone (no negotiation partner), D = down.
-  tags:
-    - etherchannel
-  id: bank58
-  level: 3
-  source: etherchannel-summary
-- type: mcq
-  prompt: You need neighbor discovery with a **Juniper switch**. What do you enable?
-  options:
-    - SNMP
-    - CDP (`cdp run`), it works with every vendor
-    - LLDP (`lldp run`), the open IEEE 802.1AB standard
-    - "Nothing: CDP is on by default and sees all devices"
-  answer: 2
-  explain: CDP is Cisco-proprietary (on by default); LLDP is the standard (off by default on IOS).
-  tags:
-    - lldp
-  id: bank59
-  level: 3
-  source: cdp-lldp-read
-- type: mcq
-  prompt: |-
-    SW1 Po5 has Gi0/10 and Gi0/20 (channel-group 5 mode active on both). `show etherchannel summary` shows Gi0/10(P) and Gi0/20(s).
-
-    ```
-    interface Gi0/10
-     speed 1000
-     switchport mode trunk
-    interface Gi0/20
-     speed 100
-     switchport mode trunk
-    ```
-    Why is Gi0/20 suspended?
-  options:
-    - EtherChannel supports only one active link
-    - The member ports are in different access VLANs
-    - The member ports have different duplex settings
-    - The member ports have different speeds
-  answer: 3
-  explain: The member ports have different speeds. Members must match speed, duplex, mode (access/trunk), access VLAN or allowed/native VLANs.
-  tags:
-    - etherchannel
-  level: 4
-  id: bank60
-  source: ts-etherchannel
-- type: mcq
-  prompt: "SW1: `channel-group 1 mode desirable` on Gi0/1-2. SW2: `channel-group 1 mode active` on its two links. All other settings match. Result?"
-  options:
-    - Forms, using PAgP
-    - Does not form (LACP and PAgP do not mix)
-    - Does not form (both sides only wait)
-    - Forms, using LACP
-  answer: 1
-  explain: desirable is PAgP, active is LACP.
-  tags:
-    - etherchannel
-  id: bank61
-  level: 2
-  source: etherchannel-modes
-- type: mcq
-  prompt: |-
-    ```
-    Flags:  D - down        P - bundled in port-channel
-            I - stand-alone s - suspended
-            S - Layer2      U - in use      R - Layer3
-
-    Group  Port-channel  Protocol    Ports
-    ------+-------------+-----------+--------------------------
-    1      Po1(SU)       PAgP        Gi0/1(D) Gi0/5(P)
-    ```
-
-    What does the flag on **Gi0/1** tell you?
-  options:
-    - "Suspended: its settings do not match the bundle (speed, duplex, VLANs, trunk mode)"
-    - Bundled and forwarding
-    - "Stand-alone: it gets no LACP/PAgP from the other side, so it works as a normal port"
-    - "Down: the physical link is down"
-  answer: 3
-  explain: P = bundled, s = suspended (mismatch), I = stand-alone (no negotiation partner), D = down.
-  tags:
-    - etherchannel
-  id: bank62
-  level: 3
-  source: etherchannel-summary
-- type: mcq
-  prompt: |-
-    On SW1, `show cdp neighbors`:
-
-    ```
-    Device ID   Local Intrfce   Holdtme   Capability   Platform    Port ID
-    SW2         Gig 1/0/25      175       S I          WS-C2960X   Gig 0/1
-    ```
-
-    Which interface on **the neighbor** connects to SW1?
-  options:
-    - Gi0/1 on SW1
-    - It cannot be told from this output
-    - Gi0/1
-    - Gi1/0/25
-  answer: 2
-  explain: "\"Local Intf\" is SW1's own port; \"Port ID\" is the neighbor's port."
-  tags:
-    - cdp
-  id: bank63
-  level: 3
-  source: cdp-lldp-read
-- type: mcq
-  prompt: |-
-    SW1 Po2 has Gi0/1 and Gi0/13 (channel-group 2 mode active on both). `show etherchannel summary` shows Gi0/1(P) and Gi0/13(s).
-
-    ```
-    interface Gi0/1
-     speed 1000
-     switchport mode trunk
-    interface Gi0/13
-     speed 100
-     switchport mode trunk
-    ```
-    Why is Gi0/13 suspended?
-  options:
-    - The native VLAN differs between the member ports
-    - The member ports have different duplex settings
-    - EtherChannel supports only one active link
-    - The member ports have different speeds
-  answer: 3
-  explain: The member ports have different speeds. Members must match speed, duplex, mode (access/trunk), access VLAN or allowed/native VLANs.
-  tags:
-    - etherchannel
-  level: 4
-  id: bank64
-  source: ts-etherchannel
-- type: mcq
-  prompt: "SW1: `channel-group 1 mode desirable` on Gi0/1-2. SW2: `channel-group 1 mode auto` on its two links. All other settings match. Result?"
-  options:
-    - Does not form (on only works with on)
-    - Does not form (LACP and PAgP do not mix)
-    - Forms, using PAgP
-    - Forms, with no negotiation protocol
-  answer: 2
-  explain: At least one side (desirable) actively negotiates PAgP.
-  tags:
-    - etherchannel
-  id: bank65
-  level: 2
-  source: etherchannel-modes
-- type: short
-  kind: number
-  prompt: |-
-    ```
-    Flags:  D - down        P - bundled in port-channel
-            I - stand-alone s - suspended
-            S - Layer2      U - in use      R - Layer3
-
-    Group  Port-channel  Protocol    Ports
-    ------+-------------+-----------+--------------------------
-    1      Po1(SU)       PAgP        Gi0/3(P) Gi0/5(I)
-    ```
-
-    How many physical links are actually bundled (carrying traffic) in Po1?
-  answer:
-    - "1"
-  explain: Only (P) ports are bundled. Gi0/3(P), Gi0/5(I).
-  tags:
-    - etherchannel
-  id: bank66
-  level: 3
-  source: etherchannel-summary
-- type: mcq
-  prompt: |-
-    On SW1, `show cdp neighbors`:
-
-    ```
-    Device ID   Local Intrfce   Holdtme   Capability   Platform    Port ID
-    R1          Gig 1/0/2       159       R S I        ISR4331     Gig 0/1
-    ```
-
-    Which SW1 interface leads to R1?
-  options:
-    - Gi0/1
-    - Gi0/0
-    - Gi1/0/2
-    - Vlan1
-  answer: 2
-  explain: '"Local Intf" is the port on the device where you ran the command.'
-  tags:
-    - cdp
-  id: bank67
-  level: 3
-  source: cdp-lldp-read
-- type: mcq
-  prompt: |-
-    SW1 Po4 has Gi0/9 and Gi0/14 (channel-group 4 mode active on both). `show etherchannel summary` shows Gi0/9(P) and Gi0/14(s).
-
-    ```
-    interface Gi0/9
-     switchport mode trunk
-     switchport trunk native vlan 999
-    interface Gi0/14
-     switchport mode trunk
-     switchport trunk native vlan 1
-    ```
-    Why is Gi0/14 suspended?
-  options:
-    - EtherChannel supports only one active link
-    - The member ports have different duplex settings
-    - One member is an access port and the other a trunk
-    - The native VLAN differs between the member ports
-  answer: 3
-  explain: The native VLAN differs between the member ports. Members must match speed, duplex, mode (access/trunk), access VLAN or allowed/native VLANs.
-  tags:
-    - etherchannel
-  level: 4
-  id: bank68
-  source: ts-etherchannel
-- type: mcq
-  prompt: "SW1: `channel-group 1 mode desirable` on Gi0/1-2. SW2: `channel-group 1 mode passive` on its two links. All other settings match. Result?"
-  options:
-    - Does not form (on only works with on)
-    - Does not form (LACP and PAgP do not mix)
-    - Does not form (both sides only wait)
-    - Forms, using LACP
-  answer: 1
-  explain: desirable is PAgP, passive is LACP.
-  tags:
-    - etherchannel
-  id: bank69
-  level: 2
-  source: etherchannel-modes
-- type: short
-  kind: number
-  prompt: |-
-    ```
-    Flags:  D - down        P - bundled in port-channel
-            I - stand-alone s - suspended
-            S - Layer2      U - in use      R - Layer3
-
-    Group  Port-channel  Protocol    Ports
-    ------+-------------+-----------+--------------------------
-    1      Po1(SU)       PAgP        Gi0/1(D) Gi0/7(P)
-    ```
-
-    How many physical links are actually bundled (carrying traffic) in Po1?
-  answer:
-    - "1"
-  explain: Only (P) ports are bundled. Gi0/1(D), Gi0/7(P).
-  tags:
-    - etherchannel
-  id: bank70
-  level: 3
-  source: etherchannel-summary
-- type: mcq
-  prompt: |-
-    On SW1, `show lldp neighbors`:
-
-    ```
-    Device ID      Local Intf     Hold-time  Capability      Port ID
-    R2             Gi1/0/40       120        R               Gi0/0
-    ```
-
-    Which SW1 interface leads to R2?
-  options:
-    - Vlan1
-    - Gi0/0
-    - Gi1/0/40
-  answer: 2
-  explain: '"Local Intf" is the port on the device where you ran the command.'
-  tags:
-    - cdp
-  id: bank71
-  level: 3
-  source: cdp-lldp-read
-- type: mcq
-  prompt: |-
-    SW1 Po3 has Gi0/2 and Gi0/19 (channel-group 3 mode active on both). `show etherchannel summary` shows Gi0/2(P) and Gi0/19(s).
-
-    ```
-    interface Gi0/2
-     speed 1000
-     switchport mode trunk
-    interface Gi0/19
-     speed 100
-     switchport mode trunk
-    ```
-    Why is Gi0/19 suspended?
-  options:
-    - The member ports have different speeds
-    - The member ports have different duplex settings
-    - The member ports are in different access VLANs
-    - The allowed VLAN lists differ between the member ports
-  answer: 0
-  explain: The member ports have different speeds. Members must match speed, duplex, mode (access/trunk), access VLAN or allowed/native VLANs.
-  tags:
-    - etherchannel
-  level: 4
-  id: bank72
-  source: ts-etherchannel

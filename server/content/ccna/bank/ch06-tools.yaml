@@ -1,3 +1,55 @@
+- type: short
+  kind: ip
+  prompt: |-
+    R0# traceroute 172.16.114.145
+    Type escape sequence to abort.
+    Tracing the route to 172.16.114.145
+    ```
+      1 10.0.1.1 4 msec 25 msec 19 msec
+      2 10.0.12.2 19 msec 27 msec 1 msec
+      3 10.0.23.3 27 msec 6 msec 8 msec
+      4 *  *  *
+      5 *  *  *
+      6 *  *  *
+    ```
+  answer: &a1
+    - 10.0.23.3
+  explain: Hop 3 (10.0.23.3) is the last line with an address; every later probe timed out.
+  parts:
+    - type: short
+      kind: ip
+      prompt: What is the address of the last device that answered?
+      answer: *a1
+      explain: Hop 3 (10.0.23.3) is the last line with an address; every later probe timed out.
+    - type: mcq
+      prompt: What is the most likely problem?
+      options:
+        - 10.0.23.3 is down
+        - The destination is just slow
+        - Traceroute does not work through routers
+        - "Packets stop after 10.0.23.3: the next router has no route onward, or an ACL drops the probes"
+      notes:
+        - 10.0.23.3 answered, so it is up. The trouble is what comes after it.
+        - Slowness shows as high msec values, not stars on every later hop.
+        - "Every line that answered is a router: that is exactly how traceroute works."
+        - ""
+      answer: 3
+      explain: "The last router that answered is 10.0.23.3. Start there: check its routing table for 172.16.114.145 and any ACL on the way out, then the next hop."
+    - type: order
+      prompt: Put the way traceroute works in order.
+      steps:
+        - R0 sends probes with TTL 1
+        - The first router lowers TTL to 0, drops the probe and returns ICMP Time Exceeded
+        - R0 sends probes with TTL 2, then 3, and so on
+        - The destination answers (port unreachable or echo reply) and the trace ends
+      explain: "Traceroute uses TTL on purpose: each router that drops an expiring probe reveals itself with ICMP Time Exceeded. The destination answers differently, which ends the trace."
+  level: 3
+  shape: explain
+  concept: traceroute-read
+  tags:
+    - tools
+  id: bank1
+  source: traceroute-read
 - type: mcq
   prompt: |-
     PC1 (192.168.10.10) cannot ping SRV (192.168.30.50). R1 G0/1 10.0.12.1/30 connects to R2 G0/1 10.0.12.2/30.
@@ -23,28 +75,97 @@
     G0/0       192.168.30.1  up                    up
     G0/1       10.0.12.2     up                    up
     ```
-    What is the cause?
-  options:
+  options: &a2
     - "The routers are fine: check PC1's default gateway"
     - R2 has no route back to 192.168.10.0/24
     - R1 has no route to 192.168.30.0/24
-    - R1's static route points to unreachable 10.0.12.6, so it is not installed
+    - R1's static route uses next hop 10.0.12.6, which R1 cannot reach, so the route is not installed
   answer: 3
-  explain: "R1's static route uses next hop 10.0.12.6, which R1 cannot reach, so the route is not installed. Walk the packet both ways: every router on the path needs a route to the destination AND the reply needs a route back."
+  explain: "A static route is installed only if its next hop is reachable. 10.0.12.6 is outside R1's /30, so the route never enters the table. The evidence: an ip route line in the config but no S entry in the routing table."
   tags:
     - routing
   level: 4
-  id: bank1
+  notes: &a3
+    - If it were this, you would see routes in both directions and every interface up/up. Look again at the evidence.
+    - If it were this, you would see the forward route present on R1, but no route to the source subnet on R2. Look again at the evidence.
+    - If it were this, you would see no S or O entry for 192.168.30.0/24 on R1 and no ip route line. Look again at the evidence.
+    - ""
+  shape: diagnose
+  concept: ts-routing
+  parts:
+    - type: mcq
+      prompt: What is the cause?
+      options: *a2
+      answer: 3
+      notes: *a3
+      explain: "A static route is installed only if its next hop is reachable. 10.0.12.6 is outside R1's /30, so the route never enters the table. The evidence: an ip route line in the config but no S entry in the routing table."
+    - type: mcq
+      prompt: What fixes it?
+      options:
+        - Add a route on R2 back to 192.168.10.0/24 (via 10.0.12.1)
+        - Add ip route 192.168.30.0 255.255.255.0 10.0.12.2 on R1
+        - Check PC1's default gateway and mask
+        - Fix the next hop to 10.0.12.2
+      answer: 3
+      notes:
+        - "That fixes a different fault: the forward route present on R1, but no route to the source subnet on R2."
+        - "That fixes a different fault: no S or O entry for 192.168.30.0/24 on R1 and no ip route line."
+        - "That fixes a different fault: routes in both directions and every interface up/up."
+        - ""
+      explain: Fix the next hop to 10.0.12.2. A static route is installed only if its next hop is reachable. 10.0.12.6 is outside R1's /30, so the route never enters the table.
+  id: bank2
   source: ts-routing
 - type: short
-  kind: number
-  prompt: What destination port does **SNMP agent (get/set)** use?
-  answer:
-    - "161"
-  explain: "SNMP agent (get/set): UDP 161."
-  id: bank2
-  level: 1
-  source: port-numbers
+  kind: ip
+  prompt: |-
+    R0# traceroute 172.16.77.211
+    Type escape sequence to abort.
+    Tracing the route to 172.16.77.211
+    ```
+      1 10.0.1.1 12 msec 26 msec 24 msec
+      2 *  *  *
+      3 10.0.23.3 20 msec 28 msec 23 msec
+      4 10.0.34.4 20 msec 26 msec 24 msec
+      5 172.16.77.211 4 msec 30 msec 29 msec
+    ```
+  answer: &a4
+    - 172.16.77.211
+  explain: "The final hop, 172.16.77.211, answered: the trace reached the destination."
+  parts:
+    - type: short
+      kind: ip
+      prompt: What is the address of the last device that answered?
+      answer: *a4
+      explain: "The final hop, 172.16.77.211, answered: the trace reached the destination."
+    - type: mcq
+      prompt: What does hop 2 tell you?
+      options:
+        - Packets are lost at hop 2
+        - That router does not send ICMP Time Exceeded (filtered or rate-limited); the path itself works
+        - The destination is unreachable
+        - Hop 2 is a switch
+      notes:
+        - Later hops and the destination answer, so packets clearly pass hop 2. Only its replies are missing.
+        - ""
+        - "The last line shows 172.16.77.211 answering: it is reachable."
+        - Switches do not decrement TTL, so they never appear in traceroute at all.
+      answer: 1
+      explain: Each line is a router answering an expiring probe. Stars in the middle with answers after them mean that one router stays quiet; traffic still passes.
+    - type: order
+      prompt: Put the way traceroute works in order.
+      steps:
+        - R0 sends probes with TTL 1
+        - The first router lowers TTL to 0, drops the probe and returns ICMP Time Exceeded
+        - R0 sends probes with TTL 2, then 3, and so on
+        - The destination answers (port unreachable or echo reply) and the trace ends
+      explain: "Traceroute uses TTL on purpose: each router that drops an expiring probe reveals itself with ICMP Time Exceeded. The destination answers differently, which ends the trace."
+  level: 3
+  shape: explain
+  concept: traceroute-read
+  tags:
+    - tools
+  id: bank3
+  source: traceroute-read
 - type: mcq
   prompt: |-
     PC1 (192.168.10.10) cannot ping SRV (192.168.30.50). R1 G0/1 10.0.12.1/30 connects to R2 G0/1 10.0.12.2/30.
@@ -70,30 +191,97 @@
     G0/0       192.168.30.1  up                    up
     G0/1       10.0.12.2     up                    up
     ```
-    What is the cause?
-  options:
+  options: &a5
     - R1 has no route to 192.168.30.0/24
     - R2 has no route back to 192.168.10.0/24
     - R2 G0/0 (the server LAN) is shut down
-    - R1's static route points to unreachable 10.0.12.6, so it is not installed
+    - R1's static route uses next hop 10.0.12.6, which R1 cannot reach, so the route is not installed
   answer: 0
-  explain: "R1 has no route to 192.168.30.0/24. Walk the packet both ways: every router on the path needs a route to the destination AND the reply needs a route back."
+  explain: "Without a matching route (and no default), R1 drops the packet and sends ICMP unreachable: ping shows U. The evidence: no S or O entry for 192.168.30.0/24 on R1 and no ip route line."
   tags:
     - routing
   level: 4
-  id: bank3
-  source: ts-routing
-- type: mcq
-  prompt: Which transport does **HTTP** use by default?
-  options:
-    - UDP
-    - "Neither: it runs directly over IP"
-    - TCP
-  answer: 2
-  explain: "HTTP: TCP 80."
+  notes: &a6
+    - ""
+    - If it were this, you would see the forward route present on R1, but no route to the source subnet on R2. Look again at the evidence.
+    - If it were this, you would see administratively down on the LAN interface, and no C route for its subnet. Look again at the evidence.
+    - If it were this, you would see an ip route line in the config but no S entry in the routing table. Look again at the evidence.
+  shape: diagnose
+  concept: ts-routing
+  parts:
+    - type: mcq
+      prompt: What is the cause?
+      options: *a5
+      answer: 0
+      notes: *a6
+      explain: "Without a matching route (and no default), R1 drops the packet and sends ICMP unreachable: ping shows U. The evidence: no S or O entry for 192.168.30.0/24 on R1 and no ip route line."
+    - type: mcq
+      prompt: What fixes it?
+      options:
+        - no shutdown on R2 G0/0
+        - Fix the next hop to 10.0.12.2
+        - Add ip route 192.168.30.0 255.255.255.0 10.0.12.2 on R1
+        - Add a route on R2 back to 192.168.10.0/24 (via 10.0.12.1)
+      answer: 2
+      notes:
+        - "That fixes a different fault: administratively down on the LAN interface, and no C route for its subnet."
+        - "That fixes a different fault: an ip route line in the config but no S entry in the routing table."
+        - ""
+        - "That fixes a different fault: the forward route present on R1, but no route to the source subnet on R2."
+      explain: "Add ip route 192.168.30.0 255.255.255.0 10.0.12.2 on R1. Without a matching route (and no default), R1 drops the packet and sends ICMP unreachable: ping shows U."
   id: bank4
-  level: 1
-  source: port-numbers
+  source: ts-routing
+- type: short
+  kind: ip
+  prompt: |-
+    R0# traceroute 172.16.157.102
+    Type escape sequence to abort.
+    Tracing the route to 172.16.157.102
+    ```
+      1 10.0.1.1 15 msec 16 msec 30 msec
+      2 10.0.12.2 9 msec 6 msec 13 msec
+      3 *  *  *
+      4 *  *  *
+      5 *  *  *
+    ```
+  answer: &a7
+    - 10.0.12.2
+  explain: Hop 2 (10.0.12.2) is the last line with an address; every later probe timed out.
+  parts:
+    - type: short
+      kind: ip
+      prompt: What is the address of the last device that answered?
+      answer: *a7
+      explain: Hop 2 (10.0.12.2) is the last line with an address; every later probe timed out.
+    - type: mcq
+      prompt: What is the most likely problem?
+      options:
+        - 10.0.12.2 is down
+        - "Packets stop after 10.0.12.2: the next router has no route onward, or an ACL drops the probes"
+        - The destination is just slow
+        - Traceroute does not work through routers
+      notes:
+        - 10.0.12.2 answered, so it is up. The trouble is what comes after it.
+        - ""
+        - Slowness shows as high msec values, not stars on every later hop.
+        - "Every line that answered is a router: that is exactly how traceroute works."
+      answer: 1
+      explain: "The last router that answered is 10.0.12.2. Start there: check its routing table for 172.16.157.102 and any ACL on the way out, then the next hop."
+    - type: order
+      prompt: Put the way traceroute works in order.
+      steps:
+        - R0 sends probes with TTL 1
+        - The first router lowers TTL to 0, drops the probe and returns ICMP Time Exceeded
+        - R0 sends probes with TTL 2, then 3, and so on
+        - The destination answers (port unreachable or echo reply) and the trace ends
+      explain: "Traceroute uses TTL on purpose: each router that drops an expiring probe reveals itself with ICMP Time Exceeded. The destination answers differently, which ends the trace."
+  level: 3
+  shape: explain
+  concept: traceroute-read
+  tags:
+    - tools
+  id: bank5
+  source: traceroute-read
 - type: mcq
   prompt: |-
     PC1 (192.168.10.10) cannot ping SRV (192.168.30.50). R1 G0/1 10.0.12.1/30 connects to R2 G0/1 10.0.12.2/30.
@@ -119,28 +307,97 @@
     G0/0       192.168.30.1  administratively down down
     G0/1       10.0.12.2     up                    up
     ```
-    What is the cause?
-  options:
+  options: &a8
     - R2 G0/0 (the server LAN) is shut down
     - R2 has no route back to 192.168.10.0/24
     - "The routers are fine: check PC1's default gateway"
-    - R1's static route points to unreachable 10.0.12.6, so it is not installed
+    - R1's static route uses next hop 10.0.12.6, which R1 cannot reach, so the route is not installed
   answer: 0
-  explain: "R2 G0/0 (the server LAN) is shut down. Walk the packet both ways: every router on the path needs a route to the destination AND the reply needs a route back."
+  explain: "A shut interface has no connected route; packets for that LAN are dropped at R2. The evidence: administratively down on the LAN interface, and no C route for its subnet."
   tags:
     - routing
   level: 4
-  id: bank5
+  notes: &a9
+    - ""
+    - If it were this, you would see the forward route present on R1, but no route to the source subnet on R2. Look again at the evidence.
+    - If it were this, you would see routes in both directions and every interface up/up. Look again at the evidence.
+    - If it were this, you would see an ip route line in the config but no S entry in the routing table. Look again at the evidence.
+  shape: diagnose
+  concept: ts-routing
+  parts:
+    - type: mcq
+      prompt: What is the cause?
+      options: *a8
+      answer: 0
+      notes: *a9
+      explain: "A shut interface has no connected route; packets for that LAN are dropped at R2. The evidence: administratively down on the LAN interface, and no C route for its subnet."
+    - type: mcq
+      prompt: What fixes it?
+      options:
+        - Fix the next hop to 10.0.12.2
+        - no shutdown on R2 G0/0
+        - Check PC1's default gateway and mask
+        - Add a route on R2 back to 192.168.10.0/24 (via 10.0.12.1)
+      answer: 1
+      notes:
+        - "That fixes a different fault: an ip route line in the config but no S entry in the routing table."
+        - ""
+        - "That fixes a different fault: routes in both directions and every interface up/up."
+        - "That fixes a different fault: the forward route present on R1, but no route to the source subnet on R2."
+      explain: no shutdown on R2 G0/0. A shut interface has no connected route; packets for that LAN are dropped at R2.
+  id: bank6
   source: ts-routing
 - type: short
-  kind: number
-  prompt: What destination port does **TACACS+** use?
-  answer:
-    - "49"
-  explain: "TACACS+: TCP 49."
-  id: bank6
-  level: 1
-  source: port-numbers
+  kind: ip
+  prompt: |-
+    R0# traceroute 172.16.6.184
+    Type escape sequence to abort.
+    Tracing the route to 172.16.6.184
+    ```
+      1 10.0.1.1 7 msec 18 msec 16 msec
+      2 *  *  *
+      3 10.0.23.3 11 msec 1 msec 11 msec
+      4 10.0.34.4 22 msec 15 msec 27 msec
+      5 172.16.6.184 25 msec 28 msec 10 msec
+    ```
+  answer: &a10
+    - 172.16.6.184
+  explain: "The final hop, 172.16.6.184, answered: the trace reached the destination."
+  parts:
+    - type: short
+      kind: ip
+      prompt: What is the address of the last device that answered?
+      answer: *a10
+      explain: "The final hop, 172.16.6.184, answered: the trace reached the destination."
+    - type: mcq
+      prompt: What does hop 2 tell you?
+      options:
+        - The destination is unreachable
+        - Hop 2 is a switch
+        - Packets are lost at hop 2
+        - That router does not send ICMP Time Exceeded (filtered or rate-limited); the path itself works
+      notes:
+        - "The last line shows 172.16.6.184 answering: it is reachable."
+        - Switches do not decrement TTL, so they never appear in traceroute at all.
+        - Later hops and the destination answer, so packets clearly pass hop 2. Only its replies are missing.
+        - ""
+      answer: 3
+      explain: Each line is a router answering an expiring probe. Stars in the middle with answers after them mean that one router stays quiet; traffic still passes.
+    - type: order
+      prompt: Put the way traceroute works in order.
+      steps:
+        - R0 sends probes with TTL 1
+        - The first router lowers TTL to 0, drops the probe and returns ICMP Time Exceeded
+        - R0 sends probes with TTL 2, then 3, and so on
+        - The destination answers (port unreachable or echo reply) and the trace ends
+      explain: "Traceroute uses TTL on purpose: each router that drops an expiring probe reveals itself with ICMP Time Exceeded. The destination answers differently, which ends the trace."
+  level: 3
+  shape: explain
+  concept: traceroute-read
+  tags:
+    - tools
+  id: bank7
+  source: traceroute-read
 - type: mcq
   prompt: |-
     PC1 (192.168.10.10) cannot ping SRV (192.168.30.50). R1 G0/1 10.0.12.1/30 connects to R2 G0/1 10.0.12.2/30.
@@ -166,30 +423,97 @@
     G0/0       192.168.30.1  up                    up
     G0/1       10.0.12.2     up                    up
     ```
-    What is the cause?
-  options:
+  options: &a11
     - R1 has no route to 192.168.30.0/24
-    - R1's static route points to unreachable 10.0.12.6, so it is not installed
+    - R1's static route uses next hop 10.0.12.6, which R1 cannot reach, so the route is not installed
     - "The routers are fine: check PC1's default gateway"
     - R2 has no route back to 192.168.10.0/24
   answer: 3
-  explain: "R2 has no route back to 192.168.10.0/24. Walk the packet both ways: every router on the path needs a route to the destination AND the reply needs a route back."
+  explain: "A ping needs two working paths. The request arrives, but the reply has no route back and is dropped. The evidence: the forward route present on R1, but no route to the source subnet on R2."
   tags:
     - routing
   level: 4
-  id: bank7
-  source: ts-routing
-- type: mcq
-  prompt: Which transport does **SSH** use by default?
-  options:
-    - "Neither: it runs directly over IP"
-    - UDP
-    - TCP
-  answer: 2
-  explain: "SSH: TCP 22."
+  notes: &a12
+    - If it were this, you would see no S or O entry for 192.168.30.0/24 on R1 and no ip route line. Look again at the evidence.
+    - If it were this, you would see an ip route line in the config but no S entry in the routing table. Look again at the evidence.
+    - If it were this, you would see routes in both directions and every interface up/up. Look again at the evidence.
+    - ""
+  shape: diagnose
+  concept: ts-routing
+  parts:
+    - type: mcq
+      prompt: What is the cause?
+      options: *a11
+      answer: 3
+      notes: *a12
+      explain: "A ping needs two working paths. The request arrives, but the reply has no route back and is dropped. The evidence: the forward route present on R1, but no route to the source subnet on R2."
+    - type: mcq
+      prompt: What fixes it?
+      options:
+        - Add a route on R2 back to 192.168.10.0/24 (via 10.0.12.1)
+        - Fix the next hop to 10.0.12.2
+        - Add ip route 192.168.30.0 255.255.255.0 10.0.12.2 on R1
+        - Check PC1's default gateway and mask
+      answer: 0
+      notes:
+        - ""
+        - "That fixes a different fault: an ip route line in the config but no S entry in the routing table."
+        - "That fixes a different fault: no S or O entry for 192.168.30.0/24 on R1 and no ip route line."
+        - "That fixes a different fault: routes in both directions and every interface up/up."
+      explain: Add a route on R2 back to 192.168.10.0/24 (via 10.0.12.1). A ping needs two working paths. The request arrives, but the reply has no route back and is dropped.
   id: bank8
-  level: 1
-  source: port-numbers
+  source: ts-routing
+- type: short
+  kind: ip
+  prompt: |-
+    R0# traceroute 172.16.64.59
+    Type escape sequence to abort.
+    Tracing the route to 172.16.64.59
+    ```
+      1 10.0.1.1 29 msec 1 msec 26 msec
+      2 10.0.12.2 2 msec 27 msec 8 msec
+      3 *  *  *
+      4 *  *  *
+      5 *  *  *
+    ```
+  answer: &a13
+    - 10.0.12.2
+  explain: Hop 2 (10.0.12.2) is the last line with an address; every later probe timed out.
+  parts:
+    - type: short
+      kind: ip
+      prompt: What is the address of the last device that answered?
+      answer: *a13
+      explain: Hop 2 (10.0.12.2) is the last line with an address; every later probe timed out.
+    - type: mcq
+      prompt: What is the most likely problem?
+      options:
+        - "Packets stop after 10.0.12.2: the next router has no route onward, or an ACL drops the probes"
+        - 10.0.12.2 is down
+        - Traceroute does not work through routers
+        - The destination is just slow
+      notes:
+        - ""
+        - 10.0.12.2 answered, so it is up. The trouble is what comes after it.
+        - "Every line that answered is a router: that is exactly how traceroute works."
+        - Slowness shows as high msec values, not stars on every later hop.
+      answer: 0
+      explain: "The last router that answered is 10.0.12.2. Start there: check its routing table for 172.16.64.59 and any ACL on the way out, then the next hop."
+    - type: order
+      prompt: Put the way traceroute works in order.
+      steps:
+        - R0 sends probes with TTL 1
+        - The first router lowers TTL to 0, drops the probe and returns ICMP Time Exceeded
+        - R0 sends probes with TTL 2, then 3, and so on
+        - The destination answers (port unreachable or echo reply) and the trace ends
+      explain: "Traceroute uses TTL on purpose: each router that drops an expiring probe reveals itself with ICMP Time Exceeded. The destination answers differently, which ends the trace."
+  level: 3
+  shape: explain
+  concept: traceroute-read
+  tags:
+    - tools
+  id: bank9
+  source: traceroute-read
 - type: mcq
   prompt: |-
     PC1 (192.168.10.10) cannot ping SRV (192.168.30.50). R1 G0/1 10.0.12.1/30 connects to R2 G0/1 10.0.12.2/30.
@@ -215,316 +539,43 @@
     G0/0       192.168.30.1  up                    up
     G0/1       10.0.12.2     up                    up
     ```
-    What is the cause?
-  options:
+  options: &a14
     - "The routers are fine: check PC1's default gateway"
     - R2 G0/0 (the server LAN) is shut down
     - R1 has no route to 192.168.30.0/24
-    - R1's static route points to unreachable 10.0.12.6, so it is not installed
+    - R1's static route uses next hop 10.0.12.6, which R1 cannot reach, so the route is not installed
   answer: 0
-  explain: "The routers are fine: check PC1's default gateway. Walk the packet both ways: every router on the path needs a route to the destination AND the reply needs a route back."
+  explain: "When the routers can route both ways, the fault is at the edge: the host's gateway, mask or firewall. The evidence: routes in both directions and every interface up/up."
   tags:
     - routing
   level: 4
-  id: bank9
-  source: ts-routing
-- type: short
-  kind: number
-  prompt: What destination port does **TFTP** use?
-  answer:
-    - "69"
-  explain: "TFTP: UDP 69."
+  notes: &a15
+    - ""
+    - If it were this, you would see administratively down on the LAN interface, and no C route for its subnet. Look again at the evidence.
+    - If it were this, you would see no S or O entry for 192.168.30.0/24 on R1 and no ip route line. Look again at the evidence.
+    - If it were this, you would see an ip route line in the config but no S entry in the routing table. Look again at the evidence.
+  shape: diagnose
+  concept: ts-routing
+  parts:
+    - type: mcq
+      prompt: What is the cause?
+      options: *a14
+      answer: 0
+      notes: *a15
+      explain: "When the routers can route both ways, the fault is at the edge: the host's gateway, mask or firewall. The evidence: routes in both directions and every interface up/up."
+    - type: mcq
+      prompt: What fixes it?
+      options:
+        - Check PC1's default gateway and mask
+        - no shutdown on R2 G0/0
+        - Add ip route 192.168.30.0 255.255.255.0 10.0.12.2 on R1
+        - Fix the next hop to 10.0.12.2
+      answer: 0
+      notes:
+        - ""
+        - "That fixes a different fault: administratively down on the LAN interface, and no C route for its subnet."
+        - "That fixes a different fault: no S or O entry for 192.168.30.0/24 on R1 and no ip route line."
+        - "That fixes a different fault: an ip route line in the config but no S entry in the routing table."
+      explain: "Check PC1's default gateway and mask. When the routers can route both ways, the fault is at the edge: the host's gateway, mask or firewall."
   id: bank10
-  level: 1
-  source: port-numbers
-- type: short
-  kind: number
-  prompt: What destination port does **SSH** use?
-  answer:
-    - "22"
-  explain: "SSH: TCP 22."
-  id: bank11
-  level: 1
-  source: port-numbers
-- type: short
-  kind: number
-  prompt: What destination port does **DNS queries** use?
-  answer:
-    - "53"
-  explain: "DNS queries: UDP 53."
-  id: bank12
-  level: 1
-  source: port-numbers
-- type: short
-  kind: number
-  prompt: What destination port does **BGP** use?
-  answer:
-    - "179"
-  explain: "BGP: TCP 179."
-  id: bank13
-  level: 1
-  source: port-numbers
-- type: mcq
-  prompt: Which transport does **Telnet** use by default?
-  options:
-    - UDP
-    - "Neither: it runs directly over IP"
-    - TCP
-  answer: 2
-  explain: "Telnet: TCP 23."
-  id: bank14
-  level: 1
-  source: port-numbers
-- type: mcq
-  prompt: Which transport does **FTP control** use by default?
-  options:
-    - "Neither: it runs directly over IP"
-    - TCP
-    - UDP
-  answer: 1
-  explain: "FTP control: TCP 21."
-  id: bank15
-  level: 1
-  source: port-numbers
-- type: mcq
-  prompt: Which transport does **TACACS+** use by default?
-  options:
-    - "Neither: it runs directly over IP"
-    - TCP
-    - UDP
-  answer: 1
-  explain: "TACACS+: TCP 49."
-  id: bank16
-  level: 1
-  source: port-numbers
-- type: short
-  kind: number
-  prompt: What destination port does **DHCP client** use?
-  answer:
-    - "68"
-  explain: "DHCP client: UDP 68."
-  id: bank17
-  level: 1
-  source: port-numbers
-- type: short
-  kind: number
-  prompt: What destination port does **SMTP** use?
-  answer:
-    - "25"
-  explain: "SMTP: TCP 25."
-  id: bank18
-  level: 1
-  source: port-numbers
-- type: short
-  kind: number
-  prompt: What destination port does **Telnet** use?
-  answer:
-    - "23"
-  explain: "Telnet: TCP 23."
-  id: bank19
-  level: 1
-  source: port-numbers
-- type: mcq
-  prompt: Which transport does **TFTP** use by default?
-  options:
-    - UDP
-    - TCP
-    - "Neither: it runs directly over IP"
-  answer: 0
-  explain: "TFTP: UDP 69."
-  id: bank20
-  level: 1
-  source: port-numbers
-- type: short
-  kind: number
-  prompt: What destination port does **FTP control** use?
-  answer:
-    - "21"
-  explain: "FTP control: TCP 21."
-  id: bank21
-  level: 1
-  source: port-numbers
-- type: mcq
-  prompt: Which transport does **RADIUS authentication** use by default?
-  options:
-    - UDP
-    - TCP
-    - "Neither: it runs directly over IP"
-  answer: 0
-  explain: "RADIUS authentication: UDP 1812."
-  id: bank22
-  level: 1
-  source: port-numbers
-- type: short
-  kind: number
-  prompt: What destination port does **HTTPS** use?
-  answer:
-    - "443"
-  explain: "HTTPS: TCP 443."
-  id: bank23
-  level: 1
-  source: port-numbers
-- type: short
-  kind: number
-  prompt: What destination port does **Syslog** use?
-  answer:
-    - "514"
-  explain: "Syslog: UDP 514."
-  id: bank24
-  level: 1
-  source: port-numbers
-- type: mcq
-  prompt: Which transport does **NTP** use by default?
-  options:
-    - TCP
-    - "Neither: it runs directly over IP"
-    - UDP
-  answer: 2
-  explain: "NTP: UDP 123."
-  id: bank25
-  level: 1
-  source: port-numbers
-- type: short
-  kind: number
-  prompt: What destination port does **HTTP** use?
-  answer:
-    - "80"
-  explain: "HTTP: TCP 80."
-  id: bank26
-  level: 1
-  source: port-numbers
-- type: mcq
-  prompt: Which transport does **DHCP client** use by default?
-  options:
-    - TCP
-    - "Neither: it runs directly over IP"
-    - UDP
-  answer: 2
-  explain: "DHCP client: UDP 68."
-  id: bank27
-  level: 1
-  source: port-numbers
-- type: mcq
-  prompt: Which transport does **SMTP** use by default?
-  options:
-    - "Neither: it runs directly over IP"
-    - UDP
-    - TCP
-  answer: 2
-  explain: "SMTP: TCP 25."
-  id: bank28
-  level: 1
-  source: port-numbers
-- type: mcq
-  prompt: Which transport does **HTTPS** use by default?
-  options:
-    - "Neither: it runs directly over IP"
-    - TCP
-    - UDP
-  answer: 1
-  explain: "HTTPS: TCP 443."
-  id: bank29
-  level: 1
-  source: port-numbers
-- type: short
-  kind: number
-  prompt: What destination port does **NTP** use?
-  answer:
-    - "123"
-  explain: "NTP: UDP 123."
-  id: bank30
-  level: 1
-  source: port-numbers
-- type: short
-  kind: number
-  prompt: What destination port does **SNMP traps** use?
-  answer:
-    - "162"
-  explain: "SNMP traps: UDP 162."
-  id: bank31
-  level: 1
-  source: port-numbers
-- type: mcq
-  prompt: Which transport does **DNS queries** use by default?
-  options:
-    - UDP
-    - "Neither: it runs directly over IP"
-    - TCP
-  answer: 0
-  explain: "DNS queries: UDP 53."
-  id: bank32
-  level: 1
-  source: port-numbers
-- type: mcq
-  prompt: Which transport does **Syslog** use by default?
-  options:
-    - "Neither: it runs directly over IP"
-    - TCP
-    - UDP
-  answer: 2
-  explain: "Syslog: UDP 514."
-  id: bank33
-  level: 1
-  source: port-numbers
-- type: short
-  kind: number
-  prompt: What destination port does **DHCP server** use?
-  answer:
-    - "67"
-  explain: "DHCP server: UDP 67."
-  id: bank34
-  level: 1
-  source: port-numbers
-- type: mcq
-  prompt: Which transport does **DHCP server** use by default?
-  options:
-    - "Neither: it runs directly over IP"
-    - TCP
-    - UDP
-  answer: 2
-  explain: "DHCP server: UDP 67."
-  id: bank35
-  level: 1
-  source: port-numbers
-- type: mcq
-  prompt: Which transport does **BGP** use by default?
-  options:
-    - "Neither: it runs directly over IP"
-    - UDP
-    - TCP
-  answer: 2
-  explain: "BGP: TCP 179."
-  id: bank36
-  level: 1
-  source: port-numbers
-- type: mcq
-  prompt: Which transport does **SNMP traps** use by default?
-  options:
-    - TCP
-    - "Neither: it runs directly over IP"
-    - UDP
-  answer: 2
-  explain: "SNMP traps: UDP 162."
-  id: bank37
-  level: 1
-  source: port-numbers
-- type: mcq
-  prompt: Which transport does **SNMP agent (get/set)** use by default?
-  options:
-    - UDP
-    - "Neither: it runs directly over IP"
-    - TCP
-  answer: 0
-  explain: "SNMP agent (get/set): UDP 161."
-  id: bank38
-  level: 1
-  source: port-numbers
-- type: short
-  kind: number
-  prompt: What destination port does **RADIUS authentication** use?
-  answer:
-    - "1812"
-  explain: "RADIUS authentication: UDP 1812."
-  id: bank39
-  level: 1
-  source: port-numbers
+  source: ts-routing

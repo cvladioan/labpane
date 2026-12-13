@@ -86,7 +86,7 @@ const TEMPLATE_HOME: Record<string, string> = {
   'ts-wireless': 'ch10-rf', 'wlan-security': 'ch10-security', 'json-read': 'ch11-sdn', 'ts-api': 'ch11-sdn',
   'interface-errors': 'ch01-interfaces', 'autoneg-result': 'ch01-interfaces', 'virt-scenario': 'ch01-virtualization',
   'lab-static-loopback': 'ch06-static', 'lab-floating-static': 'ch06-static', 'lab-default-route': 'ch06-static', 'lab-interface-shut': 'ch06-table',
-  'packet-walk': 'ch06-path', 'capture-read': 'ch01-tcpudp', 'traceroute-read': 'ch06-tools', 'dhcp-walk': 'ch08-dhcp-dns', 'ipsec-packet': 'ch09-vpn',
+  'arp-process': 'ch01-arp', 'mac-learn': 'ch01-switching', 'packet-walk': 'ch06-path', 'capture-read': 'ch01-tcpudp', 'traceroute-read': 'ch06-tools', 'dhcp-walk': 'ch08-dhcp-dns', 'ipsec-packet': 'ch09-vpn',
   'dns-fault': 'ch08-dhcp-dns', 'ospfv3-fault': 'ch07-ospfv3', 'wlan-auth-fault': 'ch10-security', 'agent-workflow': 'ch11-ai', 'prompt-quality': 'ch11-ai',
   'lab-ospf-rid': 'ch07-rid-dr', 'lab-ospf-advertise': 'ch07-config', 'lab-ospf-cost': 'ch07-config', 'lab-ospf-passive': 'ch07-config',
 };
@@ -98,7 +98,7 @@ for (const t of ['binary-octet', 'mask-prefix', 'subnet-facts', 'hosts-to-prefix
 for (const t of ['local-or-remote', 'mac-forward', 'trunk-pass', 'longest-match', 'acl-match', 'etherchannel-modes', 'stp-root', 'ospf-rid', 'ospf-dr', 'fhrp-active', 'port-security', 'stp-guard', 'autoneg-result', 'dhcp-snoop-dai', 'virt-scenario', 'wlan-security']) TEMPLATE_SHAPE[t] = 'predict';
 for (const t of ['interface-errors', 'etherchannel-summary', 'cdp-lldp-read', 'nat-terms', 'json-read', 'fhrp-standby', 'nat-config']) TEMPLATE_SHAPE[t] = 'explain';
 for (const t of Object.keys(TEMPLATE_HOME)) if (t.startsWith('ts-')) TEMPLATE_SHAPE[t] = 'diagnose';
-Object.assign(TEMPLATE_SHAPE, { 'packet-walk': 'predict', 'capture-read': 'explain', 'traceroute-read': 'explain', 'dhcp-walk': 'order', 'ipsec-packet': 'predict', 'dns-fault': 'diagnose', 'ospfv3-fault': 'diagnose', 'wlan-auth-fault': 'diagnose', 'agent-workflow': 'order', 'prompt-quality': 'compare' });
+Object.assign(TEMPLATE_SHAPE, { 'arp-process': 'predict', 'mac-learn': 'predict', 'packet-walk': 'predict', 'capture-read': 'explain', 'traceroute-read': 'explain', 'dhcp-walk': 'order', 'ipsec-packet': 'predict', 'dns-fault': 'diagnose', 'ospfv3-fault': 'diagnose', 'wlan-auth-fault': 'diagnose', 'agent-workflow': 'order', 'prompt-quality': 'compare' });
 for (const t of Object.keys(TEMPLATE_HOME)) if (t.startsWith('lab-')) TEMPLATE_SHAPE[t] = 'build';
 const shapeOf = (it: PracticeItem) => it.shape ?? (it.source ? TEMPLATE_SHAPE[it.source] : undefined) ?? (it.type === 'lab' ? 'build' : it.type === 'free' ? 'teach' : 'recall');
 

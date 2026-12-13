@@ -26,6 +26,37 @@ const chain = (exhibit: string, parts: Part[], o: { level: number; shape: Practi
   ({ ...(parts[0] as Item), prompt: exhibit, parts, ...o }) as Item;
 
 export const generators3: Record<string, { title: string; gen: (r: Rng) => Item }> = {
+  // ch01-arp: ARP with simple /24 networks (no subnetting yet)
+  'arp-process': {
+    title: 'ARP step by step',
+    gen: (r) => {
+      const a = r.int(1, 200);
+      const pc = `192.168.${a}.${r.int(10, 99)}`, gw = `192.168.${a}.1`;
+      const local = r.next() < 0.5;
+      const dst = local ? `192.168.${a}.${r.int(100, 250)}` : `10.${r.int(1, 99)}.${r.int(0, 255)}.${r.int(10, 200)}`;
+      const pcMac = macOf(r), gwMac = macOf(r), dstMac = macOf(r);
+      const target = local ? dst : gw;
+      const exhibit = `PC1 **${pc}/24** (MAC ${pcMac}), default gateway **${gw}** (MAC ${gwMac}). ${local ? `PC2 is ${dst} (MAC ${dstMac}).` : ''} PC1's ARP cache is empty. PC1 pings **${dst}**.`;
+      return chain(exhibit, [
+        one(r, 'Whose MAC address does PC1 ask for first?', local ? `${dst}, because it is in PC1's own /24` : `The gateway ${gw}, because ${dst} is outside PC1's /24`, [
+          [local ? `The gateway ${gw}` : `${dst} itself`, local ? `${dst} shares PC1's first three octets (/24), so it is local: PC1 talks to it directly.` : `${dst} is in another network. PC1 never ARPs for remote hosts; the frame goes to the gateway.`],
+          ['ffff.ffff.ffff', 'That is the broadcast address the ARP request is SENT to, not the address PC1 is looking for.'],
+          ['The switch it is connected to', 'A switch is transparent to ARP; nobody asks for its MAC to forward a ping.'],
+        ], `With a /24 mask, the first three octets are the network. ${dst} ${local ? 'matches' : 'does not match'} ${pc.split('.').slice(0, 3).join('.')}, so it is ${local ? 'local' : 'remote'}.`),
+        {
+          type: 'match',
+          prompt: 'Fill in the ARP request PC1 sends.',
+          pairs: [['Ethernet destination MAC', 'ffff.ffff.ffff'], ['Ethernet source MAC', pcMac], ['Target IP (who has ...?)', target], ['Sender IP', pc]],
+          explain: `The request is a broadcast (ffff.ffff.ffff) from ${pcMac}: "Who has ${target}? Tell ${pc}". Every device on the LAN reads it; only ${target} answers.`,
+        },
+        one(r, 'How does the reply travel back?', `Unicast from ${local ? dstMac : gwMac} straight to ${pcMac}`, [
+          ['As a broadcast to everyone', 'Only the request is broadcast. The owner of the IP already knows who asked, so it replies unicast.'],
+          [`Unicast from ${pcMac} to itself`, 'The reply comes FROM the device that owns the target IP, back TO PC1.'],
+          ['It is not needed: the switch answers', 'Switches do not answer ARP for hosts; the device that owns the IP does.'],
+        ], `The owner of ${target} replies unicast to PC1's MAC. PC1 caches ${target} -> ${local ? dstMac : gwMac} and sends the ping${local ? '' : ' to the gateway\'s MAC, with the destination IP still ' + dst}.`),
+      ], { level: 2, shape: 'predict', concept: 'arp-process', tags: ['arp'] });
+    },
+  },
   // ch06-path: what changes hop by hop
   'packet-walk': {
     title: 'Walk a packet across two routers',
