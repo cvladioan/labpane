@@ -417,7 +417,13 @@ All ARP caches are already full. PC1 sends a ping to SRV with TTL ${ttl0}.`;
       const others = (Object.keys(C) as (keyof typeof C)[]).filter((k) => k !== fault);
       return chain(exhibit, [
         one(r, 'What is the cause?', cause, others.map((k) => [C[k][0], `If it were this, the log would show ${C[k][1]}.`] as [string, string]), `The evidence: ${sign}. ${ent ? 'In 802.1X the WLC is the authenticator and relays EAP to RADIUS; if WLC and RADIUS cannot talk, nobody logs in.' : 'Personal mode checks the passphrase in the 4-way handshake (WPA2) or SAE (WPA3).'}`),
-        one(r, 'What fixes it?', fix, others.map((k) => [C[k][2], `That fixes a different fault (${C[k][1]}).`] as [string, string]), `${fix}.`),
+        fault === 'radius-down'
+          ? short('Which UDP port must be open from the WLC to the RADIUS server for authentication?', 'number', ['1812'], `${fix}. RADIUS authentication uses UDP 1812 (accounting 1813); test reachability from the WLC and check the RADIUS service.`)
+          : fault === 'secret'
+            ? short('Which value must be identical on the WLC and the RADIUS server? (two words)', 'text', ['shared secret', 'the shared secret', 'secret'], `${fix}. The shared secret signs every RADIUS message; if it differs, the WLC rejects the answers as invalid.`)
+            : fault === 'psk'
+              ? short('Which value did the client get wrong? (one word)', 'text', ['passphrase', 'psk', 'password', 'key'], `${fix}. A MIC error in message 2 means the client derived different keys, which happens when its passphrase differs from the WLAN's.`)
+              : short('Which WLAN security mode lets both the old laptops and the new phones join? (one word: WPA2/WPA3 ... mode)', 'text', ['transition', 'transition mode', 'wpa2/wpa3 transition'], `${fix}. In transition mode each client uses WPA3-SAE if it can and WPA2-PSK if it cannot.`),
       ], { level: 4, shape: 'diagnose', concept: 'wlan-auth-fault', tags: ['wireless'] });
     },
   },
