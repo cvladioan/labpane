@@ -1,17 +1,30 @@
 - type: mcq
-  prompt: "SW1 Gi0/1 is a trunk: `switchport trunk allowed vlan 10,20`, `switchport trunk native vlan 999`. PC on an access port in **VLAN 40** sends a broadcast. What happens on Gi0/1?"
-  options:
+  prompt: "SW1 Gi0/1 is a trunk: `switchport trunk allowed vlan 10,20`, `switchport trunk native vlan 999`. PC on an access port in **VLAN 40** sends a broadcast."
+  options: &a1
     - Crosses untagged (it is the native VLAN)
     - "Dropped: the VLAN is not allowed on the trunk"
     - Crosses with an 802.1Q tag, VLAN 1
     - Crosses with an 802.1Q tag, VLAN 40
   answer: 1
-  explain: "Allowed: 10,20; native 999. VLAN 40 is not in the allowed list."
-  notes:
-    - Only the native VLAN crosses untagged. Compare the VLAN with the native VLAN number.
+  explain: "Allowed: 10,20; native 999. VLAN 40 is not in the allowed list, so the trunk drops it."
+  notes: &a2
+    - Only the native VLAN (999) crosses untagged; VLAN 40 is not native.
     - ""
-    - A frame keeps its own VLAN ID in the tag. VLAN 1 is just the default native VLAN.
-    - Allowed, non-native VLANs are tagged with their own ID. Check whether this VLAN is the native one or not allowed.
+    - The tag carries the frame's own VLAN (40), never VLAN 1 by default.
+    - Tagged crossing needs VLAN 40 to be allowed and not native.
+  parts:
+    - type: mcq
+      prompt: What happens to the broadcast on Gi0/1?
+      options: *a1
+      answer: 1
+      explain: "Allowed: 10,20; native 999. VLAN 40 is not in the allowed list, so the trunk drops it."
+      notes: *a2
+    - type: short
+      kind: text
+      prompt: Which interface command lets VLAN 40 cross without removing the others?
+      answer:
+        - switchport trunk allowed vlan add 40
+      explain: '`switchport trunk allowed vlan add 40` adds it to the list. Without "add", the list would be replaced by VLAN 40 alone and 10,20 would be cut off.'
   shape: predict
   concept: trunk-pass
   id: bank1
@@ -36,7 +49,7 @@
     Port   Vlans allowed on trunk
     Gi0/1  1,10,20,30,99
     ```
-  options: &a1
+  options: &a3
     - VLAN 20 does not exist on SW1, so its ports are inactive
     - Gi0/8 is in VLAN 10 instead of VLAN 20
     - Native VLAN mismatch on the trunk (this side 1, the other side 99)
@@ -47,7 +60,7 @@
     - vlans
     - trunks
   level: 4
-  notes: &a2
+  notes: &a4
     - ""
     - If it were this, you would see the port listed under the wrong VLAN in show vlan brief. Look again at the evidence.
     - If it were this, you would see different native VLANs on the two ends (and CDP %NATIVE_VLAN_MISMATCH logs). Look again at the evidence.
@@ -57,76 +70,48 @@
   parts:
     - type: mcq
       prompt: What is the fault?
-      options: *a1
+      options: *a3
       answer: 0
-      notes: *a2
+      notes: *a4
       explain: "A port assigned to a VLAN that is not in the VLAN database is inactive: it forwards nothing until the VLAN exists. The evidence: the VLAN missing from show vlan brief, and its ports gone from the list."
-    - type: mcq
-      prompt: What fixes it?
-      options:
-        - Set the same switchport trunk native vlan on both ends
-        - switchport trunk allowed vlan add <VLAN> on the trunk
-        - switchport access vlan <right VLAN> on the PC's port
-        - Create the VLAN (vlan <id>) on SW1
-      answer: 3
-      notes:
-        - "That fixes a different fault: different native VLANs on the two ends (and CDP %NATIVE_VLAN_MISMATCH logs)."
-        - 'That fixes a different fault: the VLAN missing from "Vlans allowed on trunk".'
-        - "That fixes a different fault: the port listed under the wrong VLAN in show vlan brief."
-        - ""
-      explain: "Create the VLAN (vlan <id>) on SW1. A port assigned to a VLAN that is not in the VLAN database is inactive: it forwards nothing until the VLAN exists."
+    - type: short
+      kind: text
+      prompt: Which global command on SW1 fixes it?
+      answer:
+        - vlan 20
+      explain: "vlan 20. A port assigned to a VLAN that is not in the VLAN database is inactive: it forwards nothing until the VLAN exists."
   id: bank2
   source: ts-vlan-trunk
-- type: short
-  kind: list
-  prompt: |-
-    Access ports: Fa0/1: VLAN 10, Fa0/2: VLAN 10, Fa0/3: VLAN 20, Fa0/4: VLAN 20, Fa0/5: VLAN 10.
-
-    MAC table:
-
-    | VLAN | MAC | Port |
-    |---|---|---|
-    | 10 | e1c8.064c.e182 | Fa0/2 |
-    | 20 | 18e5.5399.8858 | Fa0/4 |
-  answer: &a3
-    - Fa0/1,Fa0/5
-  explain: "Unknown unicast: 185f.381b.8a7c is not in the table for VLAN 10, so it is flooded to every other port in VLAN 10. Entries in other VLANs do not count."
-  shape: predict
-  concept: mac-forward
-  tags:
-    - switching
-  parts:
-    - type: short
-      kind: list
-      prompt: A frame arrives on **Fa0/2** from **e1c8.064c.e182** to destination MAC **185f.381b.8a7c**. Out which port(s) does the switch send it? (comma-separated, or "none")
-      answer: *a3
-      explain: "Unknown unicast: 185f.381b.8a7c is not in the table for VLAN 10, so it is flooded to every other port in VLAN 10. Entries in other VLANs do not count."
-    - type: short
-      kind: list
-      prompt: A frame now comes back **to e1c8.064c.e182** (from another port in VLAN 10). Out which port(s) does the switch send it?
-      answer:
-        - Fa0/2
-      explain: "Switches learn from the SOURCE MAC of every frame. The frame in step 1 came from e1c8.064c.e182 on Fa0/2, so its entry was refreshed: frames to e1c8.064c.e182 now go only out Fa0/2, never flooded."
-  id: bank3
-  level: 3
-  source: mac-forward
 - type: mcq
-  prompt: "SW1 Gi0/1 is a trunk: `switchport trunk allowed vlan 10,30,99`, `switchport trunk native vlan 999`. PC on an access port in **VLAN 40** sends a broadcast. What happens on Gi0/1?"
-  options:
+  prompt: "SW1 Gi0/1 is a trunk: `switchport trunk allowed vlan 10,30,99`, `switchport trunk native vlan 999`. PC on an access port in **VLAN 40** sends a broadcast."
+  options: &a5
     - "Dropped: the VLAN is not allowed on the trunk"
     - Crosses untagged (it is the native VLAN)
     - Crosses with an 802.1Q tag, VLAN 1
     - Crosses with an 802.1Q tag, VLAN 40
   answer: 0
-  explain: "Allowed: 10,30,99; native 999. VLAN 40 is not in the allowed list."
-  notes:
+  explain: "Allowed: 10,30,99; native 999. VLAN 40 is not in the allowed list, so the trunk drops it."
+  notes: &a6
     - ""
-    - Only the native VLAN crosses untagged. Compare the VLAN with the native VLAN number.
-    - A frame keeps its own VLAN ID in the tag. VLAN 1 is just the default native VLAN.
-    - Allowed, non-native VLANs are tagged with their own ID. Check whether this VLAN is the native one or not allowed.
+    - Only the native VLAN (999) crosses untagged; VLAN 40 is not native.
+    - The tag carries the frame's own VLAN (40), never VLAN 1 by default.
+    - Tagged crossing needs VLAN 40 to be allowed and not native.
+  parts:
+    - type: mcq
+      prompt: What happens to the broadcast on Gi0/1?
+      options: *a5
+      answer: 0
+      explain: "Allowed: 10,30,99; native 999. VLAN 40 is not in the allowed list, so the trunk drops it."
+      notes: *a6
+    - type: short
+      kind: text
+      prompt: Which interface command lets VLAN 40 cross without removing the others?
+      answer:
+        - switchport trunk allowed vlan add 40
+      explain: '`switchport trunk allowed vlan add 40` adds it to the list. Without "add", the list would be replaced by VLAN 40 alone and 10,30,99 would be cut off.'
   shape: predict
   concept: trunk-pass
-  id: bank4
+  id: bank3
   level: 2
   source: trunk-pass
 - type: mcq
@@ -149,7 +134,7 @@
     Port   Vlans allowed on trunk
     Gi0/1  1,10,99
     ```
-  options: &a4
+  options: &a7
     - VLAN 20 is not allowed on the trunk Gi0/1
     - VLAN 20 does not exist on SW1, so its ports are inactive
     - Gi0/1 is not trunking (dynamic auto, and the other side did not ask for a trunk)
@@ -160,7 +145,7 @@
     - vlans
     - trunks
   level: 4
-  notes: &a5
+  notes: &a8
     - ""
     - If it were this, you would see the VLAN missing from show vlan brief, and its ports gone from the list. Look again at the evidence.
     - If it were this, you would see no trunk in show interfaces trunk; administrative mode dynamic auto, operational mode access. Look again at the evidence.
@@ -170,79 +155,48 @@
   parts:
     - type: mcq
       prompt: What is the fault?
-      options: *a4
+      options: *a7
       answer: 0
-      notes: *a5
+      notes: *a8
       explain: 'A trunk only carries VLANs in its allowed list. Frames of any other VLAN are dropped at the trunk. The evidence: the VLAN missing from "Vlans allowed on trunk".'
-    - type: mcq
-      prompt: What fixes it?
-      options:
-        - switchport mode trunk on Gi0/1 (and on the far end)
-        - Set the same switchport trunk native vlan on both ends
-        - switchport trunk allowed vlan add <VLAN> on the trunk
-        - Create the VLAN (vlan <id>) on SW1
-      answer: 2
-      notes:
-        - "That fixes a different fault: no trunk in show interfaces trunk; administrative mode dynamic auto, operational mode access."
-        - "That fixes a different fault: different native VLANs on the two ends (and CDP %NATIVE_VLAN_MISMATCH logs)."
-        - ""
-        - "That fixes a different fault: the VLAN missing from show vlan brief, and its ports gone from the list."
-      explain: switchport trunk allowed vlan add <VLAN> on the trunk. A trunk only carries VLANs in its allowed list. Frames of any other VLAN are dropped at the trunk.
-  id: bank5
-  source: ts-vlan-trunk
-- type: short
-  kind: list
-  prompt: |-
-    Access ports: Fa0/1: VLAN 10, Fa0/2: VLAN 20, Fa0/3: VLAN 10, Fa0/4: VLAN 10, Fa0/5: VLAN 10.
-
-    MAC table:
-
-    | VLAN | MAC | Port |
-    |---|---|---|
-    | 10 | dbb3.ca47.a81c | Fa0/1 |
-    | 20 | ed07.c02b.a700 | Fa0/2 |
-    | 10 | dd89.cb3a.21db | Fa0/3 |
-    | 10 | fff4.f2da.b2a8 | Fa0/4 |
-    | 10 | b13b.391a.a448 | Fa0/5 |
-  answer: &a6
-    - Fa0/3,Fa0/4,Fa0/5
-  explain: "Unknown unicast: c399.5273.8786 is not in the table for VLAN 10, so it is flooded to every other port in VLAN 10. Entries in other VLANs do not count."
-  shape: predict
-  concept: mac-forward
-  tags:
-    - switching
-  parts:
     - type: short
-      kind: list
-      prompt: A frame arrives on **Fa0/1** from **dbb3.ca47.a81c** to destination MAC **c399.5273.8786**. Out which port(s) does the switch send it? (comma-separated, or "none")
-      answer: *a6
-      explain: "Unknown unicast: c399.5273.8786 is not in the table for VLAN 10, so it is flooded to every other port in VLAN 10. Entries in other VLANs do not count."
-    - type: short
-      kind: list
-      prompt: A frame now comes back **to dbb3.ca47.a81c** (from another port in VLAN 10). Out which port(s) does the switch send it?
+      kind: text
+      prompt: Which interface command on Gi0/1 fixes it without removing other VLANs?
       answer:
-        - Fa0/1
-      explain: "Switches learn from the SOURCE MAC of every frame. The frame in step 1 came from dbb3.ca47.a81c on Fa0/1, so its entry was refreshed: frames to dbb3.ca47.a81c now go only out Fa0/1, never flooded."
-  id: bank6
-  level: 3
-  source: mac-forward
+        - switchport trunk allowed vlan add 20
+      explain: switchport trunk allowed vlan add 20. A trunk only carries VLANs in its allowed list. Frames of any other VLAN are dropped at the trunk.
+  id: bank4
+  source: ts-vlan-trunk
 - type: mcq
-  prompt: "SW1 Gi0/1 is a trunk: `switchport trunk allowed vlan 10,30,99`, `switchport trunk native vlan 99`. PC on an access port in **VLAN 99** sends a broadcast. What happens on Gi0/1?"
-  options:
+  prompt: "SW1 Gi0/1 is a trunk: `switchport trunk allowed vlan 10,30,99`, `switchport trunk native vlan 99`. PC on an access port in **VLAN 99** sends a broadcast."
+  options: &a9
     - Crosses with an 802.1Q tag, VLAN 1
     - Crosses with an 802.1Q tag, VLAN 99
     - Crosses untagged (it is the native VLAN)
     - "Dropped: the VLAN is not allowed on the trunk"
   answer: 2
   explain: "Allowed: 10,30,99; native 99. Native VLAN frames go untagged."
-  notes:
-    - A frame keeps its own VLAN ID in the tag. VLAN 1 is just the default native VLAN.
-    - Allowed, non-native VLANs are tagged with their own ID. Check whether this VLAN is the native one or not allowed.
+  notes: &a10
+    - The tag carries the frame's own VLAN (99), never VLAN 1 by default.
+    - Tagged crossing needs VLAN 99 to be allowed and not native.
     - ""
-    - A trunk drops only VLANs missing from its allowed list. Check the list again.
+    - VLAN 99 is in the allowed list, so the trunk carries it.
+  parts:
+    - type: mcq
+      prompt: What happens to the broadcast on Gi0/1?
+      options: *a9
+      answer: 2
+      explain: "Allowed: 10,30,99; native 99. Native VLAN frames go untagged."
+      notes: *a10
+    - type: short
+      kind: number
+      prompt: The far switch receives the untagged frame. Which native VLAN must it use so the frame stays in VLAN 99?
+      answer:
+        - "99"
+      explain: An untagged frame lands in the receiver's native VLAN. Both ends must use native 99, or the frame leaks into another VLAN (and CDP logs a native VLAN mismatch).
   shape: predict
   concept: trunk-pass
-  id: bank7
+  id: bank5
   level: 2
   source: trunk-pass
 - type: mcq
@@ -264,7 +218,7 @@
     Port   Vlans allowed on trunk
     Gi0/1  1,10,20,30,99
     ```
-  options: &a7
+  options: &a11
     - Gi0/1 is not trunking (dynamic auto, and the other side did not ask for a trunk)
     - Native VLAN mismatch on the trunk (this side 1, the other side 99)
     - VLAN 30 does not exist on SW1, so its ports are inactive
@@ -275,7 +229,7 @@
     - vlans
     - trunks
   level: 4
-  notes: &a8
+  notes: &a12
     - If it were this, you would see no trunk in show interfaces trunk; administrative mode dynamic auto, operational mode access. Look again at the evidence.
     - If it were this, you would see different native VLANs on the two ends (and CDP %NATIVE_VLAN_MISMATCH logs). Look again at the evidence.
     - ""
@@ -285,76 +239,48 @@
   parts:
     - type: mcq
       prompt: What is the fault?
-      options: *a7
+      options: *a11
       answer: 2
-      notes: *a8
+      notes: *a12
       explain: "A port assigned to a VLAN that is not in the VLAN database is inactive: it forwards nothing until the VLAN exists. The evidence: the VLAN missing from show vlan brief, and its ports gone from the list."
-    - type: mcq
-      prompt: What fixes it?
-      options:
-        - switchport trunk allowed vlan add <VLAN> on the trunk
-        - Create the VLAN (vlan <id>) on SW1
-        - Set the same switchport trunk native vlan on both ends
-        - switchport mode trunk on Gi0/1 (and on the far end)
-      answer: 1
-      notes:
-        - 'That fixes a different fault: the VLAN missing from "Vlans allowed on trunk".'
-        - ""
-        - "That fixes a different fault: different native VLANs on the two ends (and CDP %NATIVE_VLAN_MISMATCH logs)."
-        - "That fixes a different fault: no trunk in show interfaces trunk; administrative mode dynamic auto, operational mode access."
-      explain: "Create the VLAN (vlan <id>) on SW1. A port assigned to a VLAN that is not in the VLAN database is inactive: it forwards nothing until the VLAN exists."
-  id: bank8
-  source: ts-vlan-trunk
-- type: short
-  kind: list
-  prompt: |-
-    Access ports: Fa0/1: VLAN 20, Fa0/2: VLAN 10, Fa0/3: VLAN 10, Fa0/4: VLAN 10, Fa0/5: VLAN 10.
-
-    MAC table:
-
-    | VLAN | MAC | Port |
-    |---|---|---|
-    | 10 | 329a.6ea6.d348 | Fa0/2 |
-    | 10 | ff69.6c85.b848 | Fa0/3 |
-  answer: &a9
-    - none
-  explain: "Broadcast: flooded to every other port in VLAN 20, never back out Fa0/1 and never into another VLAN."
-  shape: predict
-  concept: mac-forward
-  tags:
-    - switching
-  parts:
     - type: short
-      kind: list
-      prompt: A frame arrives on **Fa0/1** from **83d5.ff3c.444d** to destination MAC **ffff.ffff.ffff**. Out which port(s) does the switch send it? (comma-separated, or "none")
-      answer: *a9
-      explain: "Broadcast: flooded to every other port in VLAN 20, never back out Fa0/1 and never into another VLAN."
-    - type: short
-      kind: list
-      prompt: A frame now comes back **to 83d5.ff3c.444d** (from another port in VLAN 20). Out which port(s) does the switch send it?
+      kind: text
+      prompt: Which global command on SW1 fixes it?
       answer:
-        - Fa0/1
-      explain: "Switches learn from the SOURCE MAC of every frame. The frame in step 1 came from 83d5.ff3c.444d on Fa0/1, so it was added to the table: frames to 83d5.ff3c.444d now go only out Fa0/1, never flooded."
-  id: bank9
-  level: 3
-  source: mac-forward
+        - vlan 30
+      explain: "vlan 30. A port assigned to a VLAN that is not in the VLAN database is inactive: it forwards nothing until the VLAN exists."
+  id: bank6
+  source: ts-vlan-trunk
 - type: mcq
-  prompt: "SW1 Gi0/1 is a trunk: `switchport trunk allowed vlan 20,40`, `switchport trunk native vlan 99`. PC on an access port in **VLAN 30** sends a broadcast. What happens on Gi0/1?"
-  options:
+  prompt: "SW1 Gi0/1 is a trunk: `switchport trunk allowed vlan 20,40`, `switchport trunk native vlan 99`. PC on an access port in **VLAN 30** sends a broadcast."
+  options: &a13
     - Crosses with an 802.1Q tag, VLAN 1
     - Crosses with an 802.1Q tag, VLAN 30
     - "Dropped: the VLAN is not allowed on the trunk"
     - Crosses untagged (it is the native VLAN)
   answer: 2
-  explain: "Allowed: 20,40; native 99. VLAN 30 is not in the allowed list."
-  notes:
-    - A frame keeps its own VLAN ID in the tag. VLAN 1 is just the default native VLAN.
-    - Allowed, non-native VLANs are tagged with their own ID. Check whether this VLAN is the native one or not allowed.
+  explain: "Allowed: 20,40; native 99. VLAN 30 is not in the allowed list, so the trunk drops it."
+  notes: &a14
+    - The tag carries the frame's own VLAN (30), never VLAN 1 by default.
+    - Tagged crossing needs VLAN 30 to be allowed and not native.
     - ""
-    - Only the native VLAN crosses untagged. Compare the VLAN with the native VLAN number.
+    - Only the native VLAN (99) crosses untagged; VLAN 30 is not native.
+  parts:
+    - type: mcq
+      prompt: What happens to the broadcast on Gi0/1?
+      options: *a13
+      answer: 2
+      explain: "Allowed: 20,40; native 99. VLAN 30 is not in the allowed list, so the trunk drops it."
+      notes: *a14
+    - type: short
+      kind: text
+      prompt: Which interface command lets VLAN 30 cross without removing the others?
+      answer:
+        - switchport trunk allowed vlan add 30
+      explain: '`switchport trunk allowed vlan add 30` adds it to the list. Without "add", the list would be replaced by VLAN 30 alone and 20,40 would be cut off.'
   shape: predict
   concept: trunk-pass
-  id: bank10
+  id: bank7
   level: 2
   source: trunk-pass
 - type: mcq
@@ -377,7 +303,7 @@
     Port   Vlans allowed on trunk
     Gi0/1  1,20,99
     ```
-  options: &a10
+  options: &a15
     - Gi0/10 is in VLAN 20 instead of VLAN 10
     - VLAN 10 is not allowed on the trunk Gi0/1
     - VLAN 10 does not exist on SW1, so its ports are inactive
@@ -388,7 +314,7 @@
     - vlans
     - trunks
   level: 4
-  notes: &a11
+  notes: &a16
     - If it were this, you would see the port listed under the wrong VLAN in show vlan brief. Look again at the evidence.
     - ""
     - If it were this, you would see the VLAN missing from show vlan brief, and its ports gone from the list. Look again at the evidence.
@@ -398,77 +324,48 @@
   parts:
     - type: mcq
       prompt: What is the fault?
-      options: *a10
+      options: *a15
       answer: 1
-      notes: *a11
+      notes: *a16
       explain: 'A trunk only carries VLANs in its allowed list. Frames of any other VLAN are dropped at the trunk. The evidence: the VLAN missing from "Vlans allowed on trunk".'
-    - type: mcq
-      prompt: What fixes it?
-      options:
-        - switchport trunk allowed vlan add <VLAN> on the trunk
-        - Create the VLAN (vlan <id>) on SW1
-        - switchport access vlan <right VLAN> on the PC's port
-        - Set the same switchport trunk native vlan on both ends
-      answer: 0
-      notes:
-        - ""
-        - "That fixes a different fault: the VLAN missing from show vlan brief, and its ports gone from the list."
-        - "That fixes a different fault: the port listed under the wrong VLAN in show vlan brief."
-        - "That fixes a different fault: different native VLANs on the two ends (and CDP %NATIVE_VLAN_MISMATCH logs)."
-      explain: switchport trunk allowed vlan add <VLAN> on the trunk. A trunk only carries VLANs in its allowed list. Frames of any other VLAN are dropped at the trunk.
-  id: bank11
-  source: ts-vlan-trunk
-- type: short
-  kind: list
-  prompt: |-
-    Access ports: Fa0/1: VLAN 10, Fa0/2: VLAN 20, Fa0/3: VLAN 10, Fa0/4: VLAN 20, Fa0/5: VLAN 10.
-
-    MAC table:
-
-    | VLAN | MAC | Port |
-    |---|---|---|
-    | 10 | 9934.87a6.57d7 | Fa0/1 |
-    | 20 | 0181.5cfe.ba55 | Fa0/2 |
-    | 20 | e994.500c.3d8d | Fa0/4 |
-  answer: &a12
-    - Fa0/2
-  explain: "Broadcast: flooded to every other port in VLAN 20, never back out Fa0/4 and never into another VLAN."
-  shape: predict
-  concept: mac-forward
-  tags:
-    - switching
-  parts:
     - type: short
-      kind: list
-      prompt: A frame arrives on **Fa0/4** from **e994.500c.3d8d** to destination MAC **ffff.ffff.ffff**. Out which port(s) does the switch send it? (comma-separated, or "none")
-      answer: *a12
-      explain: "Broadcast: flooded to every other port in VLAN 20, never back out Fa0/4 and never into another VLAN."
-    - type: short
-      kind: list
-      prompt: A frame now comes back **to e994.500c.3d8d** (from another port in VLAN 20). Out which port(s) does the switch send it?
+      kind: text
+      prompt: Which interface command on Gi0/1 fixes it without removing other VLANs?
       answer:
-        - Fa0/4
-      explain: "Switches learn from the SOURCE MAC of every frame. The frame in step 1 came from e994.500c.3d8d on Fa0/4, so its entry was refreshed: frames to e994.500c.3d8d now go only out Fa0/4, never flooded."
-  id: bank12
-  level: 3
-  source: mac-forward
+        - switchport trunk allowed vlan add 10
+      explain: switchport trunk allowed vlan add 10. A trunk only carries VLANs in its allowed list. Frames of any other VLAN are dropped at the trunk.
+  id: bank8
+  source: ts-vlan-trunk
 - type: mcq
-  prompt: "SW1 Gi0/1 is a trunk: `switchport trunk allowed vlan 10,30,40,99`, `switchport trunk native vlan 1`. PC on an access port in **VLAN 99** sends a broadcast. What happens on Gi0/1?"
-  options:
+  prompt: "SW1 Gi0/1 is a trunk: `switchport trunk allowed vlan 10,30,40,99`, `switchport trunk native vlan 1`. PC on an access port in **VLAN 99** sends a broadcast."
+  options: &a17
     - "Dropped: the VLAN is not allowed on the trunk"
     - Crosses with an 802.1Q tag, VLAN 1
     - Crosses untagged (it is the native VLAN)
     - Crosses with an 802.1Q tag, VLAN 99
   answer: 3
-  explain: "Allowed: 10,30,40,99; native 1. Allowed non-native VLANs are tagged."
-  notes:
-    - A trunk drops only VLANs missing from its allowed list. Check the list again.
-    - A frame keeps its own VLAN ID in the tag. VLAN 1 is just the default native VLAN.
-    - Only the native VLAN crosses untagged. Compare the VLAN with the native VLAN number.
+  explain: "Allowed: 10,30,40,99; native 1. Allowed non-native VLANs are tagged with their own VLAN ID."
+  notes: &a18
+    - VLAN 99 is in the allowed list, so the trunk carries it.
+    - The tag carries the frame's own VLAN (99), never VLAN 1 by default.
+    - Only the native VLAN (1) crosses untagged; VLAN 99 is not native.
     - ""
+  parts:
+    - type: mcq
+      prompt: What happens to the broadcast on Gi0/1?
+      options: *a17
+      answer: 3
+      explain: "Allowed: 10,30,40,99; native 1. Allowed non-native VLANs are tagged with their own VLAN ID."
+      notes: *a18
+    - type: short
+      kind: number
+      prompt: What VLAN ID does the 802.1Q tag carry?
+      answer:
+        - "99"
+      explain: The tag carries the frame's own VLAN, 99. The far switch reads it and delivers the frame only to VLAN 99 ports.
   shape: predict
   concept: trunk-pass
-  id: bank13
+  id: bank9
   level: 2
   source: trunk-pass
 - type: mcq
@@ -490,7 +387,7 @@
     Port   Vlans allowed on trunk
     Gi0/1  1,10,20,30,99
     ```
-  options: &a13
+  options: &a19
     - Gi0/4 is in VLAN 20 instead of VLAN 10
     - Gi0/1 is not trunking (dynamic auto, and the other side did not ask for a trunk)
     - VLAN 10 does not exist on SW1, so its ports are inactive
@@ -501,7 +398,7 @@
     - vlans
     - trunks
   level: 4
-  notes: &a14
+  notes: &a20
     - If it were this, you would see the port listed under the wrong VLAN in show vlan brief. Look again at the evidence.
     - If it were this, you would see no trunk in show interfaces trunk; administrative mode dynamic auto, operational mode access. Look again at the evidence.
     - ""
@@ -511,367 +408,15 @@
   parts:
     - type: mcq
       prompt: What is the fault?
-      options: *a13
+      options: *a19
       answer: 2
-      notes: *a14
+      notes: *a20
       explain: "A port assigned to a VLAN that is not in the VLAN database is inactive: it forwards nothing until the VLAN exists. The evidence: the VLAN missing from show vlan brief, and its ports gone from the list."
-    - type: mcq
-      prompt: What fixes it?
-      options:
-        - Create the VLAN (vlan <id>) on SW1
-        - switchport mode trunk on Gi0/1 (and on the far end)
-        - Set the same switchport trunk native vlan on both ends
-        - switchport access vlan <right VLAN> on the PC's port
-      answer: 0
-      notes:
-        - ""
-        - "That fixes a different fault: no trunk in show interfaces trunk; administrative mode dynamic auto, operational mode access."
-        - "That fixes a different fault: different native VLANs on the two ends (and CDP %NATIVE_VLAN_MISMATCH logs)."
-        - "That fixes a different fault: the port listed under the wrong VLAN in show vlan brief."
-      explain: "Create the VLAN (vlan <id>) on SW1. A port assigned to a VLAN that is not in the VLAN database is inactive: it forwards nothing until the VLAN exists."
-  id: bank14
-  source: ts-vlan-trunk
-- type: short
-  kind: list
-  prompt: |-
-    Access ports: Fa0/1: VLAN 10, Fa0/2: VLAN 10, Fa0/3: VLAN 20, Fa0/4: VLAN 10, Fa0/5: VLAN 20.
-
-    MAC table:
-
-    | VLAN | MAC | Port |
-    |---|---|---|
-    | 10 | e0c0.4111.ace3 | Fa0/2 |
-    | 20 | d5ad.e4d4.dd26 | Fa0/3 |
-  answer: &a15
-    - Fa0/2,Fa0/4
-  explain: "Broadcast: flooded to every other port in VLAN 10, never back out Fa0/1 and never into another VLAN."
-  shape: predict
-  concept: mac-forward
-  tags:
-    - switching
-  parts:
     - type: short
-      kind: list
-      prompt: A frame arrives on **Fa0/1** from **02f0.da59.0b6c** to destination MAC **ffff.ffff.ffff**. Out which port(s) does the switch send it? (comma-separated, or "none")
-      answer: *a15
-      explain: "Broadcast: flooded to every other port in VLAN 10, never back out Fa0/1 and never into another VLAN."
-    - type: short
-      kind: list
-      prompt: A frame now comes back **to 02f0.da59.0b6c** (from another port in VLAN 10). Out which port(s) does the switch send it?
+      kind: text
+      prompt: Which global command on SW1 fixes it?
       answer:
-        - Fa0/1
-      explain: "Switches learn from the SOURCE MAC of every frame. The frame in step 1 came from 02f0.da59.0b6c on Fa0/1, so it was added to the table: frames to 02f0.da59.0b6c now go only out Fa0/1, never flooded."
-  id: bank15
-  level: 3
-  source: mac-forward
-- type: mcq
-  prompt: "SW1 Gi0/1 is a trunk: `switchport trunk allowed vlan 20,30,40,99`, `switchport trunk native vlan 1`. PC on an access port in **VLAN 30** sends a broadcast. What happens on Gi0/1?"
-  options:
-    - Crosses untagged (it is the native VLAN)
-    - Crosses with an 802.1Q tag, VLAN 1
-    - Crosses with an 802.1Q tag, VLAN 30
-    - "Dropped: the VLAN is not allowed on the trunk"
-  answer: 2
-  explain: "Allowed: 20,30,40,99; native 1. Allowed non-native VLANs are tagged."
-  notes:
-    - Only the native VLAN crosses untagged. Compare the VLAN with the native VLAN number.
-    - A frame keeps its own VLAN ID in the tag. VLAN 1 is just the default native VLAN.
-    - ""
-    - A trunk drops only VLANs missing from its allowed list. Check the list again.
-  shape: predict
-  concept: trunk-pass
-  id: bank16
-  level: 2
-  source: trunk-pass
-- type: mcq
-  prompt: |-
-    PC1 on SW1 Gi0/6 should be in VLAN 10 and reach its gateway across trunk Gi0/1 (the other switch uses native VLAN 99). It cannot.
-
-    `show vlan brief`
-    ```
-    VLAN Name        Status    Ports
-    ---- ----------- --------- ------------------------------
-    1    default     active    Gi0/13, Gi0/14
-    10   STAFF10     active    
-    20   STAFF20     active    Gi0/20, Gi0/6
-    ```
-    `show interfaces trunk`
-    ```
-    Port   Mode  Encapsulation  Status        Native vlan
-    Gi0/1  on    802.1q         trunking      99
-
-    Port   Vlans allowed on trunk
-    Gi0/1  1,10,20,30,99
-    ```
-  options: &a16
-    - Gi0/1 is not trunking (dynamic auto, and the other side did not ask for a trunk)
-    - VLAN 10 does not exist on SW1, so its ports are inactive
-    - Gi0/6 is in VLAN 20 instead of VLAN 10
-    - VLAN 10 is not allowed on the trunk Gi0/1
-  answer: 2
-  explain: "An access port carries exactly one VLAN. In the wrong one, the PC is in another broadcast domain and never reaches its gateway. The evidence: the port listed under the wrong VLAN in show vlan brief."
-  tags:
-    - vlans
-    - trunks
-  level: 4
-  notes: &a17
-    - If it were this, you would see no trunk in show interfaces trunk; administrative mode dynamic auto, operational mode access. Look again at the evidence.
-    - If it were this, you would see the VLAN missing from show vlan brief, and its ports gone from the list. Look again at the evidence.
-    - ""
-    - If it were this, you would see the VLAN missing from "Vlans allowed on trunk". Look again at the evidence.
-  shape: diagnose
-  concept: ts-vlan-trunk
-  parts:
-    - type: mcq
-      prompt: What is the fault?
-      options: *a16
-      answer: 2
-      notes: *a17
-      explain: "An access port carries exactly one VLAN. In the wrong one, the PC is in another broadcast domain and never reaches its gateway. The evidence: the port listed under the wrong VLAN in show vlan brief."
-    - type: mcq
-      prompt: What fixes it?
-      options:
-        - switchport mode trunk on Gi0/1 (and on the far end)
-        - switchport access vlan <right VLAN> on the PC's port
-        - Create the VLAN (vlan <id>) on SW1
-        - switchport trunk allowed vlan add <VLAN> on the trunk
-      answer: 1
-      notes:
-        - "That fixes a different fault: no trunk in show interfaces trunk; administrative mode dynamic auto, operational mode access."
-        - ""
-        - "That fixes a different fault: the VLAN missing from show vlan brief, and its ports gone from the list."
-        - 'That fixes a different fault: the VLAN missing from "Vlans allowed on trunk".'
-      explain: switchport access vlan <right VLAN> on the PC's port. An access port carries exactly one VLAN. In the wrong one, the PC is in another broadcast domain and never reaches its gateway.
-  id: bank17
+        - vlan 10
+      explain: "vlan 10. A port assigned to a VLAN that is not in the VLAN database is inactive: it forwards nothing until the VLAN exists."
+  id: bank10
   source: ts-vlan-trunk
-- type: mcq
-  prompt: "SW1 Gi0/1 is a trunk: `switchport trunk allowed vlan 30,40`, `switchport trunk native vlan 999`. PC on an access port in **VLAN 99** sends a broadcast. What happens on Gi0/1?"
-  options:
-    - "Dropped: the VLAN is not allowed on the trunk"
-    - Crosses with an 802.1Q tag, VLAN 99
-    - Crosses with an 802.1Q tag, VLAN 1
-    - Crosses untagged (it is the native VLAN)
-  answer: 0
-  explain: "Allowed: 30,40; native 999. VLAN 99 is not in the allowed list."
-  notes:
-    - ""
-    - Allowed, non-native VLANs are tagged with their own ID. Check whether this VLAN is the native one or not allowed.
-    - A frame keeps its own VLAN ID in the tag. VLAN 1 is just the default native VLAN.
-    - Only the native VLAN crosses untagged. Compare the VLAN with the native VLAN number.
-  shape: predict
-  concept: trunk-pass
-  id: bank18
-  level: 2
-  source: trunk-pass
-- type: mcq
-  prompt: |-
-    PC1 on SW1 Gi0/2 should be in VLAN 10 and reach its gateway across trunk Gi0/1 (the other switch uses native VLAN 99). It cannot.
-
-    `show vlan brief`
-    ```
-    VLAN Name        Status    Ports
-    ---- ----------- --------- ------------------------------
-    1    default     active    Gi0/13, Gi0/14
-    20   STAFF20     active    Gi0/20
-    ```
-    `show interfaces trunk`
-    ```
-    Port   Mode  Encapsulation  Status        Native vlan
-    Gi0/1  on    802.1q         trunking      99
-
-    Port   Vlans allowed on trunk
-    Gi0/1  1,10,20,30,99
-    ```
-  options: &a18
-    - VLAN 10 is not allowed on the trunk Gi0/1
-    - Gi0/1 is not trunking (dynamic auto, and the other side did not ask for a trunk)
-    - VLAN 10 does not exist on SW1, so its ports are inactive
-    - Gi0/2 is in VLAN 20 instead of VLAN 10
-  answer: 2
-  explain: "A port assigned to a VLAN that is not in the VLAN database is inactive: it forwards nothing until the VLAN exists. The evidence: the VLAN missing from show vlan brief, and its ports gone from the list."
-  tags:
-    - vlans
-    - trunks
-  level: 4
-  notes: &a19
-    - If it were this, you would see the VLAN missing from "Vlans allowed on trunk". Look again at the evidence.
-    - If it were this, you would see no trunk in show interfaces trunk; administrative mode dynamic auto, operational mode access. Look again at the evidence.
-    - ""
-    - If it were this, you would see the port listed under the wrong VLAN in show vlan brief. Look again at the evidence.
-  shape: diagnose
-  concept: ts-vlan-trunk
-  parts:
-    - type: mcq
-      prompt: What is the fault?
-      options: *a18
-      answer: 2
-      notes: *a19
-      explain: "A port assigned to a VLAN that is not in the VLAN database is inactive: it forwards nothing until the VLAN exists. The evidence: the VLAN missing from show vlan brief, and its ports gone from the list."
-    - type: mcq
-      prompt: What fixes it?
-      options:
-        - switchport trunk allowed vlan add <VLAN> on the trunk
-        - Create the VLAN (vlan <id>) on SW1
-        - switchport mode trunk on Gi0/1 (and on the far end)
-        - switchport access vlan <right VLAN> on the PC's port
-      answer: 1
-      notes:
-        - 'That fixes a different fault: the VLAN missing from "Vlans allowed on trunk".'
-        - ""
-        - "That fixes a different fault: no trunk in show interfaces trunk; administrative mode dynamic auto, operational mode access."
-        - "That fixes a different fault: the port listed under the wrong VLAN in show vlan brief."
-      explain: "Create the VLAN (vlan <id>) on SW1. A port assigned to a VLAN that is not in the VLAN database is inactive: it forwards nothing until the VLAN exists."
-  id: bank19
-  source: ts-vlan-trunk
-- type: mcq
-  prompt: "SW1 Gi0/1 is a trunk: `switchport trunk allowed vlan 20,30`, `switchport trunk native vlan 99`. PC on an access port in **VLAN 10** sends a broadcast. What happens on Gi0/1?"
-  options:
-    - Crosses untagged (it is the native VLAN)
-    - "Dropped: the VLAN is not allowed on the trunk"
-    - Crosses with an 802.1Q tag, VLAN 1
-    - Crosses with an 802.1Q tag, VLAN 10
-  answer: 1
-  explain: "Allowed: 20,30; native 99. VLAN 10 is not in the allowed list."
-  notes:
-    - Only the native VLAN crosses untagged. Compare the VLAN with the native VLAN number.
-    - ""
-    - A frame keeps its own VLAN ID in the tag. VLAN 1 is just the default native VLAN.
-    - Allowed, non-native VLANs are tagged with their own ID. Check whether this VLAN is the native one or not allowed.
-  shape: predict
-  concept: trunk-pass
-  id: bank20
-  level: 2
-  source: trunk-pass
-- type: mcq
-  prompt: "SW1 Gi0/1 is a trunk: `switchport trunk allowed vlan 10,20,30,40`, `switchport trunk native vlan 99`. PC on an access port in **VLAN 99** sends a broadcast. What happens on Gi0/1?"
-  options:
-    - Crosses with an 802.1Q tag, VLAN 99
-    - Crosses with an 802.1Q tag, VLAN 1
-    - "Dropped: the VLAN is not allowed on the trunk"
-    - Crosses untagged (it is the native VLAN)
-  answer: 2
-  explain: "Allowed: 10,20,30,40; native 99. VLAN 99 is not in the allowed list."
-  notes:
-    - Allowed, non-native VLANs are tagged with their own ID. Check whether this VLAN is the native one or not allowed.
-    - A frame keeps its own VLAN ID in the tag. VLAN 1 is just the default native VLAN.
-    - ""
-    - Only the native VLAN crosses untagged. Compare the VLAN with the native VLAN number.
-  shape: predict
-  concept: trunk-pass
-  id: bank21
-  level: 2
-  source: trunk-pass
-- type: mcq
-  prompt: "SW1 Gi0/1 is a trunk: `switchport trunk allowed vlan 20,30,99`, `switchport trunk native vlan 999`. PC on an access port in **VLAN 10** sends a broadcast. What happens on Gi0/1?"
-  options:
-    - Crosses with an 802.1Q tag, VLAN 10
-    - Crosses untagged (it is the native VLAN)
-    - Crosses with an 802.1Q tag, VLAN 1
-    - "Dropped: the VLAN is not allowed on the trunk"
-  answer: 3
-  explain: "Allowed: 20,30,99; native 999. VLAN 10 is not in the allowed list."
-  notes:
-    - Allowed, non-native VLANs are tagged with their own ID. Check whether this VLAN is the native one or not allowed.
-    - Only the native VLAN crosses untagged. Compare the VLAN with the native VLAN number.
-    - A frame keeps its own VLAN ID in the tag. VLAN 1 is just the default native VLAN.
-    - ""
-  shape: predict
-  concept: trunk-pass
-  id: bank22
-  level: 2
-  source: trunk-pass
-- type: mcq
-  prompt: "SW1 Gi0/1 is a trunk: `switchport trunk allowed vlan 10,30`, `switchport trunk native vlan 99`. PC on an access port in **VLAN 30** sends a broadcast. What happens on Gi0/1?"
-  options:
-    - Crosses with an 802.1Q tag, VLAN 1
-    - "Dropped: the VLAN is not allowed on the trunk"
-    - Crosses untagged (it is the native VLAN)
-    - Crosses with an 802.1Q tag, VLAN 30
-  answer: 3
-  explain: "Allowed: 10,30; native 99. Allowed non-native VLANs are tagged."
-  notes:
-    - A frame keeps its own VLAN ID in the tag. VLAN 1 is just the default native VLAN.
-    - A trunk drops only VLANs missing from its allowed list. Check the list again.
-    - Only the native VLAN crosses untagged. Compare the VLAN with the native VLAN number.
-    - ""
-  shape: predict
-  concept: trunk-pass
-  id: bank23
-  level: 2
-  source: trunk-pass
-- type: mcq
-  prompt: "SW1 Gi0/1 is a trunk: `switchport trunk allowed vlan 10,20,30`, `switchport trunk native vlan 99`. PC on an access port in **VLAN 10** sends a broadcast. What happens on Gi0/1?"
-  options:
-    - "Dropped: the VLAN is not allowed on the trunk"
-    - Crosses with an 802.1Q tag, VLAN 10
-    - Crosses untagged (it is the native VLAN)
-    - Crosses with an 802.1Q tag, VLAN 1
-  answer: 1
-  explain: "Allowed: 10,20,30; native 99. Allowed non-native VLANs are tagged."
-  notes:
-    - A trunk drops only VLANs missing from its allowed list. Check the list again.
-    - ""
-    - Only the native VLAN crosses untagged. Compare the VLAN with the native VLAN number.
-    - A frame keeps its own VLAN ID in the tag. VLAN 1 is just the default native VLAN.
-  shape: predict
-  concept: trunk-pass
-  id: bank24
-  level: 2
-  source: trunk-pass
-- type: mcq
-  prompt: "SW1 Gi0/1 is a trunk: `switchport trunk allowed vlan 20,30,99`, `switchport trunk native vlan 99`. PC on an access port in **VLAN 40** sends a broadcast. What happens on Gi0/1?"
-  options:
-    - Crosses with an 802.1Q tag, VLAN 40
-    - Crosses untagged (it is the native VLAN)
-    - "Dropped: the VLAN is not allowed on the trunk"
-    - Crosses with an 802.1Q tag, VLAN 1
-  answer: 2
-  explain: "Allowed: 20,30,99; native 99. VLAN 40 is not in the allowed list."
-  notes:
-    - Allowed, non-native VLANs are tagged with their own ID. Check whether this VLAN is the native one or not allowed.
-    - Only the native VLAN crosses untagged. Compare the VLAN with the native VLAN number.
-    - ""
-    - A frame keeps its own VLAN ID in the tag. VLAN 1 is just the default native VLAN.
-  shape: predict
-  concept: trunk-pass
-  id: bank25
-  level: 2
-  source: trunk-pass
-- type: mcq
-  prompt: "SW1 Gi0/1 is a trunk: `switchport trunk allowed vlan 10,30`, `switchport trunk native vlan 99`. PC on an access port in **VLAN 20** sends a broadcast. What happens on Gi0/1?"
-  options:
-    - Crosses with an 802.1Q tag, VLAN 20
-    - Crosses with an 802.1Q tag, VLAN 1
-    - "Dropped: the VLAN is not allowed on the trunk"
-    - Crosses untagged (it is the native VLAN)
-  answer: 2
-  explain: "Allowed: 10,30; native 99. VLAN 20 is not in the allowed list."
-  notes:
-    - Allowed, non-native VLANs are tagged with their own ID. Check whether this VLAN is the native one or not allowed.
-    - A frame keeps its own VLAN ID in the tag. VLAN 1 is just the default native VLAN.
-    - ""
-    - Only the native VLAN crosses untagged. Compare the VLAN with the native VLAN number.
-  shape: predict
-  concept: trunk-pass
-  id: bank26
-  level: 2
-  source: trunk-pass
-- type: mcq
-  prompt: "SW1 Gi0/1 is a trunk: `switchport trunk allowed vlan 10,20,40`, `switchport trunk native vlan 999`. PC on an access port in **VLAN 40** sends a broadcast. What happens on Gi0/1?"
-  options:
-    - Crosses with an 802.1Q tag, VLAN 1
-    - Crosses untagged (it is the native VLAN)
-    - Crosses with an 802.1Q tag, VLAN 40
-    - "Dropped: the VLAN is not allowed on the trunk"
-  answer: 2
-  explain: "Allowed: 10,20,40; native 999. Allowed non-native VLANs are tagged."
-  notes:
-    - A frame keeps its own VLAN ID in the tag. VLAN 1 is just the default native VLAN.
-    - Only the native VLAN crosses untagged. Compare the VLAN with the native VLAN number.
-    - ""
-    - A trunk drops only VLANs missing from its allowed list. Check the list again.
-  shape: predict
-  concept: trunk-pass
-  id: bank27
-  level: 2
-  source: trunk-pass

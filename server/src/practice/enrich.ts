@@ -130,7 +130,9 @@ const CAUSES: Cause[] = [
 const causeOf = (o: string) => CAUSES.find((c) => c.m.test(o));
 
 /** Adds reasons, per-option notes and (for troubleshooting) a fix step to a generated item. */
-export function enrich(type: string, it: Omit<PracticeItem, 'id'>, r: Rng): Omit<PracticeItem, 'id'> {
+export function enrich(type: string, withFix: Omit<PracticeItem, 'id'>, r: Rng): Omit<PracticeItem, 'id'> {
+  // A template may attach fixCmd (the exact fix to type); it never reaches the learner as data.
+  const { fixCmd, ...it } = withFix as typeof withFix & { fixCmd?: { prompt: string; answer: string[] } };
   if (it.parts?.length) return { ...it, parts: it.parts.map((p) => (p.notes ? p : predictNotes(type, p as Omit<PracticeItem, 'id'>))) };
   if (it.type !== 'mcq' || !it.options || typeof it.answer !== 'number') return predictNotes(type, it);
   const right = it.options[it.answer];
@@ -140,6 +142,19 @@ export function enrich(type: string, it: Omit<PracticeItem, 'id'>, r: Rng): Omit
   const notes = it.options.map((o, i) => (i === it.answer ? '' : `If it were this, you would see ${infos[i]!.sign}. Look again at the evidence.`));
   const explain = `${rc.why} The evidence: ${rc.sign}.`;
   const base = { ...it, notes, explain, shape: 'diagnose' as const, concept: type };
+  // Templates that know the exact command ask for it typed: recall of the fix, not recognition.
+  if (fixCmd) {
+    const lines = it.prompt.trimEnd().split('\n');
+    const ask = /\?$/.test(lines[lines.length - 1]) && !lines[lines.length - 1].startsWith('```') ? lines.pop()! : 'What is the most likely cause?';
+    return {
+      ...base,
+      prompt: lines.join('\n'),
+      parts: [
+        { type: 'mcq', prompt: ask, options: it.options, answer: it.answer, notes, explain },
+        { type: 'short', kind: 'text', prompt: fixCmd.prompt, answer: fixCmd.answer, explain: `${fixCmd.answer[0]}. ${rc.why}` },
+      ],
+    } as Omit<PracticeItem, 'id'>;
+  }
   // Second step: the fix, chosen among the fixes of the causes on offer.
   const others = [...new Set(infos.map((x) => x!.fix).filter((f): f is string => !!f && f !== rc.fix))];
   if (!rc.fix || others.length < 2) return base;

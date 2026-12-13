@@ -185,16 +185,29 @@ export const generators: Record<string, { title: string; gen: Gen }> = {
       const allowed = r.shuffle([10, 20, 30, 40, 99]).slice(0, r.int(2, 4)).sort((a, b) => a - b);
       const native = r.pick([1, 99, 999]);
       const vlan = r.pick([10, 20, 30, 40, 99]);
-      const allowedAll = native === 99 ? allowed : allowed;
-      const passes = allowedAll.includes(vlan);
-      const right = !passes ? 'Dropped: the VLAN is not allowed on the trunk' : vlan === native ? 'Crosses untagged (it is the native VLAN)' : `Crosses with an 802.1Q tag, VLAN ${vlan}`;
-      return mcq(
-        r,
-        `SW1 Gi0/1 is a trunk: \`switchport trunk allowed vlan ${allowed.join(',')}\`, \`switchport trunk native vlan ${native}\`. PC on an access port in **VLAN ${vlan}** sends a broadcast. What happens on Gi0/1?`,
-        right,
-        ['Dropped: the VLAN is not allowed on the trunk', 'Crosses untagged (it is the native VLAN)', `Crosses with an 802.1Q tag, VLAN ${vlan}`, 'Crosses with an 802.1Q tag, VLAN 1'],
-        `Allowed: ${allowed.join(',')}; native ${native}. ${passes ? (vlan === native ? 'Native VLAN frames go untagged.' : 'Allowed non-native VLANs are tagged.') : `VLAN ${vlan} is not in the allowed list.`}`,
-      );
+      const passes = allowed.includes(vlan);
+      const DROP = 'Dropped: the VLAN is not allowed on the trunk', UNTAG = 'Crosses untagged (it is the native VLAN)', TAG = `Crosses with an 802.1Q tag, VLAN ${vlan}`, TAG1 = 'Crosses with an 802.1Q tag, VLAN 1';
+      const right = !passes ? DROP : vlan === native ? UNTAG : TAG;
+      const why: Record<string, string> = {
+        [DROP]: `VLAN ${vlan} ${passes ? 'is in the allowed list' : 'is not in the allowed list'}${passes ? ', so the trunk carries it.' : '.'}`,
+        [UNTAG]: `Only the native VLAN (${native}) crosses untagged${vlan === native ? '' : `; VLAN ${vlan} is not native`}.`,
+        [TAG]: `Tagged crossing needs VLAN ${vlan} to be allowed and not native.`,
+        [TAG1]: `The tag carries the frame's own VLAN (${vlan}), never VLAN 1 by default.`,
+      };
+      const q = mcq(r, 'What happens to the broadcast on Gi0/1?', right, [DROP, UNTAG, TAG, TAG1],
+        `Allowed: ${allowed.join(',')}; native ${native}. ${passes ? (vlan === native ? 'Native VLAN frames go untagged.' : 'Allowed non-native VLANs are tagged with their own VLAN ID.') : `VLAN ${vlan} is not in the allowed list, so the trunk drops it.`}`);
+      q.notes = q.options!.map((o) => (o === right ? '' : why[o]));
+      const step2: Partial<PracticeItem> = !passes
+        ? { type: 'short', kind: 'text', prompt: `Which interface command lets VLAN ${vlan} cross without removing the others?`, answer: [`switchport trunk allowed vlan add ${vlan}`], explain: `\`switchport trunk allowed vlan add ${vlan}\` adds it to the list. Without "add", the list would be replaced by VLAN ${vlan} alone and ${allowed.join(',')} would be cut off.` }
+        : vlan === native
+          ? { type: 'short', kind: 'number', prompt: `The far switch receives the untagged frame. Which native VLAN must it use so the frame stays in VLAN ${vlan}?`, answer: [String(vlan)], explain: `An untagged frame lands in the receiver's native VLAN. Both ends must use native ${vlan}, or the frame leaks into another VLAN (and CDP logs a native VLAN mismatch).` }
+          : { type: 'short', kind: 'number', prompt: 'What VLAN ID does the 802.1Q tag carry?', answer: [String(vlan)], explain: `The tag carries the frame's own VLAN, ${vlan}. The far switch reads it and delivers the frame only to VLAN ${vlan} ports.` };
+      return {
+        ...q,
+        prompt: `SW1 Gi0/1 is a trunk: \`switchport trunk allowed vlan ${allowed.join(',')}\`, \`switchport trunk native vlan ${native}\`. PC on an access port in **VLAN ${vlan}** sends a broadcast.`,
+        parts: [q, step2],
+        shape: 'predict', concept: 'trunk-pass',
+      };
     },
   },
   'longest-match': {

@@ -63,6 +63,40 @@ export const generators3: Record<string, { title: string; gen: (r: Rng) => Item 
       ], { level: 3, shape: 'build', concept: 'vlsm', tags: ['subnetting'] });
     },
   },
+  // ch04-intervlan: what state is the SVI in, and why
+  'svi-state': {
+    title: 'Predict the SVI state',
+    gen: (r) => {
+      const v = r.pick([10, 20, 30, 40, 50]);
+      const c = r.pick(['missing', 'noport', 'shut', 'up', 'trunkonly'] as const);
+      const facts = [
+        c === 'missing' ? `VLAN ${v} is not in \`show vlan brief\`.` : `VLAN ${v} exists.`,
+        c === 'noport' ? `No access port is in VLAN ${v}, and no trunk carries it.` : c === 'trunkonly' ? `No access port is in VLAN ${v}, but trunk Gi0/1 is up and forwarding VLAN ${v}.` : c === 'missing' ? '' : `Access port Gi0/5 in VLAN ${v} is up.`,
+        c === 'shut' ? `\`interface vlan ${v}\` has an IP address and \`shutdown\`.` : `\`interface vlan ${v}\` has an IP address and \`no shutdown\`.`,
+      ].filter(Boolean).join(' ');
+      const UP = 'up / up', UPDN = 'up / line protocol down', DN = 'down / down', ADM = 'administratively down / down';
+      const right = c === 'shut' ? ADM : c === 'missing' ? DN : c === 'noport' ? UPDN : UP;
+      const why: Record<string, string> = {
+        [UP]: 'up/up needs the VLAN to exist, at least one active port (access or forwarding trunk) in it, and no shutdown.',
+        [UPDN]: 'up/line protocol down means the VLAN exists but no port in it is active.',
+        [DN]: 'down/down is what you see when the VLAN itself does not exist.',
+        [ADM]: 'administratively down only comes from a shutdown command on the SVI.',
+      };
+      const opts = r.shuffle([UP, UPDN, DN, ADM]);
+      const state: Partial<PracticeItem> = {
+        type: 'mcq', prompt: `What does \`show interfaces vlan ${v}\` show?`, options: opts, answer: opts.indexOf(right),
+        notes: opts.map((o) => (o === right ? '' : `Not here: ${why[o]}`)), explain: `${right}. ${why[right]}`,
+      };
+      const next: Partial<PracticeItem> = {
+        missing: { type: 'short', kind: 'text', prompt: 'Which global command brings it up?', answer: [`vlan ${v}`], explain: `Create the VLAN with \`vlan ${v}\`. The SVI then goes up/up as soon as a port in VLAN ${v} is active.` },
+        shut: { type: 'short', kind: 'text', prompt: `Which command under interface vlan ${v} brings it up?`, answer: ['no shutdown'], explain: 'SVIs are often created shut on Catalyst switches; `no shutdown` enables it.' },
+        noport: { type: 'short', kind: 'text', prompt: `Which interface command on an up access port brings the SVI up?`, answer: [`switchport access vlan ${v}`], explain: `One active port in VLAN ${v} is enough. \`switchport access vlan ${v}\` on any up access port (or a trunk forwarding VLAN ${v}) does it.` },
+        up: { type: 'short', kind: 'text', prompt: `The SVI is up. Which global command must also be on so hosts in VLAN ${v} reach other VLANs through it?`, answer: ['ip routing'], explain: 'An up SVI is a working gateway for its own VLAN, but the switch only routes between SVIs once `ip routing` is on.' },
+        trunkonly: { type: 'short', kind: 'text', prompt: 'Which show command proves the trunk is forwarding that VLAN?', answer: ['show interfaces trunk', 'show interface trunk', 'sh int trunk'], explain: `The last section of \`show interfaces trunk\`, "forwarding state and not pruned", lists VLAN ${v}. A forwarding trunk counts as an active port.` },
+      }[c] as Partial<PracticeItem>;
+      return { ...(state as Item), prompt: facts, parts: [state, next], level: 3, shape: 'predict', concept: 'svi-state', tags: ['intervlan'] };
+    },
+  },
   // ch01-arp: ARP with simple /24 networks (no subnetting yet)
   'arp-process': {
     title: 'ARP step by step',

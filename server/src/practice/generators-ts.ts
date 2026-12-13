@@ -105,7 +105,7 @@ Gi0/1  ${allowed}`;
         'vlan-missing': `VLAN ${v} does not exist on SW1, so its ports are inactive`,
         'trunk-down': 'Gi0/1 is not trunking (dynamic auto, and the other side did not ask for a trunk)',
       }[fault];
-      return mcq(
+      const q = mcq(
         r,
         `PC1 on SW1 ${port} should be in VLAN ${v} and reach its gateway across trunk Gi0/1 (the other switch uses native VLAN 99). It cannot.\n\n\`show vlan brief\`\n${block(vlanBrief)}\n\`show interfaces trunk\`\n${block(trunk)}\nWhat is the fault?`,
         right,
@@ -113,6 +113,14 @@ Gi0/1  ${allowed}`;
         `${right}. Check access VLAN membership (show vlan brief), then the trunk: trunking status, allowed list, native VLAN on both ends.`,
         ['vlans', 'trunks'],
       );
+      const fix = {
+        'access-vlan': { prompt: `Which interface command on ${port} fixes it?`, answer: [`switchport access vlan ${v}`] },
+        'not-allowed': { prompt: 'Which interface command on Gi0/1 fixes it without removing other VLANs?', answer: [`switchport trunk allowed vlan add ${v}`] },
+        native: { prompt: 'Which interface command on Gi0/1 fixes it?', answer: ['switchport trunk native vlan 99'] },
+        'vlan-missing': { prompt: 'Which global command on SW1 fixes it?', answer: [`vlan ${v}`] },
+        'trunk-down': { prompt: 'Which interface command on Gi0/1 fixes it?', answer: ['switchport mode trunk'] },
+      }[fault];
+      return { ...q, fixCmd: fix } as typeof q;
     },
     level: 4,
   },
