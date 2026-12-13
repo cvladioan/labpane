@@ -22,30 +22,39 @@ export const generators2: Record<string, { title: string; gen: Gen }> = {
     gen: (r) => {
       const intf = `GigabitEthernet0/${r.int(1, 24)}`;
       const cases = [
-        { cause: 'Duplex mismatch (this side half duplex)', duplex: 'Half-duplex, 100Mb/s', crc: r.int(0, 20), late: r.int(150, 3000), runts: r.int(0, 30), coll: r.int(500, 9000), explain: 'Late collisions on a half-duplex port mean the other end is sending at full duplex: fix the duplex/speed settings (prefer auto on both ends).' },
-        { cause: 'Bad cable or interference (physical layer)', duplex: 'Full-duplex, 1000Mb/s', crc: r.int(800, 25000), late: 0, runts: r.int(0, 40), coll: 0, explain: 'CRC/input errors on a full-duplex port with no collisions point to the physical layer: cable, connector, SFP or EMI.' },
-        { cause: 'Nothing wrong: the counters are clean', duplex: 'Full-duplex, 1000Mb/s', crc: 0, late: 0, runts: 0, coll: 0, explain: 'Zero errors, full duplex: the interface is healthy.' },
+        { cause: 'Duplex mismatch (this side half duplex)', ev: 'the late collision count on a half-duplex port', duplex: 'Half-duplex, 100Mb/s', crc: r.int(0, 20), late: r.int(150, 3000), runts: r.int(0, 30), coll: r.int(500, 9000), giants: 0, drops: 0, explain: 'Late collisions happen only on a half-duplex port whose neighbour sends at full duplex (it never waits). Fix the duplex/speed settings, preferably auto on both ends.' },
+        { cause: 'Bad cable or interference (physical layer)', ev: 'the CRC count on a full-duplex port with no collisions', duplex: 'Full-duplex, 1000Mb/s', crc: r.int(800, 25000), late: 0, runts: r.int(0, 40), coll: 0, giants: 0, drops: 0, explain: 'A CRC error means the frame arrived damaged. With full duplex there are no collisions, so the damage happened on the wire: cable, connector, SFP or interference.' },
+        { cause: 'Frames bigger than this port accepts (MTU or jumbo mismatch)', ev: 'the giants count', duplex: 'Full-duplex, 1000Mb/s', crc: 0, late: 0, runts: 0, coll: 0, giants: r.int(200, 9000), drops: 0, explain: 'Giants are frames over the maximum size. The neighbour sends jumbo frames (or a bigger MTU) that this port does not accept.' },
+        { cause: 'Congestion: more traffic than the link can send', ev: 'the Total output drops count', duplex: 'Full-duplex, 1000Mb/s', crc: 0, late: 0, runts: 0, coll: 0, giants: 0, drops: r.int(5000, 90000), explain: 'Output drops happen when the outgoing queue is full: the link is too busy. It is a capacity problem, not a cable problem.' },
+        { cause: 'Nothing wrong: the counters are clean', ev: 'the zero error counters', duplex: 'Full-duplex, 1000Mb/s', crc: 0, late: 0, runts: 0, coll: 0, giants: 0, drops: 0, explain: 'Zero errors, zero drops and full duplex: the interface is healthy. Look elsewhere.' },
       ];
       const c = r.pick(cases);
-      const input = c.crc + c.runts + r.int(0, 5);
+      const input = c.crc + c.runts + c.giants + r.int(0, 5);
       const out = `${intf} is up, line protocol is up (connected)
   ${c.duplex}, media type is 10/100/1000BaseTX
+  Input queue: 0/75/0/0 (size/max/drops/flushes); Total output drops: ${c.drops}
   5 minute input rate ${r.int(100, 90000)}000 bits/sec
      ${r.int(1e5, 9e6)} packets input
-     ${c.runts} runts, 0 giants, 0 throttles
+     ${c.runts} runts, ${c.giants} giants, 0 throttles
      ${input} input errors, ${c.crc} CRC, 0 frame, 0 overrun, 0 ignored
      ${r.int(1e5, 9e6)} packets output
      0 output errors, ${c.coll} collisions, 0 interface resets
      0 babbles, ${c.late} late collision, 0 deferred`;
-      return mcq(r, `\`show interfaces ${intf}\`:\n\n${block(out)}\n\nWhat is the most likely problem?`, c.cause, cases.map((x) => x.cause).concat('Speed mismatch (line protocol would be down)'), c.explain, ['interfaces']);
+      const causeQ = mcq(r, 'What is the most likely problem?', c.cause, cases.map((x) => x.cause).concat('Speed mismatch (line protocol would be down)'), c.explain, ['interfaces']);
+      const evQ = mcq(r, 'Which part of the output is the strongest evidence for that?', c.ev, cases.map((x) => x.ev).concat('the 5 minute input rate'), `${c.ev[0].toUpperCase()}${c.ev.slice(1)}: ${c.explain}`);
+      const evNote = new Map(cases.map((x) => [x.ev, `That would point to: ${x.cause.toLowerCase()}. Is that counter non-zero here?`]));
+      evQ.notes = evQ.options!.map((o) => (o === c.ev ? '' : evNote.get(o) ?? 'Rates show load, not faults.'));
+      const causeNote = new Map(cases.map((x) => [x.cause, `You would see ${x.ev} non-zero (or, for a clean port, all zero).`]));
+      causeQ.notes = causeQ.options!.map((o) => (o === c.cause ? '' : causeNote.get(o) ?? 'A speed mismatch takes the line protocol down; this port is up/up.'));
+      return { ...causeQ, prompt: `\`show interfaces ${intf}\`:\n\n${block(out)}`, shape: 'explain', concept: 'interface-errors', parts: [causeQ, evQ] };
     },
   },
   'autoneg-result': {
     title: 'Speed and duplex autonegotiation outcome',
     gen: (r) => {
-      const speed = r.pick([10, 100, 1000]);
-      // 1000BASE-T half duplex is not a valid Cisco setting, so gigabit is always forced full.
-      const forcedDuplex = speed === 1000 ? 'full' : r.pick(['full', 'half']);
+      // 10/100 only: 1000BASE-T needs autonegotiation, so a gigabit link with negotiation truly off may not come up at all.
+      const speed = r.pick([10, 100]);
+      const forcedDuplex = r.pick(['full', 'half']);
       const sw = r.next() < 0.5;
       // One side hard-coded, the other auto. Auto side senses speed; duplex falls back to half at 10/100, full at 1000.
       const fallback = speed >= 1000 ? 'full' : 'half';
@@ -56,7 +65,7 @@ export const generators2: Record<string, { title: string; gen: Gen }> = {
         `${sw ? 'SW1 Gi0/1' : 'R1 G0/0'} is hard-coded to \`speed ${speed}\` and \`duplex ${forcedDuplex}\` (autonegotiation off). The PC NIC on the other end is left on auto. What does the PC end up with?`,
         right,
         [`Speed ${speed} Mb/s, ${fallback === 'full' ? 'half' : 'full'} duplex`, `Speed 1000 Mb/s, full duplex`, 'The link stays down'],
-        `The auto side can sense speed from the signal, but with no negotiation it assumes ${fallback} duplex at ${speed} Mb/s (half at 10/100, full at 1000).${mismatch ? ' Here that is a duplex mismatch: expect late collisions on the half side.' : ''}`,
+        `The auto side senses the speed from the signal (parallel detection), but duplex cannot be sensed, so at 10/100 it falls back to half duplex.${mismatch ? ' Here that is a duplex mismatch: expect late collisions on the half side and CRC errors on the full side.' : ' Here both ends happen to agree.'}`,
         ['interfaces'],
       );
     },

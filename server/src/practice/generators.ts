@@ -8,6 +8,7 @@ import { generators2 } from './generators2.js';
 import { labGenerators } from './generators-lab.js';
 import { tsGenerators } from './generators-ts.js';
 import { GEN_LEVEL } from './levels.js';
+import { enrich } from './enrich.js';
 
 type Gen = (r: Rng) => Omit<PracticeItem, 'id'>;
 
@@ -94,13 +95,25 @@ export const generators: Record<string, { title: string; gen: Gen }> = {
       while (dst === ip || dst === gw) dst = intToIp(same ? ipToInt(net) + r.int(1, size - 2) : ipToInt(net) + size + r.int(1, size - 2));
       const local = inSubnet(dst, ip, p);
       const right = local ? `ARP for ${dst} itself` : `ARP for the default gateway ${gw}`;
-      return mcq(
+      const q = mcq(
         r,
         `PC has **${ip}/${p}**, default gateway **${gw}**, empty ARP cache. It pings **${dst}**. What does it ARP for first?`,
         right,
         [local ? `ARP for the default gateway ${gw}` : `ARP for ${dst} itself`, `Nothing: it sends the ping to ffff.ffff.ffff`, `It sends a DNS query first`],
         `${ip}/${p} is in ${net}/${p} (${net} - ${broadcastOf(ip, p)}). ${dst} is ${local ? 'inside' : 'outside'} that range, so the destination is ${local ? 'local' : 'remote'}.`,
       );
+      // Step 1: the mechanism (the PC's own range); step 2: the decision that follows from it.
+      const range = `${net} - ${broadcastOf(ip, p)}`;
+      const wrongRanges = [p - 1, p + 1, p - 2].filter((x) => x >= 8 && x <= 30).map((x) => `${networkOf(ip, x)} - ${broadcastOf(ip, x)}`).filter((x) => x !== range);
+      const rangeQ = mcq(r, `Which addresses does the PC treat as local (its own subnet)?`, range, wrongRanges, `/${p} leaves ${32 - p} host bits: blocks of ${size}. ${ip} falls in ${range}.`);
+      const pfxOf = new Map([p - 1, p + 1, p - 2].map((x) => [`${networkOf(ip, x)} - ${broadcastOf(ip, x)}`, x]));
+      rangeQ.notes = rangeQ.options!.map((o) => (o === range ? '' : `That is the /${pfxOf.get(o)} block around ${ip}. The PC uses its own mask, /${p}: blocks of ${size}.`));
+      return {
+        ...q,
+        prompt: `PC has **${ip}/${p}**, default gateway **${gw}**, empty ARP cache. It pings **${dst}**.`,
+        shape: 'predict', concept: 'local-or-remote',
+        parts: [rangeQ, { ...q, prompt: 'What does it ARP for first?' }],
+      };
     },
   },
   'binary-octet': {
@@ -183,13 +196,22 @@ export const generators: Record<string, { title: string; gen: Gen }> = {
       const dst = r.next() < 0.2 || pickNet.p === 0 ? `203.0.113.${r.int(1, 254)}` : intToIp(ipToInt(pickNet.net) + r.int(1, Math.min(2 ** (32 - pickNet.p) - 2, 250)));
       const match = routes.filter((x) => inSubnet(dst, x.net, x.p)).sort((x, y) => y.p - x.p)[0];
       const table = routes.map((x) => `${x.code.padEnd(3)} ${x.net}/${x.p} via ${x.nh}`).join('\n');
-      return {
-        type: 'short', kind: 'ip',
-        prompt: `R1's routing table:\n\n\`\`\`\n${table}\n\`\`\`\n\nA packet arrives for **${dst}**. What next-hop address does R1 use?`,
-        answer: [match.nh],
-        explain: `Matching routes: ${routes.filter((x) => inSubnet(dst, x.net, x.p)).map((x) => `${x.net}/${x.p}`).join(', ')}. The longest prefix, ${match.net}/${match.p}, wins: next hop ${match.nh}.`,
-        tags: ['routing'],
-      };
+      const matching = routes.filter((x) => inSubnet(dst, x.net, x.p)).sort((x, y) => y.p - x.p);
+      const explain = `Matching routes: ${matching.map((x) => `${x.net}/${x.p}`).join(', ')}. The longest prefix, ${match.net}/${match.p}, wins: next hop ${match.nh}. AD and metric only break ties between routes to the SAME prefix.`;
+      const first = { type: 'short' as const, kind: 'ip' as const, prompt: `A packet arrives for **${dst}**. What next-hop address does R1 use?`, answer: [match.nh], explain };
+      const base = { prompt: `R1's routing table:\n\n\`\`\`\n${table}\n\`\`\``, shape: 'predict' as const, concept: 'longest-match', tags: ['routing'] };
+      // What if: the winning route disappears (link down). The next longest match takes over.
+      const second = matching[1];
+      if (match.p > 0 && second) {
+        return {
+          ...base, ...first,
+          parts: [
+            first,
+            { type: 'short', kind: 'ip', prompt: `The ${match.code} route ${match.net}/${match.p} is removed (its link went down). Where does R1 now send the packet for **${dst}**?`, answer: [second.nh], explain: `Without ${match.net}/${match.p}, the longest remaining match is ${second.net}/${second.p}${second.p === 0 ? ' (the default route)' : ''}: next hop ${second.nh}. The table is searched again for every packet.` },
+          ],
+        };
+      }
+      return { ...base, ...first, prompt: `${base.prompt}\n\n${first.prompt}` };
     },
   },
   'admin-distance': {
@@ -389,5 +411,5 @@ for (const [k, g] of Object.entries({ ...labGenerators, ...tsGenerators })) {
 export function generate(type: string, seed: number): PracticeItem {
   const g = generators[type];
   if (!g) throw new Error(`Unknown generator ${type}`);
-  return { id: `gen:${type}:${seed}`, ...g.gen(rng(seed)) };
+  return { id: `gen:${type}:${seed}`, ...enrich(type, g.gen(rng(seed)), rng(seed ^ 0x5bd1e995)) };
 }

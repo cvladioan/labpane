@@ -282,25 +282,26 @@ ${fault === 'no-overload' ? `ip nat pool PUB 198.51.100.1 198.51.100.${n} netmas
     level: 4,
     gen: (r) => {
       const pfx = `2001:db8:${r.int(1, 99).toString(16)}:${r.int(1, 99).toString(16)}`;
-      const fault = r.pick(['no-unicast-routing', 'wrong-prefix', 'gw-global', 'no-route'] as const);
+      const fault = r.pick(['no-unicast-routing', 'wrong-prefix', 'gw-global', 'no-route', 'ra-suppress'] as const);
       // The filter keeps the interface lines, and the static route's next hop sits on R1's G0/1 link.
       const out = `R1# show running-config | include ipv6|^interface
 ${fault === 'no-unicast-routing' ? '' : 'ipv6 unicast-routing\n'}interface G0/0
- ipv6 address ${pfx}::1/64
+ ipv6 address ${pfx}::1/64${fault === 'ra-suppress' ? '\n ipv6 nd ra suppress all' : ''}
 interface G0/1
  ipv6 address 2001:db8:0:12::1/64
 ${fault === 'no-route' ? '' : `ipv6 route 2001:db8:ffff::/48 2001:db8:0:12::2`}
 
 PC1> ipconfig
-IPv6 Address . . . : ${fault === 'wrong-prefix' ? pfx.replace(/:[0-9a-f]+$/, ':ab') : pfx}::a1/64
-Default Gateway . . : ${fault === 'gw-global' ? `${pfx}::99` : 'fe80::1'}`;
+${fault === 'ra-suppress' ? 'Link-local IPv6 Address . . : fe80::a1\nDefault Gateway . . :' : `IPv6 Address . . . : ${fault === 'wrong-prefix' ? pfx.replace(/:[0-9a-f]+$/, ':ab') : pfx}::a1/64
+Default Gateway . . : ${fault === 'gw-global' ? `${pfx}::99` : 'fe80::1'}`}`;
       const right = {
         'no-unicast-routing': 'ipv6 unicast-routing is missing, so R1 does not route IPv6 or send RAs',
         'wrong-prefix': 'PC1\'s address is in a different /64 than R1 G0/0',
         'gw-global': `PC1's gateway ${pfx}::99 is not R1 (R1 is ${pfx}::1 / its link-local)`,
         'no-route': 'R1 has no route to 2001:db8:ffff::/48',
+        'ra-suppress': 'RAs are suppressed on G0/0, so PC1 gets no prefix and no gateway',
       }[fault];
-      return mcq(r, `PC1 cannot reach the server at 2001:db8:ffff::10 (R1's link-local on G0/0 is fe80::1).\n\n${block(out)}\nWhat is the cause?`, right, Object.values({ a: 'ipv6 unicast-routing is missing, so R1 does not route IPv6 or send RAs', b: 'PC1\'s address is in a different /64 than R1 G0/0', c: `PC1's gateway ${pfx}::99 is not R1 (R1 is ${pfx}::1 / its link-local)`, d: 'R1 has no route to 2001:db8:ffff::/48' }), `${right}.`, ['ipv6']);
+      return mcq(r, `PC1 cannot reach the server at 2001:db8:ffff::10 (R1's link-local on G0/0 is fe80::1).\n\n${block(out)}\nWhat is the cause?`, right, Object.values({ a: 'ipv6 unicast-routing is missing, so R1 does not route IPv6 or send RAs', b: 'PC1\'s address is in a different /64 than R1 G0/0', c: `PC1's gateway ${pfx}::99 is not R1 (R1 is ${pfx}::1 / its link-local)`, d: 'R1 has no route to 2001:db8:ffff::/48', e: 'RAs are suppressed on G0/0, so PC1 gets no prefix and no gateway' }), `${right}.`, ['ipv6']);
     },
   },
   'ts-errdisable': {
@@ -350,9 +351,9 @@ Vl${grp * 10}       ${grp}    ${myP} ${r.next() < 0.5 ? 'P' : ' '} ${active ? 'A
         [`A new lightweight AP in VLAN ${vlan} powers up but never joins the WLC in another subnet. There is no DHCP option 43 and no DNS entry for the controller.`, 'The AP cannot discover the WLC: add DHCP option 43 or a CISCO-CAPWAP-CONTROLLER DNS record'],
         [`802.1X clients on ${ssid} fail; the WLC logs "RADIUS server ${radius} not responding".`, 'The WLC cannot reach the RADIUS server (IP, shared secret or UDP 1812 blocked)'],
         [`Clients join ${ssid} but get no IP; other SSIDs on the same AP work. ${ssid} maps to VLAN ${vlan}.`, `VLAN ${vlan} has no working DHCP or is missing on the trunk to the WLC`],
-        [`An AP in FlexConnect mode at a branch loses its WAN link to the WLC and ${ssid} users there lose access to the local printer.`, 'The WLAN is centrally switched: enable FlexConnect local switching for it'],
+        [`An AP in FlexConnect mode at a branch loses its WAN link to the WLC and ${ssid === 'GUEST' ? 'STAFF' : ssid} users there lose access to the local printer.`, 'The WLAN is centrally switched: enable FlexConnect local switching for it'],
         [`${ssid} works next to the AP but drops 15 m away, behind a concrete wall, on 5 GHz.`, '5 GHz has shorter range and is attenuated more by walls: add an AP or allow 2.4 GHz'],
-        [`Clients on ${ssid} connect, but every 10-20 minutes they must log in again on a web page.`, 'Web-auth session timeout is short: raise the session/idle timeout on the guest WLAN'],
+        [`Clients on the GUEST WLAN (web authentication) connect, but every 10-20 minutes they must log in again on a web page.`, 'Web-auth session timeout is short: raise the session/idle timeout on the guest WLAN'],
         [`A rogue AP named ${ssid} appears in the lobby and users connect to it.`, 'An evil-twin rogue AP: locate and contain it (WLC rogue detection) and use 802.1X so clients verify the network'],
       ] as [string, string][]);
       const all = ['Older clients do not support WPA3: use WPA2/WPA3 transition mode or update them', 'Overlapping 2.4 GHz channels: use only 1, 6 and 11', 'The AP cannot discover the WLC: add DHCP option 43 or a CISCO-CAPWAP-CONTROLLER DNS record', 'The WLC cannot reach the RADIUS server (IP, shared secret or UDP 1812 blocked)', `VLAN ${vlan} has no working DHCP or is missing on the trunk to the WLC`, 'The WLAN is centrally switched: enable FlexConnect local switching for it', '5 GHz has shorter range and is attenuated more by walls: add an AP or allow 2.4 GHz', 'Web-auth session timeout is short: raise the session/idle timeout on the guest WLAN', 'An evil-twin rogue AP: locate and contain it (WLC rogue detection) and use 802.1X so clients verify the network'];
