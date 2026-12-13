@@ -307,7 +307,14 @@ ${fault === 'no-overload' ? `ip nat pool PUB 198.51.100.1 198.51.100.${n} netmas
         swapped: 'inside and outside are swapped on the interfaces',
         'no-overload': 'overload is missing, so each host needs its own pool address',
       }[fault];
-      return mcq(r, `Hosts in ${net}.0/24 ${fault === 'no-overload' ? `reach the Internet only ${n} at a time; the rest fail until a translation times out` : 'cannot reach the Internet; `show ip nat translations` is empty'}.\n\n${block(cfg)}\nWhat is the fault?`, right, ['G0/0 is missing ip nat inside', 'ACL 1 does not match the inside hosts\' subnet', 'inside and outside are swapped on the interfaces', 'overload is missing, so each host needs its own pool address', 'There is no default route'], `${right}.`, ['nat']);
+      const fix = {
+        'no-inside': { prompt: 'Which interface command on G0/0 fixes it?', answer: ['ip nat inside'] },
+        acl: { prompt: 'Write the ACL 1 line that matches the inside hosts (after removing the wrong one).', answer: [`access-list 1 permit ${net}.0 0.0.0.255`] },
+        swapped: { prompt: 'G0/1 gets ip nat outside. Which NAT command does G0/0 need instead?', answer: ['ip nat inside'] },
+        'no-overload': { prompt: 'Write the corrected NAT rule that lets all hosts share the pool.', answer: ['ip nat inside source list 1 pool PUB overload'] },
+      }[fault];
+      const q = mcq(r, `Hosts in ${net}.0/24 ${fault === 'no-overload' ? `reach the Internet only ${n} at a time; the rest fail until a translation times out` : 'cannot reach the Internet; `show ip nat translations` is empty'}.\n\n${block(cfg)}\nWhat is the fault?`, right, ['G0/0 is missing ip nat inside', 'ACL 1 does not match the inside hosts\' subnet', 'inside and outside are swapped on the interfaces', 'overload is missing, so each host needs its own pool address', 'There is no default route'], `${right}.`, ['nat']);
+      return { ...q, fixCmd: fix } as typeof q;
     },
   },
   'ts-acl': {

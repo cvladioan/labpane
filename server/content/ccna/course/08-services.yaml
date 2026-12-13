@@ -558,163 +558,144 @@ modules:
   objectives: [Use inside local/global and outside local/global correctly, 'Configure static NAT, dynamic NAT and PAT (overload)', Read show ip nat translations]
   generators:
   - {type: nat-terms, cap: 15}
-  - {type: nat-config, cap: 12}
+  - {type: nat-config, cap: 4}
   - {type: ts-nat, cap: 14}
   target: 100
   items:
   - id: xt1
     type: match
     level: 2
+    read: The four names
     prompt: Match each NAT term to the address it names (inside host 10.1.1.10 translated to 203.0.113.5, talking to 8.8.8.8).
     pairs:
     - [Inside local, 10.1.1.10]
     - [Inside global, 203.0.113.5]
     - [Outside global, 8.8.8.8]
     - [Translation that adds port numbers, PAT (overload)]
-    explain: Local = as seen inside, global = as seen outside.
-  - id: n1
-    type: mcq
-    prompt: A PC 192.168.10.11 is translated to 198.51.100.2 going to the internet. What is 198.51.100.2?
-    options: [Inside global, Inside local, Outside local, Outside global]
-    answer: 0
-    explain: Inside = our host; local = as seen inside, global = as seen outside.
-    level: 2
-  - id: n2
-    type: mcq
-    prompt: What lets many inside hosts share one public address?
-    options: [PAT (NAT overload) using source ports, Static NAT, Dynamic NAT with a pool of one, ip nat outside]
-    answer: 0
-    explain: ip nat inside source list 1 interface g0/1 overload
-    level: 1
-  - id: n3
-    type: mcq
-    prompt: Which is needed for a web server inside to be reachable from the internet on a fixed address?
-    options: [Static NAT, PAT, Dynamic NAT, No NAT is needed with private addresses]
-    answer: 0
-    explain: ip nat inside source static 192.168.20.50 198.51.100.10
-    level: 2
+    explain: Inside/outside says whose address it is (our host or the remote one); local/global says where it is seen (inside our network or on the Internet). PAT adds port numbers to share one address.
   - id: n4
     type: mcq
+    level: 3
+    shape: diagnose
+    read: Most common fault
     prompt: NAT is configured but nothing is translated. 'show ip nat translations' is empty. A common cause?
     options: [Interfaces are missing ip nat inside / ip nat outside, The ACL permits too many source addresses, PAT needs a pool of at least two addresses, The DNS server is wrong on the inside hosts]
     answer: 0
-    explain: Also check the ACL matches the inside source addresses.
-    level: 3
-  - {id: n5, type: free, prompt: 'Trace PC1''s packet to WEB 203.0.113.80 through R2 doing PAT. What changes in the IP and TCP headers going out, and on the reply?', rubric: 'Out: source IP 192.168.10.11 -> R2''s public address, source port may change; destination untouched. Reply: destination IP/port translated back from the table entry. L2 changes per hop as usual.', level: 3}
-  - id: m1
-    type: mcq
-    level: 1
-    prompt: What is the "inside local" address?
-    options: [The real private IP of the inside host, The public IP the Internet sees, The remote server's IP, The router's loopback]
-    answer: 0
-    explain: Inside local -> translated to inside global.
+    notes: ['', An ACL that permits too much still translates; it would not leave the table empty., 'PAT works with one address, the interface itself.', DNS does not affect whether NAT translates.]
+    explain: NAT only translates traffic that enters an ip nat inside interface and leaves an ip nat outside one. Without those marks, nothing matches and the table stays empty.
+  - {id: n5, type: free, level: 3, read: Also on the exam, prompt: 'Trace PC1''s packet to WEB 203.0.113.80 through R2 doing PAT. What changes in the IP and TCP headers going out, and on the reply?', rubric: 'Out: source IP 192.168.10.11 -> R2''s public address, source port may change; destination untouched. Reply: destination IP/port translated back from the table entry. L2 changes per hop as usual.'}
   - id: m3
-    type: mcq
+    type: short
+    kind: text
     level: 2
-    prompt: Which command clears dynamic NAT entries?
-    options: [clear ip nat translation *, no ip nat inside source, clear ip nat statistics, clear ip route *]
-    answer: 0
-    explain: Static entries stay.
-  - id: m4
-    type: mcq
-    level: 3
-    prompt: Which statement lets an outside client reach an inside web server 10.1.1.80 on public 203.0.113.80?
-    options: [ip nat inside source static 10.1.1.80 203.0.113.80, ip nat outside source static 10.1.1.80 203.0.113.80, ip nat inside source list 1 interface g0/1 overload, ip nat pool WEB 203.0.113.80]
-    answer: 0
-    explain: Static NAT creates a permanent two-way mapping.
+    shape: recall
+    read: Verify
+    prompt: Which command clears all dynamic NAT translations?
+    answer: [clear ip nat translation *]
+    explain: clear ip nat translation * removes every dynamic entry, so hosts get fresh translations on their next packet. Static entries stay, because they come from the config.
   - id: m5
-    type: mcq
+    type: short
+    kind: text
     level: 3
-    prompt: 'Static PAT: send public port 8080 to inside 10.1.1.80:80. Which command?'
-    options: [ip nat inside source static tcp 10.1.1.80 80 203.0.113.2 8080, ip nat inside source static 10.1.1.80 203.0.113.2 8080, ip nat port 8080 10.1.1.80, ip nat outside source static tcp 203.0.113.2 8080 10.1.1.80 80]
-    answer: 0
-    explain: Port forwarding.
-  - {id: m6, type: free, level: 4, prompt: 'Why does NAT break or complicate some applications, and how does IPv6 change that?', rubric: 'Embedded IPs in payload (FTP, SIP), peer-to-peer/inbound connections need port forwarding, end-to-end transparency lost, IPsec AH breaks. IPv6 has enough addresses for end-to-end global addressing, no NAT needed (firewall instead).'}
+    shape: build
+    read: Three types
+    prompt: Write the static PAT (port forwarding) command that sends TCP traffic for public 203.0.113.2 port 8080 to the inside server 10.1.1.80 port 80.
+    answer: [ip nat inside source static tcp 10.1.1.80 80 203.0.113.2 8080]
+    explain: The order is inside local IP and port, then inside global IP and port. Only that one port is forwarded, so the public address can still be used for PAT.
+  - {id: m6, type: free, level: 4, read: Also on the exam, prompt: 'Why does NAT break or complicate some applications, and how does IPv6 change that?', rubric: 'Embedded IPs in payload (FTP, SIP), peer-to-peer/inbound connections need port forwarding, end-to-end transparency lost, IPsec AH breaks. IPv6 has enough addresses for end-to-end global addressing, no NAT needed (firewall instead).'}
   - id: m7
     type: short
     kind: text
     level: 1
     prompt: Interface command marking the LAN side for NAT?
     answer: [ip nat inside]
-    explain: And ip nat outside on the Internet side.
+    explain: ip nat inside marks the LAN side; ip nat outside marks the Internet side. NAT translates traffic that crosses from one to the other.
   - id: m8
     type: short
     kind: text
     level: 2
+    read: Three types
     prompt: PAT command using ACL 1 and the address of G0/1.
     answer: [ip nat inside source list 1 interface g0/1 overload, ip nat inside source list 1 interface gigabitethernet0/1 overload, ip nat inside source list 1 interface gi0/1 overload]
-    explain: The common home/branch config.
+    explain: 'ip nat inside source list 1 interface g0/1 overload: hosts matched by ACL 1 share G0/1''s address, told apart by source port (PAT).'
   - id: m9
     type: short
     kind: text
     level: 2
+    read: Verify
     prompt: Command to see NAT hit counters and config summary?
     answer: [show ip nat statistics]
-    explain: show ip nat translations lists entries.
+    explain: show ip nat statistics shows how many translations exist, the hits and misses, and which interfaces are inside and outside.
   - id: m10
     type: short
     kind: text
     level: 2
+    read: Three types
     prompt: Static NAT command mapping inside 10.1.1.10 to 198.51.100.10.
     answer: [ip nat inside source static 10.1.1.10 198.51.100.10]
-    explain: Two-way permanent mapping.
+    explain: ip nat inside source static 10.1.1.10 198.51.100.10 maps the two addresses one to one and in both directions, so outside hosts can start connections to it.
   - id: m11
     type: short
     kind: text
     level: 2
+    read: Three types
     prompt: Create pool PUB from 198.51.100.10 to .20 with mask 255.255.255.224.
     answer: [ip nat pool pub 198.51.100.10 198.51.100.20 netmask 255.255.255.224, ip nat pool pub 198.51.100.10 198.51.100.20 prefix-length 27]
-    explain: Or prefix-length 27.
+    explain: ip nat pool PUB 198.51.100.10 198.51.100.20 netmask 255.255.255.224 defines the public range; prefix-length 27 is the same thing.
   - id: m12
     type: short
     kind: number
     level: 3
+    read: Three types
     prompt: 'Dynamic NAT pool with addresses .10 - .20 and no overload: how many inside hosts can use the Internet at the same time?'
     answer: ['11']
-    explain: One public address per host.
-  - id: m13
-    type: mcq
-    level: 3
-    prompt: Which is the "outside global" address in a NAT session to 8.8.8.8?
-    options: [8.8.8.8, The router's public IP, The host's private IP, 0.0.0.0]
-    answer: 0
-    explain: Without outside NAT, outside local = outside global.
+    explain: .10 to .20 is 11 addresses. Without overload each active host needs one, so only 11 hosts can use the Internet at the same time.
   - id: m14
-    type: mcq
+    type: multi
     level: 3
-    prompt: Which RFC 1918 range is valid private space?
-    options: [172.16.0.0/12, 172.0.0.0/8, 192.169.0.0/16, 11.0.0.0/8]
-    answer: 0
-    explain: 10/8, 172.16/12, 192.168/16.
-  - {id: m15, type: free, level: 3, prompt: Explain how PAT lets many hosts share one address when two hosts use the same source port., rubric: 'Router tracks each flow in translation table; if port collision, it assigns a different inside-global port; return traffic matched by port to inside local IP:port.'}
-  - {id: m16, type: free, level: 4, prompt: 'Users can browse the web, but an inside server 10.1.1.80 is not reachable from the Internet on 203.0.113.2:443. The router uses PAT on G0/1. What do you add and what else could block it?', rubric: 'Static PAT: ip nat inside source static tcp 10.1.1.80 443 203.0.113.2 443 (or interface g0/1 443); inbound ACL/firewall must permit 443; server gateway must be the router; ISP blocking.'}
+    shape: recall
+    read: Also on the exam
+    prompt: Which three are RFC 1918 private IPv4 ranges? (Choose three.)
+    options: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 172.0.0.0/8, 192.169.0.0/16, 100.64.0.0/10]
+    answer: [0, 1, 2]
+    notes: ['', '', '', Only 172.16.0.0 to 172.31.255.255 is private; the rest of 172/8 is public., 192.169.x.x is public; the private block is 192.168.0.0/16., '100.64.0.0/10 is shared address space for carrier-grade NAT, not RFC 1918.']
+    explain: Private ranges are 10/8, 172.16/12 and 192.168/16. They are not routed on the Internet, which is why NAT translates them on the way out.
+  - {id: m15, type: free, level: 3, read: Three types, prompt: Explain how PAT lets many hosts share one address when two hosts use the same source port., rubric: 'Router tracks each flow in translation table; if port collision, it assigns a different inside-global port; return traffic matched by port to inside local IP:port.'}
+  - {id: m16, type: free, level: 4, read: Most common fault, prompt: 'Users can browse the web, but an inside server 10.1.1.80 is not reachable from the Internet on 203.0.113.2:443. The router uses PAT on G0/1. What do you add and what else could block it?', rubric: 'Static PAT: ip nat inside source static tcp 10.1.1.80 443 203.0.113.2 443 (or interface g0/1 443); inbound ACL/firewall must permit 443; server gateway must be the router; ISP blocking.'}
   - id: m17
     type: short
     kind: text
     level: 3
+    read: The four names
     prompt: Command to see live NAT translations?
     answer: [show ip nat translations]
-    explain: verbose adds timers.
+    explain: show ip nat translations lists each inside local, inside global, outside local and outside global, with ports for PAT. Add verbose for timers.
   - id: m18
     type: mcq
     level: 3
+    shape: explain
+    read: Verify
     prompt: A static NAT entry appears in show ip nat translations even without traffic. Why?
     options: [Static entries are permanent, A bug, Someone pinged it, Dynamic entries look like that]
     answer: 0
-    explain: Dynamic entries appear only with traffic.
+    notes: ['', 'It is normal behaviour, not a bug.', A static entry is there without any traffic., Dynamic entries only appear when traffic matches.]
+    explain: A static NAT entry comes from the config, so it is always in the table, with or without traffic. Dynamic entries appear when traffic matches and time out later.
   - id: m19
     type: mcq
     level: 3
+    shape: predict
+    read: Three types
     prompt: Dynamic NAT pool is exhausted. What happens to a new inside host?
     options: [Its traffic is not translated and is dropped, It shares an address, It uses its private IP on the Internet, The pool grows]
     answer: 0
-    explain: Without overload, each inside host needs its own pool address; new hosts are not translated until an entry times out or is cleared. PAT (overload) avoids this.
-  - {id: m20, type: free, level: 3, prompt: 'Write PAT config: inside G0/0 (10.1.1.0/24), outside G0/1 with DHCP from the ISP.', rubric: 'interface g0/0 ip nat inside; interface g0/1 ip address dhcp, ip nat outside; access-list 1 permit 10.1.1.0 0.0.0.255; ip nat inside source list 1 interface g0/1 overload.'}
-  - {id: m21, type: free, level: 4, prompt: 'After switching ISPs the router''s outside address changed, but NAT stopped working until reboot. The config used a pool. What would make it robust?', rubric: Use interface overload (ip nat inside source list 1 interface g0/1 overload) so NAT follows the interface address; clear ip nat translation *; pool had old ISP addresses.}
+    notes: ['', 'Sharing addresses needs overload (PAT), which is not configured.', Untranslated private addresses are not sent to the Internet; they are dropped., A NAT pool never grows by itself.]
+    explain: Without overload, each inside host needs its own pool address. When the pool is used up, new hosts are not translated and their traffic is dropped until an entry times out.
+  - {id: m20, type: free, level: 3, read: Three types, prompt: 'Write PAT config: inside G0/0 (10.1.1.0/24), outside G0/1 with DHCP from the ISP.', rubric: 'interface g0/0 ip nat inside; interface g0/1 ip address dhcp, ip nat outside; access-list 1 permit 10.1.1.0 0.0.0.255; ip nat inside source list 1 interface g0/1 overload.'}
+  - {id: m21, type: free, level: 4, read: Most common fault, prompt: 'After switching ISPs the router''s outside address changed, but NAT stopped working until reboot. The config used a pool. What would make it robust?', rubric: Use interface overload (ip nat inside source list 1 interface g0/1 overload) so NAT follows the interface address; clear ip nat translation *; pool had old ISP addresses.}
   - id: sim1
     type: lab
-    lab: nat-lab
     level: 2
+    lab: nat-lab
     prompt: 'NAT lab: give the whole LAN Internet access by translating 192.168.1.0/24 to R1''s outside address (PAT). Use access-list 1, then ping 8.8.8.8 from PC1.'
     hints: ['Mark the sides: `ip nat inside` on G0/0, `ip nat outside` on G0/1.', '`access-list 1 permit 192.168.1.0 0.0.0.255`, then `ip nat inside source list 1 interface g0/1 overload`.']
     checks:
@@ -723,8 +704,8 @@ modules:
     explain: 'overload is PAT: many inside hosts share one global address, told apart by port (or ICMP identifier). Without NAT the ISP drops nothing, it simply has no route back to 192.168.1.0/24.'
   - id: sim2
     type: lab
-    lab: nat-lab
     level: 3
+    lab: nat-lab
     prompt: 'Publish the web server: SRV (192.168.1.100) must be reachable from the Internet as 203.0.113.5. Test it from WEB with `curl 203.0.113.5`.'
     hints: ['One global command: `ip nat inside source static 192.168.1.100 203.0.113.5`. The ISP already routes 203.0.113.0/29 to R1.']
     checks:
@@ -733,8 +714,8 @@ modules:
     explain: Static NAT is a permanent one-to-one mapping, so traffic can start from the outside. It is checked before the dynamic rules, so SRV keeps 203.0.113.5 for its own outbound traffic too.
   - id: sim3
     type: lab
-    lab: nat-lab
     level: 3
+    lab: nat-lab
     prompt: 'Change the dynamic NAT: instead of R1''s interface address, give each inside host its own address from a pool PUBLIC of 203.0.113.2 to 203.0.113.3 (netmask 255.255.255.248), without overload. Then ping 8.8.8.8 from PC1 and PC2.'
     hints: ['`ip nat pool PUBLIC 203.0.113.2 203.0.113.3 netmask 255.255.255.248`, then `ip nat inside source list 1 pool PUBLIC` (it replaces the rule for list 1).', '`clear ip nat translation *` removes the old PAT entries.']
     checks:
@@ -745,8 +726,8 @@ modules:
     explain: 'Dynamic NAT without overload is one global address per inside host while it is in use: with two addresses, a third host would get nothing until a translation times out or is cleared. That is why PAT is the norm.'
   - id: sim4
     type: lab
-    lab: nat-broken
     level: 4
+    lab: nat-broken
     prompt: 'NAT troubleshooting lab: PAT is configured on R1, but PC1 cannot reach 8.8.8.8. Find both mistakes and fix them.'
     hints: ['`show ip nat statistics` lists which interfaces are inside and outside. Which one faces the LAN?', '`show access-lists 1`: does it match the LAN addresses?']
     checks:
@@ -754,6 +735,60 @@ modules:
     - {node: R1, command: show ip nat statistics, expect: '^Inside interfaces: \n  GigabitEthernet0/0$', label: G0/0 is the inside interface}
     - {node: R1, command: show ip nat translations, expect: '^icmp 198\.51\.100\.1:\d+\s+192\.168\.1\.11:', label: PC1's traffic is translated}
     explain: Inside and outside were swapped, and ACL 1 matched 192.168.10.0/24 instead of the real LAN. Traffic that no NAT rule matches is forwarded untranslated, so the ISP never routes the replies back.
+  - id: p1
+    type: match
+    level: 2
+    shape: choose
+    concept: nat-types
+    read: Three types
+    prompt: Match each need to the kind of NAT that fits it.
+    pairs:
+    - [200 PCs share the router's one public address, PAT (NAT overload)]
+    - [An inside web server needs a fixed public address, Static NAT]
+    - ['Each host gets its own public address from a range, while it is active', Dynamic NAT with a pool]
+    - [Public port 8080 goes to inside 10.1.1.80 port 80, Static PAT (port forwarding)]
+    explain: Static NAT is permanent and two-way. Dynamic NAT and PAT only create entries when inside hosts send traffic, so outside hosts cannot start a connection to them.
+  - id: p2
+    type: order
+    level: 3
+    shape: order
+    concept: nat-config
+    read: Three types
+    prompt: Put the steps to configure PAT on R1 in order.
+    steps: [ip nat inside on the LAN interface, ip nat outside on the Internet interface, access-list 1 permit for the inside subnet, ip nat inside source list 1 interface g0/1 overload, 'Browse from a PC, then show ip nat translations']
+    explain: The interface marks and the ACL can go in any order, but the rule needs all three before it translates. The table only fills once traffic flows.
+  - id: p3
+    type: short
+    level: 4
+    shape: fix
+    concept: nat-config
+    read: Most common fault
+    prompt: 'Users browse the web fine through PAT on G0/1 (203.0.113.2). The inside web server 10.1.1.80 must be reachable from the Internet on 203.0.113.2 port 443, but it is not.
+
+
+      ```
+
+      R1# show ip nat translations
+
+      Pro Inside global        Inside local        Outside local       Outside global
+
+      tcp 203.0.113.2:1024     10.1.1.21:51234     93.184.216.34:443   93.184.216.34:443
+
+      tcp 203.0.113.2:1025     10.1.1.22:51234     93.184.216.34:443   93.184.216.34:443
+
+      ```'
+    parts:
+    - type: short
+      kind: text
+      prompt: Which command forwards public port 443 to the server's port 443?
+      answer: [ip nat inside source static tcp 10.1.1.80 443 203.0.113.2 443, ip nat inside source static tcp 10.1.1.80 443 interface g0/1 443, ip nat inside source static tcp 10.1.1.80 443 interface gigabitethernet0/1 443]
+      explain: PAT entries only exist for connections started inside. A static PAT entry lets an outside client start a connection to the server.
+    - type: short
+      kind: number
+      prompt: Both PCs used source port 51234. Which inside global port did R1 give the second one?
+      answer: ['1025']
+      explain: When two inside hosts use the same source port, PAT picks a different inside global port so the replies can be told apart.
+    explain: PAT handles outbound traffic; a server reachable from outside needs a static entry. Also check any ACL on G0/1 lets TCP 443 in.
 - id: ch08-fhrp
   title: First hop redundancy (HSRP and VRRP)
   topology: ccna-fhrp
