@@ -762,3 +762,348 @@ modules:
       answer: [no spanning-tree vlan 10 priority, no spanning-tree vlan 10 priority 0, spanning-tree vlan 10 priority 32768]
       explain: Back to the default priority, ASW3's BPDUs are inferior again and root guard unblocks Gi0/3 by itself.
     explain: 'Root guard did its job: it kept the root in the core. The fix is on the switch that sent the superior BPDU.'
+  - id: u1
+    type: short
+    level: 3
+    shape: predict
+    read: PortFast
+    prompt: A PC is plugged into Gi1/0/10. The switch runs classic 802.1D STP with default timers.
+    parts:
+    - type: short
+      kind: number
+      prompt: Without PortFast, how many seconds before the port forwards?
+      answer: ['30']
+      explain: Listening 15 s + learning 15 s (two forward delays) = 30 s before forwarding.
+    - type: short
+      kind: number
+      prompt: With PortFast, how many seconds?
+      answer: ['0']
+      explain: PortFast moves an edge port straight to forwarding as soon as the link comes up.
+    - type: short
+      prompt: The PC boots fast and asks DHCP in 10 seconds. Without PortFast, does it get an address on the first try? (yes or no)
+      answer: ['no']
+      explain: The port is still listening/learning at 10 s and drops the DHCP Discover; the PC may give up or fall back to APIPA.
+  - id: u2
+    type: short
+    level: 3
+    shape: explain
+    read: BPDU guard
+    prompt: '```
+
+      %SPANTREE-2-BLOCK_BPDUGUARD: Received BPDU on port Gi1/0/14 with BPDU Guard enabled. Disabling port.
+
+      %PM-4-ERR_DISABLE: bpduguard error detected on Gi1/0/14, putting Gi1/0/14 in err-disable state
+
+      ```'
+    parts:
+    - type: short
+      prompt: Which interface is down? (e.g. gi1/0/1)
+      answer: [gi1/0/14, gigabitethernet1/0/14, g1/0/14]
+      explain: Gi1/0/14 received a BPDU while BPDU guard was on.
+    - type: short
+      prompt: What does show interfaces status show in its Status column? (one word with a hyphen)
+      answer: [err-disabled, errdisabled]
+      explain: 'The port is err-disabled: shut by the switch, not by an admin.'
+    - type: short
+      prompt: 'What was most likely plugged into Gi1/0/14? (one word: the device type)'
+      answer: [switch, a switch, bridge]
+      explain: 'Only devices that run STP send BPDUs: a switch (or a misconfigured bridge or VM).'
+    - type: order
+      prompt: Put the recovery steps in order.
+      steps: [Find and remove the device that sent the BPDU, Enter interface Gi1/0/14, Type shutdown, Type no shutdown]
+      explain: Remove the cause first, or BPDU guard shuts the port again at once. Then bounce the port with shutdown / no shutdown.
+  - id: u3
+    type: short
+    level: 4
+    shape: diagnose
+    read: Root guard
+    prompt: '```
+
+      DSW1# show spanning-tree vlan 20 inconsistentports
+
+      Name                 Interface              Inconsistency
+
+      -------------------- ---------------------- ------------------
+
+      VLAN0020             GigabitEthernet1/0/3   Root Inconsistent
+
+      ```'
+    parts:
+    - type: short
+      prompt: Which feature put Gi1/0/3 in this state? (two words)
+      answer: [root guard]
+      explain: Root Inconsistent is the state root guard sets when superior BPDUs arrive.
+    - type: mcq
+      prompt: What did the switch on Gi1/0/3 do?
+      options: [Sent BPDUs with a better bridge ID than the root, Sent no BPDUs at all, Plugged in a PC, Changed its native VLAN]
+      answer: 0
+      notes: ['', 'Missing BPDUs trigger loop guard, not root guard.', A PC sends no BPDUs., A native VLAN mismatch gives a different inconsistency (type-inconsistent / PVID).]
+      explain: Root guard blocks a port that hears a superior BPDU, so the downstream switch cannot become root.
+    - type: short
+      prompt: When the downstream switch goes back to a normal priority, must you bounce Gi1/0/3? (yes or no)
+      answer: ['no']
+      explain: Root guard recovers on its own once superior BPDUs stop. Only BPDU guard needs manual recovery (or errdisable recovery).
+  - id: u4
+    type: match
+    level: 2
+    shape: explain
+    read: Also on the exam
+    prompt: Match each feature to the port state it puts a port in.
+    pairs:
+    - [BPDU guard, err-disabled]
+    - [Root guard, root-inconsistent]
+    - [Loop guard, loop-inconsistent]
+    - [PortFast, forwarding at once]
+    explain: Only BPDU guard err-disables. Root and loop guard put the port in a blocking inconsistent state that clears by itself.
+  - id: u5
+    type: short
+    level: 2
+    shape: recall
+    read: PortFast
+    prompt: Type the command for each.
+    parts:
+    - type: short
+      prompt: 'Interface: PortFast on an access port'
+      answer: [spanning-tree portfast]
+      explain: On an access port, spanning-tree portfast is enough. Trunks need the trunk keyword.
+    - type: short
+      prompt: 'Interface: BPDU guard on that port'
+      answer: [spanning-tree bpduguard enable]
+      explain: spanning-tree bpduguard enable err-disables the port on any BPDU.
+    - type: short
+      prompt: 'Global: BPDU guard on every PortFast port'
+      answer: [spanning-tree portfast bpduguard default, spanning-tree portfast edge bpduguard default]
+      explain: The global default applies to every port where PortFast is active.
+  - id: u6
+    type: short
+    level: 3
+    shape: predict
+    read: PortFast
+    prompt: Global config has `spanning-tree portfast default` and `spanning-tree portfast bpduguard default`. Gi1/0/1 is an access port to a PC. Gi1/0/48 is a trunk to the distribution switch.
+    parts:
+    - type: short
+      prompt: Is PortFast active on Gi1/0/1? (yes or no)
+      answer: ['yes']
+      explain: portfast default turns PortFast on for every access port.
+    - type: short
+      prompt: Is PortFast active on Gi1/0/48? (yes or no)
+      answer: ['no']
+      explain: The global default only covers access ports; trunks stay normal STP ports.
+    - type: short
+      prompt: The distribution switch sends BPDUs on Gi1/0/48. Is the port err-disabled? (yes or no)
+      answer: ['no']
+      explain: bpduguard default only applies where PortFast is on, so the trunk is safe.
+  - id: u7
+    type: short
+    level: 4
+    shape: diagnose
+    read: Loop guard
+    prompt: ASW1 Gi1/0/50 is an alternate (blocking) port on a fibre uplink. One fibre strand fails so ASW1 still sends but stops receiving BPDUs on it. Loop guard is OFF.
+    parts:
+    - type: short
+      prompt: After max age expires, what role does ASW1 give Gi1/0/50? (one word)
+      answer: [designated]
+      explain: With no BPDUs heard, ASW1 thinks it is the best bridge on that segment and makes the port designated.
+    - type: short
+      prompt: Then what state does the port end in? (one word)
+      answer: [forwarding]
+      explain: 'A designated port moves to forwarding: a loop forms through the one-way link.'
+    - type: short
+      prompt: Type the interface command that would have prevented it.
+      answer: [spanning-tree guard loop]
+      explain: Loop guard puts the port in loop-inconsistent (blocking) when BPDUs stop on a non-designated port, instead of forwarding.
+  - id: u8
+    type: multi
+    level: 3
+    shape: choose
+    read: Also on the exam
+    prompt: Which two ports should get root guard? (Choose two.)
+    options: [Distribution switch ports facing access switches, Core switch ports facing distribution switches you do not want as root, Access ports facing user PCs, The root port of an access switch, A port facing a printer]
+    answer: [0, 1]
+    notes: ['', '', PC ports get PortFast and BPDU guard instead., Root guard on a root port would block the path to the real root., 'A printer port is an edge port: PortFast and BPDU guard.']
+    explain: Root guard goes on designated ports that point away from the root, where a better bridge should never appear.
+  - id: u9
+    type: short
+    level: 3
+    shape: predict
+    read: BPDU filter (older v1.1 blueprint; know what it does)
+    prompt: Gi1/0/5 has `spanning-tree portfast` and `spanning-tree bpdufilter enable` configured on the interface.
+    parts:
+    - type: short
+      prompt: Does the port send BPDUs? (yes or no)
+      answer: ['no']
+      explain: Interface-level BPDU filter stops sending BPDUs.
+    - type: short
+      prompt: If a BPDU arrives, does STP react to it? (yes or no)
+      answer: ['no']
+      explain: Interface-level filter also ignores received BPDUs, so STP never sees a loop on this port.
+    - type: short
+      prompt: Someone loops two such ports with a cable. Is the loop blocked? (yes or no)
+      answer: ['no']
+      explain: 'Neither port sends or listens to BPDUs, so STP cannot block the loop: a broadcast storm follows.'
+  - id: u10
+    type: short
+    level: 4
+    shape: diagnose
+    read: PortFast
+    prompt: "```\nSW1# show running-config interface gi1/0/24\ninterface GigabitEthernet1/0/24\n description Uplink to SW2\n switchport mode trunk\n spanning-tree portfast trunk\n```\nAfter a cabling change, a broadcast storm starts for a few seconds whenever this link comes up."
+    parts:
+    - type: short
+      prompt: Which line is the mistake? (type it)
+      answer: [spanning-tree portfast trunk]
+      explain: PortFast on a switch-to-switch link forwards at once, before STP has a chance to block, so a temporary loop forms.
+    - type: short
+      prompt: Type the command that removes it.
+      answer: [no spanning-tree portfast trunk, no spanning-tree portfast]
+      explain: Remove PortFast from inter-switch links. PortFast trunk is only for trunks to servers or hypervisors.
+  - id: u11
+    type: order
+    level: 3
+    shape: order
+    read: BPDU guard
+    prompt: errdisable recovery cause bpduguard and interval 300 are set. A user plugs in a switch at 10:00 and removes it at 10:02. Put the events in order.
+    steps: ['10:00 the port receives a BPDU and goes err-disabled', '10:02 the switch is unplugged', '10:05 the recovery timer re-enables the port', The PC on the port works again]
+    explain: Recovery fires 300 s after the err-disable. If the switch were still there, the port would go err-disabled again right away.
+  - id: u12
+    type: short
+    level: 2
+    shape: recall
+    read: Loop guard
+    prompt: 'Global command: enable loop guard on all point-to-point links by default.'
+    answer: [spanning-tree loopguard default]
+    explain: spanning-tree loopguard default protects every non-designated port from going forwarding when BPDUs stop arriving.
+  - id: u13
+    type: short
+    level: 3
+    shape: compare
+    read: Also on the exam
+    prompt: For each event, which feature reacts (PortFast, BPDU guard, root guard or loop guard)?
+    parts:
+    - type: short
+      prompt: A port that should only see PCs receives any BPDU.
+      answer: [bpdu guard, bpduguard]
+      explain: BPDU guard reacts to any BPDU on an edge port.
+    - type: short
+      prompt: A port receives a BPDU that claims a better root.
+      answer: [root guard]
+      explain: Root guard reacts only to superior BPDUs.
+    - type: short
+      prompt: A blocking uplink stops receiving BPDUs.
+      answer: [loop guard]
+      explain: Loop guard reacts to the absence of BPDUs on root/alternate ports.
+    - type: short
+      prompt: A PC link comes up and should forward at once.
+      answer: [portfast]
+      explain: PortFast skips listening and learning on edge ports.
+  - id: u14
+    type: short
+    level: 4
+    shape: diagnose
+    read: Root guard
+    prompt: DSW1 is root for VLAN 10. Root guard is on DSW1 Gi1/0/1 to ASW1. ASW1's only other uplink, to DSW2, fails. ASW1 still sends normal BPDUs with priority 32778.
+    parts:
+    - type: short
+      prompt: Does root guard block Gi1/0/1? (yes or no)
+      answer: ['no']
+      explain: ASW1's BPDUs are inferior (32778 > the root's), and root guard only reacts to superior ones.
+    - type: short
+      prompt: Now an admin sets ASW1 to priority 0 for VLAN 10 by mistake. Does Gi1/0/1 block? (yes or no)
+      answer: ['yes']
+      explain: Priority 0 makes ASW1's BPDU superior, so root guard puts Gi1/0/1 in root-inconsistent and ASW1 is cut off in VLAN 10.
+  - id: u15
+    type: short
+    level: 3
+    shape: explain
+    read: PortFast
+    prompt: "```\nSW1# show spanning-tree interface gi1/0/8 detail | include portfast|BPDU\n   The port is in the portfast mode\n   Bpdu guard is enabled\n   BPDU: sent 11, received 0\n```"
+    parts:
+    - type: short
+      prompt: Is Gi1/0/8 an edge port? (yes or no)
+      answer: ['yes']
+      explain: portfast mode means the switch treats it as an edge port.
+    - type: short
+      prompt: The port still sent 11 BPDUs. Is that normal with PortFast? (yes or no)
+      answer: ['yes']
+      explain: PortFast ports still send BPDUs (that is how a loop to another PortFast port is detected). Only BPDU filter stops sending.
+    - type: short
+      kind: number
+      prompt: How many BPDUs may it receive before it is err-disabled?
+      answer: ['0']
+      explain: With BPDU guard, the first BPDU received err-disables the port.
+  - {id: u16, type: free, level: 4, shape: teach, read: The idea, prompt: 'Explain to a new colleague why PortFast without BPDU guard on user ports is risky, using a concrete example of what a user could plug in.', rubric: 'PortFast makes the port forward at once, skipping the listening/learning that would detect a loop. A user plugging in a small switch, or looping two wall ports with one cable, creates a loop that STP cannot block in time: broadcast storm, MAC flapping, network down. BPDU guard err-disables the port on the first BPDU, so the loop never forms and the faulty port is easy to find.'}
+  - id: u17
+    type: short
+    level: 3
+    shape: build
+    read: PortFast
+    prompt: Configure Gi1/0/1-24 on SW1 as user ports in VLAN 30. Answer each step with one command.
+    parts:
+    - type: short
+      prompt: Select all 24 interfaces at once.
+      answer: [interface range gi1/0/1-24, interface range gi1/0/1 - 24, interface range gigabitethernet1/0/1-24, interface range gigabitethernet1/0/1 - 24]
+      explain: interface range applies the next commands to every port in the range.
+    - type: short
+      prompt: Make them access ports.
+      answer: [switchport mode access]
+      explain: Access mode stops DTP from ever forming a trunk with a user device.
+    - type: short
+      prompt: Put them in VLAN 30.
+      answer: [switchport access vlan 30]
+      explain: Untagged frames from the PCs on these ports belong to VLAN 30.
+    - type: short
+      prompt: Enable PortFast.
+      answer: [spanning-tree portfast]
+      explain: PortFast makes these edge ports forward as soon as the link comes up, with no 30 s wait.
+    - type: short
+      prompt: Enable BPDU guard.
+      answer: [spanning-tree bpduguard enable]
+      explain: If any of these user ports ever receives a BPDU, it is err-disabled at once.
+  - id: u18
+    type: short
+    level: 4
+    shape: diagnose
+    read: BPDU guard
+    prompt: Every morning ports Gi1/0/30-33 in the meeting room are err-disabled (bpduguard). Nobody admits plugging in a switch. The room has a docking station on each port.
+    parts:
+    - type: mcq
+      prompt: What is the most likely source of the BPDUs?
+      options: [Docking stations or laptops bridging their wired and another interface, The access switch's own uplink, The DHCP server, A printer in another VLAN]
+      answer: 0
+      notes: ['', Uplink BPDUs do not arrive on access ports., 'DHCP servers send DHCP, not BPDUs.', A printer in another VLAN cannot send frames to these ports.]
+      explain: Some docks and laptops (with bridging turned on, or VMs bridged to the NIC) forward or send BPDUs. Capture one to see the sender MAC.
+    - type: short
+      prompt: Which show command lists the err-disabled ports with their reason?
+      answer: [show interfaces status err-disabled, show interface status err-disabled, show interfaces status errdisabled]
+      explain: show interfaces status err-disabled lists each port with the reason (bpduguard here).
+    - type: short
+      prompt: Should you remove BPDU guard to stop the tickets? (yes or no)
+      answer: ['no']
+      explain: Without it a real loop could take down the floor. Find and fix the device that sends BPDUs; use errdisable recovery to soften the impact.
+  - id: u19
+    type: match
+    level: 3
+    shape: compare
+    read: Also on the exam
+    prompt: Match each port to the protection it should get.
+    pairs:
+    - [Access port to a PC, PortFast + BPDU guard]
+    - [Distribution port to an access switch, Root guard]
+    - [Blocking fibre uplink on an access switch, Loop guard]
+    - [Trunk to an ESXi host, PortFast trunk]
+    explain: 'Edge ports: PortFast + BPDU guard. Ports where no better root may appear: root guard. Non-designated uplinks: loop guard. A hypervisor trunk is an edge trunk.'
+  - id: u20
+    type: short
+    level: 3
+    shape: predict
+    read: Root guard
+    prompt: DSW1 (priority 4096) is root for VLAN 10. ASW2 below it has priority 32778. You enable root guard on DSW1 Gi1/0/2 (to ASW2), then an admin types `spanning-tree vlan 10 root primary` on ASW2.
+    parts:
+    - type: short
+      kind: number
+      prompt: root primary sets ASW2's priority to 24576 when the root has a higher one. What base priority does it pick when the root has 4096?
+      answer: ['0']
+      explain: 'root primary goes 4096 below the current root if 24576 is not low enough: 4096 - 4096 = 0.'
+    - type: short
+      prompt: Who is root for VLAN 10 afterwards? (DSW1 or ASW2)
+      answer: [dsw1]
+      explain: 'Root guard blocks ASW2''s superior BPDUs on Gi1/0/2, so they never reach the rest of the network: DSW1 stays root.'
