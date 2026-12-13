@@ -40,6 +40,29 @@ monitor session 1 destination interface gi0/24
 
 > Exam trap: traceroute relies on TTL and ICMP time exceeded.
 
+### Why it works this way
+Each tool answers one question. Ping asks "can I reach that address and get a reply?". It proves both directions at once but cannot say where a failure is. Traceroute asks "which routers are on the way?" by exploiting TTL expiry. A packet capture answers "what is really on the wire?", including ports, flags and payload, which settles arguments the other tools cannot. On a router, the `show` commands answer "what does this device believe?" (routes, ARP, interfaces), which is different from what actually happens to packets.
+
+Using the right tool first saves time. Start with ping to find where reachability breaks, then traceroute to see the path, then show commands on the router where it breaks, and a capture only when the question is about what a protocol is doing.
+
+### Worked example: reading ping and traceroute output
+From PC1 to 10.2.2.2:
+
+```
+C:\> ping 10.2.2.2
+Reply from 192.168.10.1: Destination host unreachable.
+
+C:\> tracert -d 10.2.2.2
+  1    1 ms    1 ms    1 ms  192.168.10.1
+  2    *        *        *     Request timed out.
+```
+
+1. "Destination host unreachable" from 192.168.10.1 means the gateway itself told PC1 it has no way forward. That points at R1's routing table, not at the server.
+2. Traceroute agrees: hop 1 answers, nothing after.
+3. On R1: `show ip route 10.2.2.2` says "% Network not in table" and there is no default route.
+
+Compare with "Request timed out" from the very first ping: that would mean no reply at all, which points at a filter, a dead host, or a missing return route somewhere. On IOS, `.` means timeout, `U` means unreachable was received, and `!` means a reply.
+
 ### Also on the exam
 - **SPAN** copies a port's or VLAN's traffic to another port on the same switch for a capture tool. **RSPAN** carries the copy to another switch over a dedicated RSPAN VLAN. **ERSPAN** carries it over an IP network in **GRE**.
 - **NetFlow** records flows (who talked to whom, ports, bytes) and exports them to a collector: traffic statistics without full captures.

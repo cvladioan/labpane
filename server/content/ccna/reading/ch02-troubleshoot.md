@@ -32,6 +32,26 @@ PC: 10.1.1.50/16, gateway 10.1.1.1, but the LAN is 10.1.1.0/24 and other sites a
 
 > Exam trap: the gateway must be inside the host's own subnet. "Mask too big/small" is ambiguous: think in prefix length, too short or too long.
 
+### Why it works this way
+A host makes one decision before it sends anything: is the destination in my subnet? It answers by applying its own mask to both addresses. If they match, it ARPs for the destination directly. If not, it sends to its gateway. Every addressing fault is a way that decision goes wrong. A wrong IP or mask makes the host draw its subnet boundary in the wrong place, so it ARPs for remote hosts (which never answer) or sends local traffic to the router. A wrong gateway is invisible until traffic leaves the subnet. A duplicate address makes two hosts answer the same ARP, so traffic goes to whichever answered last.
+
+That is why the fix always starts at the host: `ipconfig` (or `ip addr`) first, then ping the gateway, then ping beyond it. Each step proves one link in the chain.
+
+### Worked example: "I can reach the printer but not the internet"
+PC7 output:
+
+```
+IPv4 Address. . . . . . . . . . . : 192.168.20.57
+Subnet Mask . . . . . . . . . . . : 255.255.255.0
+Default Gateway . . . . . . . . . : 192.168.21.1
+```
+
+The LAN is 192.168.20.0/24 and the router's LAN interface is 192.168.20.1.
+
+1. The printer 192.168.20.30 is in the same /24, so PC7 ARPs for it directly. That works.
+2. For 8.8.8.8 PC7 must use its gateway, 192.168.21.1. That address is outside its own subnet, so PC7 cannot reach it with ARP. Windows usually reports "Destination host unreachable" or just times out.
+3. Fix: set the gateway to 192.168.20.1. Then test in order: ping 192.168.20.1, ping a remote router interface, ping 8.8.8.8, and finally a name to prove DNS.
+
 ### Also on the exam
 - **169.254.x.x (APIPA)** means DHCP failed: check the VLAN, the port, and the relay (`ip helper-address`).
 - A DHCP pool with the wrong **default-router** gives clients a working IP that cannot leave the subnet.

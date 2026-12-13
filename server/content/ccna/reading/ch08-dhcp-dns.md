@@ -36,6 +36,27 @@ Test with `nslookup www.example.com`. "Works by IP, not by name" = DNS problem.
 
 > Exam trap: the helper address goes on the client-facing interface, not on the server side.
 
+### Why it works this way
+A host with no address cannot send a normal unicast, so DHCP starts with broadcasts: the client sends from 0.0.0.0 to 255.255.255.255 and the server answers. The four steps (Discover, Offer, Request, Ack) exist because there may be several servers: the client hears offers, then announces in a broadcast Request which one it accepts, so the others can take their offers back. Leases make addresses temporary, so addresses of devices that leave are reused.
+
+DNS exists because people use names and packets need addresses. It is a distributed database: no server knows everything, but each knows where to ask next, from the root servers down to the server that owns the domain. Answers are cached for their TTL, which keeps the load low and explains why a changed record can take time to be seen.
+
+### Worked example: a client in VLAN 20 gets an address from a central server
+PC5 is in VLAN 20 (192.168.20.0/24). The DHCP server is 10.1.99.10 in the data centre. R1 is the gateway on G0/0.20.
+
+```
+R1(config)# interface g0/0.20
+R1(config-subif)# ip helper-address 10.1.99.10
+```
+
+1. **Discover**: PC5 broadcasts. R1 receives it on G0/0.20, sets giaddr = 192.168.20.1 and forwards it as unicast to 10.1.99.10.
+2. The server sees giaddr 192.168.20.1 and picks its 192.168.20.0/24 pool. **Offer**: it offers 192.168.20.50 with gateway 192.168.20.1 and DNS 10.1.99.53, sent back to R1, which passes it to PC5.
+3. **Request**: PC5 broadcasts that it accepts that offer. R1 relays it again.
+4. **Ack**: the server confirms. PC5 configures 192.168.20.50/24.
+5. PC5 then resolves `intranet.lab.local` by asking 10.1.99.53 over UDP 53. The server answers from its zone with an A record.
+
+If the helper address were on G0/0.10 by mistake, PC5's broadcasts would never leave VLAN 20 and Windows would fall back to 169.254.x.x.
+
 ### Also on the exam
 - DHCP uses **UDP 67** (server) and **68** (client); DNS uses **UDP 53** for queries and TCP 53 for large answers and zone transfers. ACLs must allow these.
 - A DNS record has a **TTL**: how long resolvers cache it.

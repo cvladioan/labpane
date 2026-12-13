@@ -28,6 +28,21 @@ Wi-Fi traffic travels through the air, so it must be authenticated and encrypted
 Wrong PSK, wrong security type (WPA3-only vs an old client), RADIUS unreachable or rejecting, WLAN mapped to the wrong VLAN/no DHCP, weak signal.
 
 
+### Why it works this way
+Anyone within range can capture wireless frames, so all protection has to come from authentication and encryption. WEP and WPA with TKIP were broken because of weak key handling, which is why WPA2 (AES-CCMP) and now WPA3 are required. With a pre-shared key, everyone who knows the passphrase can join. WPA2-Personal also lets an attacker who captured the 4-way handshake guess the passphrase offline. WPA3-Personal's SAE removes that offline attack, and Protected Management Frames stop fake disconnect frames.
+
+Enterprise mode gives each user their own login through 802.1X: the AP (or WLC) only passes EAP messages between the client and a RADIUS server, and opens the port when the server says yes. Each user gets unique keys, and a leaver's account can be disabled without changing anything on other devices.
+
+### Worked example: a WPA3 change breaks some clients
+The WLAN "CORP" was WPA2-Personal. An admin changes it to WPA3-Personal only. New laptops connect; two older scanners and a 2018 phone cannot.
+
+1. The old devices do not support SAE (and possibly not PMF), so they cannot complete the WPA3 handshake. The WLC log shows association attempts but failed authentication.
+2. Options:
+   - Set the WLAN to **WPA2/WPA3 transition mode**, so old devices use WPA2 and new ones WPA3 on the same SSID.
+   - Or create a separate WPA2 SSID for legacy devices, ideally in its own VLAN with restricted access.
+3. On the WLC GUI: WLANs → CORP → Security → Layer 2: enable both WPA2 and WPA3 policies, keep AES, set PMF to Optional (Required would lock out WPA2 clients).
+4. Test with one legacy device, then check the client list for the protocol each device uses.
+
 ### Also on the exam
 - **EAP methods**: **EAP-TLS** needs certificates on both client and server; **PEAP** uses only a server certificate and the user's password inside a TLS tunnel. The AP/WLC is the authenticator, the **RADIUS** server checks credentials.
 - **WEP** (RC4, weak IVs) and **WPA/TKIP** (also RC4) are broken. WPA2 uses AES-CCMP. WPA3 requires AES-CCMP (**CCMP-128**) and PMF; **GCMP-256** is only for WPA3-Enterprise 192-bit mode.

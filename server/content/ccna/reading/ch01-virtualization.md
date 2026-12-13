@@ -27,6 +27,21 @@ Each VM has a **virtual NIC (vNIC)** with its own MAC. vNICs plug into a **virtu
 - The provider runs the hypervisors. **IaaS**: you get VMs and manage the OS yourself. **PaaS**: a platform/runtime for your code. **SaaS**: a finished application (e.g. web mail).
 - A cloud VM's traffic is filtered by **security groups** / network ACLs and virtual networks, outside the VM and not on your switches.
 
+### Why it works this way
+Physical servers usually sit mostly idle, each running one application. A hypervisor lets one machine run many isolated operating systems by sharing out CPU, memory and storage, so the hardware is used properly and a new server takes minutes instead of a purchase order. Each VM still believes it has its own NIC, so the hypervisor runs a virtual switch that connects the virtual NICs to each other and to the physical uplinks, with VLANs just like a real switch.
+
+Containers go one step further. They share the host's kernel and package only the application and its libraries, so they start in seconds and use far less memory. The trade-off is weaker isolation and the need for the same kernel type. Cloud providers sell this same pooling as a service, which is why the NIST traits (on-demand self-service, broad network access, resource pooling, rapid elasticity, measured service) describe what a cloud is.
+
+### Worked example: two VMs on one server
+A host runs VM-WEB in VLAN 10 and VM-DB in VLAN 20. The host has one physical NIC to switch port Gi0/10.
+
+- The hypervisor's virtual switch has two port groups: VLAN 10 and VLAN 20.
+- Traffic between VM-WEB and a user PC in VLAN 10 leaves the host tagged 10, so **Gi0/10 must be a trunk** allowing VLANs 10 and 20.
+- VM-WEB to VM-DB is inter-VLAN traffic. It goes up the trunk to the router or SVI and comes back down the same trunk, even though both VMs share the same hardware.
+- If Gi0/10 were an access port in VLAN 10, VM-DB would be cut off: its tagged frames would be dropped.
+
+This is why server ports for virtualization hosts are trunks, and why a VM move to another host needs the VLAN to exist on that host's switch port too.
+
 ### Also on the exam
 - (v1.1 only) **VRF** (virtual routing and forwarding) splits one router into several routing tables. The same IP ranges can be reused in different VRFs (common at service providers).
 - Network functions also run as VMs (**NFV**): a virtual router (e.g. Catalyst 8000V, formerly CSR 1000v) or a virtual firewall (FTDv).

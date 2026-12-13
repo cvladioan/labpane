@@ -34,5 +34,25 @@ Stops sending and ignores BPDUs. On an interface it effectively turns STP off fo
 
 > Exam trap: BPDU guard err-disables, root guard only blocks while the problem lasts.
 
+### Why it works this way
+STP protects against loops but assumes every port might lead to another switch, which makes PCs wait for 30 seconds before their port forwards. Long enough for DHCP to time out. PortFast tells the switch "only an end device is here", so the port forwards at once. That promise can be broken by someone plugging in a switch, which is what the guard features are for. BPDU guard enforces the promise: any BPDU on a PortFast port shuts it down (err-disabled). Root guard protects the design: a port may carry BPDUs but must never become the path to a better root, so a superior BPDU puts it in a blocking "root-inconsistent" state. Loop guard protects against a failed unidirectional link: if BPDUs stop arriving on a root or alternate port, the port does not turn to forwarding but goes "loop-inconsistent".
+
+### Worked example: someone plugs a switch into a desk port
+SW1 Gi0/7 is a user port with `spanning-tree portfast` and `spanning-tree bpduguard enable`. A user connects a small managed switch to it.
+
+```
+%SPANTREE-2-BLOCK_BPDUGUARD: Received BPDU on port Gi0/7 with BPDU Guard enabled. Disabling port.
+%PM-4-ERR_DISABLE: bpduguard error detected on Gi0/7, putting Gi0/7 in err-disable state
+SW1# show interfaces status err-disabled
+Port      Name    Status          Reason
+Gi0/7             err-disabled    bpduguard
+```
+
+1. The user's switch sent a BPDU. BPDU guard shut the port immediately, before any loop could form.
+2. Remove the cause (unplug the small switch, or give the user a proper port).
+3. Bring the port back with `shutdown` then `no shutdown`, or let `errdisable recovery cause bpduguard` do it after the interval (300 s by default).
+
+If instead the port had root guard and the small switch had priority 0, Gi0/7 would show `ROOT_Inc` (blocking) and recover by itself once the superior BPDUs stopped.
+
 ### Also on the exam
 - A port that goes up or down normally sends a **TCN** (topology change), which flushes MAC tables. PortFast (edge) ports do not cause TCNs.

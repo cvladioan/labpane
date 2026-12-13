@@ -37,6 +37,33 @@ With a default route installed, the header says `Gateway of last resort is 203.0
 | iBGP | 200 |
 
 
+### Why it works this way
+A router forwards each packet on its own, using only the destination address and its routing table. The table can hold several routes that all contain the destination, so the router needs a strict order. Longest prefix comes first because a more specific route carries more precise information: 10.1.1.0/24 knows more about 10.1.1.5 than 10.0.0.0/8 does. Administrative distance only matters when two different sources (say OSPF and a static route) offer the same prefix; it says which source to trust. The metric only compares routes from the same source. Mixing these up is the most common routing mistake on the exam.
+
+The table also needs an outgoing interface for every route. A route with only a next-hop IP is resolved recursively: the router looks up the next hop in its own table to find the exit interface.
+
+### Worked example: which route wins?
+```
+R1# show ip route
+Gateway of last resort is 10.0.12.2 to network 0.0.0.0
+S*    0.0.0.0/0 [1/0] via 10.0.12.2
+      10.0.0.0/8 is variably subnetted, 5 subnets, 3 masks
+O        10.2.0.0/16 [110/3] via 10.0.13.2, GigabitEthernet0/2
+S        10.2.2.0/24 [1/0] via 10.0.12.2
+O        10.2.2.128/25 [110/2] via 10.0.13.2, GigabitEthernet0/2
+C        10.0.12.0/30 is directly connected, GigabitEthernet0/1
+C        10.0.13.0/30 is directly connected, GigabitEthernet0/2
+```
+
+| Destination | Matching routes | Winner | Why |
+|---|---|---|---|
+| 10.2.2.200 | /0, /16, /24, /25 | 10.2.2.128/25 via 10.0.13.2 | Longest prefix, even though OSPF has AD 110 |
+| 10.2.2.50 | /0, /16, /24 | 10.2.2.0/24 via 10.0.12.2 | .50 is outside .128/25 |
+| 10.2.9.9 | /0, /16 | 10.2.0.0/16 via 10.0.13.2 | Longest of the two |
+| 8.8.8.8 | /0 | Default via 10.0.12.2 | Nothing more specific |
+
+The `[110/3]` reads as AD 110, metric (OSPF cost) 3.
+
 ### Also on the exam
 - Selection order: **longest prefix** first, then the lowest **administrative distance (AD)** between protocols, then the lowest **metric** inside one protocol. Equal metrics = **ECMP**: the router load-shares over several next hops (OSPF up to 4 by default on IOS).
 - A static route is installed only if its next hop is reachable, and it stays while the next hop looks reachable, even if the path fails further away. Floating static routes and tracked objects (**IP SLA**) or **BFD** let a router react to a failed path.

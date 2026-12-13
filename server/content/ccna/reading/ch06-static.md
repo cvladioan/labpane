@@ -36,6 +36,27 @@ The far router also needs a route **back**. A ping fails if only one direction i
 
 > Exam trap: a floating static needs an AD **higher** than the main route.
 
+### Why it works this way
+A static route is a fact you type in: "to reach this network, send to that next hop". It never changes by itself, which makes it predictable and cheap, but also blind. If the next router dies while the link stays up, the static route stays in the table and traffic is lost. That is why static routes suit small or stub networks (one way out) and backups, while dynamic protocols suit anything with several paths.
+
+The floating static route uses AD to make a backup. Give it an AD higher than the primary route's source. While the primary exists, the floating route is hidden; when the primary disappears from the table, the backup is installed. Every static route also needs a matching route in the other direction, because routing is decided separately at every hop and for every direction.
+
+### Worked example: connect two sites with statics only
+R1 LAN 192.168.10.0/24, R3 LAN 192.168.30.0/24, linked by 10.0.13.0/30 (R1 .1, R3 .2). There is also a slower path through R2 (R1 10.0.12.1 ↔ R2 10.0.12.2, R2 10.0.23.1 ↔ R3 10.0.23.2).
+
+```
+R1(config)# ip route 192.168.30.0 255.255.255.0 10.0.13.2
+R1(config)# ip route 192.168.30.0 255.255.255.0 10.0.12.2 200
+R3(config)# ip route 192.168.10.0 255.255.255.0 10.0.13.1
+R3(config)# ip route 192.168.10.0 255.255.255.0 10.0.23.1 200
+R2(config)# ip route 192.168.10.0 255.255.255.0 10.0.12.1
+R2(config)# ip route 192.168.30.0 255.255.255.0 10.0.23.2
+```
+
+1. Normal day: R1 and R3 use the direct link (AD 1). The AD 200 routes are not in the table.
+2. The R1–R3 link goes down. The connected route for 10.0.13.0/30 vanishes, so the next hop 10.0.13.2 is unreachable and the AD 1 route is removed. The AD 200 routes through R2 are installed.
+3. R2 needs routes to both LANs or it drops the traffic. That is the step people forget.
+
 ### Also on the exam
 - A static route to an **exit interface only** on Ethernet makes the router ARP for every destination and rely on the next router answering with **proxy ARP**; give a next hop (or both).
 - A static route is only installed if its next hop is reachable (recursive lookup).

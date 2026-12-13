@@ -37,6 +37,27 @@ The Internet only sees the two gateways talking.
 
 > Exam trap: ESP encrypts, AH does not.
 
+### Why it works this way
+The internet is cheap and everywhere, but anyone along the path can read or change packets. A VPN builds a private tunnel over it. IPsec provides the guarantees: confidentiality (encryption, AES), integrity (a hash so changes are detected, SHA), authentication (each peer proves who it is, with a pre-shared key or certificates) and anti-replay. IKE does the setup work first: phase 1 builds a secure channel between the peers, phase 2 uses it to agree on the keys for the user traffic.
+
+In tunnel mode the whole original packet, private addresses included, is encrypted and wrapped in a new IP header between the two public addresses of the VPN gateways. That is why the internet sees only gateway-to-gateway traffic, and why the private networks can use RFC 1918 addresses.
+
+### Worked example: follow one packet through a site-to-site tunnel
+PC1 192.168.10.10 at HQ sends to SRV 192.168.50.20 at the branch. HQ router's public IP is 203.0.113.1, the branch's is 198.51.100.1.
+
+| Point | Outer header | Inner packet |
+|---|---|---|
+| PC1 → HQ router | none | src 192.168.10.10, dst 192.168.50.20 |
+| HQ router → internet | src 203.0.113.1, dst 198.51.100.1, ESP (protocol 50) | encrypted, unreadable |
+| Branch router → SRV | none | src 192.168.10.10, dst 192.168.50.20 |
+
+1. The HQ router matches the packet against its crypto ACL ("interesting traffic": 192.168.10.0/24 to 192.168.50.0/24).
+2. If no tunnel exists yet, IKE negotiates it on UDP 500 (UDP 4500 if NAT sits in the path).
+3. The router encrypts the original packet with ESP and adds the new outer IP header.
+4. The branch router decrypts and forwards the original packet unchanged.
+
+If the tunnel is up but only one direction works, compare the crypto ACLs: each side must be the mirror image of the other.
+
 ### Also on the exam
 - Plain IPsec carries only unicast IP, so routing protocols such as OSPF run over **GRE over IPsec** (or a VTI).
 - Remote-access VPNs usually use **SSL/TLS** (e.g. Cisco AnyConnect/Secure Client) to an ASA/FTD; site-to-site VPNs use IPsec between routers or firewalls.

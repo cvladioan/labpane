@@ -47,6 +47,30 @@ copy running-config startup-config
 - Console password: `line con 0`, `password X`, `login`. Remote (Telnet/SSH) lines are `line vty 0 4`.
 
 
+### Why it works this way
+IOS splits commands into modes so one wrong keystroke cannot change the device. User EXEC lets you look. Privileged EXEC (`enable`) lets you look at everything and run disruptive commands like `reload`. Global configuration changes the device, and sub-modes (interface, line, router) scope each change to one thing. The prompt always tells you where you are, so read it before you type.
+
+Changes go into the running config in RAM straight away; there is no "apply" button. That is powerful and dangerous: a mistake is live at once, but a `reload` without saving throws away both your mistakes and your good work. Saving to NVRAM (`copy running-config startup-config`) is a separate, deliberate step, which is also what lets you recover from a bad change by reloading.
+
+### Worked example: first five minutes on a new switch
+You console into a factory-new switch and want it named, protected and saved.
+
+```
+Switch> enable
+Switch# configure terminal
+Switch(config)# hostname SW1
+SW1(config)# enable secret Cl@ss2027
+SW1(config)# line console 0
+SW1(config-line)# password C0nsole!
+SW1(config-line)# login
+SW1(config-line)# exit
+SW1(config)# no ip domain-lookup
+SW1(config)# end
+SW1# copy running-config startup-config
+```
+
+Notice how the prompt changes at each step: `>` user, `#` privileged, `(config)#` global, `(config-line)#` line. The hostname changes as soon as you press Enter. `no ip domain-lookup` stops a typo like `sh0w` from freezing the session while the switch tries to resolve it as a hostname. If you skipped the last line and the power failed, the switch would come back as "Switch" with no passwords.
+
 ### Also on the exam
 - More modes: `line con 0` / `line vty 0 4` give `R1(config-line)#`. `disable` goes from R1# back to R1>. Typing `interface fa0/6` while in Fa0/5 jumps straight to the new port.
 - Memory: **ROM** (POST, bootstrap, ROMmon), **flash** (IOS image, `show flash:`), **NVRAM** (startup-config), **RAM** (running-config). Boot order: POST, bootstrap, IOS from flash, startup-config from NVRAM; with no startup-config you get the setup dialogue.

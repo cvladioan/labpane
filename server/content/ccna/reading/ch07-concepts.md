@@ -34,6 +34,23 @@ Process IDs do **not** need to match.
 
 > Exam trap: OSPF is not "hop count". A 2-hop path of cost 2 beats a 1-hop path of cost 10.
 
+### Why it works this way
+Distance-vector protocols pass on their routing table: each router only knows what its neighbour told it, so bad information can spread and loops can form while the network settles. OSPF instead floods descriptions of links. Every router in an area builds the same database, the same map, and runs the same algorithm on it. Because everyone starts from the same facts, everyone reaches consistent, loop-free results, and a change is flooded at once instead of being passed along on timers.
+
+Areas exist because flooding and SPF get expensive as a network grows. Inside an area every router has the full map; between areas, ABRs pass only summaries. Area 0 is the backbone that every other area connects to, which keeps inter-area routing loop free.
+
+### Worked example: OSPF picks the path with more hops
+Three routers, default reference bandwidth (100 Mbps). R1–R3 is a 10 Mbps link (cost 10). R1–R2 and R2–R3 are 1 Gbps links (cost 1 each). R3's LAN 192.168.30.0/24 is on a 1 Gbps interface (cost 1).
+
+| Path from R1 | Outgoing interface costs | Total |
+|---|---|---|
+| R1 → R3 directly | 10 (R1's 10 Mb link) + 1 (R3's LAN) | 11 |
+| R1 → R2 → R3 | 1 + 1 + 1 | **3** |
+
+R1 installs `O 192.168.30.0/24 [110/3] via 10.0.12.2`. A hop-count protocol like RIP would have chosen the slow direct link (1 hop versus 2).
+
+Remember the trap: with the default reference of 100 Mbps, a 1 Gbps and a 10 Gbps link both cost 1. If R1–R2 were 10 Gbps and R1–R3 1 Gbps, OSPF could not tell them apart. Fix it on every router with `auto-cost reference-bandwidth 100000`.
+
 ### Also on the exam
 - **Packet types**: 1 Hello (find and keep neighbours), 2 **DBD** (database summary), 3 **LSR** (request), 4 **LSU** (update, carries LSAs), 5 LSAck. OSPF is **IP protocol 89** (not TCP/UDP).
 - **Neighbour states**: Down → Init → 2-Way → ExStart → Exchange → Loading → Full. Stuck in ExStart/Exchange = MTU mismatch. On a broadcast LAN, **DROTHERs** stay 2-Way with each other and go Full only with the DR and BDR. Hellos go to **224.0.0.5** (all OSPF routers); updates to the DR/BDR use **224.0.0.6**.

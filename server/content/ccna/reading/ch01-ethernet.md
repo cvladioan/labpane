@@ -31,6 +31,25 @@ PC1 sends an ARP request to find PC3. The frame on the PC1–SW1 link is:
 `Dst ffff.ffff.ffff · Src PC1's MAC · EtherType 0x0806 (ARP) · ARP payload · FCS`.
 
 
+### Why it works this way
+Ethernet only moves frames between devices on one link or one switched LAN. Everything in the frame exists for that job. The preamble lets the receiver lock on to the bit timing. The destination MAC comes first so a switch can start deciding where to send the frame before the rest arrives. The type field says which protocol is inside (0x0800 IPv4, 0x86DD IPv6, 0x0806 ARP) so the receiver hands the payload to the right software. The FCS at the end lets the receiver throw away a damaged frame; Ethernet does not resend it, so recovery is left to TCP or the application.
+
+MAC addresses are burned in at the factory and are flat: the first half names the vendor (OUI), the second half is a serial number. Nothing in a MAC says where the device is, which is why MACs work only locally and IP addresses are needed to cross routers.
+
+### Worked example: one frame, read field by field
+PC1 (MAC 0050.7966.6801) sends an IPv4 packet to its gateway R1 (MAC 0c1a.2b3c.4d01).
+
+| Field | Value | Why |
+|---|---|---|
+| Preamble + SFD | 7 + 1 bytes | Timing; not counted in the frame size |
+| Destination MAC | 0c1a.2b3c.4d01 | The next device on this link: the gateway |
+| Source MAC | 0050.7966.6801 | PC1's own NIC |
+| Type | 0x0800 | IPv4 inside |
+| Payload | 46 to 1500 bytes | The IP packet; padded up to 46 if smaller |
+| FCS | 4 bytes | CRC to detect damage |
+
+So the smallest frame is 64 bytes (6 + 6 + 2 + 46 + 4) and the largest normal frame is 1518 bytes (1522 with an 802.1Q tag). If R1 sees a bad FCS, it silently drops the frame and adds one to the CRC counter in `show interfaces`.
+
 ### Also on the exam
 - **Frame fields in order**: preamble + SFD, destination MAC, source MAC, (802.1Q tag), Type/Length, data (46-1500 bytes), **FCS** (a CRC over the frame; a bad FCS means the frame is dropped and counted as a CRC error).
 - The **I/G bit** (lowest bit of the first byte) says unicast (0) or group (1). The **U/L bit** next to it says universally or locally administered. The first 3 bytes are the **OUI** (vendor).

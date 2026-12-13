@@ -28,6 +28,24 @@ Bad: "Fix my network." Good: "R1 (IOS XE) shows neighbour R2 stuck in EXSTART on
 ### Check the output
 AI can be confidently wrong. Reject dangerous suggestions (e.g. disabling STP), test in a lab, and verify the result before closing a ticket. Never paste secrets into a public AI service.
 
+### Why it works this way
+A large language model predicts likely text from patterns it learned. That makes it very good at drafting configs, summarising logs and explaining output, and also able to state wrong things confidently (hallucination), because it has no built-in way to check facts. An agent adds tools: the model decides to call a function (run a show command, query a controller), reads the result and continues. That grounds its answers in real data, but also gives it real power over the network.
+
+So the rules for using AI in network operations follow from that. Give it the context it needs (the real output, the topology, the goal). Start agents with read-only tools. Keep a human approval step before any change. Log every action. And verify generated configs in a lab or with a dry run, exactly as you would check a colleague's change.
+
+### Worked example: a safe agent workflow for an OSPF problem
+Ticket: "Branch 3 lost its route to the data centre."
+
+| Step | Who | Action |
+|---|---|---|
+| 1 | Agent (read-only) | Runs `show ip ospf neighbor` and `show ip route 10.0.0.0` on BR3-R1 |
+| 2 | Agent | Finds no neighbour on G0/1; reads `show ip ospf interface g0/1`: hello 30, dead 120. The hub side uses 10/40 |
+| 3 | Agent | Proposes: `interface g0/1`, `no ip ospf hello-interval`, `no ip ospf dead-interval`, with the reason and a rollback |
+| 4 | Engineer | Reviews the evidence and the change, approves it in the change window |
+| 5 | Automation | Applies the change, re-runs step 1, attaches before and after output to the ticket |
+
+A bad prompt would be "fix branch 3". A good one names the device, the symptom, the data to collect, the limits ("read-only, propose changes, do not apply") and the format of the answer.
+
 ### Also on the exam
 - **RAG** (retrieval-augmented generation): index your own documents (configs, runbooks), retrieve the relevant pieces for each question and put them into the prompt, so the AI answers from your data and can cite it.
 - **Hallucination**: a confident answer that is false or invented (a command that does not exist). Always verify against documentation or a lab.

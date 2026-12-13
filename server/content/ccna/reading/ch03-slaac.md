@@ -49,6 +49,22 @@ Other interface commands:
 
 > Exam trap: a static route to a **link-local** next hop must also name the exit interface: `ipv6 route ::/0 g0/1 fe80::2`.
 
+### Why it works this way
+IPv6 was designed so a host can configure itself with no server. The router already knows the subnet prefix, so it advertises it in Router Advertisements. The host takes the /64 prefix and builds the 64-bit interface ID itself, either from its MAC (EUI-64) or randomly for privacy. Because the interface ID is always 64 bits, SLAAC only works on /64 subnets.
+
+Before using an address, the host runs Duplicate Address Detection: it sends a Neighbor Solicitation for its own new address. If anyone answers, the address is taken. RA flags tell the host whether it should also ask a DHCPv6 server: the M flag means "get your address from DHCPv6" (stateful), the O flag means "use SLAAC for the address but get other information such as DNS from DHCPv6" (stateless DHCPv6).
+
+### Worked example: EUI-64 from a MAC
+R1 G0/0 has MAC `0050.7966.6801` and the command `ipv6 address 2001:db8:10:1::/64 eui-64`.
+
+1. Split the MAC in half: `0050.79` | `66.6801`.
+2. Insert `FFFE` in the middle: `0050:79FF:FE66:6801`.
+3. Flip the 7th bit of the first byte. `00` = `00000000`; flipping bit 7 gives `00000010` = `02`.
+4. Interface ID: `0250:79ff:fe66:6801`.
+5. Full address: `2001:db8:10:1:250:79ff:fe66:6801/64`.
+
+A PC on that LAN receives R1's RA with prefix 2001:db8:10:1::/64, builds its own address the same way (or randomly), runs DAD, and uses R1's link-local address as its default gateway. If the router has no `ipv6 unicast-routing`, it sends no RAs and the PCs get only link-local addresses.
+
 ### Also on the exam
 - **EUI-64** flips the **U/L bit** (7th bit of the first byte) when building the interface ID from the MAC, and inserts FFFE in the middle.
 - The RA carries two flags: **M** (managed: get the address from DHCPv6, stateful) and **O** (other: get DNS and other options from DHCPv6, stateless). M=0, O=0 = SLAAC only.

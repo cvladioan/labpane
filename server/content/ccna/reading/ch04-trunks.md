@@ -46,3 +46,28 @@ Four sections, per trunk:
 An attacker in the native VLAN sends a frame with **two** tags. The first switch strips the outer tag (it matches the native VLAN, so it is sent untagged) and the next switch reads the inner tag and puts the frame in the victim VLAN. Works one way only. Defences: make the native VLAN an unused VLAN with no hosts, and/or tag it with the global command `vlan dot1q tag native`.
 
 > Exam traps: the native VLAN is untagged, all others are tagged. Forgetting `add` replaces the allowed list. STP runs per VLAN across trunks.
+
+### Why it works this way
+One link between two switches has to carry many VLANs. 802.1Q solves it by inserting a 4-byte tag after the source MAC. The tag carries a 12-bit VLAN ID (1–4094 usable), so the receiving switch knows which VLAN's table and flooding scope the frame belongs to. The tag is added when the frame enters the trunk and removed when it leaves on an access port, so end devices never see it.
+
+The native VLAN is the one exception: its frames cross the trunk untagged. That existed for compatibility with devices that did not understand tags. It is also why both ends must agree on the native VLAN: an untagged frame is put into whatever the receiving side thinks the native VLAN is, so a mismatch silently joins two VLANs together.
+
+### Worked example: a trunk that passes some VLANs but not others
+PC in VLAN 20 on SW2 cannot reach its gateway on SW1. VLAN 10 works.
+
+```
+SW1# show interfaces trunk
+Port        Mode         Encapsulation  Status        Native vlan
+Gi0/1       on           802.1q         trunking      1
+
+Port        Vlans allowed on trunk
+Gi0/1       1,10,30
+
+Port        Vlans allowed and active in management domain
+Gi0/1       1,10,30
+```
+
+1. The trunk is up (Status trunking), so cabling and mode are fine.
+2. VLAN 20 is missing from the allowed list. Someone typed `switchport trunk allowed vlan 10,30`, which replaced the list instead of adding to it.
+3. Fix without breaking anything else: `switchport trunk allowed vlan add 20`.
+4. Check the last section of the output: a VLAN appears in "allowed and active" only if it is allowed and also exists on this switch. If 20 is allowed but still missing there, create VLAN 20 on SW1.

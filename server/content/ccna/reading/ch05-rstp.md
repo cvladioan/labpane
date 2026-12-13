@@ -36,6 +36,23 @@ show spanning-tree summary      (mode, and which features are on)
 In `show spanning-tree`, **Role** is Root / Desg / Altn / Back, **Sts** is FWD / BLK / LRN, **Type** is P2p, Shr or Edge. `Altn BLK` = an alternate port, discarding.
 
 
+### Why it works this way
+Classic STP converges slowly because it is cautious: a port that might create a loop has to wait through listening and learning (15 + 15 seconds) and, after an indirect failure, up to 20 seconds of max age before even starting. RSTP (802.1w) keeps the same election, but replaces timers with a handshake. A designated port proposes, the neighbour agrees after making sure it has no other forwarding path toward the root (sync), and the link forwards within a second or so.
+
+RSTP also pre-computes backups. An alternate port is a ready-made second path to the root, so when the root port fails it moves to forwarding at once. Edge ports (PortFast) skip the handshake completely because a PC cannot create a loop. The handshake only works on point-to-point full-duplex links, which is why link type matters.
+
+### Worked example: what happens when SW4's root port fails
+Same square as in the election lesson, with RSTP running. SW4's root port goes to SW2; its port to SW3 is the alternate (discarding).
+
+| Time | Event |
+|---|---|
+| 0 s | The SW2–SW4 cable is cut. SW4 sees its root port go down. |
+| ~0 s | SW4 promotes its alternate port (toward SW3) to root port and moves it straight to forwarding. |
+| < 1 s | SW4 sends a topology change; switches flush MAC entries learned on non-edge ports, so frames for moved hosts are flooded briefly and relearned. |
+| Total | About 1 second of disruption. |
+
+With classic 802.1D, SW4 would detect the direct failure at once but the former blocking port would still go through listening (15 s) and learning (15 s): about 30 seconds without traffic. With an indirect failure it could be 50 seconds. That difference is why RSTP (or Rapid PVST+ on Cisco) is the default choice today.
+
 ### Also on the exam
 - **PVST+ / Rapid PVST+** run one tree per VLAN. **MST (802.1s)** maps many VLANs to a few instances, which scales better with hundreds of VLANs.
 - Shared links fall back to timers; edge ports skip the handshake.

@@ -44,3 +44,22 @@ Binary check: write the changing octet of each network; the summary keeps only t
 A summary must not cover subnets that live elsewhere: traffic for them is sent to this router and dropped (black-holed), unless a more specific route exists, because the **longest matching prefix** wins.
 
 > Exam traps: "50 hosts" needs a /26, not a /27 (a /27 gives only 30). Check new subnets do not overlap existing ones. A summary's prefix is shorter (fewer 1s) than the routes it covers.
+
+### Why it works this way
+Fixed-size subnets waste addresses: a /24 per point-to-point link throws away 252 addresses each time. VLSM lets each subnet be just big enough. The rule "allocate largest first" is what keeps the blocks aligned. A big block has to start on a multiple of its own size; if you place small blocks first, they land in the middle of where a big block would need to start, and you end up with gaps you cannot use. Placing the largest first, then the next largest straight after it, always leaves the remaining space aligned for the smaller ones.
+
+Summarisation is the reverse: if several neighbouring blocks together form one larger aligned block, a router can advertise that one prefix instead of all of them. That only works because the addresses were planned in aligned blocks to start with.
+
+### Worked example 2: 172.16.4.0/23 for four sites
+Needs: HQ 200 hosts, Branch A 60, Branch B 25, and three /30 WAN links.
+
+| Need | Prefix | Subnet | Range |
+|---|---|---|---|
+| HQ 200 | /24 (254) | 172.16.4.0/24 | .4.1 – .4.254 |
+| Branch A 60 | /26 (62) | 172.16.5.0/26 | .5.1 – .5.62 |
+| Branch B 25 | /27 (30) | 172.16.5.64/27 | .5.65 – .5.94 |
+| WAN 1 | /30 | 172.16.5.96/30 | .97 – .98 |
+| WAN 2 | /30 | 172.16.5.100/30 | .101 – .102 |
+| WAN 3 | /30 | 172.16.5.104/30 | .105 – .106 |
+
+Free for later: 172.16.5.108 – 172.16.5.255. Check: 200 hosts would not fit in a /25 (126), so HQ needs the whole /24. The /23 summarises everything for the core as one route.
