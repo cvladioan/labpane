@@ -859,3 +859,131 @@ modules:
       answer: [ip ospf hello-interval 1]
       explain: Faster hellos (with the dead interval at 4 x) detect a failed neighbour sooner. Check real commands in the documentation, not in the model's memory.
     explain: Paste the platform and version, ask the model to say when unsure, and always test unknown commands in a lab.
+  - id: u1
+    type: short
+    level: 3
+    shape: compare
+    read: Writing good prompts
+    prompt: 'Prompt A: "fix my ospf"
+
+      Prompt B: "Two IOS XE routers on 10.0.12.0/30 stay in EXSTART. Here is show ip ospf interface from both (pasted). List likely causes in order and the exact commands to confirm each. Do not suggest config changes yet."'
+    parts:
+    - type: short
+      prompt: Which prompt gives the model context? (A or B)
+      answer: [b]
+      explain: B gives platform, link, the symptom (EXSTART) and real output, so the model does not have to guess.
+    - type: short
+      prompt: Which part of B is a constraint? (quote three words, starting "Do not")
+      answer: [do not suggest, do not suggest config changes yet, do not suggest config, dont suggest]
+      explain: '"Do not suggest config changes yet" limits what the model may do; constraints keep it in the diagnose step.'
+    - type: short
+      prompt: EXSTART stuck usually points to which mismatch? (acronym)
+      answer: [mtu]
+      explain: 'Neighbours stuck in EXSTART/EXCHANGE usually have an MTU mismatch: the DBD packets are rejected. A good prompt lets the model reach this quickly.'
+  - id: u2
+    type: short
+    level: 4
+    shape: diagnose
+    read: Check the output
+    prompt: "An AI assistant returns this \"fix\" for an interface flapping on IOS XE:\n\n```\ninterface Gi1/0/3\n carrier-delay msec 0\n spanning-tree portfast disable-all\n no keepalive\n```"
+    parts:
+    - type: short
+      prompt: One line is not a real IOS command. Type it.
+      answer: [spanning-tree portfast disable-all]
+      explain: There is no "portfast disable-all" option. AI tools can invent plausible-looking commands; check them against docs or a lab.
+    - type: short
+      prompt: Where should you test a suggested config before production? (one word)
+      answer: [lab, a lab, sandbox, test lab, simulator]
+      explain: Test in a lab or sandbox, then apply in a change window with a rollback plan.
+    - type: short
+      prompt: Does removing keepalives fix a flapping link? (yes or no)
+      answer: ['no']
+      explain: 'It only hides the symptom. Find the real cause: cable, optics, duplex or the far end.'
+  - id: u3
+    type: short
+    level: 3
+    shape: choose
+    read: Where agents fit in network ops
+    prompt: For each task, type the safest level of AI involvement (suggest, approve or auto).
+    parts:
+    - type: short
+      prompt: Summarising 2,000 syslog lines after an outage
+      answer: [auto, automatic]
+      explain: Read-only summarising cannot break the network; let it run, then check key points.
+    - type: short
+      prompt: Changing OSPF costs on the core
+      answer: [approve, approval, human approval, suggest]
+      explain: Core changes need a human to approve the exact diff, with rollback ready.
+    - type: short
+      prompt: Opening a ticket with the evidence when a link goes down
+      answer: [auto, automatic]
+      explain: Creating a ticket is low-risk and saves time; a human still decides the fix.
+  - id: u4
+    type: match
+    level: 3
+    shape: explain
+    read: Check the output
+    prompt: Match each risk of AI output to how you catch it.
+    pairs:
+    - [Hallucinated command, Check against vendor docs or a lab]
+    - [Wrong root cause in a summary, Compare with the raw logs and outputs]
+    - [Leaked secrets in a prompt, Remove passwords and keys before sending]
+    - [Over-broad change, Review the diff and limit scope with guardrails]
+    explain: AI output is a draft. Verify commands, verify claims against raw data, protect secrets, and scope changes.
+  - id: u5
+    type: short
+    level: 4
+    shape: build
+    read: Parts of an agent
+    prompt: 'You give an agent these tools: show_command(device, cmd), open_ticket(text), push_config(device, lines).'
+    parts:
+    - type: short
+      prompt: Which tool needs human approval before it runs? (name)
+      answer: [push_config]
+      explain: push_config changes devices. Read-only show commands and tickets are low risk.
+    - type: short
+      prompt: Which tool lets it gather evidence? (name)
+      answer: [show_command]
+      explain: show_command gives the agent real outputs to reason from instead of guessing.
+    - type: short
+      prompt: 'One more guardrail: limit show_command to which kind of commands? (one word)'
+      answer: [show, read-only, readonly, show commands]
+      explain: Allow-list read-only commands (show ...) so the evidence tool cannot be used to change anything.
+  - id: u6
+    type: short
+    level: 3
+    shape: explain
+    read: Also on the exam
+    prompt: For each description, type generative, predictive or agentic.
+    parts:
+    - type: short
+      prompt: Forecasts that a WAN link will hit 90% use next Tuesday from past traffic
+      answer: [predictive, predictive ai]
+      explain: Predictive AI learns patterns from history and forecasts or flags anomalies.
+    - type: short
+      prompt: Writes a draft config or incident summary from a prompt
+      answer: [generative, generative ai]
+      explain: Generative AI produces new text, code or configs.
+    - type: short
+      prompt: Runs show commands, decides the next step and opens a ticket by itself
+      answer: [agentic, agentic ai, agent]
+      explain: An agent plans and uses tools in a loop toward a goal.
+  - id: u7
+    type: short
+    level: 4
+    shape: diagnose
+    read: Check the output
+    prompt: An engineer pastes a full running-config into a public AI chat to ask about an ACL. It includes `enable secret 5 $1$...`, `snmp-server community Pr1vate RW` and `username admin password 7 0822455D0A16`.
+    parts:
+    - type: short
+      prompt: Which line is a read-write secret in clear text? (keyword, e.g. snmp-server ...)
+      answer: [snmp-server community, snmp-server community pr1vate rw, community]
+      explain: The SNMP community "Pr1vate" with RW is in clear text and allows changing the device.
+    - type: short
+      prompt: Is a type 7 password safe to share? (yes or no)
+      answer: ['no']
+      explain: Type 7 is reversible encoding; anyone can decode it in seconds.
+    - type: short
+      prompt: 'What should the engineer have pasted instead? (one or two words: only the ...)'
+      answer: [acl, the acl, relevant lines, only the acl, sanitized config, redacted config]
+      explain: Paste only the relevant ACL (or a redacted config). Treat public AI tools like any outside party.
