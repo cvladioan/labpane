@@ -13,7 +13,7 @@ export const LEVEL_PASS = { minAttempts: 8, window: 10, accuracy: 0.8 };
 /** Level of each generator type (generated ids are gen:<type>:<seed>). */
 export const GEN_LEVEL: Record<string, number> = {
   'mask-prefix': 1, 'binary-octet': 1, 'admin-distance': 1, 'stp-cost': 1, 'port-numbers': 1, 'syslog-severity': 1,
-  'ipv6-compress': 1, 'ipv6-type': 1, 'virt-scenario': 1, 'qos-ntp': 1, 'wifi-channels': 1, 'rest-api': 1,
+  'ipv6-compress': 2, 'ipv6-type': 1, 'virt-scenario': 1, 'qos-ntp': 1, 'wifi-channels': 1, 'rest-api': 1,
   'subnet-facts': 2, 'hosts-to-prefix': 2, 'which-subnet': 2, 'local-or-remote': 2, 'trunk-pass': 2, 'wildcard-match': 2,
   'eui64': 2, 'stp-root': 2, 'ospf-rid': 2, 'ospf-dr': 2, 'ospf-cost': 2, 'autoneg-result': 2, 'etherchannel-modes': 2,
   'stp-guard': 2, 'nat-config': 2, 'fhrp-active': 2, 'port-security': 2, 'dhcp-snoop-dai': 2, 'wlan-security': 2, 'ai-ops': 2,
