@@ -2797,7 +2797,7 @@ function showV6If(c: Ctx) {
     c.out.push('  MTU is 1500 bytes', '  ICMP error messages limited to one every 100 milliseconds', '  ICMP redirects are enabled', '  ICMP unreachables are sent');
     c.out.push('  ND DAD is enabled, number of DAD attempts: 1', '  ND reachable time is 30000 milliseconds (using 30000)');
     if (routing) {
-      c.out.push('  ND advertised reachable time is 0 (unspecified)', '  ND advertised retransmit interval is 0 (unspecified)', '  ND router advertisements are sent every 200 seconds', '  ND router advertisements live for 1800 seconds', '  ND advertised default router preference is Medium', '  Hosts use stateless autoconfig for addresses.');
+      c.out.push('  ND advertised reachable time is 0 (unspecified)', '  ND advertised retransmit interval is 0 (unspecified)', ...(f.extra?.some((e) => e.startsWith('ipv6 nd ra suppress')) ? ['  ND RAs are suppressed (periodic)'] : ['  ND router advertisements are sent every 200 seconds', '  ND router advertisements live for 1800 seconds']), '  ND advertised default router preference is Medium', '  Hosts use stateless autoconfig for addresses.');
     } else if (f.v6?.auto) c.out.push('  Default router is ' + (learned ? `${learned.gw} on ${f.name}` : 'not set'));
   }
 }
@@ -4287,7 +4287,12 @@ function hostLine(st: SimState, d: Device, line: string, now: number): string {
     }
     return `Connecting To ${ip}...Could not open connection to the host, on port ${port}: Connect failed\n`;
   }
-  if (cmd === 'ipconfig') {
+  if (cmd === 'ipconfig' && ['/dns', '/flushdns'].includes((t[1] ?? '').toLowerCase())) {
+    if (t[1].toLowerCase() === '/flushdns') return '\nWindows IP Configuration\n\nSuccessfully flushed the DNS Resolver Cache.\n';
+    if (!t[2] || !isIp(t[2])) return 'Usage: ipconfig /dns <server-ip>\n';
+    h.dns = t[2];
+    return '';
+  }  if (cmd === 'ipconfig') {
     if (t[1] && isIp(t[1])) {
       if (!t[2] || !isMask(t[2]) || (t[3] && !isIp(t[3]))) return 'Usage: ipconfig <ip> <mask> [gateway]\n';
       h.ip = t[1];
@@ -4345,12 +4350,7 @@ function hostLine(st: SimState, d: Device, line: string, now: number): string {
     if (r === 'refused') return `${head}*** ${server} can't find ${name}: No response from server (port 53 closed)\n`;
     return `DNS request timed out.\n    timeout was 2 seconds.\nServer:  UnKnown\nAddress:  ${server}\n\n*** Request to UnKnown timed-out\n`;
   }
-  if (cmd === 'ipconfig' && ['/dns', '/flushdns'].includes((t[1] ?? '').toLowerCase())) {
-    if (t[1].toLowerCase() === '/flushdns') return '\nWindows IP Configuration\n\nSuccessfully flushed the DNS Resolver Cache.\n';
-    if (!t[2] || !isIp(t[2])) return 'Usage: ipconfig /dns <server-ip>\n';
-    h.dns = t[2];
-    return '';
-  }
+
   if (['ping', 'tracert', 'traceroute', 'curl', 'telnet'].includes(cmd) && t[1]) {
     const raw = t[1].replace(/^https?:\/\//, '').replace(/\/.*$/, '');
     if (!isIp(raw) && !isIp6(raw) && !raw.startsWith('-') && !raw.startsWith('$') && !raw.startsWith('%') && /[a-z]/i.test(raw)) {
@@ -4406,10 +4406,11 @@ function hostLine(st: SimState, d: Device, line: string, now: number): string {
   }
   if (cmd === 'arp') {
     if (t[1] === '-d') {
-      d.arp = [];
+      if (t[2] && t[2] !== '*') d.arp = d.arp.filter((e) => e.ip !== t[2]);
+      else d.arp = [];
       return '';
     }
-    if (t[1] !== '-a') return 'Usage: arp -a | arp -d\n';
+    if (t[1] !== '-a') return 'Usage: arp -a | arp -d [* | <ip>]\n';
     if (!d.arp.length) return 'No ARP Entries Found\n';
     out.push('', `Interface: ${h.ip ?? '0.0.0.0'} --- 0x1`, '  Internet Address      Physical Address      Type');
     for (const e of d.arp) out.push(`  ${pad(e.ip, 22)}${pad(e.mac.replace(/\./g, '').replace(/(..)(?=.)/g, '$1-'), 22)}dynamic`);

@@ -144,7 +144,7 @@ export interface AclEntry {
   seq: number;
   action: 'permit' | 'deny' | 'remark';
   text?: string; // remark text
-  proto?: 'ip' | 'icmp' | 'tcp' | 'udp' | 'gre';
+  proto?: 'ip' | 'icmp' | 'tcp' | 'udp' | 'gre' | 'ospf';
   src?: AddrSpec;
   sport?: PortSpec;
   dst?: AddrSpec;

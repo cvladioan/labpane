@@ -1400,6 +1400,7 @@ export class DataPlane {
     }
     if (t === 'rs') {
       if (!isRouting6(d)) return; // only routers (ipv6 unicast-routing) answer router solicitations
+      if (f.extra?.some((x) => x.startsWith('ipv6 nd ra suppress'))) return; // RAs suppressed on this interface
       if (pkt.nd?.mac && pkt.src !== '::') this.learnNd(d, pkt.src, pkt.nd.mac, f.name);
       const prefixes = me.addrs.filter((a) => a.len === 64 && !isLinkLocal(a.a)).map((a) => ({ a: fmt6(net6(a.a, 64)), len: 64 }));
       this.l3Send(d, f, { src: me.mac, dst: mcastMac(ALL_NODES), ip6: { src: fmt6(me.ll), dst: fmt6(ALL_NODES), hop: 255, proto: 'icmp', id: 0, icmp: { type: 'ra' }, nd: { mac: me.mac, prefixes } } });

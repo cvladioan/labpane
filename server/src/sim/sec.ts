@@ -68,7 +68,7 @@ export function parseAce(kind: 'standard' | 'extended', action: 'permit' | 'deny
     return i < words.length ? { bad: i } : { e };
   }
   const proto = words[i]?.toLowerCase();
-  if (!proto || !['ip', 'icmp', 'tcp', 'udp', 'gre'].includes(proto)) return { bad: i, msg: proto && /^\d+$/.test(proto) ? 'Protocol numbers are not modelled: use ip, icmp, tcp, udp or gre.' : undefined };
+  if (!proto || !['ip', 'icmp', 'tcp', 'udp', 'gre', 'ospf'].includes(proto)) return { bad: i, msg: proto && /^\d+$/.test(proto) ? 'Protocol numbers are not modelled: use ip, icmp, tcp, udp, gre or ospf.' : undefined };
   i++;
   const e: Omit<AclEntry, 'seq' | 'matches'> = { action, proto: proto as AclEntry['proto'] };
   const src = addr();
@@ -145,7 +145,7 @@ export function cfgAce(acl: Acl, e: AclEntry): string {
 export interface PktView {
   src: string;
   dst: string;
-  proto: 'icmp' | 'tcp' | 'udp' | 'gre';
+  proto: 'icmp' | 'tcp' | 'udp' | 'gre' | 'ospf';
   icmpType?: string;
   sport?: number;
   dport?: number;
