@@ -405,15 +405,15 @@ ${proto} ${(inGlobal + ':' + gp).padEnd(22)}${(inLocal + ':' + lp).padEnd(22)}${
       const pretty = JSON.stringify(obj, null, 2);
       const q = r.int(0, 3);
       if (q === 0) return { type: 'short', kind: 'number', prompt: `${block(pretty)}\n\nHow many VLANs are in the \`vlans\` array?`, answer: [String(vl.length)], explain: `\`vlans\` is an array of ${vl.length} numbers: ${vl.join(', ')}.`, tags: ['json'] };
-      if (q === 1) return mcq(r, `${block(pretty)}\n\nWhat JSON type is the value of \`interfaces\`?`, 'Array (of objects)', ['Object', 'String', 'Number'], '`[ ... ]` is an array; each element `{ ... }` is an object.', ['json']);
-      if (q === 2) return mcq(r, `${block(pretty)}\n\nWhat is \`interfaces[0].enabled\`?`, String(up), [String(!up), '"true"', 'null'], 'Booleans are lowercase true/false, without quotes.', ['json']);
+      if (q === 1) return { type: 'short', kind: 'text', prompt: `${block(pretty)}\n\nWhat JSON type is the value of \`interfaces\`? (object, array, string, number, boolean or null)`, answer: ['array'], explain: '`[ ... ]` is an array: an ordered list. Each element here, `{ ... }`, is an object with name/value pairs. `snmp` is null, `hostname` a string, `mtu` a number.', shape: 'explain', concept: 'json-read', tags: ['json'] };
+      if (q === 2) return { type: 'short', kind: 'text', prompt: `${block(pretty)}\n\nWhat is the value of \`interfaces[0].enabled\`?`, answer: [String(up)], explain: `\`interfaces[0]\` is the first object in the array (counting from 0); its \`enabled\` key holds the boolean ${up}. Booleans are lowercase true/false without quotes; "true" in quotes would be a string.`, shape: 'explain', concept: 'json-read', tags: ['json'] };
       const bad = r.pick([
         [`{"hostname": "${host}", "vlans": [${vl.join(', ')}],}`, 'trailing comma before }'],
         [`{'hostname': '${host}'}`, 'single quotes'],
         [`{"hostname": "${host}" "vlans": [${vl[0]}]}`, 'missing comma between pairs'],
         [`{hostname: "${host}"}`, 'unquoted key'],
       ]);
-      return mcq(r, `What is wrong with this JSON?\n\n${block(bad[0])}`, bad[1] === 'trailing comma before }' ? 'A trailing comma' : bad[1] === 'single quotes' ? 'Strings and keys must use double quotes' : bad[1] === 'missing comma between pairs' ? 'A comma is missing between key/value pairs' : 'The key is not in double quotes', ['A trailing comma', 'Strings and keys must use double quotes', 'A comma is missing between key/value pairs', 'The key is not in double quotes', 'Nothing, it is valid'], `Problem: ${bad[1]}.`, ['json']);
+      return mcq(r, `What is wrong with this JSON?\n\n${block(bad[0])}`, bad[1] === 'trailing comma before }' ? 'A trailing comma' : bad[1] === 'single quotes' ? 'Strings and keys must use double quotes' : bad[1] === 'missing comma between pairs' ? 'A comma is missing between key/value pairs' : 'The key is not in double quotes', ['A trailing comma', 'Strings and keys must use double quotes', 'A comma is missing between key/value pairs', 'The key is not in double quotes', 'Nothing, it is valid'], `Problem: ${bad[1]}. Valid JSON needs double quotes around every key and string, commas between pairs, and no comma after the last item.`, ['json']);
     },
   },
   // ch11-ai

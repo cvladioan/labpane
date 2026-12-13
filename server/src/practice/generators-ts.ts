@@ -584,7 +584,7 @@ Vl${grp * 10}       ${grp}    ${myP} ${pre ? 'P' : ' '} ${active ? 'Active ' : '
       const id = Array.from({ length: 8 }, () => r.int(0, 15).toString(16)).join('');
       const path = r.pick(['network-device', 'site', 'interface', 'client-health']);
       const host = r.pick(['catc.lab', 'controller.corp', '10.10.20.85']);
-      const sc = r.pick([
+      const list = [
         [`GET https://${host}/dna/intent/api/v1/${path} returns 401.`, 'The auth token is missing or expired: get a new token and send it in the header'],
         [`POST https://${host}/dna/intent/api/v1/${path} returns 400 with "Invalid JSON".`, 'The request body is not valid JSON (quotes, commas, brackets)'],
         [`GET https://${host}/dna/intent/api/v1/${path}/${id} returns 404.`, 'The ID or URL path does not exist'],
@@ -593,9 +593,21 @@ Vl${grp * 10}       ${grp}    ${myP} ${pre ? 'P' : ' '} ${active ? 'Active ' : '
         [`POST to /${path} returns 415 Unsupported Media Type.`, 'The Content-Type header is missing or wrong: send application/json'],
         [`Calls to https://${host} return 500 for every request, from every client.`, 'A server-side error: the controller itself has a problem, not the request'],
         [`The script gets 429 Too Many Requests after a loop of calls to /${path}.`, 'Rate limit hit: slow down / add back-off and retry later'],
-      ] as [string, string][]);
+      ] as [string, string][];
+      const sc = r.pick(list);
       const all = ['The auth token is missing or expired: get a new token and send it in the header', 'The request body is not valid JSON (quotes, commas, brackets)', 'The ID or URL path does not exist', 'The account is authenticated but not authorised for that action', 'GET only reads: creating needs POST', 'The Content-Type header is missing or wrong: send application/json', 'A server-side error: the controller itself has a problem, not the request', 'Rate limit hit: slow down / add back-off and retry later'];
-      return mcq(r, sc[0], sc[1], all, `${sc[1]}.`, ['rest']);
+      const fixes: { prompt: string; answer: string[] }[] = [
+        { prompt: 'Which HTTP header carries the token on Catalyst Center API calls? (header name)', answer: ['x-auth-token'] },
+        { prompt: 'Which quotes must JSON use around keys and strings? (single or double)', answer: ['double', 'double quotes'] },
+        { prompt: 'Which status code would a GET on an existing resource return?', answer: ['200'] },
+        { prompt: 'Which status code would the same call get with no token at all?', answer: ['401'] },
+        { prompt: 'Which HTTP method creates a resource?', answer: ['post'] },
+        { prompt: 'Which Content-Type value should the request send?', answer: ['application/json'] },
+        { prompt: 'Which status-code class means a server-side error? (for example 4xx)', answer: ['5xx'] },
+        { prompt: 'Which response header tells the client how long to wait before retrying? (header name)', answer: ['retry-after'] },
+      ];
+      const q = mcq(r, sc[0], sc[1], all, `${sc[1]}.`, ['rest']);
+      return { ...q, fixCmd: fixes[list.indexOf(sc)] } as typeof q;
     },
   },
 };
