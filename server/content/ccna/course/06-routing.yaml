@@ -371,10 +371,10 @@ modules:
   lab: ccna-routing
   objectives: [Configure static routes with next hop or exit interface, Configure a default route and a host route, Build a floating static backup and prove failover]
   generators:
-  - {type: lab-static-loopback, cap: 8}
+  - {type: lab-static-loopback, cap: 10}
   - {type: lab-default-route, cap: 8}
-  - {type: lab-floating-static, cap: 8}
-  - {type: longest-match, cap: 10}
+  - {type: lab-floating-static, cap: 10}
+  - {type: longest-match, cap: 20}
   items:
   - id: xt1
     type: multi
@@ -585,6 +585,100 @@ modules:
     - {node: R2, command: show ipv6 route static, expect: '^S   2001:DB8:1:1::/64 \[1/0\]', label: 'R2 routes 2001:db8:1:1::/64'}
     - {node: PC1, command: 'ping 2001:db8:3:3::100', expect: 'Reply from 2001:db8:3:3::100: time', label: PC1 reaches SRV}
     explain: The route pointed at 2001:db8:1:2::/64, one digit off. Echo requests reached SRV, but R2 had no route for the replies. Always test both directions.
+  - id: u1
+    type: short
+    level: 3
+    shape: build
+    read: Syntax
+    prompt: R1 LAN 10.1.0.0/24 (G0/0), R1-R2 link 10.0.12.0/30 (R1 .1 on G0/1, R2 .2). R2 LAN 10.2.0.0/24. R2 also connects to the ISP at 203.0.113.1.
+    parts:
+    - type: short
+      prompt: 'On R1: route to R2''s LAN via R2'
+      answer: [ip route 10.2.0.0 255.255.255.0 10.0.12.2]
+      explain: Destination 10.2.0.0/24, next hop R2's address on the shared link.
+    - type: short
+      prompt: 'On R2: route back to R1''s LAN'
+      answer: [ip route 10.1.0.0 255.255.255.0 10.0.12.1]
+      explain: 'The return path matters: without it, replies to 10.1.0.0/24 have nowhere to go.'
+    - type: short
+      prompt: 'On R2: default route to the ISP'
+      answer: [ip route 0.0.0.0 0.0.0.0 203.0.113.1]
+      explain: A default route sends everything not in the table to the ISP.
+    - type: short
+      prompt: 'On R1: default route to R2 (fully specified, out G0/1)'
+      answer: [ip route 0.0.0.0 0.0.0.0 g0/1 10.0.12.2, ip route 0.0.0.0 0.0.0.0 gigabitethernet0/1 10.0.12.2, ip route 0.0.0.0 0.0.0.0 gi0/1 10.0.12.2]
+      explain: A fully specified route names both the exit interface and the next hop.
+  - id: u2
+    type: short
+    level: 4
+    shape: diagnose
+    read: Remember the return path
+    prompt: PC1 (10.1.0.10) pings PC2 (10.2.0.20). R1 has a route to 10.2.0.0/24 via R2. R2 has only connected routes and a default to the ISP.
+    parts:
+    - type: short
+      prompt: Does the echo request reach PC2? (yes or no)
+      answer: ['yes']
+      explain: R1 forwards it to R2, and 10.2.0.0/24 is connected on R2.
+    - type: short
+      kind: ip
+      prompt: Where does R2 send PC2's reply to 10.1.0.10? (next hop)
+      answer: [203.0.113.1]
+      explain: R2 has no route to 10.1.0.0/24, so the reply follows the default route to the ISP and is lost.
+    - type: short
+      prompt: What does PC1 see? (one word)
+      answer: [timeout, timeouts, request timed out, timed out]
+      explain: 'The reply never comes back: Request timed out. One-way routing is a classic static route mistake.'
+  - id: u3
+    type: short
+    level: 4
+    shape: diagnose
+    read: Special static routes
+    prompt: '```
+
+      R1# show run | include ip route
+
+      ip route 0.0.0.0 0.0.0.0 10.0.12.2
+
+      ip route 0.0.0.0 0.0.0.0 10.0.13.3 5
+
+      R1# show ip route static
+
+      S*    0.0.0.0/0 [1/0] via 10.0.12.2
+
+      ```'
+    parts:
+    - type: short
+      kind: ip
+      prompt: Which next hop is in use?
+      answer: [10.0.12.2]
+      explain: AD 1 beats AD 5, so only the primary is installed.
+    - type: short
+      prompt: What kind of route is the second line? (two words)
+      answer: [floating static, floating static route, floating]
+      explain: 'A static route with a higher AD is a floating backup: it appears only when the better route is gone.'
+    - type: short
+      prompt: The link to 10.0.12.2 stays up but R2 dies behind a switch. Does R1 switch to the backup? (yes or no)
+      answer: ['no']
+      explain: A static route stays while its next hop looks reachable (the interface is up). Without IP SLA tracking, R1 keeps sending to the dead R2.
+  - id: u4
+    type: short
+    level: 3
+    shape: predict
+    read: Special static routes
+    prompt: For each route, type its kind (default, host, network, floating).
+    parts:
+    - type: short
+      prompt: ip route 10.9.9.9 255.255.255.255 10.0.12.2
+      answer: [host, host route]
+      explain: 'A /32 mask matches one single address: a host route.'
+    - type: short
+      prompt: ip route 0.0.0.0 0.0.0.0 203.0.113.1
+      answer: [default, default route]
+      explain: '0.0.0.0/0 matches everything: the default route.'
+    - type: short
+      prompt: ip route 10.20.0.0 255.255.0.0 10.0.12.2 200
+      answer: [floating, floating static]
+      explain: 'The 200 at the end is a raised AD: a floating backup network route.'
 - id: ch06-path
   title: Packet walk across routers
   topology: ccna-routing-triangle
@@ -593,8 +687,9 @@ modules:
   lab: ccna-routing
   objectives: [Trace a packet hop by hop and predict where it is dropped, Use ping and traceroute to locate a fault]
   generators:
-  - {type: ts-routing, cap: 10}
-  - {type: packet-walk, cap: 25}
+  - {type: ts-routing, cap: 14}
+  - {type: packet-walk, cap: 30}
+  - {type: longest-match, cap: 10}
   - {type: lab-static-loopback, cap: 6}
   target: 100
   items:
@@ -793,6 +888,74 @@ modules:
       answer: [ip route 192.168.10.0 255.255.255.0 10.0.12.1]
       explain: A route on R2 back to PC1's LAN via R1. Every ping needs two working paths.
     explain: traceroute shows the forward path only. When it dies right after the router that owns the destination, suspect the return path.
+  - id: u1
+    type: short
+    level: 3
+    shape: predict
+    read: What happens at each router
+    prompt: PC1 (192.168.10.10, MAC 0050.0000.0010) sends to SRV (192.168.30.50) via R1 then R3. R1 G0/0 MAC aaaa.0000.0001, R1 G0/2 MAC aaaa.0000.0003, R3 G0/2 MAC cccc.0000.0003. TTL leaves PC1 as 128.
+    parts:
+    - type: short
+      prompt: Source MAC of the frame between R1 and R3?
+      answer: [aaaa.0000.0003]
+      explain: R1 builds a new frame out G0/2 using its own G0/2 MAC as source.
+    - type: short
+      prompt: Destination MAC of that frame?
+      answer: [cccc.0000.0003]
+      explain: The next hop is R3's G0/2, found by R1's ARP for R3's address.
+    - type: short
+      kind: number
+      prompt: TTL in the packet between R1 and R3?
+      answer: ['127']
+      explain: 'Each router decrements TTL by 1: R1 makes it 127.'
+    - type: short
+      kind: ip
+      prompt: Source IP on that link?
+      answer: [192.168.10.10]
+      explain: 'Without NAT, IP addresses stay end to end: still PC1.'
+  - id: u2
+    type: short
+    level: 4
+    shape: diagnose
+    read: Where packets die
+    prompt: "```\nPC1> tracert 192.168.30.50\n  1   1 ms  192.168.10.1\n  2   2 ms  10.0.12.2\n  3   *  *  *\n  4   *  *  *\n```\nR2 has a route to 192.168.30.0/24 via R3 (10.0.23.3)."
+    parts:
+    - type: short
+      prompt: Which router is the last one that answered? (R1, R2 or R3)
+      answer: [r2]
+      explain: Hop 2 (10.0.12.2) is R2. Nothing answers after it.
+    - type: short
+      prompt: Name the most likely missing piece on R3. (two words, return ...)
+      answer: [return route, return path, a return route, route back]
+      explain: R3 may forward toward SRV, but if it has no route back to 192.168.10.0/24, its Time Exceeded messages and replies never return.
+    - type: short
+      prompt: Which command on R3 checks it?
+      answer: [show ip route 192.168.10.10, show ip route 192.168.10.0]
+      explain: show ip route for PC1's address tells you whether R3 can send anything back.
+  - id: u3
+    type: order
+    level: 3
+    shape: order
+    read: What happens at each router
+    prompt: R2 receives a frame carrying a packet for a remote network. Put its steps in order.
+    steps: [Check the FCS and strip the layer 2 header, Look up the destination IP (longest match), Decrement TTL and update the checksum, Find the next hop MAC (ARP cache), Build a new frame and send it out the exit interface]
+    explain: De-encapsulate, route lookup, TTL/checksum, layer 2 resolution for the next hop, re-encapsulate and send.
+  - id: u4
+    type: short
+    level: 4
+    shape: diagnose
+    read: Using the tools
+    prompt: 'PC1 pings SRV: TTL in the replies is 61. SRV is a Linux host (starts TTL 64).'
+    parts:
+    - type: short
+      kind: number
+      prompt: How many routers did the reply cross?
+      answer: ['3']
+      explain: 'Each router lowers TTL by 1: 64 - 61 = 3 routers on the way back.'
+    - type: short
+      prompt: The forward path has 2 routers. Is the path symmetric? (yes or no)
+      answer: ['no']
+      explain: 'The reply took 3 hops but the request 2: asymmetric routing, common with multiple exits.'
 - id: ch06-tools
   title: ping, traceroute and packet captures
   exam: ['2.4']
