@@ -395,6 +395,27 @@
   id: bank13
   source: port-security
 - type: mcq
+  prompt: DHCP snooping is on. A PC on an untrusted port sends a **DHCPDISCOVER**. What happens?
+  options:
+    - The switch drops it
+    - The port goes err-disabled
+    - It is forwarded normally (clients may send DISCOVER/REQUEST on untrusted ports)
+    - It is answered by the switch
+  answer: 2
+  explain: Untrusted ports may send client messages; only server messages are blocked.
+  tags:
+    - l2-security
+  notes:
+    - Client messages (DISCOVER, REQUEST) are allowed on untrusted ports; only server messages are blocked.
+    - This event does not err-disable the port. Only a rate-limit violation, or storm-control action shutdown, does that.
+    - ""
+    - The switch is not a DHCP server here; it only filters. The DISCOVER goes on to the real server.
+  shape: predict
+  concept: dhcp-snoop-dai
+  id: bank14
+  level: 2
+  source: dhcp-snoop-dai
+- type: mcq
   prompt: |-
     ```
     %SPANTREE-2-BLOCK_BPDUGUARD: Received BPDU on port Gi0/9 with BPDU Guard enabled. Disabling port.
@@ -429,7 +450,7 @@
       answer:
         - errdisable recovery cause bpduguard
       explain: errdisable recovery cause bpduguard. Edge ports expect end devices. A BPDU means a switch was connected, so BPDU guard shuts the port to protect STP.
-  id: bank14
+  id: bank15
   source: ts-errdisable
 - type: short
   kind: text
@@ -465,8 +486,29 @@
       answer:
         - no
       explain: No violation happened, so nothing is counted.
-  id: bank15
+  id: bank16
   source: port-security
+- type: mcq
+  prompt: DHCP snooping is on for VLAN 10. A rogue DHCP server on an **untrusted** access port sends a DHCPOFFER. What happens?
+  options:
+    - The port becomes trusted
+    - It is forwarded to the clients
+    - The real server is disabled
+    - The switch drops the OFFER
+  answer: 3
+  explain: Server messages (OFFER, ACK) are only allowed on trusted ports, e.g. the uplink toward the real server.
+  tags:
+    - l2-security
+  notes:
+    - Trust is only ever set by an admin (ip dhcp snooping trust). An attack never promotes a port.
+    - Server messages (OFFER/ACK) are dropped on untrusted ports. That is the whole point of snooping.
+    - The switch only filters frames on its own ports; it cannot disable a remote server.
+    - ""
+  shape: predict
+  concept: dhcp-snoop-dai
+  id: bank17
+  level: 2
+  source: dhcp-snoop-dai
 - type: short
   kind: text
   shape: fix
@@ -481,9 +523,70 @@
   answer:
     - errdisable recovery cause link-flap
   explain: "errdisable recovery cause link-flap (with errdisable recovery interval, default 300 s) re-enables the port automatically. By hand: shutdown, then no shutdown on the interface. If the cause is still there, the port goes err-disabled again."
-  id: bank16
+  id: bank18
   level: 4
   source: ts-errdisable
+- type: short
+  kind: text
+  level: 2
+  shape: predict
+  concept: port-security
+  tags:
+    - port-security
+  prompt: |-
+    ```
+    interface Gi0/16
+     switchport mode access
+     switchport port-security
+     switchport port-security maximum 1
+     switchport port-security violation shutdown
+     switchport port-security mac-address sticky
+    ```
+
+    2 different devices (MACs) send frames on Gi0/16 through a small hub. The second MAC appears.
+  answer:
+    - err-disabled
+    - errdisabled
+    - err-disable
+  explain: "Maximum 1, 2 MACs: a violation in mode shutdown. shutdown = err-disable (default); restrict = drop + log + count; protect = drop only."
+  parts:
+    - type: short
+      kind: text
+      prompt: What state is Gi0/16 in afterwards? (up or err-disabled)
+      answer:
+        - err-disabled
+        - errdisabled
+        - err-disable
+      explain: Mode shutdown (the default) err-disables the port on the first violation, cutting off every device on it.
+    - type: short
+      kind: text
+      prompt: Does the violation counter go up? (yes or no)
+      answer:
+        - yes
+      explain: shutdown counts every violation and logs it; the count shows in show port-security interface.
+  id: bank19
+  source: port-security
+- type: mcq
+  prompt: "`storm-control broadcast level 10.00` is on Gi0/5 with the default action. Broadcast traffic exceeds the level. What happens?"
+  options:
+    - Broadcast traffic above the level is dropped until it falls below
+    - All traffic is dropped forever
+    - The port goes err-disabled
+    - Nothing, it only logs
+  answer: 0
+  explain: Default action is to filter the excess; `storm-control action shutdown` would err-disable the port instead.
+  tags:
+    - l2-security
+  notes:
+    - ""
+    - Storm control filters only the excess broadcast traffic, and only while it stays above the level.
+    - This event does not err-disable the port. Only a rate-limit violation, or storm-control action shutdown, does that.
+    - The default action filters (drops) the excess; logging alone is not an action.
+  shape: predict
+  concept: dhcp-snoop-dai
+  id: bank20
+  level: 2
+  source: dhcp-snoop-dai
 - type: mcq
   prompt: |-
     ```
@@ -519,8 +622,29 @@
       answer:
         - errdisable recovery cause psecure-violation
       explain: errdisable recovery cause psecure-violation. With violation mode shutdown, one MAC too many err-disables the whole port.
-  id: bank17
+  id: bank21
   source: ts-errdisable
+- type: mcq
+  prompt: "`storm-control broadcast level 1.00` is on Gi0/5 with the default action. Broadcast traffic exceeds the level. What happens?"
+  options:
+    - Nothing, it only logs
+    - All traffic is dropped forever
+    - Broadcast traffic above the level is dropped until it falls below
+    - The port goes err-disabled
+  answer: 2
+  explain: Default action is to filter the excess; `storm-control action shutdown` would err-disable the port instead.
+  tags:
+    - l2-security
+  notes:
+    - The default action filters (drops) the excess; logging alone is not an action.
+    - Storm control filters only the excess broadcast traffic, and only while it stays above the level.
+    - ""
+    - This event does not err-disable the port. Only a rate-limit violation, or storm-control action shutdown, does that.
+  shape: predict
+  concept: dhcp-snoop-dai
+  id: bank22
+  level: 2
+  source: dhcp-snoop-dai
 - type: mcq
   prompt: |-
     ```
@@ -556,5 +680,5 @@
       answer:
         - errdisable recovery cause psecure-violation
       explain: errdisable recovery cause psecure-violation. With violation mode shutdown, one MAC too many err-disables the whole port.
-  id: bank18
+  id: bank23
   source: ts-errdisable

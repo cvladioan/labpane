@@ -557,8 +557,8 @@ modules:
   lesson: 10
   objectives: [Use inside local/global and outside local/global correctly, 'Configure static NAT, dynamic NAT and PAT (overload)', Read show ip nat translations]
   generators:
-  - {type: nat-terms, cap: 25}
-  - {type: nat-config, cap: 4}
+  - {type: nat-terms, cap: 30}
+  - {type: nat-config, cap: 8}
   - {type: ts-nat, cap: 14}
   target: 100
   items:
@@ -789,6 +789,93 @@ modules:
       answer: ['1025']
       explain: When two inside hosts use the same source port, PAT picks a different inside global port so the replies can be told apart.
     explain: PAT handles outbound traffic; a server reachable from outside needs a static entry. Also check any ACL on G0/1 lets TCP 443 in.
+  - id: u1
+    type: short
+    level: 3
+    shape: build
+    read: Three types
+    prompt: 'R1: inside G0/0 (192.168.1.0/24), outside G0/1 (203.0.113.2). Configure PAT so all inside hosts share the G0/1 address. One command each.'
+    parts:
+    - type: short
+      prompt: On G0/0
+      answer: [ip nat inside]
+      explain: Mark the LAN-facing interface as inside.
+    - type: short
+      prompt: On G0/1
+      answer: [ip nat outside]
+      explain: Mark the Internet-facing interface as outside.
+    - type: short
+      prompt: ACL 1 that matches the inside subnet
+      answer: [access-list 1 permit 192.168.1.0 0.0.0.255]
+      explain: The ACL picks which source addresses get translated.
+    - type: short
+      prompt: The NAT rule
+      answer: [ip nat inside source list 1 interface g0/1 overload, ip nat inside source list 1 interface gigabitethernet0/1 overload, ip nat inside source list 1 interface gi0/1 overload]
+      explain: 'overload = PAT: many inside hosts share the one outside address, told apart by port numbers.'
+  - id: u2
+    type: short
+    level: 4
+    shape: diagnose
+    read: Most common fault
+    prompt: "```\nR1# show ip nat translations\nR1# show ip nat statistics\nTotal active translations: 0\nOutside interfaces:\n  GigabitEthernet0/1\nInside interfaces:\nHits: 0  Misses: 0\n```\nPAT is configured with list 1 and overload. Nobody reaches the Internet."
+    parts:
+    - type: short
+      prompt: What does the empty "Inside interfaces" line tell you is missing? (command)
+      answer: [ip nat inside]
+      explain: No interface is marked inside, so traffic from the LAN never triggers translation.
+    - type: short
+      prompt: Hits and misses are 0. Is NAT even being tried? (yes or no)
+      answer: ['no']
+      explain: 'Zero misses means no packet went from an inside to an outside interface: NAT is never evaluated.'
+  - id: u3
+    type: short
+    level: 3
+    shape: explain
+    read: The four names
+    prompt: '```
+
+      Pro Inside global        Inside local          Outside local       Outside global
+
+      tcp 203.0.113.2:1031     192.168.1.20:52144    93.184.216.34:443   93.184.216.34:443
+
+      tcp 203.0.113.2:1032     192.168.1.21:52144    93.184.216.34:443   93.184.216.34:443
+
+      --- 203.0.113.10         192.168.1.50          ---                 ---
+
+      ```'
+    parts:
+    - type: short
+      prompt: Both PCs used source port 52144. How does R1 tell their replies apart? (one word)
+      answer: [ports, port, port numbers, different ports]
+      explain: PAT gave them different inside global ports, 1031 and 1032, so replies map back to the right PC.
+    - type: short
+      prompt: What kind of NAT is the third line? (one word)
+      answer: [static, static nat]
+      explain: 'A fixed one-to-one mapping with no ports: static NAT for 192.168.1.50.'
+    - type: short
+      kind: ip
+      prompt: An Internet host connects to 203.0.113.10. To which inside address does it go?
+      answer: [192.168.1.50]
+      explain: The static entry translates 203.0.113.10 to 192.168.1.50, so the server is reachable from outside.
+  - id: u4
+    type: short
+    level: 4
+    shape: diagnose
+    read: Most common fault
+    prompt: Inside hosts 192.168.1.0/24 get translated. New VLAN 192.168.2.0/24 users cannot reach the Internet. `access-list 1 permit 192.168.1.0 0.0.0.255` is the only ACL line.
+    parts:
+    - type: short
+      prompt: Why are VLAN 2 users not translated? (which list?)
+      answer: [acl, acl 1, access-list 1, the acl]
+      explain: Only sources matched by ACL 1 are translated. 192.168.2.0/24 is not in it.
+    - type: short
+      prompt: Type the ACL line to add.
+      answer: [access-list 1 permit 192.168.2.0 0.0.0.255]
+      explain: Add the new subnet to ACL 1; the NAT rule picks it up at once.
+    - type: short
+      prompt: Must the VLAN 2 router interface also be marked inside? (yes or no)
+      answer: ['yes']
+      explain: Its interface (e.g. G0/0.2) needs ip nat inside too, or traffic from it is not considered for NAT.
 - id: ch08-fhrp
   title: First hop redundancy (HSRP and VRRP)
   topology: ccna-fhrp
