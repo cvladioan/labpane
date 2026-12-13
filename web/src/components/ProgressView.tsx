@@ -1,6 +1,8 @@
 import type { Concept } from '../types';
 import { Mermaid } from './Mermaid';
 import { Readiness } from './Readiness';
+import { ModuleProgress } from './ModuleProgress';
+import type { PaneState } from '../types';
 
 const label = { solid: 'Solid', shaky: 'Shaky', unknown: 'Not yet' } as const;
 const kindLabel = { fact: 'fact', procedure: 'procedure', model: 'model' } as const;
@@ -16,7 +18,33 @@ function when(due?: string) {
   return `in ${days} days`;
 }
 
-export function ProgressView({ concepts, due, onReview, busy }: { concepts: Concept[]; due: number; onReview: () => void; busy: boolean }) {
+type Props = {
+  concepts: Concept[];
+  due: number;
+  onReview: () => void;
+  busy: boolean;
+  sessionId?: string;
+  module?: string;
+  refreshKey?: unknown;
+  onTab?: (t: PaneState['activeTab']) => void;
+};
+
+/** In a module: this module's progress first, the whole-exam view folded below. */
+export function ProgressView(props: Props) {
+  const { sessionId, module, refreshKey, onTab } = props;
+  if (!module || !sessionId || !onTab) return <OverallProgress {...props} />;
+  return (
+    <div className="progress-page">
+      <ModuleProgress sessionId={sessionId} module={module} refreshKey={refreshKey} onTab={onTab} />
+      <details className="mp-overall">
+        <summary>Whole exam: readiness by area and the tutor's concept map</summary>
+        <OverallProgress {...props} />
+      </details>
+    </div>
+  );
+}
+
+function OverallProgress({ concepts, due, onReview, busy }: Props) {
   if (!concepts.length)
     return (
       <div className="progress-page">

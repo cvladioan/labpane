@@ -143,7 +143,7 @@ export function Home(props: {
       </div>
 
       <h3 className="home-h">Exam readiness</h3>
-      <Readiness onExam={() => onShow('exam')} />
+      <Readiness quietWhenEmpty onExam={() => onShow('exam')} />
     </div>
   );
 }

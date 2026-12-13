@@ -145,11 +145,13 @@ function ExamRunner(props: { exam: ExamState; busy: boolean; onFinish: (a: Recor
   const answered = Object.keys(answers).filter((k) => answers[k] !== '' && answers[k] !== undefined).length;
   const set = (v: string | number) => setAnswers((a) => ({ ...a, [it.id]: v }));
   const go = (n: number) => setI(Math.max(0, Math.min(exam.items.length - 1, n)));
+  const [confirming, setConfirming] = useState(false);
+  const missing = exam.items.length - answered;
   const submit = () => {
-    const missing = exam.items.length - answered;
-    if (missing > 0 && !confirm(`${missing} question${missing > 1 ? 's are' : ' is'} unanswered. Finish anyway?`)) return;
+    if (missing > 0 && !confirming) return setConfirming(true);
     onFinish(answers);
   };
+  const firstOpen = exam.items.findIndex((x) => answers[x.id] === undefined || answers[x.id] === '');
 
   return (
     <div className="exam running">
@@ -163,6 +165,28 @@ function ExamRunner(props: { exam: ExamState; busy: boolean; onFinish: (a: Recor
           Finish exam
         </button>
       </div>
+      {confirming && missing > 0 && (
+        <div className="exam-confirm" role="alertdialog" aria-label="Finish the exam?">
+          <span>
+            {answered === 0
+              ? `You haven't answered any of the ${exam.items.length} questions yet. Unanswered questions count as wrong.`
+              : `${missing} question${missing > 1 ? 's are' : ' is'} still unanswered and will count as wrong.`}
+          </span>
+          <button
+            className="btn small"
+            autoFocus
+            onClick={() => {
+              setConfirming(false);
+              if (firstOpen >= 0) go(firstOpen);
+            }}
+          >
+            {answered === 0 ? 'Keep going' : 'Go to the first unanswered'}
+          </button>
+          <button className="btn small ghost" disabled={busy} onClick={() => onFinish(answers)}>
+            Finish anyway
+          </button>
+        </div>
+      )}
       <div className="exam-grid">
         {exam.items.map((x, k) => (
           <button

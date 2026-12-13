@@ -21,7 +21,7 @@ interface Data {
 const pct = (x: number | null) => (x === null ? '–' : `${Math.round(x * 100)}%`);
 
 /** Exam readiness per CCNA v2.0 domain, from practice and the last mock exam. */
-export function Readiness(props: { refreshKey?: unknown; onExam?: () => void }) {
+export function Readiness(props: { refreshKey?: unknown; onExam?: () => void; quietWhenEmpty?: boolean }) {
   const [d, setD] = useState<Data | null>(null);
   useEffect(() => {
     fetch('/api/readiness?track=ccna')
@@ -31,6 +31,16 @@ export function Readiness(props: { refreshKey?: unknown; onExam?: () => void }) 
   }, [props.refreshKey]);
   if (!d) return null;
   const t = d.totals;
+  // Day one on Home: one short line instead of a wall of 0% tiles.
+  if (props.quietWhenEmpty && !t.attempts && !d.lastExam) {
+    return (
+      <section className="readiness rd-empty">
+        <p className="muted">
+          Your readiness for each of the 5 exam areas shows up here once you answer your first questions. Start with the Continue card above.
+        </p>
+      </section>
+    );
+  }
   return (
     <section className="readiness">
       <div className="rd-stats">

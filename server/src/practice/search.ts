@@ -8,7 +8,9 @@ export interface SearchHit {
   title: string;
   chapter: string;
   snippet: string; // where the words were found, plain text
-  where: 'title' | 'objective' | 'reading' | 'card';
+  where: 'title' | 'objective' | 'reading' | 'card' | 'lab';
+  item?: string; // lab hits: the task to open
+  lab?: string; // lab hits: its lab
 }
 
 // Words people search for that the course says differently. Each key also matches its alternatives.
@@ -138,6 +140,14 @@ export function searchCourse(track: string, query: string, limit = 12): SearchHi
         const first = readingLines(m.reading ?? '').find((l) => res[0].test(norm(l.text)));
         if (first) consider(10, 'reading', first.text);
       }
+      // Lab tasks are hits of their own, so "ansible" can open the Ansible task, not just its module.
+      for (const it of m.items) {
+        if (it.type !== 'lab' || !(it.lab ?? m.lab)) continue;
+        const text = it.prompt.replace(/[`*_]/g, '');
+        if (!all(norm(text))) continue;
+        const first = text.split('\n').find((l) => l.trim()) ?? text;
+        scored.push({ module: m.id, title: m.title, chapter: ch.title, where: 'lab', snippet: snippetAround(first, stem(words[0]), 130), item: it.id, lab: it.lab ?? m.lab, score: 55 + (res.every((r) => r.test(norm(first))) ? 10 : 0) });
+      }
       if (best) {
         // How much the module is about these words: occurrences in its title, objectives and reading.
         const density = res.reduce((a, r) => a + Math.min(whole.split(new RegExp(r.source, 'g')).length - 1, 8), 0);
@@ -146,8 +156,11 @@ export function searchCourse(track: string, query: string, limit = 12): SearchHi
       }
     }
   }
+  // At most 4 lab tasks, so modules still show.
+  let labs = 0;
   return scored
     .sort((a, b) => b.score - a.score)
+    .filter((h) => h.where !== 'lab' || ++labs <= 4)
     .slice(0, limit)
     .map(({ score: _s, ...h }) => h);
 }

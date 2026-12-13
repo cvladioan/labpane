@@ -99,11 +99,37 @@ export default function App() {
   useEffect(() => {
     refreshCourse();
   }, [refreshCourse, pane.practice?.stats?.attempts, pane.practice?.stats?.done]);
-  const toggleNav = (v = !navOpen) => {
+  // While a lab console is open on a laptop-size screen, the course menu folds away to give the console room.
+  // The ☰ button brings it back for this lab without changing the saved preference.
+  const labFocus = view === 'session' && pane.activeTab === 'lab' && !!pane.lab?.deployedAt && window.innerWidth > 900 && window.innerWidth < 1700;
+  const [labPeek, setLabPeek] = useState(false);
+  useEffect(() => {
+    if (!labFocus) setLabPeek(false);
+  }, [labFocus]);
+  const navShown = navOpen && (!labFocus || labPeek);
+  const toggleNav = (v = !navShown) => {
+    if (labFocus) {
+      setLabPeek(v);
+      if (v && !navOpen) setNavOpen(true);
+      return;
+    }
     setNavOpen(v);
     if (window.innerWidth > 900) localStorage.setItem('labpane.nav', v ? '1' : '0');
   };
 
+  // "/" finds a topic even while the menu is folded for a lab: open it, then focus the search.
+  useEffect(() => {
+    if (navShown) return;
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement;
+      if (e.key !== '/' || e.ctrlKey || e.metaKey || el.closest('input, textarea, [contenteditable], .xterm')) return;
+      e.preventDefault();
+      toggleNav(true);
+      setTimeout(() => document.querySelector<HTMLInputElement>('.nav-search input')?.focus(), 50);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
   const refreshSessions = useCallback(() => api.sessions().then(setSessions), []);
   const refreshDue = useCallback(() => api.review(track).then((d) => setDue(d.length)), [track]);
 
@@ -232,7 +258,7 @@ export default function App() {
   };
 
   /** Open a module's session (made on first visit), optionally on a given tab. */
-  const openModule = async (m: CourseModule, tab?: PaneState['activeTab']) => {
+  const openModule = async (m: CourseModule, tab?: PaneState['activeTab'], task?: { item: string; lab?: string }) => {
     if (window.innerWidth <= 900) toggleNav(false);
     let id = m.session && sessions.some((s) => s.id === m.session) ? m.session : null;
     if (!id) {
@@ -240,8 +266,20 @@ export default function App() {
       await refreshSessions();
       refreshCourse();
     }
-    if (tab) await api.setPane(id, { activeTab: tab }).catch(() => {});
-    if (id === current && tab) setPane((p) => ({ ...p, activeTab: tab }));
+    if (task) {
+      // A lab task from search: make it the current item and start its lab, like Start in the Lab tab.
+      try {
+        let r = await api.practicePick(id, task.item, 'lab');
+        if (task.lab && !(r.pane.lab?.id === task.lab && r.pane.lab.deployedAt)) {
+          await api.labDeploy(id, task.lab).catch(() => {});
+        }
+        r = { pane: (await api.get(id)).pane };
+        if (id === current) setPane(r.pane);
+      } catch {
+        /* falls back to just opening the module */
+      }
+    } else if (tab) await api.setPane(id, { activeTab: tab }).catch(() => {});
+    if (id === current && tab && !task) setPane((p) => ({ ...p, activeTab: tab }));
     setCurrent(id);
     setView('session');
   };
@@ -338,7 +376,7 @@ export default function App() {
         Skip to the lesson
       </a>
       <header className="topbar">
-        <button className={`icon-btn nav-toggle ${navOpen ? 'on' : ''}`} onClick={() => toggleNav()} aria-label="Course menu" title="Course menu">
+        <button className={`icon-btn nav-toggle ${navShown ? 'on' : ''}`} onClick={() => toggleNav()} aria-label="Course menu" title="Course menu">
           ☰
         </button>
         <div className="brand">
@@ -375,14 +413,14 @@ export default function App() {
         <TutorSettingsButton />
         <button className="btn small ghost" onClick={() => api.logout()} title="Sign out">Sign out</button>
       </header>
-      <div className={`body ${navOpen ? 'nav-open' : ''}`}>
-      {navOpen && (
+      <div className={`body ${navShown ? 'nav-open' : ''}`}>
+      {navShown && (
         <CourseNav
           chapters={chapters}
           currentModule={view === 'session' ? currentModule : null}
-          open={navOpen}
+          open={navShown}
           onClose={() => toggleNav(false)}
-          onOpen={(m) => openModule(m)}
+          onOpen={(m, task) => openModule(m, task ? 'lab' : undefined, task)}
           onFree={openFree}
           freeActive={view === 'session' && !!currentSession && !currentModule}
           view={view}

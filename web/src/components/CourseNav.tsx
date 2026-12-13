@@ -18,7 +18,7 @@ export function CourseNav(props: {
   currentModule?: string | null;
   open: boolean;
   onClose: () => void;
-  onOpen: (m: CourseModule) => void;
+  onOpen: (m: CourseModule, task?: { item: string; lab?: string }) => void;
   onFree: () => void;
   freeActive: boolean;
   view: View;
@@ -63,9 +63,9 @@ export function CourseNav(props: {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
-  const pick = (m: CourseModule) => {
+  const pick = (m: CourseModule, h?: CourseSearchHit) => {
     setQ('');
-    onOpen(m);
+    onOpen(m, h?.item ? { item: h.item, lab: h.lab } : undefined);
   };
   const byId = new Map(chapters.flatMap((c) => c.modules).map((m) => [m.id, m]));
   const WHERE: Record<CourseSearchHit['where'], string> = {
@@ -73,6 +73,7 @@ export function CourseNav(props: {
     objective: 'Objective',
     reading: 'Reading',
     card: 'Flashcard',
+    lab: 'Lab task',
   };
   const owner = chapters.find((c) => c.modules.some((m) => m.id === currentModule))?.id;
   const [expanded, setExpanded] = useState<Record<string, boolean>>(() => {
@@ -121,7 +122,7 @@ export function CourseNav(props: {
             if (e.key === 'Escape') setQ('');
             if (e.key === 'Enter' && hits?.[0]) {
               const m = byId.get(hits[0].module);
-              if (m) pick(m);
+              if (m) pick(m, hits[0]);
             }
           }}
           placeholder="Find a topic…  ( / )"
@@ -134,7 +135,7 @@ export function CourseNav(props: {
           {hits.map((h) => {
             const m = byId.get(h.module);
             return (
-              <button key={h.module} className={`search-hit ${h.module === currentModule ? 'on' : ''}`} onClick={() => m && pick(m)}>
+              <button key={h.item ?? h.module} className={`search-hit ${h.where === 'lab' ? 'lab-hit' : ''} ${h.module === currentModule && !h.item ? 'on' : ''}`} onClick={() => m && pick(m, h)}>
                 <span className="search-title">
                   {m && <span className={`mastery ${m.stats.mastered ? 'mastered' : m.stats.attempts ? 'started' : ''}`} aria-hidden />}
                   {h.title}

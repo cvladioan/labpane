@@ -49,17 +49,20 @@ export function Pane(props: {
     if (module) buildit.list(module).then((r) => setDrillCount(r.drills.length), () => {});
   }, [module]);
   // Same tabs in every module: Read, Practice (questions and Build it), Lab, Topology, Progress.
-  // The whiteboard and diagrams appear once the tutor made one.
+  // The whiteboard and diagrams appear once the tutor made one. In a module the whiteboard sits inside Read,
+  // so the tab row stays at five.
+  const readHost = !!pane.practice?.reading;
   const tabs = TABS.filter(
     (t) =>
       (t.id !== 'practice' || pane.practice) &&
       (t.id !== 'read' || pane.practice?.reading) &&
-      (t.id !== 'board' || pane.board || pane.activeTab === 'board') &&
+      (t.id !== 'board' || (!readHost && (pane.board || pane.activeTab === 'board'))) &&
       (t.id !== 'diagrams' || pane.diagrams.length > 0 || pane.activeTab === 'diagrams'),
   );
   // Build it lives inside Practice; old sessions saved on the 'build' tab land there.
   const sub = pane.activeTab === 'build' && module && drillCount > 0 ? 'build' : 'questions';
-  const active = pane.activeTab === 'build' ? 'practice' : pane.activeTab;
+  const readSub = readHost && pane.activeTab === 'board' && pane.board ? 'board' : 'lesson';
+  const active = pane.activeTab === 'build' ? 'practice' : readHost && pane.activeTab === 'board' ? 'read' : pane.activeTab;
   const tab = tabs.some((t) => t.id === active) ? active : tabs[0].id;
   const tabsRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -73,6 +76,7 @@ export function Pane(props: {
           <button key={t.id} role="tab" aria-selected={tab === t.id} className={`tab ${tab === t.id ? 'on' : ''}`} onClick={() => onTab(t.id)}>
             {t.label}
             {t.id === 'board' && pane.board && <span className="count">{pane.board.steps.length}</span>}
+            {t.id === 'read' && readHost && pane.board && <span className="count" title="Whiteboard walk inside Read">✎</span>}
             {t.id === 'diagrams' && pane.diagrams.length > 0 && <span className="count">{pane.diagrams.length}</span>}
             {t.id === 'lab' && pane.lab && <span className="count live">live</span>}
             {t.id === 'practice' && pane.practice?.stats && sub === 'questions' && (
@@ -85,7 +89,23 @@ export function Pane(props: {
         ))}
       </div>
       <div className="pane-body">
-        {tab === 'read' && <ReadView pane={pane} busy={busy} onAsk={onAsk} onTab={onTab} />}
+        {tab === 'read' && (
+          <div className="practice-wrap">
+            {readHost && pane.board && (
+              <div className="subtabs" role="tablist" aria-label="Read">
+                <button role="tab" aria-selected={readSub === 'lesson'} className={readSub === 'lesson' ? 'on' : ''} onClick={() => onTab('read')}>
+                  Lesson
+                </button>
+                <button role="tab" aria-selected={readSub === 'board'} className={readSub === 'board' ? 'on' : ''} onClick={() => onTab('board')}>
+                  Whiteboard <span className="count">{pane.board.steps.length}</span>
+                </button>
+              </div>
+            )}
+            <div className="practice-sub">
+              {readSub === 'board' ? <BoardView pane={pane} busy={busy} onAsk={onAsk} /> : <ReadView pane={pane} busy={busy} onAsk={onAsk} onTab={onTab} />}
+            </div>
+          </div>
+        )}
         {tab === 'board' && <BoardView pane={pane} busy={busy} onAsk={onAsk} />}
         {tab === 'practice' && (
           <div className="practice-wrap">
@@ -123,7 +143,18 @@ export function Pane(props: {
         )}
         {tab === 'diagrams' && <DiagramsView pane={pane} onSelect={onDiagram} onHop={(h) => onHop(h, true)} />}
         {tab === 'lab' && <LabView sessionId={sessionId} pane={pane} onNode={onLabNode} onMap={() => onTab('topology')} onTab={onTab} />}
-        {tab === 'progress' && <ProgressView concepts={concepts} due={due} onReview={onReview} busy={busy} />}
+        {tab === 'progress' && (
+          <ProgressView
+            concepts={concepts}
+            due={due}
+            onReview={onReview}
+            busy={busy}
+            sessionId={sessionId}
+            module={module}
+            refreshKey={`${pane.practice?.stats?.attempts ?? 0}:${pane.practice?.result?.itemId ?? ''}`}
+            onTab={onTab}
+          />
+        )}
       </div>
       {pane.question && (
         <QuestionCard
