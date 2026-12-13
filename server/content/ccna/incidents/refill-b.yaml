@@ -1,0 +1,476 @@
+incidents:
+- id: r2b-nexthop-in-remote-lan
+  module: ch06-path
+  title: Branch PCs cannot reach the test server, HQ can
+  level: medium
+  minutes: 20
+  lab: route-lab
+  start: R2
+  ticket: |
+    **From:** Helpdesk
+    **Subject:** PC3 and PC4 cannot reach the test server 8.8.8.8 since the routing tidy-up
+
+    On Friday the network team "cleaned up" the static routes on R2, the router that also hosts the test server at 8.8.8.8. Since then nobody on the branch LAN 192.168.3.0/24 (PC3, PC4) can ping 8.8.8.8. The head office PC1 still can. The branch PCs can still ping PC1 and the head office router, and their own gateway answers. Nobody has touched R1 or R3, and all three links show as up.
+  config:
+    R2:
+    - no ip route 192.168.3.0 255.255.255.0 10.0.23.2
+    - ip route 192.168.3.0 255.255.255.0 192.168.3.1
+  checks:
+  - {node: PC3, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: PC3 reaches the test server}
+  - {node: PC4, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: PC4 reaches the test server}
+  - {node: PC3, command: ping 192.168.1.10, expect: 'Received = [1-4]', label: The branch still reaches head office}
+  - {node: R2, command: show ip route static, expect: 'S\s+192\.168\.3\.0/24 \[1/0\] via 10\.0\.23\.2', label: R2 reaches the branch LAN through R3 (10.0.23.2)}
+  - {node: R2, command: show running-config, expect: '^ip route 0\.0\.0\.0', absent: true, label: No default route was added on R2 as a shortcut}
+  hints:
+  - >-
+    Only the branch fails, and only towards R2. A ping needs a path in both directions: which router has to deliver the reply to 192.168.3.x, and what does it know about that network?
+  - 'Use `tracert 8.8.8.8` from PC3 and read where it stops answering, then compare `show running-config | include ip route` with `show ip route static` on R2. Is every configured static route also in the table?'
+  - 'The static route for 192.168.3.0/24 on R2 names 192.168.3.1 as its next hop. That address lives inside the very network the route describes, and R2 has no other way to reach it, so the route can never be resolved and is not installed. Replace it with the real neighbour on the link: `no ip route 192.168.3.0 255.255.255.0 192.168.3.1`, `ip route 192.168.3.0 255.255.255.0 10.0.23.2`.'
+  cause: >-
+    In the tidy-up the next hop of R2's static route to the branch LAN was replaced by 192.168.3.1, the gateway address of that LAN (R3's LAN interface) instead of R3's address 10.0.23.2 on the link to R2. A next hop must be reachable through a route that does not depend on the static route itself, and R2 has no connected, default or other route that covers 192.168.3.1, so the route is configured but never enters the routing table. R2 therefore has no way back to 192.168.3.0/24. Requests from the branch arrive (R3 sends its default to R1, R1 to R2), but R2 cannot return the replies. Head office keeps working because 192.168.1.0/24 still has a valid static route.
+  find: >-
+    PC3 can reach R1 and PC1 but not 8.8.8.8, so the failure is on the last router, R2. A traceroute from PC3 shows the hops R3 and R1 and then silence, because R2 cannot answer toward 192.168.3.x either. On R2 `show running-config | include ip route` lists a route for 192.168.3.0/24, while `show ip route` has no S entry for it (only 192.168.1.0/24). The next hop 192.168.3.1 is not on any link of R2, which explains why it is not installed. R2 faces R3 on 10.0.23.0/30, so the next hop must be 10.0.23.2.
+  solution:
+    R2: [configure terminal, no ip route 192.168.3.0 255.255.255.0 192.168.3.1, ip route 192.168.3.0 255.255.255.0 10.0.23.2, end]
+  walk: {from: PC3, to: 8.8.8.8}
+- id: r2b-ip-default-gateway
+  module: ch06-static
+  title: New branch router reaches its neighbour but nothing beyond
+  level: easy
+  minutes: 10
+  lab: route-lab
+  start: R3
+  ticket: |
+    **From:** Sven (Branch IT)
+    **Subject:** After the R3 rebuild the branch can only see the link to head office
+
+    R3 was rebuilt on Monday and its configuration was typed in from the checklist, including "the default gateway 10.0.13.1". Since then the branch PCs (PC3, PC4) can ping their own gateway and even 10.0.13.1, the head office router's address on the link. They cannot reach the head office PC1 (192.168.1.10) or the test server 8.8.8.8. The link lights are green, the interface addresses were checked twice and R1 has not been changed.
+  config:
+    R3:
+    - no ip route 0.0.0.0 0.0.0.0 10.0.13.1
+    - ip default-gateway 10.0.13.1
+  checks:
+  - {node: PC3, command: ping 192.168.1.10, expect: 'Received = [1-4]', label: PC3 reaches head office}
+  - {node: PC4, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: PC4 reaches the test server}
+  - {node: R3, command: show ip route, expect: 'S\*\s+0\.0\.0\.0/0 \[1/0\] via 10\.0\.13\.1', label: R3 has a static default route via 10.0.13.1}
+  - {node: R3, command: show ip route, expect: 'Gateway of last resort is 10\.0\.13\.1', label: R3 shows a gateway of last resort}
+  hints:
+  - A router only forwards what its routing table covers. What does `show ip route` on R3 say about the gateway of last resort?
+  - '`show running-config` on R3 contains a line that mentions the gateway 10.0.13.1, but it is not a route. Compare it with the `ip route` lines on R1.'
+  - '`ip default-gateway` is the setting of a device that does not route (a switch or a host). A router with IP routing ignores it and needs a static default route: `ip route 0.0.0.0 0.0.0.0 10.0.13.1`.'
+  cause: >-
+    The checklist said "default gateway 10.0.13.1", and on R3 it was entered as `ip default-gateway 10.0.13.1`. That command only tells a device that does not route IP (a Layer 2 switch, or a router with `no ip routing`) where to send its own management traffic. A router that routes uses its routing table and ignores it, so R3 has no gateway of last resort. Destinations in its connected networks work, 10.0.13.1 included, and R1 can answer because it has a static route to 192.168.3.0/24, but everything else, such as 192.168.1.0/24 and 8.8.8.8, is dropped with "network unreachable".
+  find: >-
+    PC3 reaches 10.0.13.1 (connected) but nothing farther, so R3 has a routing gap and the link is fine. `show ip route` on R3 prints "Gateway of last resort is not set" and lists only C and L entries. `show running-config | include default` shows `ip default-gateway 10.0.13.1` and no `ip route 0.0.0.0 0.0.0.0` line. On a router the default has to be a static default route (or learned from a routing protocol).
+  solution:
+    R3: [configure terminal, ip route 0.0.0.0 0.0.0.0 10.0.13.1, end]
+  walk: {from: PC3, to: 8.8.8.8}
+- id: r2b-static-prefix-typo
+  module: ch06-table
+  title: Head office PC1 cannot reach the test server, but R1 can
+  level: medium
+  minutes: 15
+  lab: route-lab
+  start: R1
+  ticket: |
+    **From:** NOC
+    **Subject:** PC1 cannot reach 8.8.8.8, the router can, so "the network is fine"?
+
+    Since a change on the transit router R2 last night PC1 (192.168.1.10) gets no answer from the test server 8.8.8.8. The engineer on duty logged in to R1 and typed `ping 8.8.8.8`: it works, five out of five. The branch PC3 (192.168.3.10) can reach 8.8.8.8 without trouble. Both statements are true, and the head office users are still down.
+  config:
+    R2:
+    - no ip route 192.168.1.0 255.255.255.0 10.0.12.1
+    - ip route 192.168.10.0 255.255.255.0 10.0.12.1
+  checks:
+  - {node: PC1, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: PC1 reaches the test server}
+  - {node: R1, command: ping 8.8.8.8 source g0/0, expect: 'Success rate is 100 percent', label: A ping from R1 with the LAN address as source works}
+  - {node: PC3, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: The branch still reaches the test server}
+  - {node: R2, command: show ip route static, expect: 'S\s+192\.168\.1\.0/24 \[1/0\] via 10\.0\.12\.1', label: R2 has a static route for 192.168.1.0/24}
+  - {node: R2, command: show ip route static, expect: '192\.168\.10\.0', absent: true, label: The route for the non-existent network 192.168.10.0/24 is gone}
+  hints:
+  - 'The router''s own ping uses the address of the outgoing interface (10.0.12.1) as source, a PC uses 192.168.1.10. Repeat the ping from R1 with the LAN address as source: `ping 8.8.8.8 source g0/0`.'
+  - 'The request reaches 8.8.8.8, so the problem is the way back. On R2 compare `show ip route` with the networks that really exist behind R1: is 192.168.1.0/24 in the table, and what else is listed there?'
+  - 'The static route on R2 was typed for 192.168.10.0/24, a network that does not exist. R2 has no route to 192.168.1.0/24 and no default route. Remove the typo and enter the right prefix: `no ip route 192.168.10.0 255.255.255.0 10.0.12.1`, `ip route 192.168.1.0 255.255.255.0 10.0.12.1`.'
+  cause: >-
+    The static route that brings the replies back to the head office LAN was re-entered on R2 with the network address 192.168.10.0 instead of 192.168.1.0. The route is valid and installed, so nothing looks wrong in the table, but it describes a network that is not there. R2 has no route to 192.168.1.0/24 (and no default), so replies to PC1 are dropped. A ping from R1 itself works because its source is 10.0.12.1, a connected network of R2. Requests from PC1 arrive, but the reply to 192.168.1.10 has no way back. The branch is unaffected because its route was not touched.
+  find: >-
+    The source address of a ping decides which route the reply needs. `ping 8.8.8.8` on R1 works (source 10.0.12.1, connected to R2), `ping 8.8.8.8 source g0/0` from R1 fails (source 192.168.1.1). So R2 has no way to reply to 192.168.1.0/24. `show ip route 192.168.1.10` on R2 does not name a route, and `show ip route static` shows the typo, 192.168.10.0/24. Always test a router's ping with the same source address as the user.
+  solution:
+    R2: [configure terminal, no ip route 192.168.10.0 255.255.255.0 10.0.12.1, ip route 192.168.1.0 255.255.255.0 10.0.12.1, end]
+  walk: {from: PC1, to: 8.8.8.8}
+- id: r2b-address-removed-after-renumber
+  module: ch06-table
+  title: One-way connectivity after the backup link was renumbered
+  level: easy
+  minutes: 10
+  lab: route-lab
+  start: R1
+  ticket: |
+    **From:** Marta (Network team)
+    **Subject:** PC1 can ping PC3, but PC3 cannot ping PC1
+
+    We started to renumber the backup link R1-R3 (10.0.13.0/30) this afternoon and stopped at lunch. Since then PC1 at head office can ping the branch PC3 and the test server, but the branch cannot reach head office, and PC3 has lost the internet. Both routers show the interfaces up and the cables were not touched. Nothing else was changed, and the R2 link is fine.
+  config:
+    R1:
+    - interface g0/2
+    - no ip address
+  checks:
+  - {node: PC3, command: ping 192.168.1.10, expect: 'Received = [1-4]', label: PC3 reaches PC1}
+  - {node: PC3, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: PC3 reaches the test server}
+  - {node: R1, command: show ip interface brief, expect: 'GigabitEthernet0/2\s+10\.0\.13\.1\s+YES manual up\s+up', label: R1 g0/2 has its address 10.0.13.1 again}
+  - {node: R1, command: show ip route, expect: 'C\s+10\.0\.13\.0/30 is directly connected, GigabitEthernet0/2', label: The connected route for 10.0.13.0/30 is back in the table}
+  hints:
+  - >-
+    Think about the direction: PC1 to PC3 works, so a path exists. Which router sends the replies of PC3 to PC1, and what is its next hop?
+  - '`show ip interface brief` on R1 and R3: compare the address of the two ends of the link, and `show ip route` on R1 for a connected entry for 10.0.13.0/30.'
+  - R1 g0/2 is up/up but has no IP address ("unassigned"), so there is no connected route and R3's default route points to an address nobody answers on. Re-enter the address on R1 g0/2, `ip address 10.0.13.1 255.255.255.252`, and keep the existing addressing plan.
+  cause: >-
+    During the renumbering R1's interface g0/2 was stripped with `no ip address` and the new address was never entered. The interface is still up/up, but R1 has no address, no connected route for 10.0.13.0/30 and does not answer ARP for 10.0.13.1. R3's static default route has 10.0.13.1 as next hop, so R3 cannot send anything to the head office. PC1's traffic still reaches the branch because R1's static default goes through R2 and R2 knows the branch, so the failure is one-way. The replies of PC3 are the traffic that is lost.
+  find: >-
+    The one-way pattern suggests the routing or the addressing of the return path. `show ip interface brief` on R1 shows GigabitEthernet0/2 as "unassigned ... up up", `show ip route` on R1 has no connected route for 10.0.13.0/30, and R3's default route points to 10.0.13.1 on that link. `show ip route 192.168.3.10` on R1 shows the request leaving via the default through R2, the reply path is the broken one.
+  solution:
+    R1: [configure terminal, interface g0/2, ip address 10.0.13.1 255.255.255.252, end]
+  walk: {from: PC3, to: 192.168.1.10}
+- id: r2b-loopback-shadows-server
+  module: ch06-tools
+  title: Ping to the DNS server works but nothing resolves
+  level: hard
+  minutes: 30
+  lab: wan
+  start: HQ
+  ticket: |
+    **From:** Priya (Finance)
+    **Subject:** The server answers my ping, but I cannot open any website
+
+    This morning nobody at head office or at the branch can open www.example.com: the browser says it cannot find the host. The IT team checked the DNS server 8.8.8.8 first: `ping 8.8.8.8` is answered from every PC, in a fraction of a millisecond. The ISP says the server and its line are fine and their DNS service is running, and from their own network name resolution works. A "lab test" with a loopback was done on one of our routers last night, but that router was reloaded and it "looks fine".
+  config:
+    HQ:
+    - interface loopback 99
+    - ip address 8.8.8.8 255.255.255.255
+  checks:
+  - {node: PC1, command: nslookup www.example.com, expect: '8\.8\.8\.8', label: PC1 resolves www.example.com through the DNS server}
+  - {node: PC1, command: curl http://www.example.com, expect: It works, label: PC1 opens www.example.com}
+  - {node: PC3, command: curl http://www.example.com, expect: It works, label: The branch opens www.example.com}
+  - {node: PC1, command: tracert 8.8.8.8, expect: '203\.0\.113\.2', label: The path to 8.8.8.8 leaves through the ISP link again}
+  - {node: HQ, command: show ip route 8.8.8.8, expect: 'Known via "connected"', absent: true, label: HQ no longer owns the address 8.8.8.8 locally}
+  - {node: HQ, command: show ip route static, expect: '0\.0\.0\.0/0.*203\.0\.113\.2', label: The default route to the ISP is untouched}
+  hints:
+  - 'Compare the ping reply of PC1 and of PC3: the TTL values differ. A real server, three router hops away, would show a lower TTL than a router that answers directly. Which device actually answers for 8.8.8.8?'
+  - '`tracert 8.8.8.8` from PC1 and `show ip route 8.8.8.8` on HQ. What does the router say about the best route for that address, and what is its prefix length?'
+  - 'HQ has a connected /32 route for 8.8.8.8 on an interface named Loopback99, which is longer than the default route. HQ answers the ping itself and refuses the DNS and HTTP connections (ports not open). Remove the test loopback: `no interface loopback 99` (or give it a different, private address).'
+  cause: >-
+    A test loopback `interface Loopback99` with the IP address 8.8.8.8/32, left over from a lab test, is configured on HQ. 8.8.8.8 is the address of the real DNS and web server on the ISP side. A connected route (/32, administrative distance 0) always beats the static default route, so HQ treats 8.8.8.8 as its own address and answers pings itself. TCP and UDP connections to ports 53 and 80 are refused because HQ runs no such service, which breaks name resolution. The branch PCs are affected too, because their traffic follows the OSPF default to HQ.
+  find: >-
+    Look at the details of the ping: PC1 gets TTL 255 (the starting TTL of a Cisco router) where a ping answered by the distant server would show a much lower value, and `tracert 8.8.8.8` ends at hop 1 with the destination's address, so the destination is HQ itself. `show ip route 8.8.8.8` on HQ names a connected route via Loopback99, and `show ip interface brief` lists the loopback with the address 8.8.8.8. nslookup says port 53 is closed, which a ping cannot show. A ping proves only that something answers at the address, not that it is the right device.
+  solution:
+    HQ: [configure terminal, no interface loopback 99, end]
+  walk: {from: PC1, to: 8.8.8.8, kind: tcp, port: 53}
+- id: r2b-pc-no-gateway
+  module: ch06-tools
+  title: Branch server answers the local PCs but nobody outside
+  level: medium
+  minutes: 15
+  lab: route-lab
+  start: R3
+  hosts:
+    PC4: {gw: ''}
+  ticket: |
+    **From:** Sven (Branch IT)
+    **Subject:** The new branch file server PC4 is unreachable from head office
+
+    PC4 (192.168.3.200) was installed last week as the branch file server with a fixed address. Everybody in the branch can ping and use it. From head office (PC1) it never answers, and the engineer who logged in to the branch router R3 says "the router can ping it without any problem". PC4 cannot reach the test server 8.8.8.8 or head office either. The cable and the switch port are fine, and the other branch PC (PC3) has no such problem.
+  checks:
+  - {node: PC1, command: ping 192.168.3.200, expect: 'Received = [1-4]', label: PC1 reaches the branch server PC4}
+  - {node: PC4, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: PC4 reaches the test server}
+  - {node: PC4, command: ipconfig, expect: 'Default Gateway[ .]*: 192\.168\.3\.1', label: PC4 uses R3 (192.168.3.1) as its default gateway}
+  - {node: PC4, command: ipconfig, expect: 'IPv4 Address[ .]*: 192\.168\.3\.200', label: PC4 keeps its fixed address 192.168.3.200}
+  - {node: R3, command: show running-config, expect: 'ip route 0\.0\.0\.0 0\.0\.0\.0 10\.0\.13\.1', label: R3 itself is unchanged}
+  hints:
+  - Which traffic works and which does not? Same-subnet traffic is answered by the PC, everything else needs a router. What does a PC need to know in order to send a packet to another network?
+  - '`ipconfig` on PC4 and on PC3: compare every line. A ping from R3 comes from the same subnet, a ping from PC1 does not.'
+  - 'PC4 has no default gateway. It replies to 192.168.3.0/24 but has no next hop for anything else, so replies to PC1 are never sent. Set it: `ipconfig 192.168.3.200 255.255.255.0 192.168.3.1`.'
+  cause: >-
+    PC4 was configured with a static address and mask but with no default gateway. For a destination inside 192.168.3.0/24 it ARPs directly, so PC3 and the router R3 (the same subnet) reach it. A request from PC1 arrives through R3, but the reply goes to an address outside the subnet and the PC has no gateway to send it to, so it is dropped on the host. The routers are all correct, which is why `ping 192.168.3.200` from R3 works.
+  find: >-
+    Ping from the router works, ping from a remote PC does not, so everything in the same subnet works and nothing outside it. `ipconfig` on PC4 shows an empty "Default Gateway". On PC4 `ping 8.8.8.8` returns "General failure" (no route on the host), where a missing router route would give "unreachable" from the router. Check the host's settings before the network when only one device fails.
+  solution:
+    PC4: [ipconfig 192.168.3.200 255.255.255.0 192.168.3.1]
+  walk: {from: PC1, to: 192.168.3.200}
+- id: r2b-default-route-removed
+  module: ch06-tools
+  title: Head office can still reach the branch but nothing farther
+  level: easy
+  minutes: 10
+  lab: route-lab
+  start: R1
+  ticket: |
+    **From:** Helpdesk
+    **Subject:** PC1 and PC3 lost the test server 8.8.8.8 after the weekend script
+
+    A clean-up script ran on the head office router R1 on Saturday to remove "old routes". Since then PC1 (192.168.1.10) gets "Destination net unreachable" replies when it pings the test server 8.8.8.8, and the branch PC3 has the same problem towards 8.8.8.8 (timeouts, or the same message from 10.0.13.1). PC1 and PC3 can still ping each other and the routers of the triangle. The links are up and the interface addresses are unchanged.
+  config:
+    R1:
+    - no ip route 0.0.0.0 0.0.0.0 10.0.12.2
+  checks:
+  - {node: PC1, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: PC1 reaches the test server}
+  - {node: PC3, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: PC3 reaches the test server}
+  - {node: PC1, command: ping 192.168.3.10, expect: 'Received = [1-4]', label: PC1 still reaches the branch PC}
+  - {node: R1, command: show ip route, expect: 'S\*\s+0\.0\.0\.0/0 \[1/0\] via 10\.0\.12\.2', label: R1 has its static default route via R2 again}
+  - {node: R1, command: show ip route static, expect: '192\.168\.3\.0/24 \[1/0\] via 10\.0\.13\.2', label: The static route to the branch LAN is untouched}
+  hints:
+  - 'Look at who answers: the "Destination net unreachable" message comes from a router, and its source address tells you which one. Run `tracert 8.8.8.8` from PC1 and read the last hop that answers.'
+  - '`show ip route` on the router named in the reply: is there a gateway of last resort ("Gateway of last resort is not set")? Compare `show running-config | include ip route` with R3.'
+  - 'R1 has a static route for the branch LAN but no default route. 8.8.8.8 is behind R2 (10.0.12.2), so enter `ip route 0.0.0.0 0.0.0.0 10.0.12.2` on R1.'
+  cause: >-
+    The clean-up script removed the static default route `ip route 0.0.0.0 0.0.0.0 10.0.12.2` on R1 together with the routes it was meant to delete. R1 still has its connected networks and the static route to the branch LAN, so everything in the triangle works. For 8.8.8.8, or any other unknown destination, R1 finds no matching route and answers with ICMP "destination net unreachable", which PC1 prints as a reply from 192.168.1.1. R3's default route points at R1, so the branch packets reach R1 and die there as well, which PC3 sees as a message from 10.0.13.1 or as a timeout, because IOS rate-limits the ICMP unreachable messages it sends.
+  find: >-
+    The source of the ICMP message is the first clue: PC1 prints "Reply from 192.168.1.1: Destination net unreachable", so R1 itself has no route. `tracert 8.8.8.8` from PC1 stops at the first hop. `show ip route` on R1 prints "Gateway of last resort is not set" and has no S* line, while `show running-config | include ip route` lists only the route to 192.168.3.0/24. `ping 10.0.12.2` from R1 works because that network is connected, which hides the problem.
+  solution:
+    R1: [configure terminal, ip route 0.0.0.0 0.0.0.0 10.0.12.2, end]
+  walk: {from: PC1, to: 8.8.8.8}
+- id: r2b-ospf-wildcard-too-wide
+  module: ch07-config
+  title: The ISP sees our OSPF and our routers advertise their provider link
+  level: medium
+  minutes: 15
+  lab: ospf-lab
+  start: R2
+  ticket: |
+    **From:** Security
+    **Subject:** OSPF hellos on the ISP link, provider subnet inside our network
+
+    After R2 was reconfigured with "a simpler OSPF statement" the ISP reported multicast traffic (224.0.0.5, OSPF hellos) arriving from our router on the uplink. The security audit also found the provider network 203.0.113.0/30 in the routing tables of the internal routers R1 and R3. Internet access and the head office and branch LANs work as before. The audit wants only the internal links and loopbacks in OSPF and the provider link out of it.
+  config:
+    R2:
+    - router ospf 1
+    - no network 10.0.0.0 0.255.255.255 area 0
+    - network 0.0.0.0 255.255.255.255 area 0
+  checks:
+  - {node: R1, command: show ip route, expect: '203\.0\.113\.0', absent: true, label: R1 no longer knows the provider network}
+  - {node: R2, command: show ip protocols, expect: '0\.0\.0\.0 255\.255\.255\.255', absent: true, label: R2 has no network statement matching every interface}
+  - {node: R2, command: show ip ospf neighbor, expect: '1\.1\.1\.1\s+1\s+FULL', label: R2 is still adjacent to R1}
+  - {node: R2, command: show ip ospf neighbor, expect: '3\.3\.3\.3\s+1\s+FULL', label: R2 is still adjacent to R3}
+  - {node: R1, command: show ip route, expect: 'O\*E2\s+0\.0\.0\.0/0', label: R1 still learns the default route from R2}
+  - {node: PC3, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: The branch still reaches the internet}
+  hints:
+  - Which interfaces of R2 take part in OSPF, and which of them should not? Think about what a network statement matches.
+  - '`show ip protocols` on R2 lists the network statements, `show ip ospf interface brief` the interfaces that were enabled by them. Is the ISP-facing interface (Gi0/0) among them?'
+  - 'The statement `network 0.0.0.0 255.255.255.255 area 0` matches every interface, so Gi0/0 (203.0.113.2) joins OSPF too. Replace it with statements for only the internal networks: `no network 0.0.0.0 255.255.255.255 area 0`, `network 10.0.0.0 0.255.255.255 area 0`, `network 2.2.2.2 0.0.0.0 area 0`.'
+  cause: >-
+    The OSPF statement `network 0.0.0.0 255.255.255.255 area 0` has a wildcard mask that matches any address, so it enables OSPF on every interface of R2, including G0/0 towards the ISP. R2 sends hellos to the provider and advertises the connected network 203.0.113.0/30 into OSPF, so R1 and R3 install it as an O route. Nothing is visibly broken, which is why the change went unnoticed, but it is a security and stability risk (the provider could become an OSPF neighbor, and a flap of that link now causes recalculation in the whole area). The network statements must select only the internal interfaces; a broad range of addresses can be blocked with a passive interface, but the network would still be advertised.
+  find: >-
+    R1's `show ip route` contains the entry for 203.0.113.0/30 as an O route, which should never be there. On R2 `show ip protocols` shows `0.0.0.0 255.255.255.255 area 0` in the networks list, and `show ip ospf interface brief` lists Gi0/0 with 203.0.113.2/30. A `passive-interface g0/0` would stop the hellos but would still advertise the provider network, which is why the statement itself has to be corrected (and the loopback 2.2.2.2 needs its own statement again).
+  solution:
+    R2: [configure terminal, router ospf 1, no network 0.0.0.0 255.255.255.255 area 0, network 10.0.0.0 0.255.255.255 area 0, network 2.2.2.2 0.0.0.0 area 0, end]
+- id: r2b-ospf-lan-not-passive
+  module: ch07-config
+  title: Security audit finds OSPF hellos on the branch user LAN
+  level: easy
+  minutes: 10
+  lab: ospf-lab
+  start: R3
+  ticket: |
+    **From:** Security
+    **Subject:** Routing protocol traffic on the branch user network
+
+    During a packet capture on the branch switch port of PC3 the audit saw OSPF hello packets (multicast 224.0.0.5) from the router R3 every 10 seconds on the user LAN 192.168.3.0/24. Nobody on that LAN runs a routing protocol, and the audit warns that any user could start one and inject routes. The branch has no connectivity problems and the LAN has to stay known to the rest of the network. R3 was rebuilt from an older configuration last week.
+  config:
+    R3:
+    - router ospf 1
+    - no passive-interface g0/0
+  checks:
+  - {node: R3, command: show ip ospf interface g0/0, expect: 'No Hellos \(Passive interface\)', label: R3 sends no hellos on the user LAN}
+  - {node: R3, command: show ip ospf interface brief, expect: 'Gi0/0\s+1\s+0\s+192\.168\.3\.1/24', label: The LAN interface is still part of OSPF area 0}
+  - {node: R1, command: show ip route ospf, expect: 'O\s+192\.168\.3\.0/24', label: R1 still learns the branch LAN through OSPF}
+  - {node: PC1, command: ping 192.168.3.10, expect: 'Received = [1-4]', label: Head office still reaches the branch PC}
+  - {node: R3, command: show ip ospf neighbor, expect: '1\.1\.1\.1\s+1\s+FULL', label: R3 is still adjacent to R1 on the transit link}
+  hints:
+  - The LAN has to stay in OSPF so that it is advertised, but the router must not talk OSPF to the users. Is there a way to do both?
+  - '`show ip ospf interface g0/0` on R3 prints a hello timer ("Hello due in") for the LAN port. Compare it with the same command on R1 (also a LAN port).'
+  - 'The interface is missing `passive-interface`. On R3 enter `router ospf 1` and `passive-interface g0/0`: the network keeps being advertised, the hellos stop. Do not remove the network statement and do not make the transit links passive.'
+  cause: >-
+    When R3 was rebuilt from the older configuration the line `passive-interface g0/0` was not copied. Without it OSPF treats the user LAN like a router link: it sends hellos every 10 seconds, would form an adjacency with any device that answers, and would accept routes from it. The LAN is still advertised through the network statement, so nothing is visibly broken. A passive interface keeps the network in the OSPF database but sends and accepts no hellos, which is the right setting for every interface with only hosts.
+  find: >-
+    The audit symptom is multicast on a host port, so check the router's OSPF interface list. `show ip ospf interface g0/0` on R3 shows "Hello due in 00:00:0x", while a passive interface prints "No Hellos (Passive interface)". On R1 (and in the saved configuration of the other routers) the user LAN has a `passive-interface` line. Do not remove the `network` statement as this would remove the LAN from OSPF.
+  solution:
+    R3: [configure terminal, router ospf 1, passive-interface g0/0, end]
+- id: r2b-ospf-transit-statement-typo
+  module: ch07-config
+  title: R2 and R3 never became OSPF neighbours
+  level: medium
+  minutes: 15
+  lab: ospf-lab
+  start: R3
+  ticket: |
+    **From:** NOC
+    **Subject:** The triangle between R1, R2 and R3 is missing a side
+
+    The core is designed as a triangle with three OSPF adjacencies, but R3 reports only one neighbour and R2 only one as well (the one towards R1 in both cases). Everything works today because the traffic of the branch LAN takes the long way, over R1. Last night in the maintenance window R1 was switched off for a software test and the branch lost the internet for the whole time. R3's configuration was rewritten last week from "one broad statement into one statement per link".
+  config:
+    R3:
+    - router ospf 1
+    - no network 10.0.0.0 0.255.255.255 area 0
+    - network 10.0.13.0 0.0.0.3 area 0
+    - network 10.0.32.0 0.0.0.3 area 0
+  checks:
+  - {node: R3, command: show ip ospf neighbor, expect: '2\.2\.2\.2\s+1\s+FULL', label: R3 has a full adjacency with R2}
+  - {node: R3, command: show ip ospf neighbor, expect: '1\.1\.1\.1\s+1\s+FULL', label: R3 keeps the adjacency with R1}
+  - {node: R2, command: show ip ospf neighbor, expect: '3\.3\.3\.3\s+1\s+FULL', label: R2 has a full adjacency with R3}
+  - {node: R3, command: show ip protocols, expect: '10\.0\.32\.0', absent: true, label: The mistyped network 10.0.32.0 is gone}
+  - {node: PC3, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: The branch still reaches the internet}
+  hints:
+  - A link without an adjacency is a link where one end does not run OSPF or where the two ends disagree. Compare the two ends of the R2-R3 link.
+  - '`show ip ospf interface brief` on R3 lists the interfaces that run OSPF. Which one is missing, and what is the address of that interface? Then read the network statements in `show ip protocols`.'
+  - 'R3 has the statement for 10.0.32.0/30, but the link to R2 is 10.0.23.0/30. No interface matches it, so G0/2 never joins OSPF. Replace it: `no network 10.0.32.0 0.0.0.3 area 0`, `network 10.0.23.0 0.0.0.3 area 0`.'
+  cause: >-
+    When the broad statement was split into one per link, the statement for the link to R2 was typed as 10.0.32.0/30 instead of 10.0.23.0/30. No interface of R3 has an address in 10.0.32.0/30, so the statement does nothing, and Gi0/2 (10.0.23.2) does not run OSPF. R3 sends no hellos towards R2, and R2 sees no neighbour on that link. Reachability survives because every route is learned the long way over R1, which makes the fault invisible until R1 goes down (as it did in the test window).
+  find: >-
+    `show ip ospf neighbor` on R3 lists R1 only, `show ip ospf interface brief` shows Gi0/1 but not Gi0/2, and `show ip protocols` lists a network 10.0.32.0 0.0.0.3, which does not exist in the diagram. `show ip interface brief` gives 10.0.23.2/30 on Gi0/2, so the statement has a transposed address. The matching statement on R2 (10.0.0.0/8) was not wrong. Compare the statements with the real interface addresses character by character.
+  solution:
+    R3: [configure terminal, router ospf 1, no network 10.0.32.0 0.0.0.3 area 0, network 10.0.23.0 0.0.0.3 area 0, end]
+- id: r2b-ospf-hello-mismatch
+  module: ch07-troubleshoot
+  title: HQ router no longer talks OSPF to the internet router
+  level: medium
+  minutes: 20
+  lab: ospf-lab
+  start: R1
+  ticket: |
+    **From:** Dave (network team)
+    **Subject:** PC1 traffic suddenly takes two extra hops
+
+    Since Tuesday the traceroute from PC1 to the test server shows R3 (10.0.13.2) as the first hop after the router R1, then R2, where it used to go straight to R2. The internet works, the branch works, and the interface of R1 towards R2 (G0/1) is up with the correct address. R2 and R1 can ping each other. During the "tuning" of the OSPF link timers last week somebody changed a timer on R1 only, because "the other side will follow automatically".
+  config:
+    R1:
+    - interface g0/1
+    - ip ospf hello-interval 5
+  checks:
+  - {node: R1, command: show ip ospf neighbor, expect: '2\.2\.2\.2\s+1\s+FULL', label: R1 is adjacent to R2 again}
+  - {node: PC1, command: tracert 8.8.8.8, expect: '10\.0\.12\.2', label: The path from PC1 goes straight to R2 (10.0.12.2)}
+  - {node: R1, command: show ip ospf interface g0/1, expect: 'Hello 10, Dead 40', label: The timers on the link are the same default values on both ends}
+  - {node: R2, command: show ip ospf interface g0/1, expect: 'Hello 10, Dead 40', label: R2 uses the default timers (10 / 40)}
+  - {node: PC3, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: The branch still reaches the internet}
+  hints:
+  - Both routers have to agree on a few OSPF values before they become neighbours. What does `show ip ospf neighbor` list on R1?
+  - 'Compare `show ip ospf interface g0/1` on R1 and on R2: the line starting with "Timer intervals configured".'
+  - 'R1 sends hellos every 5 seconds (dead 20) on that link, R2 expects 10 and 40, and neighbours with different hello or dead intervals drop each other''s packets. Remove the custom value on R1: `no ip ospf hello-interval` on g0/1, so both ends use the default timers again.'
+  cause: >-
+    The command `ip ospf hello-interval 5` was entered on R1's G0/1 only. OSPF routers must use the same hello and dead intervals on a link; changing the hello interval also changes the dead interval on that router (to 4 times the hello, so 20), so both values differ from R2's defaults (10 and 40). Hellos with different values are ignored, so no adjacency forms on the R1-R2 link. R1 still has a full adjacency with R3, which learns everything from R2, so the network keeps working but takes the path over R3 and loses its direct link and its redundancy.
+  find: >-
+    `show ip ospf neighbor` on R1 lists R3 only. The direct link to R2 is up, a ping works, but there is no OSPF neighbour. `show ip ospf interface g0/1` shows "Hello 5, Dead 20" on R1 against "Hello 10, Dead 40" on R2. The traceroute of PC1 has an extra hop (R3) because the route to R2's networks is learned over R3. A mismatch of these values appears in debugging output as "Mismatched hello parameters". Fix the configured value, not both ends to a new value, unless a change of timers is really wanted.
+  solution:
+    R1: [configure terminal, interface g0/1, no ip ospf hello-interval, end]
+  walk: {from: PC1, to: 8.8.8.8}
+- id: r2b-ospf-no-static-default
+  module: ch07-troubleshoot
+  title: OSPF looks perfect but the internet is gone
+  level: hard
+  minutes: 25
+  lab: ospf-lab
+  start: R2
+  ticket: |
+    **From:** Helpdesk
+    **Subject:** P1: no internet since the ISP link was re-provisioned
+
+    The ISP re-provisioned the circuit on Saturday: the new address plan was entered on R2, and the interface towards the provider answers pings from the provider router (203.0.113.1). Since then nobody at head office or at the branch reaches 8.8.8.8, even though all OSPF neighbours are up and all internal pings work. The engineer who did the change says the OSPF default route configuration on R2 "has not been touched". The ISP says nothing changed on their side and they see our link up.
+  config:
+    R2:
+    - no ip route 0.0.0.0 0.0.0.0 203.0.113.1
+  checks:
+  - {node: PC1, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: PC1 reaches the internet}
+  - {node: PC3, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: PC3 reaches the internet}
+  - {node: R1, command: show ip route, expect: 'O\*E2\s+0\.0\.0\.0/0', label: R1 learns a default route through OSPF}
+  - {node: R2, command: show ip route static, expect: 'S\*\s+0\.0\.0\.0/0 \[1/0\] via 203\.0\.113\.1', label: R2 has a static default route to the provider}
+  - {node: R2, command: show running-config, expect: 'default-information originate always', absent: true, label: The default is not forced with the always keyword}
+  hints:
+  - The default route in the internal routers' tables comes from R2. Check whether the internal routers have one and where it is coming from.
+  - '`show ip route` on R1 has no default route. `default-information originate` is configured on R2, but it only advertises a default route that R2 has itself. Look at R2''s own table: is there a gateway of last resort?'
+  - 'R2 has no route towards the provider any more. Re-enter the static default route: `ip route 0.0.0.0 0.0.0.0 203.0.113.1`. Do not add `always` to `default-information originate`: it would advertise a default R2 cannot use.'
+  cause: >-
+    When the ISP link was re-provisioned, the static default route on R2 (`ip route 0.0.0.0 0.0.0.0 203.0.113.1`) was removed and not re-entered. The OSPF command `default-information originate` is still present, but without the keyword `always` R2 advertises a default route only when it has one in its own routing table. R2 now has none, so it advertises none, and R1 and R3 lose their O*E2 default. Their traffic to 8.8.8.8 is dropped by R1 and R3 first ("net unreachable"). OSPF itself is perfectly healthy, which is what makes the fault hard to see.
+  find: >-
+    Start at the user: `tracert 8.8.8.8` from PC1 stops at R1 with a "net unreachable". `show ip route` on R1 shows no default route, so the next question is who should have originated it: R2 (`show running-config | section ospf` shows `default-information originate`). `show ip route` on R2 has no "Gateway of last resort" and `show running-config | include ip route` no default. `ping 203.0.113.1` from R2 works because it is connected, which misleads. Adding `always` would give R1 a default again, but traffic would then reach R2 and be dropped there.
+  solution:
+    R2: [configure terminal, ip route 0.0.0.0 0.0.0.0 203.0.113.1, end]
+  walk: {from: PC1, to: 8.8.8.8}
+- id: r2b-hsrp-host-uses-real-ip
+  module: ch08-fhrp
+  title: Only one of two PCs lost the network during the HSRP failover test
+  level: medium
+  minutes: 20
+  lab: hsrp-lab
+  start: R2
+  ticket: |
+    **From:** NOC
+    **Subject:** Failover test: PC2 kept working, PC1 lost everything
+
+    During last night's failover test the primary gateway R1 was taken out of service (both its LAN port and its uplink were shut) and HSRP moved the active role to R2, as designed. PC2 (192.168.1.12) carried on working without a hiccup and reaches the server 10.9.9.9 through R2. PC1 (192.168.1.11) lost every connection to anything outside the LAN, but it still reached the local network. R1 is still out of service for a repair and has to stay that way. The change record says both PCs were installed the same way.
+  config:
+    R1:
+    - interface g0/0
+    - standby 1 ip 192.168.1.254
+    - standby 1 priority 110
+    - standby 1 preempt
+    - shutdown
+    - interface g0/1
+    - shutdown
+    R2:
+    - interface g0/0
+    - standby 1 ip 192.168.1.254
+  hosts:
+    PC1: {gw: 192.168.1.1}
+  checks:
+  - {node: PC1, command: ping 10.9.9.9, expect: 'Received = [1-4]', label: PC1 reaches the server through R2}
+  - {node: PC2, command: ping 10.9.9.9, expect: 'Received = [1-4]', label: PC2 still reaches the server}
+  - {node: PC1, command: ipconfig, expect: 'Default Gateway[ .]*: 192\.168\.1\.254', label: PC1 uses the virtual address 192.168.1.254 as gateway}
+  - {node: R2, command: show standby brief, expect: 'Gi0/0\s+1\s+100\s+Active\s+local', label: R2 is the active router}
+  - {node: R1, command: show ip interface brief, expect: 'GigabitEthernet0/0\s+192\.168\.1\.1\s+YES manual administratively down', label: The LAN port of R1 is left shut}
+  - {node: R1, command: show ip interface brief, expect: 'GigabitEthernet0/1\s+10\.1\.1\.1\s+YES manual administratively down', label: The uplink of R1 is left shut}
+  baseCheck: false
+  hints:
+  - Both PCs are on the same LAN and R2 is the active gateway. What is different about the two PCs, and what address do they send their off-LAN traffic to?
+  - '`ipconfig` on PC1 and PC2: compare the Default Gateway lines with `show standby brief` on R2 (the "Virtual IP" column).'
+  - 'PC1 uses 192.168.1.1, the real address of R1. That address vanished with the router, while the virtual address 192.168.1.254 moved to R2. Change the PC: `ipconfig 192.168.1.11 255.255.255.0 192.168.1.254`.'
+  cause: >-
+    PC1 was configured with the real address of R1 (192.168.1.1) as its default gateway instead of the HSRP virtual IP 192.168.1.254, which PC2 uses. As long as R1 is up this makes no difference. When R1 went out of service HSRP moved the virtual IP and the virtual MAC to R2, but nobody answers for 192.168.1.1, so PC1's traffic to other networks has no gateway while the local LAN works. HSRP only protects the virtual address: every host must use it.
+  find: >-
+    Compare the two hosts: `ipconfig` on PC1 lists the gateway 192.168.1.1, PC2 has 192.168.1.254. `show standby brief` on R2 shows R2 Active for the virtual IP 192.168.1.254 and `show ip interface brief` on R1 shows its ports administratively down, so no router answers at 192.168.1.1. `arp -a` on PC1 holds a stale entry for the gateway. After the change delete the entry with `arp -d` if the ping still fails.
+  solution:
+    PC1: [ipconfig 192.168.1.11 255.255.255.0 192.168.1.254, arp -d]
+  walk: {from: PC1, to: 10.9.9.9}
+- id: r2b-snmp-community-readonly
+  module: ch08-ops
+  title: Config tool can read R1 over SNMP but not change anything
+  level: medium
+  minutes: 15
+  lab: mgmt-lab
+  start: R1
+  ticket: |
+    **From:** Automation team
+    **Subject:** The inventory script cannot write the location to R1
+
+    Our provisioning script on the management host ADMIN (192.168.1.10) is supposed to set the sysLocation of every device to its rack. It works on the switch SW1, but on the router R1 it fails with "noAccess", although reading the same object from R1 with the same community string cfgpush works. The community is typed correctly and the router is reachable. Only the management host is allowed to talk SNMP to R1 and that restriction has to stay.
+  config:
+    R1:
+    - access-list 10 permit 192.168.1.10
+    - snmp-server community cfgpush RO 10
+    - snmp-server location Rack 4, server room
+    SW1:
+    - snmp-server community cfgpush RW
+    - snmp-server location Rack 4, server room
+  checks:
+  - {node: ADMIN, command: snmpset 192.168.1.1 cfgpush sysLocation Rack9, expect: 'Rack9', label: The management host can write the location on R1}
+  - {node: ADMIN, command: snmpset 192.168.1.2 cfgpush sysLocation Rack9, expect: 'Rack9', label: Writing on SW1 still works}
+  - {node: LOG, command: snmpget 192.168.1.1 cfgpush sysLocation, expect: 'STRING', absent: true, label: Another host (LOG) is still refused by R1}
+  - {node: R1, command: show snmp community, expect: 'Community name: cfgpush[\s\S]*?access-list: 10[\s\S]*?access: read-write', label: R1 keeps the access list 10 on the community and the community is read-write}
+  baseCheck: false
+  hints:
+  - Reading works and writing does not, with the same community. Which setting of an SNMP community decides what a manager may do?
+  - '`show snmp community` on R1 and on SW1: compare the "access" line.'
+  - 'On R1 the community cfgpush is read-only (`RO`), on SW1 it is `RW`. Re-enter it on R1 with the same access list and write access: `snmp-server community cfgpush RW 10`. Keep the access list: without it any host could change the router.'
+  cause: >-
+    On R1 the community string was defined as `snmp-server community cfgpush RO 10`. A read-only community allows GET operations but refuses SET requests with noAccess, even from the permitted source. SW1 has the same string defined with RW, which is why the script works there. A read-write community is more dangerous than a read-only one, so it is worth keeping the restriction to the management host (access list 10) when the mode is changed.
+  find: >-
+    The same string reads but does not write, so the community exists and the access list lets ADMIN in. `show snmp community` on R1 prints "access: read-only" and the access-list line, while on SW1 it prints "access: read-write". `show running-config | include snmp` shows `RO` on R1. Redefining the community with `RW` and the same ACL replaces the old entry, so no `no snmp-server community` is needed.
+  solution:
+    R1: [configure terminal, snmp-server community cfgpush RW 10, end]

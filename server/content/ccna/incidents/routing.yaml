@@ -1,0 +1,323 @@
+incidents:
+- id: rt-static-missing-return
+  module: ch06-static
+  title: PC1 cannot reach the internet, PC3 can
+  level: easy
+  minutes: 10
+  lab: route-lab
+  start: R2
+  ticket: |
+    **From:** Helpdesk
+    **Subject:** HQ LAN has no internet since the cleanup on R2
+
+    Somebody tidied the static routes on R2 (the router that connects us to the internet) this morning. Since then PC1 on the HQ LAN (192.168.1.0/24) cannot reach 8.8.8.8, but PC3 in the branch LAN (192.168.3.0/24) still can. PC1 can still ping PC3, its own gateway and even R2's address 10.0.12.2, so the cables and the HQ router look fine.
+  config:
+    R2:
+    - no ip route 192.168.1.0 255.255.255.0 10.0.12.1
+  checks:
+  - {node: PC1, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: PC1 reaches 8.8.8.8}
+  - {node: PC3, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: PC3 still reaches 8.8.8.8}
+  - {node: PC1, command: ping 192.168.3.10, expect: 'Received = [1-4]', label: PC1 still reaches PC3}
+  - {node: R2, command: show ip route static, expect: '192\.168\.1\.0/24 \[1/0\] via 10\.0\.12\.1', label: R2 has a specific static route back to 192.168.1.0/24 through R1}
+  - {node: R2, command: show ip route static, expect: '^S\*', absent: true, label: R2 has no default route (it is the internet side)}
+  hints:
+  - Think about the return path. A ping needs the request to arrive and the reply to find its way back. Which router sees the reply from 8.8.8.8 first, and what does it know about 192.168.1.10?
+  - '`tracert 8.8.8.8` from PC1 gets as far as R2 and then times out. On R2 run `show ip route 192.168.1.10` and compare it with `show ip route 192.168.3.10`.'
+  - 'R2 has a route back to 192.168.3.0/24 but none for 192.168.1.0/24. Add it with `ip route 192.168.1.0 255.255.255.0 10.0.12.1`: the next hop is R1 on the R1-R2 link.'
+  cause: The static route on R2 for the HQ LAN (192.168.1.0/24 via 10.0.12.1) was deleted. R1 still has a default route toward R2, so PC1's echo request reaches 8.8.8.8, but R2 has no route to 192.168.1.0/24 and no default route, so the reply is dropped. The result is a one-way path. PC3 is unaffected because R2 still has a route to 192.168.3.0/24.
+  find: 'Trace from PC1 (`tracert 8.8.8.8`) and see that the request gets to R2 and nothing comes back. On R2, `show ip route 192.168.1.10` answers "% Network not in table" while `show ip route 192.168.3.10` finds a static route, so the working LAN and the broken LAN differ exactly by that one route. `show ip route static` or `show running-config | include ip route` on R2 confirms it. Static routing is not automatic in both directions: every router on the way back needs its own route.'
+  solution:
+    R2: [configure terminal, ip route 192.168.1.0 255.255.255.0 10.0.12.1, end]
+  walk: {from: PC1, to: 8.8.8.8}
+- id: rt-static-mask-too-long
+  module: ch06-static
+  title: The scanner at 192.168.3.200 cannot reach the internet
+  level: hard
+  minutes: 25
+  lab: route-lab
+  start: R2
+  ticket: |
+    **From:** Branch office (Kim)
+    **Subject:** One device at the branch has no internet, the others do
+
+    PC3 (192.168.3.10) at the branch browses fine. The document scanner PC4 (192.168.3.200) cannot get to the internet: its cloud upload to 8.8.8.8 fails. It still reaches the HQ PC1 at 192.168.1.10 and PC3, and its address, mask and gateway were checked twice. Last week the ISP-side router R2 was "cleaned up", it is the only change we know of.
+  config:
+    R2:
+    - no ip route 192.168.3.0 255.255.255.0 10.0.23.2
+    - ip route 192.168.3.0 255.255.255.128 10.0.23.2
+  checks:
+  - {node: PC4, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: PC4 (192.168.3.200) reaches 8.8.8.8}
+  - {node: PC3, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: PC3 still reaches 8.8.8.8}
+  - {node: PC4, command: ping 192.168.1.10, expect: 'Received = [1-4]', label: PC4 still reaches the HQ PC1}
+  - {node: R2, command: show ip route static, expect: '192\.168\.3\.0/24 \[1/0\] via 10\.0\.23\.2', label: R2 routes the whole 192.168.3.0/24 through R3}
+  - {node: R2, command: show ip route static, expect: '/32|/25', absent: true, label: No host route or half-LAN workaround on R2}
+  hints:
+  - Same LAN, same gateway, same router configuration, but one host works and the other does not. What is different about 192.168.3.10 and 192.168.3.200 as far as a routing table is concerned?
+  - 'On R2 run `show ip route 192.168.3.10` and `show ip route 192.168.3.200`. One finds a route and the other says "Network not in table". Read the prefix length of the route that matches.'
+  - R2's static route for the branch LAN has the mask 255.255.255.128 (/25), which only covers 192.168.3.0-192.168.3.127. Replace it with `no ip route 192.168.3.0 255.255.255.128 10.0.23.2` and `ip route 192.168.3.0 255.255.255.0 10.0.23.2`.
+  cause: The static route on R2 for the branch LAN was re-entered with a /25 mask (255.255.255.128) instead of /24. It covers 192.168.3.0 to 192.168.3.127 only, so PC3 (.10) still gets replies back from the internet and PC4 (.200) does not, because 192.168.3.200 lies outside the prefix. R2 has no default route, so replies to .200 are dropped. PC4 can still reach the HQ because R3 and R1 use default routes and static routes of their own, which do not go through R2's table.
+  find: 'Compare the two hosts, not the two LANs. `tracert 8.8.8.8` from PC4 stops at R2. On R2, `show ip route 192.168.3.10` finds a route with a /25 mask, `show ip route 192.168.3.200` finds nothing, and `show ip route static` shows the 192.168.3.0/25 entry. The mask must cover the whole LAN: a /24 network needs 255.255.255.0. When one address of a subnet works and another does not, suspect a prefix that is too long.'
+  solution:
+    R2: [configure terminal, no ip route 192.168.3.0 255.255.255.128 10.0.23.2, ip route 192.168.3.0 255.255.255.0 10.0.23.2, end]
+  walk: {from: PC4, to: 8.8.8.8}
+- id: rt-floating-ad-too-low
+  module: ch06-static
+  title: Traffic to the branch LAN detours through R2
+  level: medium
+  minutes: 15
+  lab: ospf-lab
+  start: R1
+  ticket: |
+    **From:** Network team (Joel)
+    **Subject:** R1-R3 link idle, everything goes through R2
+
+    We added a "backup" static route on R1 last week so the branch LAN 192.168.3.0/24 stays reachable if OSPF ever fails on the direct R1-R3 link. Since then pings still work, but the monitoring shows the direct R1-R3 link carrying nothing and PC1 traffic to PC3 takes the long way through R2. Nothing is down. We expected the static route to be used only when the direct path is gone.
+  config:
+    R1:
+    - ip route 192.168.3.0 255.255.255.0 10.0.12.2 100
+  baseCheck: false
+  checks:
+  - {node: PC1, command: tracert 192.168.3.10, expect: '10\.0\.13\.2', label: PC1 reaches PC3 over the direct R1-R3 link}
+  - {node: R1, command: show ip route 192.168.3.0, expect: 'Known via "ospf 1"', label: R1 uses the OSPF route to 192.168.3.0/24}
+  - {node: R1, command: show running-config | include ip route, expect: 'ip route 192\.168\.3\.0 255\.255\.255\.0 10\.0\.12\.2 (11[1-9]|1[2-9][0-9]|2[0-5][0-9])$', label: The backup static route still exists, as a floating route with an AD above 110}
+  - {node: PC1, command: ping 192.168.3.10, expect: 'Received = [1-4]', label: PC1 still reaches PC3}
+  hints:
+  - A floating static route only stays out of the table if some other route to the same prefix is preferred. What decides the winner between an OSPF route and a static route for the same prefix?
+  - 'Run `show ip route 192.168.3.0` on R1 and read the "distance" in the output, then compare it with the distance OSPF routes have (`show ip protocols` lists it).'
+  - The static route was entered with administrative distance 100, which is lower than OSPF's 110, so it wins. Replace it with a higher distance, for example `no ip route 192.168.3.0 255.255.255.0 10.0.12.2 100` and `ip route 192.168.3.0 255.255.255.0 10.0.12.2 200`.
+  cause: The intended floating static route got an administrative distance of 100. A floating route must have a distance higher than the primary routing source, and OSPF routes have 110, so a static route with 100 beats the OSPF route to 192.168.3.0/24 and is installed. R1 now sends branch traffic through R2 (10.0.12.2), which still has an OSPF path to R3, so pings work and nothing is down. Only the path is wrong and the direct link is idle. With a distance of 200 the static route would stay hidden and appear only when the OSPF route disappears.
+  find: 'The tell-tale sign is a working network with the wrong path. `tracert 192.168.3.10` from PC1 goes via 10.0.12.2 instead of 10.0.13.2. `show ip route 192.168.3.0` on R1 reports "Known via static, distance 100", while `show ip ospf neighbor` shows the R1-R3 adjacency is FULL, so OSPF has a route and it is being outvoted. `show running-config | include ip route` shows the number at the end of the line. Choose the distance of the floating route relative to the other protocol (above 110 for OSPF).'
+  solution:
+    R1: [configure terminal, no ip route 192.168.3.0 255.255.255.0 10.0.12.2 100, ip route 192.168.3.0 255.255.255.0 10.0.12.2 200, end]
+  walk: {from: PC1, to: 192.168.3.10}
+- id: rt-host-route-dead-next-hop
+  module: ch06-path
+  title: HQ cannot reach the scanner at 192.168.3.200
+  level: easy
+  minutes: 10
+  lab: route-lab
+  start: R1
+  ticket: |
+    **From:** Helpdesk
+    **Subject:** HQ cannot reach one device at the branch
+
+    The branch scanner PC4 (192.168.3.200) is unreachable from HQ since a "quick test" on R1 yesterday: a ping from PC1 times out. The branch PC3 (192.168.3.10) in the very same LAN is reachable from HQ, and PC3 can use the scanner. The scanner's owner swears the device is healthy and was not touched.
+  config:
+    R1:
+    - ip route 192.168.3.200 255.255.255.255 192.168.1.99
+  baseCheck: false
+  checks:
+  - {node: PC1, command: ping 192.168.3.200, expect: 'Received = [1-4]', label: PC1 reaches the scanner PC4}
+  - {node: PC1, command: ping 192.168.3.10, expect: 'Received = [1-4]', label: PC1 still reaches PC3}
+  - {node: R1, command: show ip route static, expect: '192\.168\.3\.200', absent: true, label: The host route for the scanner is gone from R1}
+  - {node: R1, command: show ip route static, expect: '192\.168\.3\.0/24 \[1/0\] via 10\.0\.13\.2', label: The static route for the branch LAN is untouched}
+  hints:
+  - Two hosts in the same /24 take different paths from R1. Which routing rule picks the more specific one of two matching routes?
+  - 'On R1 compare `show ip route 192.168.3.200` with `show ip route 192.168.3.10`. One of them is not the 192.168.3.0/24 route.'
+  - 'R1 has a /32 host route for 192.168.3.200 whose next hop is 192.168.1.99, an unused address on the HQ LAN. It wins by longest prefix match and sends the scanner traffic to a host that does not exist. Remove it with `no ip route 192.168.3.200 255.255.255.255 192.168.1.99`.'
+  cause: A static host route `ip route 192.168.3.200 255.255.255.255 192.168.1.99` on R1, left over from a test, points the scanner's address at 192.168.1.99. That address is inside R1's connected 192.168.1.0/24, so the route is installed, but no device answers ARP for it. As a /32 it is more specific than the 192.168.3.0/24 route toward R3, so the longest prefix match always chooses it and every packet for 192.168.3.200 is dropped. Everything else in the same LAN is still forwarded normally.
+  find: '`tracert 192.168.3.200` from PC1 stops after the gateway, while `tracert 192.168.3.10` works. `show ip route 192.168.3.200` on R1 names a route with prefix /32 and next hop 192.168.1.99 instead of the /24 via 10.0.13.2, and `show ip route static` or `show running-config | include ip route` lists the host route. When a single host in a working subnet is unreachable, look for a more specific route (/32 or another longer prefix) before suspecting the host.'
+  solution:
+    R1: [configure terminal, no ip route 192.168.3.200 255.255.255.255 192.168.1.99, end]
+  walk: {from: PC1, to: 192.168.3.200}
+- id: rt-mutual-default-loop
+  module: ch06-path
+  title: Both sites lost the internet, but they still reach each other
+  level: hard
+  minutes: 30
+  lab: ospf-lab
+  start: R1
+  ticket: |
+    **From:** Helpdesk
+    **Subject:** No internet at both offices after two people "fixed" it
+
+    Yesterday PC1 (HQ) lost the internet, and two engineers each added a default route on the router in their own office. Since then nothing is better: both PC1 and PC3 (branch) cannot reach www.example.com or 8.8.8.8, and the replies talk about "TTL expired". PC1 and PC3 can still ping each other and the ISP says the link to R2 is healthy and R2 can reach the internet.
+  config:
+    R1:
+    - ip route 0.0.0.0 0.0.0.0 10.0.13.2
+    R3:
+    - ip route 0.0.0.0 0.0.0.0 10.0.13.1
+  baseCheck: false
+  checks:
+  - {node: PC1, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: PC1 reaches 8.8.8.8}
+  - {node: PC3, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: PC3 reaches 8.8.8.8}
+  - {node: PC1, command: ping 192.168.3.10, expect: 'Received = [1-4]', label: PC1 and PC3 still reach each other}
+  - {node: R1, command: show ip route, expect: 'O\*E2\s+0\.0\.0\.0/0', label: R1 uses the OSPF default route from R2}
+  - {node: R3, command: show ip route, expect: 'O\*E2\s+0\.0\.0\.0/0', label: R3 uses the OSPF default route from R2}
+  - {node: R1, command: show ip route, expect: '^S', absent: true, label: R1 has no static route, OSPF carries everything}
+  - {node: R3, command: show ip route, expect: '^S', absent: true, label: R3 has no static route, OSPF carries everything}
+  hints:
+  - 'Run `tracert 8.8.8.8` from PC1 and read the addresses of the hops carefully. Do they ever reach R2?'
+  - 'The trace alternates between 10.0.13.2 and 10.0.13.1, the two ends of the R1-R3 link. Check `show ip route` on both routers: where does each one believe the default route goes, and which protocol or source gave it?'
+  - 'R1 and R3 each have a static default route pointing to the other, and a static route (distance 1) beats the OSPF-learned default from R2 (distance 110, O*E2). Remove both: `no ip route 0.0.0.0 0.0.0.0 10.0.13.2` on R1 and `no ip route 0.0.0.0 0.0.0.0 10.0.13.1` on R3.'
+  cause: Two engineers each added a static default route on their own router, pointing at the other one (R1 to 10.0.13.2, R3 to 10.0.13.1). A static route has administrative distance 1 and replaces the OSPF default route that R2 originates (distance 110), so R1 and R3 now hand every internet-bound packet to each other and the packet circles until its TTL expires. Traffic between the two LANs is unaffected because it follows the more specific OSPF routes, which is why the network looks half healthy.
+  find: 'A loop shows up in a traceroute as the same two addresses repeating: 10.0.13.2, 10.0.13.1, 10.0.13.2, and so on. `show ip route` on R1 shows "S* 0.0.0.0/0 via 10.0.13.2" instead of the O*E2 route to R2, and R3 shows the mirror image. The fix is not to keep one static default but to remove both and let OSPF deliver the default route that R2 already originates. A default route should lead toward the exit, never toward another router that is itself looking for the exit.'
+  solution:
+    R1: [configure terminal, no ip route 0.0.0.0 0.0.0.0 10.0.13.2, end]
+    R3: [configure terminal, no ip route 0.0.0.0 0.0.0.0 10.0.13.1, end]
+  walk: {from: PC1, to: 8.8.8.8}
+- id: rt-static-exit-interface-isp
+  module: ch06-path
+  title: The branch cannot reach HQ, but the HQ users are fine
+  level: medium
+  minutes: 20
+  lab: wan
+  start: HQ
+  ticket: |
+    **From:** Tom (Branch office)
+    **Subject:** Branch users cannot reach HQ or the internet since the HQ change window
+
+    After the maintenance window on the HQ router a temporary static route "for the branch" was added to help with a migration test. Now the PCs at the branch (PC3) have no HQ shares and no internet. The router BR can still ping HQ's address on the WAN link, and the WAN link shows OSPF neighbour FULL on both ends. HQ users at 192.168.1.0/24 are fine and cannot reach the branch either.
+  config:
+    HQ:
+    - ip route 192.168.2.0 255.255.255.0 g0/1
+  baseCheck: false
+  checks:
+  - {node: PC1, command: ping 192.168.2.10, expect: 'Received = [1-4]', label: HQ (PC1) reaches the branch (PC3)}
+  - {node: PC3, command: ping 192.168.1.10, expect: 'Received = [1-4]', label: The branch (PC3) reaches HQ (PC1)}
+  - {node: PC3, command: curl http://www.example.com, expect: It works, label: The branch (PC3) opens www.example.com}
+  - {node: HQ, command: show ip route static, expect: '192\.168\.2\.0', absent: true, label: The temporary static route for the branch LAN is removed}
+  - {node: HQ, command: show ip route static, expect: '0\.0\.0\.0/0.*203\.0\.113\.2', label: The default route to the ISP is untouched}
+  - {node: HQ, command: show ip route ospf, expect: '192\.168\.2\.0/24.*10\.0\.12\.2', label: HQ learns the branch LAN from OSPF again}
+  hints:
+  - Both ends of the WAN link look healthy, so the problem is about where HQ sends the branch traffic. Which routes on HQ can match 192.168.2.0/24, and which one is chosen?
+  - '`show ip route 192.168.2.10` on HQ: through which interface does it go, and what is the source of the route (static or OSPF)? Compare with the WAN link to the branch (G0/2).'
+  - HQ has a static route for 192.168.2.0/24 whose exit interface is G0/1, the ISP link. A static route (distance 1) wins over the OSPF route (110), so branch-bound traffic is sent to the ISP and dropped. Remove it with `no ip route 192.168.2.0 255.255.255.0 g0/1` and OSPF takes over again.
+  cause: A temporary static route `ip route 192.168.2.0 255.255.255.0 GigabitEthernet0/1` was left on HQ, and its exit interface is the ISP link, not the WAN link to BR (G0/2). With a distance of 1 it replaces the OSPF route (110) to the same prefix. HQ forwards packets for the branch to the ISP, which has no route to private addresses and drops them, so replies from PC1 never reach the branch, and the branch gets no replies from HQ or from the internet, which return to HQ for translation before being forwarded to 192.168.2.0/24. BR and HQ still see each other on the /30 because that network is connected.
+  find: 'On HQ, `show ip route 192.168.2.0` shows "Known via static, distance 1 ... directly connected, via GigabitEthernet0/1", not the OSPF route through 10.0.12.2, so the router knows the right way but prefers a static route. `tracert 192.168.2.10` from PC1 goes to the ISP and stops, and the OSPF neighbour stays FULL, which is why the problem hides. `show ip route static` or `show running-config | include ip route` shows the leftover. A static route that names only an exit interface on a multi-access link makes the router ARP for every destination on that link, which the ISP will not answer for a private address.'
+  solution:
+    HQ: [configure terminal, no ip route 192.168.2.0 255.255.255.0 g0/1, end]
+  walk: {from: PC1, to: 192.168.2.10}
+- id: rt-ospf-asymmetric-cost
+  module: ch07-concepts
+  title: File copy from the branch is slow, the other direction is fast
+  level: hard
+  minutes: 25
+  lab: ospf-lab
+  start: R3
+  ticket: |
+    **From:** Network monitoring
+    **Subject:** R1-R3 link only busy in one direction
+
+    Users report that copying a file from HQ (PC1) to the branch (PC3) is fast, while the reverse direction, PC3 to PC1, is slow and shows a higher latency. Nothing is down and every ping works. The graphs show the direct R1-R3 link carrying traffic from R1 to R3 only, while the return traffic goes around through R2. A colleague did "something on R3 to prefer the other link" last week.
+  config:
+    R3:
+    - interface g0/1
+    - ip ospf cost 100
+  checks:
+  - {node: PC3, command: tracert 192.168.1.10, expect: '10\.0\.13\.1', label: PC3 reaches PC1 over the direct R1-R3 link}
+  - {node: R3, command: show ip route ospf, expect: '192\.168\.1\.0/24 \[110/2\] via 10\.0\.13\.1', label: R3 prefers the direct link to 192.168.1.0/24}
+  - {node: R3, command: show ip ospf interface g0/1, expect: 'Cost: 1$', label: R3 G0/1 has the same OSPF cost as R1 G0/2 (1)}
+  - {node: R1, command: show ip ospf interface g0/2, expect: 'Cost: 1$', label: R1 G0/2 cost is untouched}
+  - {node: R3, command: show ip route, expect: '^S', absent: true, label: No static route is used to steer the traffic}
+  hints:
+  - Traffic takes a different path in each direction. Each router chooses by itself. What does OSPF add up along a path, and where is that value configured?
+  - 'Compare `show ip route 192.168.3.0` on R1 (which path does it use?) with `show ip route 192.168.1.0` on R3. Then `show ip ospf interface brief` on R1 and R3: compare the Cost of the two ends of the R1-R3 link.'
+  - R3's G0/1 has an OSPF cost of 100 while R1's end of the same link has 1. The cost applies to outgoing traffic only, so R3 sends traffic to R1 via R2 (cost 2 total) and R1 still sends traffic to R3 over the direct link. On R3, under `interface g0/1`, enter `no ip ospf cost`.
+  cause: A manual `ip ospf cost 100` on R3's interface G0/1 makes the direct link to R1 expensive from R3's point of view. OSPF cost is per outgoing interface, so R1 still sees its own end at cost 1 and reaches R3 over the direct link, while R3's best path to 192.168.1.0/24 is the two-hop route through R2 (cost 2 instead of 101). The result is an asymmetric path, with all the usual side effects (latency differences and firewalls or NAT devices seeing only half of a conversation).
+  find: '`tracert` from PC1 to PC3 shows the direct path (10.0.13.2), but `tracert` from PC3 to PC1 shows 10.0.23.1 and 10.0.12.1, so the two directions differ. `show ip ospf interface brief` shows cost 100 on R3 Gi0/1 and 1 on R1 Gi0/2. OSPF cost has only local meaning in the outgoing direction, so the two ends of a link can disagree, which is a classic cause of asymmetric routing. Costs on both ends of a link should normally be the same.'
+  solution:
+    R3: [configure terminal, interface g0/1, no ip ospf cost, end]
+  walk: {from: PC3, to: 192.168.1.10}
+- id: rt-ospf-bandwidth-cost
+  module: ch07-concepts
+  title: The new QoS template moved the traffic to a longer path
+  level: medium
+  minutes: 20
+  lab: ospf-lab
+  start: R1
+  ticket: |
+    **From:** Network team (Joel)
+    **Subject:** Traffic between HQ and branch suddenly goes through R2
+
+    After we rolled out a standard QoS template to the routers last night, traffic between the HQ LAN and the branch LAN takes a detour through R2 in both directions. Everything works, but the R1-R3 link, a Gigabit fibre we installed ourselves, carries almost nothing and R2 is getting busy. Nobody changed any OSPF setting and `ip ospf cost` is not used anywhere in the template.
+  config:
+    R1:
+    - interface g0/2
+    - bandwidth 1000
+    R3:
+    - interface g0/1
+    - bandwidth 1000
+  baseCheck: false
+  checks:
+  - {node: PC1, command: tracert 192.168.3.10, expect: '10\.0\.13\.2', label: PC1 reaches PC3 over the direct R1-R3 link}
+  - {node: PC3, command: tracert 192.168.1.10, expect: '10\.0\.13\.1', label: PC3 reaches PC1 over the direct R1-R3 link}
+  - {node: R1, command: show ip ospf interface g0/2, expect: 'Cost: 1$', label: R1 G0/2 has an OSPF cost of 1 again}
+  - {node: R1, command: show running-config interface g0/2, expect: 'bandwidth', absent: true, label: The bandwidth statement is gone from R1 G0/2}
+  - {node: R3, command: show running-config interface g0/1, expect: 'bandwidth', absent: true, label: The bandwidth statement is gone from R3 G0/1}
+  - {node: R1, command: show running-config, expect: 'ip ospf cost', absent: true, label: The fix did not use a manual OSPF cost}
+  hints:
+  - OSPF cost is not typed in anywhere, yet it changed. What does OSPF use to compute the cost of an interface when there is no `ip ospf cost`?
+  - '`show ip ospf interface g0/2` on R1 shows a cost far above 1. Check `show running-config interface g0/2` for an interface setting that the QoS template might have added. Compare it with the real speed of the port.'
+  - The template put `bandwidth 1000` (1 Mbit/s) on R1 G0/2 and R3 G0/1. OSPF divides the reference bandwidth (100 Mbit/s) by this value and gets cost 100. Under both interfaces, enter `no bandwidth` to return to the real value (cost 1).
+  cause: The `bandwidth` command does not change the speed of a port, it only sets the value that routing protocols and QoS use. OSPF derives its interface cost from it as reference bandwidth (100 Mbit/s by default) divided by the interface bandwidth, so `bandwidth 1000` (kbit/s, that is 1 Mbit/s) gives a cost of 100 on both ends of the R1-R3 link. The path through R2 (cost 1+1=2) is now cheaper than the direct link (100), so the traffic detours in both directions although the link is healthy.
+  find: 'Compare `show ip ospf interface brief` before and after the change: cost 100 on R1 Gi0/2 and R3 Gi0/1 and 1 elsewhere. There is no `ip ospf cost` line, so look at `show running-config interface g0/2` and find `bandwidth 1000`. `show interfaces g0/2` on real IOS shows BW 1000 Kbit/sec, but the line speed stays 1000 Mb/s. The bandwidth command is a documentation and metric value, so fix the cause with `no bandwidth` instead of covering it up with a manual `ip ospf cost`.'
+  solution:
+    R1: [configure terminal, interface g0/2, no bandwidth, end]
+    R3: [configure terminal, interface g0/1, no bandwidth, end]
+  walk: {from: PC1, to: 192.168.3.10}
+- id: rt-ospf-area-mismatch
+  module: ch07-concepts
+  title: No alarms, but the R1-R3 link is never used
+  level: medium
+  minutes: 20
+  lab: ospf-lab
+  start: R3
+  ticket: |
+    **From:** Network monitoring
+    **Subject:** R1 and R3 are not neighbours any more
+
+    After the R3 "OSPF tidy-up" (the broad network statement was split into one statement per link) the monitoring raises that R3 has lost its OSPF neighbour R1. All pings still work, because traffic between PC1 and PC3 is now going through R2, but if either R2 link fails the sites lose each other. The link R1-R3 is up/up and R1 has not been changed.
+  config:
+    R3:
+    - router ospf 1
+    - no network 10.0.0.0 0.255.255.255 area 0
+    - network 10.0.23.0 0.0.0.3 area 0
+    - network 10.0.13.0 0.0.0.3 area 1
+  baseCheck: false
+  checks:
+  - {node: R3, command: show ip ospf neighbor, expect: '1\.1\.1\.1\s+1\s+FULL', label: R3 has a FULL OSPF adjacency with R1}
+  - {node: R1, command: show ip ospf neighbor, expect: '3\.3\.3\.3\s+1\s+FULL', label: R1 has a FULL OSPF adjacency with R3}
+  - {node: R3, command: show ip ospf interface brief, expect: 'Gi0/1\s+1\s+0\s', label: R3 G0/1 is in area 0}
+  - {node: PC1, command: tracert 192.168.3.10, expect: '10\.0\.13\.2', label: PC1 reaches PC3 over the direct R1-R3 link}
+  - {node: R3, command: show ip route, expect: '^S', absent: true, label: No static route is used to work around it}
+  hints:
+  - Two OSPF routers must agree on a few things before they become neighbours. Which of these could the "tidy-up" on R3 have changed without touching the interface?
+  - '`show ip ospf interface brief` on R1 and R3: compare the Area column of the R1-R3 link on both sides. The log on a real router would also say that a packet with a wrong area ID was received.'
+  - The network statement for 10.0.13.0/30 on R3 puts the interface in area 1, while R1 uses area 0. Under `router ospf 1` on R3 use `no network 10.0.13.0 0.0.0.3 area 1` and `network 10.0.13.0 0.0.0.3 area 0`.
+  cause: When R3's broad network statement was split into per-link statements, the one for the R1-R3 link was typed with area 1 instead of area 0. OSPF neighbours must be in the same area on their shared link, so R3 ignores R1's hellos (and R1 ignores R3's), no adjacency forms, and the link carries no OSPF traffic. R1 and R3 still learn each other's networks through R2, so nothing visible fails until a link to R2 goes down.
+  find: '`show ip ospf neighbor` on R3 lists only R2 (2.2.2.2), and R1 lists only R2 too. `show ip ospf interface brief` shows R3 Gi0/1 in area 1 and R1 Gi0/2 in area 0. `show ip protocols` on R3 shows the statement `10.0.13.0 0.0.0.3 area 1`. A hidden fault like this is detected by redundancy that is not used: always check that the number of neighbours matches the number of links. Area mismatch is only one of the things that must match (hello and dead timers, subnet and mask, area ID, authentication, stub flags).'
+  solution:
+    R3: [configure terminal, router ospf 1, no network 10.0.13.0 0.0.0.3 area 1, network 10.0.13.0 0.0.0.3 area 0, end]
+  walk: {from: PC1, to: 192.168.3.10}
+- id: rt-ospf-lan-not-advertised
+  module: ch07-concepts
+  title: The branch PC can only reach its own gateway
+  level: easy
+  minutes: 10
+  lab: ospf-lab
+  start: R3
+  ticket: |
+    **From:** Helpdesk
+    **Subject:** PC3 is isolated, pings from HQ come back with TTL expired
+
+    After a "config cleanup" on the branch router R3, PC3 (192.168.3.10) cannot reach HQ (PC1), the internet, or even R1, only its gateway 192.168.3.1. From PC1 a ping to PC3 does not simply time out, the reply says "TTL expired in transit". All the router-to-router links are up and the routers all show OSPF neighbours.
+  config:
+    R3:
+    - router ospf 1
+    - no network 192.168.3.0 0.0.0.255 area 0
+  checks:
+  - {node: PC1, command: ping 192.168.3.10, expect: 'Received = [1-4]', label: PC1 reaches PC3}
+  - {node: PC3, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: PC3 reaches 8.8.8.8}
+  - {node: R1, command: show ip route ospf, expect: 'O\s+192\.168\.3\.0/24', label: R1 learns the branch LAN through OSPF}
+  - {node: R3, command: show ip protocols, expect: 'Passive Interface\(s\):\s+GigabitEthernet0/0', label: The R3 LAN interface is still passive}
+  - {node: R3, command: show ip route, expect: '^S', absent: true, label: No static route is used instead of OSPF}
+  hints:
+  - The adjacencies are fine, so the routers talk to each other. What does R1 know about 192.168.3.0/24?
+  - '`show ip route` on R1 has no OSPF route to 192.168.3.0/24, but R3 has its LAN connected. Under `show ip protocols` on R3, check the list "Routing for Networks" and `show ip ospf interface brief`: is Gi0/0 listed?'
+  - R3 no longer has a network statement that covers 192.168.3.1. Add it with `router ospf 1`, `network 192.168.3.0 0.0.0.255 area 0`. The interface is already passive, which is right: it advertises the network without sending hellos to PCs.
+  cause: The `network 192.168.3.0 0.0.0.255 area 0` statement was removed from R3's OSPF process. The network command is what makes the router run OSPF on an interface and advertise its connected network, so R3 no longer announces the branch LAN. The adjacencies with R1 and R2 are unaffected, because the link networks are still covered by 10.0.0.0/8, but R1 and R2 have no route to 192.168.3.0/24. R1 has a default route to R2, so packets to PC3 go to R2, then to the ISP, and are sent back by the ISP's summary route 192.168.0.0/16 until the TTL expires. PC3's own traffic is dropped on the way back for the same reason.
+  find: 'From PC1 `tracert 192.168.3.10` goes through R2 to 203.0.113.1 and bounces between R2 and the ISP, a sign that the network is missing in the routing tables. `show ip route` on R1 lacks "O 192.168.3.0/24", while `show ip ospf neighbor` shows everything FULL. On R3 the `show ip protocols` list "Routing for Networks" has no statement for 192.168.3.0 and `show ip ospf interface brief` no Gi0/0. Always check on the originating router whether the network is in OSPF at all, before looking at the other routers.'
+  solution:
+    R3: [configure terminal, router ospf 1, network 192.168.3.0 0.0.0.255 area 0, end]
+  walk: {from: PC1, to: 192.168.3.10}

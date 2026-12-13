@@ -1,0 +1,636 @@
+incidents:
+# ======================= ch10-rf: access points joining the controller =======================
+- id: rf-ap-port-shutdown
+  module: ch10-rf
+  title: The corridor access point went dark after the cabling job
+  level: easy
+  minutes: 10
+  lab: wlc-lab
+  start: SW1
+  ticket: |
+    **From:** Facilities helpdesk
+    **Subject:** No Wi-Fi in the second-floor corridor since this morning
+
+    The electricians finished the ceiling work in the corridor yesterday evening and re-fitted the ceiling access point (AP1). Since then there is no signal at all there: the Contoso SSID has disappeared from phones standing right under it. The wired desks nearby are fine. On the controller, AP1 is not in the AP list any more. Nobody has touched the controller.
+  config:
+    SW1:
+    - interface fa0/2
+    - shutdown
+    - exit
+  checks:
+  - {node: WLC, command: show ap summary, expect: '^AP1\s+2\s+AIR-AP', label: AP1 has joined the controller again}
+  - {node: SW1, command: show running-config interface fa0/2, expect: '^ switchport access vlan 99$', label: The AP port is still an access port in VLAN 99}
+  - {node: SW1, command: show running-config interface fa0/2, expect: '^ shutdown$', absent: true, label: The AP port is not administratively down}
+  hints:
+  - A lightweight AP only works while it can reach its controller over CAPWAP. First ask whether the AP has any link at all.
+  - '`show ap summary` on the WLC lists only joined APs. On AP1, `show capwap` shows what state it is in. Then look at the switch port AP1 is cabled to (`show interfaces status` on SW1).'
+  - SW1 Fa0/2 is administratively down. Enter `interface fa0/2` and `no shutdown`, then check `show ap summary` on the WLC.
+  cause: Fa0/2, the switch port that feeds AP1, was shut down while the cable was being re-run and nobody re-enabled it. With no link the AP cannot get to the WLC at 10.0.99.10, so the CAPWAP join never happens; with no joined AP the controller cannot radiate any WLAN, and clients see no SSID at all.
+  find: Work from the controller outwards. `show ap summary` on the WLC does not list AP1, and `show capwap` on AP1 reports it is stuck in discovery. Everything above the AP (WLC, trunk, router) is shared with the wired network that works, so look at the one thing only the AP uses, its access port. `show interfaces status` on SW1 shows Fa0/2 as disabled, and `show running-config interface fa0/2` shows the `shutdown` line.
+  solution:
+    SW1: [configure terminal, interface fa0/2, no shutdown, end]
+- id: rf-ap-staff-vlan
+  module: ch10-rf
+  title: The new AP port got the staff profile and the AP will not join
+  level: easy
+  minutes: 10
+  lab: wlc-lab
+  start: SW1
+  ticket: |
+    **From:** Site engineer
+    **Subject:** AP1 does not show up on the controller after the patch-panel move
+
+    We moved AP1 to a different patch-panel position last night, and the port profile "staff desks" was applied to the new switch port by mistake instead of the AP profile. The AP has power (its LED is on) and the switch port shows a link light, but the WLC does not list it. Wired staff PCs in the same closet are fine.
+  config:
+    SW1:
+    - interface fa0/2
+    - switchport access vlan 10
+    - exit
+  checks:
+  - {node: WLC, command: show ap summary, expect: '^AP1\s+2\s+AIR-AP', label: AP1 has joined the controller again}
+  - {node: SW1, command: show running-config interface fa0/2, expect: '^ switchport access vlan 99$', label: The AP port is back in the management VLAN 99}
+  - {node: SW1, command: show vlan brief, expect: '^10\s+STAFF\s+active\s+Fa0/4', label: The staff PC port Fa0/4 is still in VLAN 10}
+  hints:
+  - The AP has link and power, so the cable and the switch port are alive. A link is not enough for the AP to find its controller.
+  - The AP and the WLC sit in the same management subnet, 10.0.99.0/24. Which VLAN is the AP's switch port in? `show vlan brief` or `show interfaces fa0/2 switchport` on SW1.
+  - Fa0/2 was put in VLAN 10 (STAFF, 10.0.10.0/24). Put it back in the management VLAN with `switchport access vlan 99`.
+  cause: Fa0/2 was moved into VLAN 10 (STAFF). AP1 keeps its static address 10.0.99.21/24, but its frames now land in the staff VLAN, where nobody answers for 10.0.99.10, so its CAPWAP discovery never reaches the WLC. The port is up and the link light is on, which is why it looks healthy.
+  find: Up, powered and not joined means a layer 2 or layer 3 problem between the AP and the WLC. `show capwap` on AP1 shows discovery with an address in 10.0.99.0/24. The WLC port is in VLAN 99, so check the AP's port the same way with `show vlan brief`; Fa0/2 is listed under VLAN 10 instead of 99. A ping from AP1 to 10.0.99.10 fails while the staff PC in VLAN 10 is untouched.
+  solution:
+    SW1: [configure terminal, interface fa0/2, switchport access vlan 99, end]
+- id: rf-ap-trunk-template
+  module: ch10-rf
+  title: AP port copied from the branch template, AP never joins
+  level: medium
+  minutes: 15
+  lab: wlc-lab
+  start: SW1
+  ticket: |
+    **From:** Network team lead
+    **Subject:** AP1 will not join, switch port was "standardised"
+
+    As part of a clean-up, the access-layer standard was changed so that every port that faces an access point is a trunk, "because the FlexConnect sites need it". The standard config was pasted onto AP1's port during last night's change window. AP1 is powered, its port is up and shows as a trunk, VLAN 99 is in the allowed list, and still the controller does not list it. The previous config of that port was lost.
+  config:
+    SW1:
+    - interface fa0/2
+    - switchport mode trunk
+    - switchport trunk allowed vlan 10,99
+    - exit
+  checks:
+  - {node: WLC, command: show ap summary, expect: '^AP1\s+2\s+AIR-AP', label: AP1 has joined the controller again}
+  - {node: SW1, command: show running-config interface fa0/2, expect: '^ switchport mode access$', label: 'The AP port is an access port (AP in local mode)'}
+  - {node: SW1, command: show interfaces trunk, expect: '^Fa0/2\s', absent: true, label: Fa0/2 is no longer a trunk}
+  hints:
+  - 'A lightweight AP in local mode sends its frames untagged. Ask yourself what a switch does with untagged frames that arrive on a trunk.'
+  - '`show interfaces trunk` on SW1 lists Fa0/2 with a native VLAN. Which VLAN is that, and which VLAN does the WLC live in?'
+  - The untagged AP traffic lands in the native VLAN 1, not in VLAN 99. A local-mode AP needs an access port in the management VLAN. Under `interface fa0/2` use `switchport mode access` and `switchport access vlan 99`.
+  cause: The trunk template allows VLAN 99 but its native VLAN is still 1. A local-mode lightweight AP does not tag its CAPWAP traffic, so every frame it sends arrives untagged on the trunk and is placed in VLAN 1. The WLC is in VLAN 99, so the AP can never reach it. Only a FlexConnect or autonomous AP serving several VLANs needs a trunk.
+  find: The port is up, it trunks and VLAN 99 is allowed, so the usual checks pass. `show interfaces trunk` on SW1 shows Fa0/2 with native VLAN 1. That is the clue, because AP1 sends untagged frames and an untagged frame belongs to the native VLAN. The WLC's own port (Gi0/1) is an access port in VLAN 99, so the two never share a VLAN. Setting the port back to access mode in VLAN 99 (or, less cleanly, making 99 the native VLAN) joins them.
+  solution:
+    SW1: [configure terminal, interface fa0/2, switchport mode access, switchport access vlan 99, end]
+- id: rf-vlan99-deleted
+  module: ch10-rf
+  title: All wireless gone after the VLAN clean-up
+  level: hard
+  minutes: 25
+  lab: wlc-lab
+  start: SW1
+  ticket: |
+    **From:** Service desk
+    **Subject:** P1: no Wi-Fi anywhere, controller web page not reachable either
+
+    At 07:50 nobody on the wireless network could reach anything and the WLC web GUI went away. Staff on the wired VLAN 10 are fine, the router is up and its interfaces show up/up. Last night's change was the "tidy up unused VLANs" job, which removed every VLAN that had no name starting with a department. The change ticket says "no impact expected, all ports verified".
+  config:
+    SW1:
+    - no vlan 99
+  checks:
+  - {node: WLC, command: show ap summary, expect: '^AP1\s+2\s+AIR-AP', label: AP1 has joined the controller again}
+  - {node: SW1, command: show vlan brief, expect: '^99\s+MGMT\s+active\s+Fa0/2, Fa0/3, Gi0/1', label: VLAN 99 (MGMT) exists again with the AP, RADIUS and WLC ports in it}
+  - {node: SW1, command: show interfaces trunk, expect: '^Gi0/2\s+on\s+802\.1q\s+trunking', label: The router trunk is untouched}
+  - {node: R1, command: ping 10.0.99.10, expect: 'Success rate is [1-9]', label: R1 reaches the WLC again}
+  hints:
+  - The wired staff VLAN works, so the router and the trunk are fine. What do the AP, the WLC and the RADIUS server have in common on the switch?
+  - '`show vlan brief` on SW1: look for VLAN 99, and for where the ports Fa0/2, Fa0/3 and Gi0/1 are listed. `show interfaces status` shows what state those ports are in.'
+  - 'VLAN 99 was deleted. The ports kept `switchport access vlan 99` but a port in a non-existent VLAN is inactive, so the AP, the WLC and the RADIUS server are all cut off. Recreate it: `vlan 99`, `name MGMT`.'
+  cause: The clean-up deleted VLAN 99 (MGMT) from the switch database. The access ports of the WLC (Gi0/1), AP1 (Fa0/2) and the RADIUS server (Fa0/3) still carry `switchport access vlan 99` in their configuration, but a port whose VLAN does not exist is placed in the inactive state and forwards nothing. The AP loses the controller, the controller loses the router and the RADIUS server, and the router's 10.0.99.0/24 sub-interface has nothing to talk to. VLAN 10 is untouched, which is why wired staff notice nothing.
+  find: One shared dependency explains three dead ports at once. `show interfaces status` shows Gi0/1, Fa0/2 and Fa0/3 as inactive, and `show vlan brief` has no VLAN 99 at all. `show running-config interface fa0/2` still shows `switchport access vlan 99`, so nothing was reconfigured on the ports. Recreating the VLAN with its name MGMT brings every port back with its old config, and the AP then re-joins by itself.
+  solution:
+    SW1: [configure terminal, vlan 99, name MGMT, end]
+  walk: {from: PC1, to: 10.0.99.10}
+
+# ======================= ch10-security: WLAN and WPA settings on the controller =======================
+- id: sec-ssid-typo
+  module: ch10-security
+  title: Phones see the staff network under a slightly wrong name
+  level: easy
+  minutes: 10
+  lab: wlc-lab
+  start: WLC
+  ticket: |
+    **From:** Helpdesk
+    **Subject:** New staff WLAN is visible but phones do not auto-connect
+
+    The new staff WPA2 network went live this morning. Company phones are pushed a profile for the SSID "Contoso-Staff" and should join on their own. They do not, and users who look in the Wi-Fi list see a network named almost the same, which they cannot join with the usual passphrase because it does not match the saved profile. The WLAN shows as enabled on the controller and the AP is joined.
+  run:
+  - [WLC, config interface create staff 10]
+  - [WLC, config interface address dynamic-interface staff 10.0.10.5 255.255.255.0 10.0.10.1]
+  - [WLC, config wlan create 1 STAFF Contoso-Satff]
+  - [WLC, config wlan interface 1 staff]
+  - [WLC, config wlan security wpa akm 802.1x disable 1]
+  - [WLC, config wlan security wpa akm psk enable 1]
+  - [WLC, config wlan security wpa akm psk set-key ascii Welcome2Contoso 1]
+  - [WLC, config wlan enable 1]
+  baseCheck: false
+  checks:
+  - {node: WLC, command: show wlan 1, expect: '^Network Name \(SSID\)\.+ Contoso-Staff$', label: The SSID is spelled Contoso-Staff}
+  - {node: WLC, command: show wlan 1, expect: '^Status\.+ Enabled$', label: The WLAN is enabled}
+  - {node: WLC, command: show wlan 1, expect: '^Interface\.+ staff$', label: The WLAN still maps to the staff interface}
+  - {node: WLC, command: show wlan 1, expect: '^ +PSK\.+ Enabled$', label: It still uses WPA2-PSK}
+  - {node: WLC, command: show wlan summary, expect: 'Contoso-Satff', absent: true, label: The misspelled WLAN is gone}
+  hints:
+  - The WLAN works, so the settings are probably right. Compare what the phones expect with what the controller broadcasts, character by character.
+  - '`show wlan summary` and `show wlan 1` show the SSID (the "Network Name"). The profile name is only a label for administrators, clients never see it.'
+  - The SSID is typed "Contoso-Satff". The SSID cannot be changed while keeping the WLAN on the CLI used here, so delete WLAN 1 and create it again with the right SSID and the same interface, PSK key management and key, then enable it.
+  cause: When the WLAN was created, the SSID was typed with two letters swapped (Contoso-Satff). The controller broadcasts exactly what is configured, the phones' saved profile looks for Contoso-Staff, and an SSID is matched byte for byte, so the profile never matches and auto-join never starts. The profile name (STAFF) is correct, which is why the controller listing looks right at a glance.
+  find: Look at what is on air, not at what you meant to configure. `show wlan summary` prints "profile / SSID" and the SSID reads Contoso-Satff. The WLC GUI (WLANs, edit, General) lets you retype the SSID in place; on the CLI used here the WLAN has to be deleted and rebuilt with the right SSID, interface and key. Always rebuild exactly the same security settings, then enable the WLAN last.
+  solution:
+    WLC:
+    - config wlan delete 1
+    - config wlan create 1 STAFF Contoso-Staff
+    - config wlan interface 1 staff
+    - config wlan security wpa akm 802.1x disable 1
+    - config wlan security wpa akm psk enable 1
+    - config wlan security wpa akm psk set-key ascii Welcome2Contoso 1
+    - config wlan enable 1
+- id: sec-wlan-left-disabled
+  module: ch10-security
+  title: Staff Wi-Fi vanished after the key rotation
+  level: easy
+  minutes: 10
+  lab: wlc-lab
+  start: WLC
+  ticket: |
+    **From:** IT manager
+    **Subject:** The staff SSID has disappeared since the passphrase change
+
+    The wireless team rotated the passphrase of the staff network (Contoso-Staff) last night after an employee left. Since then the SSID is not visible on any phone or laptop, while the guest network of a neighbouring office still shows. The access point is online on the controller and the wired network is fine. The wireless team says the new key was entered correctly.
+  run:
+  - [WLC, config interface create staff 10]
+  - [WLC, config interface address dynamic-interface staff 10.0.10.5 255.255.255.0 10.0.10.1]
+  - [WLC, config wlan create 1 STAFF Contoso-Staff]
+  - [WLC, config wlan interface 1 staff]
+  - [WLC, config wlan security wpa akm 802.1x disable 1]
+  - [WLC, config wlan security wpa akm psk enable 1]
+  - [WLC, config wlan security wpa akm psk set-key ascii Welcome2Contoso 1]
+  - [WLC, config wlan enable 1]
+  - [WLC, config wlan disable 1]
+  - [WLC, config wlan security wpa akm psk set-key ascii Autumn2Contoso 1]
+  baseCheck: false
+  checks:
+  - {node: WLC, command: show wlan 1, expect: '^Status\.+ Enabled$', label: WLAN 1 is enabled}
+  - {node: WLC, command: show ap summary, expect: '^AP1\s+2\s+AIR-AP', label: AP1 is still joined}
+  - {node: WLC, command: show wlan 1, expect: '^ +PSK\.+ Enabled$', label: It still uses WPA2-PSK}
+  - {node: WLC, command: show wlan 1, expect: '^ +PSK key\.+ set', label: A PSK key is set}
+  hints:
+  - A WLAN that is not on the air cannot be seen by anyone. A controller refuses some changes to a WLAN while it is enabled. What do you do to work around that, and what must you remember afterwards?
+  - '`show wlan summary` lists every WLAN with its status. Look at the Status column of the staff WLAN.'
+  - 'WLAN 1 is Disabled: the key was changed with the WLAN switched off and it was never switched on again. `config wlan enable 1` (or Enabled in the GUI).'
+  cause: The controller only lets you change a WLAN's security settings while the WLAN is disabled, so the passphrase change was done as disable, set-key, and then the last step, enable, was forgotten. With the WLAN disabled the APs stop beaconing for that SSID and it vanishes from every client's list, even though the configuration is complete and correct.
+  find: Start at the WLAN list. `show wlan summary` shows the status of WLAN 1 as Disabled. `show wlan 1` confirms that the PSK is set and the interface is right, so nothing else needs touching. `config wlan enable 1` and a check that the SSID returns finish the job, and saving the configuration keeps it after a reboot.
+  solution:
+    WLC: [config wlan enable 1]
+- id: sec-wlan-wrong-interface
+  module: ch10-security
+  title: Staff join the Wi-Fi but never get an address
+  level: medium
+  minutes: 15
+  lab: wlc-lab
+  start: WLC
+  ticket: |
+    **From:** Helpdesk
+    **Subject:** Staff laptops connect to Contoso-Staff, then show "no internet"
+
+    Since the wireless go-live, staff laptops join the Contoso-Staff WLAN without any error (the passphrase works) but then sit on a 169.254.x.x address or "connected, no internet". The controller shows the AP joined and the WLAN enabled. Wired staff in VLAN 10 get their addresses from DHCP normally. The guest network of the same controller was built from the same steps last week.
+  run:
+  - [WLC, config interface create staff 10]
+  - [WLC, config interface address dynamic-interface staff 10.0.10.5 255.255.255.0 10.0.10.1]
+  - [WLC, config interface create guest 20]
+  - [WLC, config interface address dynamic-interface guest 10.0.20.5 255.255.255.0 10.0.20.1]
+  - [WLC, config wlan create 1 STAFF Contoso-Staff]
+  - [WLC, config wlan interface 1 guest]
+  - [WLC, config wlan security wpa akm 802.1x disable 1]
+  - [WLC, config wlan security wpa akm psk enable 1]
+  - [WLC, config wlan security wpa akm psk set-key ascii Welcome2Contoso 1]
+  - [WLC, config wlan enable 1]
+  baseCheck: false
+  checks:
+  - {node: WLC, command: show wlan 1, expect: '^Interface\.+ staff$', label: WLAN 1 maps to the staff interface (VLAN 10)}
+  - {node: WLC, command: show interface summary, expect: '^staff\s+1\s+10\s+10\.0\.10\.5\s+Dynamic', label: The staff dynamic interface is VLAN 10 with 10.0.10.5}
+  - {node: WLC, command: show wlan 1, expect: '^Status\.+ Enabled$', label: WLAN 1 is enabled}
+  - {node: WLC, command: show wlan 1, expect: '^ +PSK\.+ Enabled$', label: It still uses WPA2-PSK}
+  - {node: WLC, command: show interface summary, expect: '^guest\s+1\s+20\s+10\.0\.20\.5', label: The guest interface is untouched}
+  hints:
+  - Authentication works (the key is right), so the problem is what happens after the client is admitted. Where does the controller drop the client's traffic onto the wired network?
+  - A WLAN is bound to a controller interface, and an interface to a VLAN. `show wlan 1` shows the interface; `show interface summary` shows its VLAN.
+  - 'WLAN 1 is mapped to the guest interface (VLAN 20), which the switch trunk does not even carry. Map it to staff (VLAN 10): the WLAN must be disabled to change it: `config wlan disable 1`, `config wlan interface 1 staff`, `config wlan enable 1`.'
+  cause: The staff WLAN was created by copying the guest WLAN's steps and the interface step kept the value guest. Clients authenticate fine, because that is done by the WLAN's security settings, but their traffic is bridged onto VLAN 20, which the uplink trunk (VLANs 10 and 99 only) does not carry and which has no DHCP scope. The clients therefore never get an address.
+  find: Split the problem into authentication (works, clients join) and connectivity. In the WLC, `show wlan 1` lists the interface the WLAN uses. It says guest, and `show interface summary` shows that guest is VLAN 20. Staff should use the dynamic interface staff in VLAN 10 with the gateway 10.0.10.1. Disable the WLAN, change its interface and enable it again; the GUI does the same in one Apply.
+  solution:
+    WLC: [config wlan disable 1, config wlan interface 1 staff, config wlan enable 1]
+- id: sec-radius-ip-typo
+  module: ch10-security
+  title: 802.1X login to the corporate SSID always times out
+  level: medium
+  minutes: 20
+  lab: wlc-lab
+  start: WLC
+  ticket: |
+    **From:** Helpdesk
+    **Subject:** Contoso-Corp: "can't connect to this network" for everyone
+
+    The new corporate WLAN (WPA2-Enterprise, logins with domain accounts) is live for the first users. Every attempt fails after a long delay, whatever the account. The staff WPA2-PSK network on the same AP works. The RADIUS administrator says that the RADIUS server (10.0.99.50) is up and that its log shows no authentication requests from the controller at all, neither accepted nor rejected.
+  run:
+  - [WLC, config interface create staff 10]
+  - [WLC, config interface address dynamic-interface staff 10.0.10.5 255.255.255.0 10.0.10.1]
+  - [WLC, config radius auth add 1 10.0.99.5 1812 ascii Sh4redSecret]
+  - [WLC, config wlan create 2 CORP Contoso-Corp]
+  - [WLC, config wlan interface 2 staff]
+  - [WLC, config wlan radius_server auth add 2 1]
+  - [WLC, config wlan enable 2]
+  baseCheck: false
+  checks:
+  - {node: WLC, command: show radius summary, expect: '^1\s+NM\s+10\.0\.99\.50\s+1812', label: 'RADIUS server 1 is 10.0.99.50, port 1812'}
+  - {node: WLC, command: show wlan 2, expect: 'Authentication\.+ 1 10\.0\.99\.50 1812', label: WLAN 2 authenticates against that server}
+  - {node: WLC, command: show wlan 2, expect: '^ +802\.1x\.+ Enabled$', label: WLAN 2 still uses 802.1X}
+  - {node: WLC, command: show wlan 2, expect: '^ +PSK\.+ Disabled$', label: The enterprise WLAN was not switched to a pre-shared key}
+  - {node: WLC, command: show wlan 2, expect: '^Status\.+ Enabled$', label: WLAN 2 is enabled}
+  hints:
+  - If the RADIUS server's log is empty, the requests are not arriving. Either they are not sent, or they are sent to the wrong place.
+  - '`show radius summary` on the WLC lists the configured servers and `show wlan 2` the server index the WLAN uses. Compare the address with the real server, then use `ping <ip>` on the WLC to test it.'
+  - 'Server index 1 points to 10.0.99.5, one digit short. Delete it with `config radius auth delete 1` and add it again with the right address: `config radius auth add 1 10.0.99.50 1812 ascii <secret>` (the WLAN keeps using index 1).'
+  cause: The RADIUS server was entered as 10.0.99.5 instead of 10.0.99.50. The WLAN is correctly set up for WPA2-Enterprise and does use server index 1, but the controller sends every Access-Request to an address where nothing listens, so the client's EAP exchange times out. The real server never sees a request, which matches its empty log.
+  find: Authentication has three parts. The WLAN's policy (802.1X on), the AAA server list (index, IP, port, shared secret) and the link to the server. `show wlan 2` shows 802.1X enabled and server 1, so the WLAN is fine. `show radius summary` shows 10.0.99.5 and a ping from the WLC to that address gets no reply, while 10.0.99.50 answers. Replace the server entry; the shared secret must match the one on the server, so re-enter it.
+  solution:
+    WLC: [config radius auth delete 1, config radius auth add 1 10.0.99.50 1812 ascii Sh4redSecret]
+- id: sec-wpa3-only-legacy
+  module: ch10-security
+  title: Old scanners and phones cannot join after the WPA3 upgrade
+  level: hard
+  minutes: 25
+  lab: wlc-lab
+  start: WLC
+  ticket: |
+    **From:** Warehouse supervisor
+    **Subject:** Handheld scanners offline since the security upgrade
+
+    Security asked for WPA3 on the Contoso-Staff network and the change was made last night. Office laptops and the new phones joined without problems. The warehouse handheld scanners (bought in 2018) and some older phones now fail to connect: they see the SSID, enter the right passphrase and get "authentication failed". Reverting the change is not allowed: the auditor wants WPA3 on this SSID, and the passphrase must stay the same.
+  run:
+  - [WLC, config interface create staff 10]
+  - [WLC, config interface address dynamic-interface staff 10.0.10.5 255.255.255.0 10.0.10.1]
+  - [WLC, config wlan create 1 STAFF Contoso-Staff]
+  - [WLC, config wlan interface 1 staff]
+  - [WLC, config wlan security wpa akm 802.1x disable 1]
+  - [WLC, config wlan security wpa akm psk enable 1]
+  - [WLC, config wlan security wpa akm psk set-key ascii Welcome2Contoso 1]
+  - [WLC, config wlan enable 1]
+  - [WLC, config wlan disable 1]
+  - [WLC, config wlan security wpa wpa2 disable 1]
+  - [WLC, config wlan security wpa wpa3 enable 1]
+  - [WLC, config wlan security wpa akm psk disable 1]
+  - [WLC, config wlan security wpa akm sae enable 1]
+  - [WLC, config wlan enable 1]
+  baseCheck: false
+  checks:
+  - {node: WLC, command: show wlan 1, expect: '^ +WPA2 \(RSN IE\)\.+ Enabled$', label: WPA2 is on again for the older clients}
+  - {node: WLC, command: show wlan 1, expect: '^ +PSK\.+ Enabled$', label: WPA2-Personal key management (PSK) is on}
+  - {node: WLC, command: show wlan 1, expect: '^ +WPA3 \(WPA3 IE\)\.+ Enabled$', label: WPA3 is still on}
+  - {node: WLC, command: show wlan 1, expect: '^ +SAE\.+ Enabled$', label: Key management SAE is still on}
+  - {node: WLC, command: show wlan 1, expect: '^Status\.+ Enabled$', label: The WLAN is enabled}
+  - {node: WLC, command: show wlan 1, expect: '^ +802\.1x\.+ Disabled$', label: It was not turned into an enterprise WLAN}
+  hints:
+  - The new devices work, so WPA3 itself is fine. What exactly do the old devices not understand? Look at which security policies the WLAN allows.
+  - '`show wlan 1`: compare WPA2 (RSN IE), WPA3, and the key management list (PSK, SAE). A client uses the first policy it supports.'
+  - 'The WLAN is WPA3-only (SAE). Old clients only speak WPA2 with PSK. Run a transition mode on the one SSID: with the WLAN disabled, `config wlan security wpa wpa2 enable 1`, `config wlan security wpa akm psk enable 1`, leave WPA3 and SAE on, then `config wlan enable 1`.'
+  cause: The upgrade replaced WPA2-Personal (PSK) by WPA3-Personal only (SAE). Clients built before WPA3 do not implement the SAE handshake, so association succeeds but authentication always fails, even with the right passphrase. Newer devices handle SAE, which is why the problem looks selective. The auditor's requirement is that WPA3 is offered, which a transition mode (WPA2 and WPA3 together on one SSID) satisfies without locking out legacy devices.
+  find: Selective failures by device age point to a capability gap, not a key problem. `show wlan 1` shows WPA2 Disabled, PSK Disabled, WPA3 Enabled and SAE Enabled. The fix keeps what was asked for (WPA3) and restores what the old clients need (WPA2 with PSK) on the same SSID. The WLAN must be disabled to change security settings and enabled afterwards. In the GUI the same step is to tick both WPA2 and WPA3 with PSK and SAE, and keep PMF optional. A long-term plan is to retire the old devices or move them to a separate WPA2 SSID in a restricted VLAN.
+  solution:
+    WLC: [config wlan disable 1, config wlan security wpa wpa2 enable 1, config wlan security wpa akm psk enable 1, config wlan enable 1]
+
+# ======================= ch11-sdn: the controller REST API and the devices behind it =======================
+- id: sdn-vlan-409-stale
+  module: ch11-sdn
+  title: API says the VLAN already exists, but it has the wrong name
+  level: medium
+  minutes: 15
+  lab: api-lab
+  start: PC1
+  ticket: |
+    **From:** Voice project
+    **Subject:** POST /vlan returns 409 for VLAN 30 on SW1
+
+    The voice team's roll-out script creates VLAN 30 named VOICE on SW1 through the controller. Yesterday it worked on SW2. On SW1 the same call returns HTTP 409 Conflict. Someone says the controller is broken and wants to restart it. The controller is the only way the team is allowed to create VLANs, and the end state they need is VLAN 30 named VOICE on SW1. Authentication and the inventory call work.
+  config:
+    SW1:
+    - vlan 30
+    - name LAB-TEST
+    - exit
+  baseCheck: false
+  checks:
+  - {node: PC1, command: 'curl -k -X POST -u devnet:Labpane1 https://10.10.10.50/api/v1/auth/token', expect: '"Token"', label: PC1 can log in to the controller}
+  - {node: PC1, command: 'curl -k -H "X-Auth-Token: $TOKEN" "https://10.10.10.50/api/v1/network-device?hostname=SW1"', expect: '"hostname": "SW1"', label: PC1 reads SW1 from the inventory}
+  - {node: PC1, command: 'curl -k -H "X-Auth-Token: $TOKEN" https://10.10.10.50/api/v1/network-device/$SW1_ID/vlan', expect: '"vlanId": 30,\s+"name": "VOICE"', label: The controller reports VLAN 30 named VOICE on SW1}
+  - {node: PC1, command: 'curl -k -H "X-Auth-Token: $TOKEN" https://10.10.10.50/api/v1/network-device/$SW1_ID/vlan', expect: '"vlanId": 10,\s+"name": "USERS"', label: VLAN 10 (USERS) is untouched}
+  hints:
+  - 409 is the server telling you the request clashes with the current state. It is not a fault of the controller. Read the state before changing it.
+  - 'GET the VLAN list of SW1 through the API (`/api/v1/network-device/$SW1_ID/vlan`, after reading the inventory so that $SW1_ID is saved) and compare it with `show vlan brief` on SW1.'
+  - VLAN 30 exists on SW1 as LAB-TEST, left over from a test. The API in this lab can create and delete VLANs but not rename. Rename it on SW1 with `vlan 30`, `name VOICE`, or delete it (API DELETE or `no vlan 30`) and POST it again.
+  cause: Someone created VLAN 30 on SW1's CLI for a lab test and named it LAB-TEST. When the roll-out POSTs VLAN 30, the controller does what a REST API should do and refuses to create a resource that exists already (409 Conflict) instead of silently overwriting it. SW2 had no VLAN 30 so the same call succeeded there. The outcome the team needs is not "no error", it is the right name on the device.
+  find: Do not retry blindly. A 409 means the object is already there, so look at it. `GET .../vlan` on SW1 returns VLAN 30 with the name LAB-TEST, and `show vlan brief` agrees. Decide whether the old VLAN is in use (no ports are in it), then either rename it on the CLI or delete it through the API and create it again with the right name. Never fix a clash by restarting the controller.
+  solution:
+    SW1: [configure terminal, vlan 30, name VOICE, end]
+- id: sdn-ctrl-gateway-typo
+  module: ch11-sdn
+  title: The controller is unreachable from the users after the router work
+  level: easy
+  minutes: 10
+  lab: api-lab
+  start: PC1
+  ticket: |
+    **From:** Automation team
+    **Subject:** Every API call from the admin PC now fails
+
+    After R1's interface on the server network was re-addressed during last night's maintenance, every curl from our admin PC (PC1, 192.168.10.11) to the controller times out or says the host cannot be reached. Nothing else was changed. The controller team says CTRL is up, at 10.10.10.50 with gateway 10.10.10.1 as always, and that it still serves API calls to other clients on its own subnet.
+  config:
+    R1:
+    - interface g0/1
+    - ip address 10.10.100.1 255.255.255.0
+    - exit
+  checks:
+  - {node: PC1, command: 'curl -k -X POST -u devnet:Labpane1 https://10.10.10.50/api/v1/auth/token', expect: '"Token"', label: PC1 can log in to the controller}
+  - {node: PC1, command: ping 10.10.10.50, expect: 'Received = [1-4]', label: PC1 reaches the controller by ping}
+  - {node: R1, command: show ip interface brief, expect: '^GigabitEthernet0/1\s+10\.10\.10\.1\s', label: R1 uses 10.10.10.1 on the controller network}
+  - {node: R1, command: show ip interface brief, expect: '^GigabitEthernet0/0\s+192\.168\.10\.1\s', label: The user-side interface is unchanged}
+  hints:
+  - The controller is up and works for its own subnet, so the break is between the users and that subnet. Which device joins the two?
+  - 'On R1, `show ip interface brief` and compare the address on the controller-facing interface with the gateway the controller is configured to use (10.10.10.1).'
+  - R1's Gi0/1 is 10.10.100.1, which is not in 10.10.10.0/24. Set `ip address 10.10.10.1 255.255.255.0` on it.
+  cause: R1's interface towards the controller was re-addressed with a typo, 10.10.100.1 instead of 10.10.10.1. The controller network 10.10.10.0/24 is no longer a connected route on R1, so packets from the users have no route to the controller and are dropped (curl reports no route to host or a timeout). The controller's own gateway address, 10.10.10.1, no longer exists either, so its replies cannot leave its subnet.
+  find: A REST call cannot work unless TCP reaches port 443 first. `ping 10.10.10.50` from PC1 fails, `ping 192.168.10.1` works, so PC1 and its gateway are fine. On R1 `show ip route` has no 10.10.10.0/24 connected route, and `show ip interface brief` shows 10.10.100.1 on Gi0/1. Always test the transport before blaming the API.
+  solution:
+    R1: [configure terminal, interface g0/1, ip address 10.10.10.1 255.255.255.0, end]
+  walk: {from: PC1, to: 10.10.10.50, kind: tcp, port: 443}
+- id: sdn-api-port-shut
+  module: ch11-sdn
+  title: Admin PC lost its network right after the port clean-up script
+  level: hard
+  minutes: 30
+  lab: api-lab
+  start: SW1
+  ticket: |
+    **From:** NOC
+    **Subject:** P2: the admin PC cannot reach anything, link light off on its switch port
+
+    At 14:05 the admin PC (PC1) lost all connectivity. Its switch link light is off. Tom had just run the "shut unused ports" script from this PC against the controller. The script was only meant to disable the spare port Fa0/5 on SW2 and write the description UNUSED. SW2 looks fine and the script printed "200 OK" for every call. We cannot log in from PC1 to check anything because PC1 has no network, and the controller log is only on the controller itself.
+  config:
+    SW2:
+    - ip default-gateway 192.168.10.1
+  run:
+  - [PC1, 'curl -k -X POST -u devnet:Labpane1 https://10.10.10.50/api/v1/auth/token']
+  - [PC1, 'curl -k -H "X-Auth-Token: $TOKEN" https://10.10.10.50/api/v1/network-device']
+  - [PC1, 'curl -k -X PUT -H "X-Auth-Token: $TOKEN" -H "Content-Type: application/json" -d ''{"name": "Fa0/1", "description": "UNUSED", "adminStatus": "DOWN"}'' https://10.10.10.50/api/v1/network-device/$SW1_ID/interface']
+  baseCheck: false
+  checks:
+  - {node: PC1, command: 'curl -k -X POST -u devnet:Labpane1 https://10.10.10.50/api/v1/auth/token', expect: '"Token"', label: PC1 can reach the controller again}
+  - {node: SW1, command: show running-config interface fa0/1, expect: '^ shutdown$', absent: true, label: SW1 Fa0/1 is no longer shut down}
+  - {node: SW1, command: show running-config interface fa0/1, expect: '^ description UNUSED$', absent: true, label: The wrong description UNUSED is removed from Fa0/1}
+  - {node: PC1, command: ping 192.168.10.1, expect: 'Received = [1-4]', label: PC1 reaches its gateway}
+  hints:
+  - Think about the order of events. PC1 worked, a script ran from PC1, then PC1 lost its link. What can a script that talks to a controller change on a switch?
+  - 'The controller keeps a log of every request it answered: on CTRL type `apilog`. Which device id and which interface did the PUT call name, and what values did it send?'
+  - The PUT went to SW1 (the switch PC1 is plugged into), not SW2, and named Fa0/1 (PC1's port), not Fa0/5. It set adminStatus DOWN and description UNUSED. Undo it on SW1 with `interface fa0/1`, `no shutdown`, `no description`; and then fix the script so that it looks up SW2's id by hostname.
+  cause: The script looked up the device id of the wrong switch (SW1's id, not SW2's) and used the wrong port name (Fa0/1, not Fa0/5). The controller dutifully pushed the change and answered 200. A REST API has no idea which port is "unused", it does what the request says with the rights of the token. The controller shut down SW1 Fa0/1, the port of the very PC that issued the call, and described it UNUSED, so nobody could even use the API to undo it.
+  find: When a change cuts off the person making it, check the audit trail on the system that made the change. `apilog` on CTRL lists each call with its client, method, path, status and JSON body, the PUT to the interface resource of SW1's id with a body naming Fa0/1 and adminStatus DOWN, issued from PC1. Matching the device id with `GET /network-device` (or the inventory in the log) names SW1. On SW1 the console shows Fa0/1 down. Fix the port, then fix the script so that it selects the device by hostname and checks the response and the port name before it writes.
+  solution:
+    SW1: [configure terminal, interface fa0/1, no shutdown, no description, end]
+
+# ======================= ch11-data: Ansible, inventories and what the devices must offer them =======================
+- id: data-vty-login-line-password
+  module: ch11-data
+  title: Hardening template broke Ansible logins on SW1
+  level: medium
+  minutes: 20
+  lab: automation-lab
+  start: DEV
+  ticket: |
+    **From:** Network automation team
+    **Subject:** Ansible: Authentication failed on SW1 after the hardening job
+
+    A "console and vty hardening" template was applied to SW1 last night. It set a line password on the vty lines "like on the older switches". Since then Ansible reports UNREACHABLE with an authentication failure for SW1, although the admin account in the inventory has not changed and the local user still exists on the switch (we checked `show running-config | include username`). SW2 is fine. A human can still SSH in with the old line password "cisco" but not with admin.
+  config:
+    SW2:
+    - line vty 0 4
+    - transport input ssh
+    - exit
+    SW1:
+    - line vty 0 4
+    - password cisco
+    - login
+    - exit
+  baseCheck: false
+  checks:
+  - {node: DEV, command: ansible SW1 -m ping, expect: '^SW1 \| SUCCESS', label: Ansible logs in to SW1 again}
+  - {node: DEV, command: ansible SW2 -m ping, expect: '^SW2 \| SUCCESS', label: Ansible still logs in to SW2}
+  - {node: SW1, command: show running-config | section line vty, expect: '^ login local$', label: The vty lines use the local user database}
+  - {node: SW1, command: show running-config | section line vty, expect: 'transport input.*telnet', absent: true, label: Telnet is still not allowed}
+  hints:
+  - The user exists and the password in the inventory is right, yet the login fails. How does the switch decide which database to check the login against?
+  - '`show running-config | section line vty` on SW1: compare it with SW2. Look for the command that tells the line where to find the credentials.'
+  - 'The vty lines say `login` (check the line password `cisco`) instead of `login local` (check usernames). Under `line vty 0 4` enter `login local`; the line password is no longer needed, remove it with `no password`.'
+  cause: The template put `password cisco` and a plain `login` on the vty lines. With `login` the switch asks only for the line password and ignores local usernames, so an SSH login as admin/Labpane1 can never succeed, while a person who types the old line password still gets in. SSH needs a username, so `login local` (or AAA) is required on the vty lines.
+  find: Compare a working and a failing device and look only at the part that decides authentication. On SW1 the vty block shows `password cisco` and `login`. On SW2 it shows `login local`. That one word explains why the user database is not used. The right fix is on the lines, not in the inventory. Restore `login local` and remove the shared line password that would otherwise be a weak second way in.
+  solution:
+    SW1: [configure terminal, line vty 0 4, login local, no password, end]
+- id: data-sw1-readdressed
+  module: ch11-data
+  title: SW1 is "UNREACHABLE" although it is up and managed by the controller
+  level: hard
+  minutes: 25
+  lab: automation-lab
+  start: DEV
+  ticket: |
+    **From:** Network automation team
+    **Subject:** Ansible run on SW1 times out, but SW1 is alive
+
+    Ansible on DEV (10.10.10.60) now reports SW1 as UNREACHABLE with a connection timeout, but SW1 is up: its users are working and the NOC sees its console. Nothing in the playbooks or the inventory has been edited (inventory.ini lists SW1 at 10.10.10.2, which is the address in the IP plan and in the CMDB; it must stay that way). SW2 works. The change log for last night has only one entry, "management VLAN clean-up on SW1", with no details.
+  config:
+    SW2:
+    - line vty 0 4
+    - transport input ssh
+    - exit
+    SW1:
+    - interface vlan 1
+    - ip address 10.10.10.12 255.255.255.0
+    - exit
+  baseCheck: false
+  checks:
+  - {node: DEV, command: ansible SW1 -m ping, expect: '^SW1 \| SUCCESS', label: Ansible reaches SW1 at its planned address}
+  - {node: DEV, command: ansible SW2 -m ping, expect: '^SW2 \| SUCCESS', label: Ansible still reaches SW2}
+  - {node: DEV, command: cat inventory.ini, expect: 'SW1 ansible_host=10\.10\.10\.2$', label: The inventory still has SW1 at 10.10.10.2}
+  - {node: SW1, command: show ip interface brief, expect: '^Vlan1\s+10\.10\.10\.2\s', label: SW1's management SVI is 10.10.10.2}
+  hints:
+  - A timeout is different from a refusal. Nothing answered at all at that address. Is the device really at the address Ansible uses?
+  - 'On SW1 console: `show ip interface brief`. Compare its management address with `ansible_host` for SW1 in `cat inventory.ini`. The controller also keeps its own view: `curl -k -H "X-Auth-Token: $TOKEN" https://10.10.10.50/api/v1/network-device` after you get a token.'
+  - SW1's interface Vlan1 has been given 10.10.10.12 instead of its planned 10.10.10.2 (the SVI address was retyped). Put 10.10.10.2/24 back on `interface vlan 1`. Check afterwards that the default gateway is still 10.10.10.1.
+  cause: The management SVI of SW1 was re-addressed to 10.10.10.12 during the clean-up. The inventory still points to 10.10.10.2, where nobody answers any more, so the SSH connection attempt times out (no refusal and no authentication message, because no device replies). The switch is healthy and keeps forwarding user traffic, which hides the problem from everyone who does not use its management address. The IP plan says SW1 is 10.10.10.2, so the device was changed wrongly, not the inventory.
+  find: A timeout on port 22 means that nothing replied at that address, so test the address before the credentials. From SW1 `show ip interface brief` shows Vlan1 as 10.10.10.12. The controller's inventory (GET /api/v1/network-device) shows SW1 with 10.10.10.12 too, which is a quick way to see that the device has moved. With the IP plan as the source of truth, the SVI is put back to 10.10.10.2/24, and Ansible works with the unchanged inventory. In a real network, treat the inventory as data that is generated from the CMDB, not hand-edited to follow accidents.
+  solution:
+    SW1: [configure terminal, interface vlan 1, ip address 10.10.10.2 255.255.255.0, end]
+
+# ======================= ch11-ai: review what an AI assistant proposed before and after it was applied =======================
+- id: ai-shut-wrong-interface
+  module: ch11-ai
+  title: The AI assistant shut the wrong link for the R1 to R3 maintenance
+  level: easy
+  minutes: 10
+  lab: ai-review
+  start: R1
+  ticket: |
+    **From:** Change manager
+    **Subject:** AI-drafted change for the R1 to R3 fibre work, please review
+
+    The carrier is working on the fibre between R1 and R3 tonight, so the link has to be taken out of service first. Traffic must keep flowing through R2. The engineer asked the AI assistant to "shut the R1 interface that goes to R3". The assistant answered with this snippet, which was approved and applied by the scheduler:
+
+    ```
+    interface GigabitEthernet0/1
+     description to-R3 (maintenance)
+     shutdown
+    ```
+
+    The AI said "Done, the R1-R3 link is now down and traffic continues via R2". Since then monitoring shows the OSPF neighbour R2 is down on R1 and the carrier says their link is still lit and carrying traffic.
+  config:
+    R3:
+    - interface g0/2
+    - no ip ospf hello-interval
+    - exit
+    - router ospf 1
+    - network 192.168.3.0 0.0.0.255 area 0
+    - passive-interface g0/0
+    - exit
+    R1:
+    - interface g0/1
+    - description to-R2
+    - exit
+    - interface g0/2
+    - description to-R3
+    - exit
+    - interface g0/1
+    - shutdown
+    - exit
+  baseCheck: false
+  checks:
+  - {node: R1, command: show ip ospf neighbor, expect: '^2\.2\.2\.2\s+1\s+FULL', label: R1 has its OSPF neighbour R2 again}
+  - {node: R1, command: show ip interface brief, expect: '^GigabitEthernet0/2\s+10\.0\.13\.1\s+YES manual administratively down', label: The R1 to R3 link (Gi0/2) is the one that is shut down}
+  - {node: R1, command: show ip interface brief, expect: '^GigabitEthernet0/1\s+10\.0\.12\.1\s+YES manual up\s+up', label: The R1 to R2 link (Gi0/1) is up}
+  - {node: PC1, command: ping 192.168.3.10, expect: 'Received = [1-4]', label: PC1 still reaches PC3, now through R2}
+  hints:
+  - 'The AI''s snippet looks plausible and its description says "to-R3", but a description is only text. Which interface really leads to R3?'
+  - 'On R1 compare `show ip ospf neighbor` (the neighbour address and interface) or `show cdp neighbors` with the description lines in `show running-config interface`.'
+  - 'Gi0/1 connects to R2 (10.0.12.0/30) and Gi0/2 to R3 (10.0.13.0/30). The AI wrote its description over the wrong interface and shut that one. Undo it: `interface g0/1`, `no shutdown`, `description to-R2`; then shut the real R1-R3 link: `interface g0/2`, `shutdown`.'
+  cause: The assistant mapped "the interface that goes to R3" to Gi0/1 and wrote a matching description, but Gi0/1 is the link to R2. The change was approved because the snippet and its comment agreed with each other, and nobody compared it with the real topology. Result, the R1 to R2 adjacency is lost, the R1 to R3 link that the carrier wants to work on is still in service, and R1 now depends on a single path (via R3) for everything.
+  find: Verify an AI statement against the device, not against the AI. `show ip ospf neighbor` on R1 shows only 3.3.3.3 left, with address 10.0.13.2 on Gi0/2, so R3 is behind Gi0/2. `show ip interface brief` shows Gi0/1 administratively down and its address 10.0.12.1/30 belongs to the R1-R2 network. Roll back the wrong shutdown first, then shut the right interface, and confirm with a traceroute from PC1 to PC3 (it should now go through R2, 10.0.12.2).
+  solution:
+    R1: [configure terminal, interface g0/1, no shutdown, description to-R2, exit, interface g0/2, shutdown, end]
+  walk: {from: PC1, to: 192.168.3.10}
+- id: ai-wrong-area
+  module: ch11-ai
+  title: AI "tidy-up" put one OSPF link into area 1
+  level: medium
+  minutes: 15
+  lab: ai-review
+  start: R2
+  ticket: |
+    **From:** NOC
+    **Subject:** Alarm: OSPF neighbour lost between R2 and R3, no user complaints
+
+    Last night the team asked the AI assistant to "tidy the OSPF configuration of R2 and use area 1 for the new R2-R3 link". The assistant returned a block for R2 that the engineer pasted after a quick read:
+
+    ```
+    router ospf 1
+     no network 10.0.23.0 0.0.0.3 area 0
+     network 10.0.23.0 0.0.0.3 area 1
+    ```
+
+    Monitoring raised an alarm that R2 and R3 are no longer OSPF neighbours. Users report nothing: everyone can still reach everyone. The AI's summary said "the link is now in area 1 as requested and no adjacency will be lost". The design says that this site is a single area 0 network and no area 1 exists.
+  config:
+    R3:
+    - interface g0/2
+    - no ip ospf hello-interval
+    - exit
+    - router ospf 1
+    - network 192.168.3.0 0.0.0.255 area 0
+    - passive-interface g0/0
+    - exit
+    R2:
+    - router ospf 1
+    - no network 10.0.23.0 0.0.0.3 area 0
+    - network 10.0.23.0 0.0.0.3 area 1
+    - exit
+  baseCheck: false
+  checks:
+  - {node: R2, command: show ip ospf neighbor, expect: '^3\.3\.3\.3\s+1\s+FULL', label: R2 has R3 as an OSPF neighbour again}
+  - {node: R2, command: show ip ospf interface g0/2, expect: 'Area 0,', label: The R2 to R3 link is in area 0}
+  - {node: R2, command: show running-config | section router ospf, expect: 'area 1', absent: true, label: No area 1 is left in R2's OSPF configuration}
+  - {node: R3, command: show ip ospf neighbor, expect: '^2\.2\.2\.2\s+1\s+FULL', label: R3 sees R2 as a neighbour}
+  - {node: PC3, command: ping 192.168.1.10, expect: 'Received = [1-4]', label: PC3 still reaches PC1}
+  hints:
+  - 'There is no user impact, because R1 still links R2 and R3. A neighbour that is gone is still a failure: you lose redundancy. Which two routers disagree, and about what?'
+  - '`show ip ospf neighbor` on both R2 and R3, then `show ip ospf interface g0/2` on both. Compare the area on each end of the link.'
+  - 'R2 now has the link in area 1 while R3 has it in area 0: two routers on the same link must agree on the area (as on timers and mask). The design has a single area, so put R2 back: `no network 10.0.23.0 0.0.0.3 area 1` and `network 10.0.23.0 0.0.0.3 area 0` under `router ospf 1`.'
+  cause: The AI introduced an area that the design does not have. R2 advertises the R2-R3 link in area 1, R3 still has it in area 0. OSPF only forms an adjacency if both ends of the link agree on the area (and the other hello parameters), so the neighbour relationship is refused and R2 and R3 can no longer exchange routes directly. Connectivity survives because both still talk to R1, which is why nobody complained, but the triangle has lost its redundancy.
+  find: Think of what OSPF requires on a shared link, and compare the ends. `show ip ospf neighbor` on R2 lists only R1; on R3 only R1. `show ip ospf interface g0/2` on R2 says Area 1 while R3 says Area 0, and `debug ip ospf adj` reports the area mismatch. The AI's claim about no adjacency being lost was wrong, which is why every AI-generated change is verified with neighbours and routes after it is applied. Fix by putting the link back in area 0 and re-check neighbours.
+  solution:
+    R2: [configure terminal, router ospf 1, no network 10.0.23.0 0.0.0.3 area 1, network 10.0.23.0 0.0.0.3 area 0, end]
+- id: ai-static-no-distance
+  module: ch11-ai
+  title: AI "backup route" overrides OSPF and sends traffic the long way
+  level: hard
+  minutes: 30
+  lab: ai-review
+  start: R1
+  ticket: |
+    **From:** Network engineering
+    **Subject:** PC1 to PC3 traffic goes through R2 since last night, latency doubled
+
+    For resilience the team asked the AI assistant for "a backup route on R1 to the R3 LAN 192.168.3.0/24 via R2, in case the direct R1-R3 link fails". The assistant produced and the pipeline applied this:
+
+    ```
+    ip route 192.168.3.0 255.255.255.0 10.0.12.2
+    ```
+
+    The assistant added: "The route is only used when the primary OSPF route disappears". Today PC1 reaches PC3 and all links are up, but traceroute shows an extra hop through R2, the R1-R3 link is idle and the monitoring graphs show all PC1 to PC3 traffic on the R1-R2 and R2-R3 links. Everything works, only slowly. The static route must stay as a real backup, since the team asked for it.
+  config:
+    R3:
+    - interface g0/2
+    - no ip ospf hello-interval
+    - exit
+    - router ospf 1
+    - network 192.168.3.0 0.0.0.255 area 0
+    - passive-interface g0/0
+    - exit
+    R1:
+    - ip route 192.168.3.0 255.255.255.0 10.0.12.2
+  baseCheck: false
+  checks:
+  - {node: R1, command: show ip route 192.168.3.0, expect: 'Known via "ospf 1"', label: R1 routes to the R3 LAN with OSPF again}
+  - {node: R1, command: show running-config | include ip route, expect: '^ip route 192\.168\.3\.0 255\.255\.255\.0 10\.0\.12\.2 ([2-9]\d\d|1[2-9]\d|2\d\d)$', label: The static backup route to R2 is still there with an administrative distance above 110}
+  - {node: PC1, command: tracert 192.168.3.10, expect: '10\.0\.13\.2', label: PC1 reaches PC3 over the direct R1-R3 link}
+  - {node: R1, command: show ip ospf neighbor, expect: '^3\.3\.3\.3\s+1\s+FULL', label: The R1-R3 adjacency is untouched}
+  hints:
+  - Both routes lead to the same LAN. When a router knows one prefix from two sources, which one decides, and what number does it compare?
+  - '`show ip route 192.168.3.0` on R1 shows which protocol the route comes from and its administrative distance in brackets. `show ip route ospf` still shows the OSPF route, but it is not installed.'
+  - 'A static route has an administrative distance of 1, OSPF 110, so the static route wins. Make it a floating static route by adding a distance higher than 110: remove it and enter `ip route 192.168.3.0 255.255.255.0 10.0.12.2 200`.'
+  cause: The AI's static route has no administrative distance, so it defaults to 1 and beats the OSPF route (110) for the exact same prefix and length. The route is therefore always used, not "only if the primary disappears" as the assistant claimed. All traffic to the R3 LAN goes R1, R2, R3 although the direct link is healthy. Only a floating static route (a distance above the dynamic protocol's) is a real backup, because it stays out of the routing table until the OSPF route disappears.
+  find: Verify the claim, do not trust it. `show ip route 192.168.3.0` shows `Known via "static"` with distance 1 and the next hop 10.0.12.2, and the traceroute from PC1 has an extra hop through 10.0.12.2. Remembering the order of administrative distances (connected 0, static 1, OSPF 110) explains it at once. The fix keeps the intent (a backup) by giving the static route a distance of 200. Then shut the R1-R3 link in the lab, check that the route appears, and bring the link up again.
+  solution:
+    R1: [configure terminal, no ip route 192.168.3.0 255.255.255.0 10.0.12.2, ip route 192.168.3.0 255.255.255.0 10.0.12.2 200, end]
+  walk: {from: PC1, to: 192.168.3.10}

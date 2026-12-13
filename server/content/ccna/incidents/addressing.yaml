@@ -1,0 +1,495 @@
+incidents:
+# ---------------------------------------------------------------- ch02-subnet-facts
+- id: addr-lan-mask-26-pc-outside
+  module: ch02-subnet-facts
+  title: Branch PC cannot even reach its own router after the clean-up
+  level: medium
+  minutes: 15
+  lab: wan
+  start: BR
+  ticket: |
+    **From:** Tom (Branch office)
+    **Subject:** PC3 is offline, but the guest laptop next to it is fine
+
+    Last weekend somebody "tidied up the address plan" on the branch router. Since Monday my PC3 (fixed address 192.168.2.75, it got that address when the desk was moved) cannot open anything at HQ and cannot even ping the router at 192.168.2.1. The visitor laptop in the same cabinet, which uses 192.168.2.20, still gets out without trouble. The cable and the switch port are fine and nobody touched PC3.
+  hosts:
+    PC3: {ip: 192.168.2.75}
+  config:
+    BR:
+    - interface g0/0
+    - ip address 192.168.2.1 255.255.255.192
+  checks:
+  - {node: PC3, command: ping 192.168.2.1, expect: 'Received = [1-4]', label: PC3 reaches its own gateway}
+  - {node: PC3, command: ping 192.168.1.10, expect: 'Received = [1-4]', label: PC3 reaches HQ (PC1)}
+  - {node: PC3, command: ipconfig, expect: 'IPv4 Address[ .]*: 192\.168\.2\.75\s*$', label: PC3 keeps its fixed address 192.168.2.75}
+  - {node: BR, command: show running-config, expect: 'interface GigabitEthernet0/0\s+ip address 192\.168\.2\.1 255\.255\.255\.0', label: The branch LAN interface is a /24 again}
+  hints:
+  - A host and its gateway must be in the same subnet. How many addresses does the router think are on the branch LAN, and where does that range end?
+  - 'Compare `show ip interface brief` and `show running-config` on BR with `ipconfig` on PC3. Work out network and broadcast address of the branch LAN from the mask the router uses, then see whether .75 is inside.'
+  - 'BR G0/0 has 192.168.2.1 with mask 255.255.255.192 (/26): that subnet is 192.168.2.0 to 192.168.2.63, so 192.168.2.75 is in the next block and is off-link for the router. Set the mask back to 255.255.255.0 on BR G0/0 (the whole /24 is meant to be the branch LAN).'
+  cause: The branch router's LAN interface was given the mask 255.255.255.192 instead of 255.255.255.0. A /26 has a block size of 64, so the subnet is 192.168.2.0 - 192.168.2.63 (hosts .1 - .62). Addresses up to .62 still work, which is why the visitor laptop at .20 is fine. PC3 at .75 lies in the next block (192.168.2.64/26), so BR treats it as not directly connected. Replies to .75 follow BR's OSPF default route toward HQ instead of going out the LAN, and IOS does not answer ARP from a sender outside the interface's subnet. PC3 itself still has a /24 mask, so it believes the gateway is on its own wire and keeps sending to it.
+  find: '`ipconfig` on PC3 shows 192.168.2.75/24 and gateway 192.168.2.1. On BR, `show ip route` (or `show ip interface g0/0`) shows the connected network as 192.168.2.0/26, not /24. Calculate: block 64, so the subnet ends at .63 and PC3 is outside. A walk of a ping from PC3 shows BR with no route to the source/reply address. Only the lower addresses of the LAN work, which is the clue that a mask is too long somewhere.'
+  solution:
+    BR: [configure terminal, interface g0/0, ip address 192.168.2.1 255.255.255.0, end]
+  walk: {from: PC3, to: 192.168.1.10}
+- id: addr-svi-mask-gateway-block
+  module: ch02-subnet-facts
+  title: SW2 cannot be managed from the office network any more
+  level: hard
+  minutes: 25
+  lab: campus
+  start: SW2
+  ticket: |
+    **From:** Network monitoring
+    **Subject:** SW2 (192.168.99.12) unreachable since last night
+
+    Our monitoring server in the office VLAN can no longer ping or open a telnet session to SW2's management address 192.168.99.12. The users behind SW2 are not affected and their traffic still flows. SW1 (192.168.99.11) answers normally, and SW1 can ping SW2. During last night's maintenance somebody "double-checked the management addressing" on SW2. Nobody remembers changing the address itself.
+  config:
+    SW2:
+    - interface vlan 99
+    - ip address 192.168.99.12 255.255.255.248
+  checks:
+  - {node: PC1, command: ping 192.168.99.12, expect: 'Received = [1-4]', label: An office PC reaches SW2 management address}
+  - {node: SW2, command: ping 192.168.99.1, expect: 'Success rate is 100 percent', label: SW2 reaches its default gateway}
+  - {node: SW1, command: ping 192.168.99.12, expect: 'Success rate is 100 percent', label: SW1 still reaches SW2}
+  - {node: SW2, command: show running-config, expect: 'interface Vlan99\s+ip address 192\.168\.99\.12 255\.255\.255\.0', label: SW2 keeps 192.168.99.12 with the /24 mask of the MGMT VLAN}
+  hints:
+  - Same-VLAN traffic works (SW1 reaches SW2), traffic from other VLANs does not. What must be true about a switch address and its default gateway for the switch to answer a remote station?
+  - 'Check `show running-config` or `show ip interface brief` on SW2 for the mask on Vlan99, and calculate the network and broadcast address of 192.168.99.12 with that mask. Is the gateway 192.168.99.1 inside it?'
+  - 'The mask 255.255.255.248 (/29) puts SW2 in 192.168.99.8 - 192.168.99.15, so the gateway 192.168.99.1 is not in its subnet and replies to other VLANs are never sent. SW1 (.11) happens to be in the same /29, which hides the problem. Use `ip address 192.168.99.12 255.255.255.0` on interface vlan 99.'
+  cause: The SVI of the management VLAN on SW2 was left with the mask 255.255.255.248 instead of 255.255.255.0. With a block size of 8, 192.168.99.12 lies in the subnet 192.168.99.8/29 (hosts .9 - .14). The default gateway 192.168.99.1 is outside that subnet, so SW2 considers every other network unreachable and cannot send replies to the monitoring station. Hosts that happen to be inside the same /29, like SW1 at .11, still work, which makes the fault look partial.
+  find: 'From a PC, a ping to 192.168.99.12 fails while the other switch pings it. On SW2, `show ip interface brief` and `show running-config` show Vlan99 192.168.99.12 with 255.255.255.248. Work out the subnet: 256 - 248 = 8, multiples of 8 are 0, 8, 16: so the subnet is .8 - .15 and the gateway .1 is outside. `ping 192.168.99.1` from SW2 fails. A switch with an off-subnet default gateway has no usable way off its subnet. The rule to remember: the default gateway must always be inside the subnet of the SVI itself.'
+  solution:
+    SW2: [configure terminal, interface vlan 99, ip address 192.168.99.12 255.255.255.0, end]
+  walk: {from: PC1, to: 192.168.99.12}
+- id: addr-wan-neighbour-blocks
+  module: ch02-subnet-facts
+  title: New WAN interface on the branch router, link looks dead
+  level: easy
+  minutes: 10
+  lab: wan
+  start: BR
+  ticket: |
+    **From:** Tom (Branch office)
+    **Subject:** After the line card swap the branch is isolated
+
+    The WAN interface of the branch router was replaced and re-addressed from the cabling sheet last night. The interface shows up/up and the link lights are on at both ends, but the branch PC3 cannot reach HQ or the internet, and from the branch router I cannot ping the HQ end of the link (10.0.12.1). HQ says everything on their side is unchanged: their address on that link is 10.0.12.1/30.
+  config:
+    BR:
+    - interface g0/1
+    - ip address 10.0.12.5 255.255.255.252
+  checks:
+  - {node: BR, command: ping 10.0.12.1, expect: 'Success rate is 100 percent', label: BR reaches the HQ end of the WAN link}
+  - {node: PC3, command: ping 192.168.1.10, expect: 'Received = [1-4]', label: Branch PC3 reaches HQ (PC1)}
+  - {node: BR, command: show ip ospf neighbor, expect: FULL, label: BR has a full OSPF adjacency with HQ}
+  - {node: BR, command: show running-config, expect: 'interface GigabitEthernet0/1\s+ip address 10\.0\.12\.\d+ 255\.255\.255\.252', label: The WAN link is still a /30}
+  hints:
+  - The link is up, so layers 1 and 2 are fine. Two routers can talk directly only if both addresses are in the same subnet. Are they?
+  - 'Compare `show ip interface brief` on both routers and work out the /30 each address belongs to. A /30 has a block size of 4: the blocks are .0 - .3, .4 - .7 and so on.'
+  - 'HQ is 10.0.12.1/30 (block .0 - .3, usable .1 and .2). BR got 10.0.12.5/30, which is in the next block (.4 - .7). Give BR the other usable address of the HQ block: `ip address 10.0.12.2 255.255.255.252`.'
+  cause: "The branch router's WAN interface was addressed 10.0.12.5/30, a valid host address in the next /30 block, instead of 10.0.12.2/30. HQ's interface is in 10.0.12.0/30 and BR's in 10.0.12.4/30, so each router believes the other is off-link: neither ARPs for the other, a ping gets \"unreachable\" from HQ and nothing is forwarded. The OSPF network statement 10.0.12.0 0.0.0.3 does not cover .5 either, so no adjacency can form."
+  find: '`show ip interface brief` on BR shows 10.0.12.5 on G0/1, HQ shows 10.0.12.1. Calculate the subnet of both with /30 (block size 4): 10.0.12.0/30 and 10.0.12.4/30. `show ip route` on BR lists the connected network 10.0.12.4/30 only, and `ping 10.0.12.1` fails. Every /30 gives exactly two usable addresses, so the other end of 10.0.12.1 can only be 10.0.12.2.'
+  solution:
+    BR: [configure terminal, interface g0/1, ip address 10.0.12.2 255.255.255.252, end]
+  walk: {from: PC3, to: 192.168.1.10}
+- id: addr-router-address-wrong-block
+  module: ch02-subnet-facts
+  title: Branch PC3 cannot reach its gateway after the renumbering
+  level: easy
+  minutes: 10
+  lab: wan
+  start: BR
+  ticket: |
+    **From:** Helpdesk
+    **Subject:** Branch network moved to a /27, PC3 is dead
+
+    As part of the address plan the branch LAN 192.168.2.0 was cut to a /27 (hosts 192.168.2.1 - 192.168.2.30). The branch PC3 was changed to the new /27 mask yesterday and keeps the address 192.168.2.10 with gateway 192.168.2.1. Since the router was changed in the same window, PC3 cannot reach its gateway, HQ, or the internet. The router shows the LAN interface up/up with an address in 192.168.2.0.
+  hosts:
+    PC3: {mask: 255.255.255.224}
+  config:
+    BR:
+    - interface g0/0
+    - ip address 192.168.2.33 255.255.255.224
+  checks:
+  - {node: PC3, command: ping 192.168.2.1, expect: 'Received = [1-4]', label: PC3 reaches its gateway 192.168.2.1}
+  - {node: PC3, command: ping 192.168.1.10, expect: 'Received = [1-4]', label: PC3 reaches HQ (PC1)}
+  - {node: PC3, command: ipconfig, expect: 'Default Gateway[ .]*: 192\.168\.2\.1\s*$', label: PC3 keeps the gateway 192.168.2.1}
+  - {node: BR, command: show running-config, expect: 'interface GigabitEthernet0/0\s+ip address 192\.168\.2\.1 255\.255\.255\.224', label: The branch LAN stays a /27 with the router on .1}
+  hints:
+  - PC3 and the router must agree on the subnet. Calculate the network and range of the router's LAN address with its own mask and compare with PC3.
+  - '`show ip interface brief` on BR shows 192.168.2.33. With a /27 the block size is 32: the blocks are .0 - .31, .32 - .63 and so on. Which block is .33 in, and which block do PC3 and its gateway .1 live in?'
+  - 'BR G0/0 is 192.168.2.33/27, the first usable address of the second block (192.168.2.32/27), so the router and PC3 (in 192.168.2.0/27) are in different subnets. Give the router the first host of the first block: `ip address 192.168.2.1 255.255.255.224`.'
+  cause: 'After the renumbering the router got 192.168.2.33/27 instead of 192.168.2.1/27. Both addresses are valid host addresses, but .33 belongs to the subnet 192.168.2.32/27 (block size 32), while PC3 (192.168.2.10) and the gateway it was told to use (192.168.2.1) are in 192.168.2.0/27. Nothing owns 192.168.2.1, so PC3''s ARP request for the gateway is never answered, and the router sees no host of its own subnet. The OSPF network statement for 192.168.2.0/24 still matches the interface, so the problem looks like a pure LAN problem.'
+  find: '`ipconfig` on PC3 shows 192.168.2.10/27 and gateway 192.168.2.1. `show ip interface brief` on BR shows 192.168.2.33. Compute the /27 for each: 192.168.2.0/27 (.0 - .31) for PC3, 192.168.2.32/27 (.32 - .63) for the router, so they are different subnets. `arp -a` on PC3 has no entry for the gateway, and a walk of the ping shows the ARP request for 192.168.2.1 going unanswered.'
+  solution:
+    BR: [configure terminal, interface g0/0, ip address 192.168.2.1 255.255.255.224, end]
+  walk: {from: PC3, to: 192.168.1.10}
+- id: addr-slash23-second-half
+  module: ch02-subnet-facts
+  title: New branch PCs in the 192.168.3.x range cannot get out
+  level: medium
+  minutes: 20
+  lab: wan
+  start: BR
+  ticket: |
+    **From:** Tom (Branch office)
+    **Subject:** PC3 with the new 192.168.3.10 address has no network
+
+    The branch has grown and the plan says the branch LAN is now 192.168.2.0/23 (hosts 192.168.2.1 - 192.168.3.254). I moved PC3 to the second half of the range, 192.168.3.10, with the /23 mask 255.255.254.0 and the gateway 192.168.2.1, exactly as in the mail. PC3 says the network is fine, but I cannot reach anything, not even the router. The router interface looks normal: up/up, address 192.168.2.1.
+  hosts:
+    PC3: {ip: 192.168.3.10, mask: 255.255.254.0, gw: 192.168.2.1}
+  checks:
+  - {node: PC3, command: ping 192.168.2.1, expect: 'Received = [1-4]', label: PC3 reaches its gateway 192.168.2.1}
+  - {node: PC3, command: ping 192.168.1.10, expect: 'Received = [1-4]', label: PC3 reaches HQ (PC1)}
+  - {node: PC1, command: ping 192.168.3.10, expect: 'Received = [1-4]', label: HQ (PC1) reaches PC3 at 192.168.3.10}
+  - {node: PC3, command: ipconfig, expect: 'IPv4 Address[ .]*: 192\.168\.3\.10\s*$', label: PC3 keeps the address 192.168.3.10}
+  - {node: BR, command: show running-config, expect: 'interface GigabitEthernet0/0\s+ip address 192\.168\.2\.1 255\.255\.254\.0', label: The branch router has the /23 on its LAN interface}
+  hints:
+  - 'PC3 and the router must agree on the size of the subnet. Compare the mask on the router interface with the one on PC3 and work out what range each of them thinks is local.'
+  - '`show ip interface brief` and `show running-config` on BR: what is the mask of G0/0? Then calculate network and broadcast of 192.168.2.1 with that mask, and decide whether 192.168.3.10 is inside.'
+  - 'BR has 192.168.2.1 255.255.255.0 (/24: 192.168.2.0 - 192.168.2.255), so 192.168.3.10 is off-link for it, while PC3 with a /23 (192.168.2.0 - 192.168.3.255) considers the router local. A /23 spans two values of the third octet. Enlarge the router interface: `ip address 192.168.2.1 255.255.254.0`.'
+  cause: 'The branch LAN was enlarged to 192.168.2.0/23 on the PCs, but the router interface still has the old mask 255.255.255.0. A /23 covers two /24 blocks (192.168.2.0 - 192.168.3.255), so PC3 at 192.168.3.10 and the gateway 192.168.2.1 are on the same subnet for PC3 and it ARPs normally. BR, however, only has the connected network 192.168.2.0/24: the address 192.168.3.10 is not in it, there is no route for it and BR does not answer the PC. Hosts in the lower half (192.168.2.x) still work, and the 192.168.2.0/23 route is not advertised to HQ either.'
+  find: '`ipconfig` on PC3 shows 192.168.3.10 with 255.255.254.0 and gateway 192.168.2.1, consistent in itself. `show ip route` on BR lists the connected 192.168.2.0/24, so the source 192.168.3.10 is not on any connected network. 256 - 254 = 2: third-octet blocks of a /23 are 0, 2, 4, so 192.168.2.0/23 includes 192.168.3.x. The mask of the router interface has to match the plan.'
+  solution:
+    BR: [configure terminal, interface g0/0, ip address 192.168.2.1 255.255.254.0, end]
+  walk: {from: PC3, to: 192.168.1.10}
+# ---------------------------------------------------------------- ch02-vlsm
+- id: addr-overlap-branch-in-hq-block
+  module: ch02-vlsm
+  title: Branch and HQ cannot talk after the new address plan
+  level: medium
+  minutes: 20
+  lab: wan
+  start: BR
+  ticket: |
+    **From:** Helpdesk
+    **Subject:** HQ cannot reach the branch PC, branch cannot reach HQ
+
+    The address plan spreadsheet was reworked to save space: the branch LAN "does not need a whole /24 any more" and was given the block 192.168.1.128/26, the HQ LAN stays 192.168.1.0/24. After the change last night PC3 at the branch (192.168.1.130) can reach nothing at HQ, HQ servers (PC1) cannot reach PC3, and both routers still show the WAN link up. The branch can still use the internet only partly: pages time out.
+  hosts:
+    PC3: {ip: 192.168.1.130, mask: 255.255.255.192, gw: 192.168.1.129}
+  config:
+    BR:
+    - interface g0/0
+    - ip address 192.168.1.129 255.255.255.192
+  checks:
+  - {node: PC3, command: ping 192.168.1.10, expect: 'Received = [1-4]', label: PC3 reaches HQ (PC1)}
+  - {node: PC1, command: ping 192.168.2.10, expect: 'Received = [1-4]', label: HQ (PC1) reaches the branch PC3 at its new address 192.168.2.10}
+  - {node: PC3, command: ipconfig, expect: 'Subnet Mask[ .]*: 255\.255\.255\.192\s*$', label: The branch keeps a /26 (no wasted /24)}
+  - {node: HQ, command: show ip route 192.168.2.10, expect: 'Routing entry for 192\.168\.2\.0/26', label: HQ learns the branch /26 through OSPF}
+  - {node: HQ, command: show ip route connected, expect: 'C\s+192\.168\.1\.0/24', label: The HQ LAN is still 192.168.1.0/24}
+  hints:
+  - Two sites on the same network number cannot be told apart by anyone in between. Compare the address ranges of the two LANs.
+  - 'HQ is 192.168.1.0/24, which covers .0 - .255. Calculate the range of 192.168.1.128/26 and ask what PC1 does when it wants to talk to 192.168.1.130: does it use its gateway?'
+  - 'The branch /26 lies inside HQ''s /24, so PC1 considers PC3 on its own LAN and never routes to it. Move the branch to a free block, for instance the unused 192.168.2.0/26: on BR `ip address 192.168.2.1 255.255.255.192` on G0/0 and `ipconfig 192.168.2.10 255.255.255.192 192.168.2.1` on PC3. The existing OSPF statement for 192.168.2.0/24 then advertises it.'
+  cause: 'The new plan gave the branch 192.168.1.128/26, but that block is part of the HQ LAN 192.168.1.0/24 (192.168.1.0 - 192.168.1.255). The subnets overlap. PC1 at HQ applies its /24 mask to 192.168.1.130 and decides it is on its own wire, so it ARPs for it in the HQ LAN where nobody answers. PC3 can send to HQ via BR, but the replies from PC1 go to 192.168.1.130 directly into the HQ LAN and never come back. With VLSM every subnet must come out of a free block of the plan and must not fall inside another one.'
+  find: 'Compare `show ip interface brief` on HQ (192.168.1.1/24) and BR (192.168.1.129/26): the BR address is inside the HQ subnet. `show ip route` on BR lists the connected 192.168.1.128/26 next to the OSPF route 192.168.1.0/24 learned from HQ, a clear overlap. From PC1 `arp -a` and a walk of the ping to .130 show PC1 ARPing locally instead of sending to the gateway. A properly planned VLSM table never has two blocks with the same bits in the network part.'
+  solution:
+    BR: [configure terminal, interface g0/0, ip address 192.168.2.1 255.255.255.192, end]
+    PC3: [ipconfig 192.168.2.10 255.255.255.192 192.168.2.1]
+  walk: {from: PC1, to: 192.168.1.130}
+- id: addr-mgmt-subnet-too-small
+  module: ch02-vlsm
+  title: Management VLAN shrunk, switches unreachable
+  level: easy
+  minutes: 15
+  lab: campus
+  start: R1
+  ticket: |
+    **From:** Network team lead
+    **Subject:** Cannot reach SW1 or SW2 since the VLSM re-plan
+
+    In the re-plan the management VLAN 99 was shrunk to a /29 because "it only holds a few switches". R1's sub-interface for VLAN 99 was changed last night. Since then our laptop in the Sales VLAN can ping neither SW1 (192.168.99.11) nor SW2 (192.168.99.12), and the switches cannot reach R1 either. User traffic in VLANs 10 and 20 works normally. The switches were not touched and still have their old addresses.
+  config:
+    R1:
+    - interface g0/0.99
+    - ip address 192.168.99.1 255.255.255.248
+  checks:
+  - {node: PC1, command: ping 192.168.99.11, expect: 'Received = [1-4]', label: A Sales PC reaches SW1 (192.168.99.11)}
+  - {node: PC1, command: ping 192.168.99.12, expect: 'Received = [1-4]', label: A Sales PC reaches SW2 (192.168.99.12)}
+  - {node: SW1, command: ping 192.168.99.1, expect: 'Success rate is 100 percent', label: SW1 reaches its gateway R1}
+  - {node: SW1, command: show ip interface brief, expect: 'Vlan99\s+192\.168\.99\.11\s', label: SW1 keeps the management address 192.168.99.11}
+  - {node: SW2, command: show ip interface brief, expect: 'Vlan99\s+192\.168\.99\.12\s', label: SW2 keeps the management address 192.168.99.12}
+  hints:
+  - R1 and the switches are on the same VLAN, yet R1 cannot reach them. Is R1's idea of "the management subnet" the same as the switches'?
+  - 'Compare the mask on R1 g0/0.99 (`show ip interface brief`, `show running-config`) with the switch SVIs. Work out the address range of 192.168.99.1/29.'
+  - 'With a /29 (block size 8) the subnet of R1 is 192.168.99.0 - 192.168.99.7, so the switches at .11 and .12 are not in it and R1 has no route to them. The plan must fit the addresses in use: set the sub-interface back to `ip address 192.168.99.1 255.255.255.0` (a /29 would also leave no room for growth).'
+  cause: R1's VLAN 99 sub-interface was re-addressed 192.168.99.1/29 as part of the VLSM re-plan, but the switch management addresses (.11, .12) were not renumbered. A /29 only contains .1 - .6 as hosts, so SW1 and SW2 are outside R1's connected subnet; R1 does not have a route to them and answers pings from other VLANs with net unreachable, and the switches' ARP requests for .1 are ignored because the sender is outside the subnet. VLSM sizing must be based on the addresses that are really in use plus growth, and every device must be moved together with its subnet.
+  find: 'From PC1 the ping returns `Destination net unreachable` from 192.168.10.1: R1 itself has no route to 192.168.99.11. `show ip interface brief` and `show running-config` on R1 show g0/0.99 with 255.255.255.248; `show ip route` lists connected 192.168.99.0/29. 256 - 248 = 8: the block ends at .7. The switch SVIs are .11 and .12, so they fall into the next blocks.'
+  solution:
+    R1: [configure terminal, interface g0/0.99, ip address 192.168.99.1 255.255.255.0, end]
+  walk: {from: PC1, to: 192.168.99.11}
+- id: addr-loopback-mask-24
+  module: ch02-vlsm
+  title: Branch lost HQ after adding a monitoring loopback
+  level: hard
+  minutes: 25
+  lab: wan
+  start: BR
+  ticket: |
+    **From:** Network monitoring
+    **Subject:** Branch cannot reach any HQ system since the loopback was added
+
+    To give the monitoring system a stable address for the branch router, a loopback interface with the address 192.168.1.50 was added on BR yesterday evening. This morning the branch PC3 cannot reach HQ servers (PC1) any more. Internet access from the branch still works, and the HQ users can reach the branch normally. The link and the routing adjacency to HQ are up. The loopback has to stay, monitoring depends on it.
+  config:
+    BR:
+    - interface loopback 0
+    - ip address 192.168.1.50 255.255.255.0
+  checks:
+  - {node: PC3, command: ping 192.168.1.10, expect: 'Received = [1-4]', label: Branch PC3 reaches HQ (PC1)}
+  - {node: BR, command: show ip route, expect: 'O\s+192\.168\.1\.0/24', label: BR reaches the HQ LAN through OSPF again}
+  - {node: BR, command: show running-config, expect: 'interface Loopback0\s+ip address \S+ 255\.255\.255\.255', label: The monitoring loopback still exists, as a /32}
+  - {node: PC3, command: curl http://www.example.com, expect: It works, label: Branch PC3 still opens www.example.com}
+  - {node: BR, command: show ip route, expect: '^S', absent: true, label: The branch has no static routes}
+  hints:
+  - Traffic to the internet works, traffic to the HQ LAN does not. What was added on BR that is related to the HQ addresses? Look at the routing table on BR.
+  - '`show ip route` on BR: for 192.168.1.0/24, who is the next hop, and how was that route learned? Look for a connected route that you do not expect.'
+  - 'The loopback has 192.168.1.50 with mask 255.255.255.0, so BR now has a connected route for the whole 192.168.1.0/24 on Loopback0 (distance 0), which beats the OSPF route from HQ. A loopback is a single address: use the mask 255.255.255.255. `ip address 192.168.1.50 255.255.255.255` under interface loopback 0 (and, better, an address from a block of the plan that HQ does not use).'
+  cause: 'The loopback was configured with the host mask 255.255.255.0 (/24) from a copied template instead of /32. The loopback interface is always up, so BR installs the connected route 192.168.1.0/24 via Loopback0 with administrative distance 0. That route beats the OSPF route (distance 110) for the identical prefix learned from HQ, and BR sends everything for the HQ LAN to its own loopback, where it disappears. Internet traffic and the branch LAN itself do not match 192.168.1.0/24, so they work. A subnet that overlaps another site must never be configured with more than the host bits it needs; a /32 for loopbacks keeps address plans clean.'
+  find: '`ping 192.168.1.10` from BR fails although the OSPF adjacency is FULL. `show ip route` on BR shows `C 192.168.1.0/24 is directly connected, Loopback0` where the OSPF route to the HQ LAN should be (O 192.168.1.0/24 via 10.0.12.1). `show ip interface brief` shows Loopback0 192.168.1.50. A connected route always wins against a routing protocol for the same prefix, so the HQ route is hidden.'
+  solution:
+    BR: [configure terminal, interface loopback 0, ip address 192.168.1.50 255.255.255.255, end]
+  walk: {from: PC3, to: 192.168.1.10}
+  baseCheck: false
+- id: addr-unaligned-block
+  module: ch02-vlsm
+  title: Branch PC with a "plan" address cannot reach the router
+  level: medium
+  minutes: 20
+  lab: wan
+  start: BR
+  ticket: |
+    **From:** Tom (Branch office)
+    **Subject:** Branch addresses from the VLSM sheet do not work
+
+    The new address plan says that the branch subnet is "a /26 starting at 192.168.2.100": router interface 192.168.2.100, hosts from .101 up to .162. I configured the router interface with 192.168.2.100/26 and gave PC3 the address 192.168.2.140 with the same mask and the router as gateway, exactly as written in the sheet. PC3 cannot reach the router or anything else, although the cabling is correct.
+  hosts:
+    PC3: {ip: 192.168.2.140, mask: 255.255.255.192, gw: 192.168.2.100}
+  config:
+    BR:
+    - interface g0/0
+    - ip address 192.168.2.100 255.255.255.192
+  checks:
+  - {node: PC3, command: ping 192.168.1.10, expect: 'Received = [1-4]', label: PC3 reaches HQ (PC1)}
+  - {node: PC3, command: ipconfig, expect: 'Default Gateway[ .]*: 192\.168\.2\.100\s*$', label: PC3 keeps the gateway 192.168.2.100}
+  - {node: BR, command: show ip route 192.168.2.101, expect: 'Routing entry for 192\.168\.2\.64/26', label: The branch LAN is the aligned block 192.168.2.64/26}
+  - {node: PC3, command: ipconfig, expect: 'Subnet Mask[ .]*: 255\.255\.255\.192\s*$', label: PC3 keeps the /26 mask}
+  hints:
+  - A subnet cannot start at an arbitrary address. What are the possible network addresses for a /26 in the last octet?
+  - 'Calculate the subnet of the router address 192.168.2.100/26 and of PC3 (192.168.2.140/26): block size 64, blocks start at 0, 64, 128, 192. Are they in the same one, and is the gateway inside PC3''s block?'
+  - 'The router is in 192.168.2.64/26 (.64 - .127) and PC3 in 192.168.2.128/26 (.128 - .191), so the gateway .100 is off-link for PC3. The plan sheet is wrong, not unusual: the block really starts at .64. Keep the router and give PC3 an address in the router''s block, for example `ipconfig 192.168.2.110 255.255.255.192 192.168.2.100`.'
+  cause: 'A /26 has a block size of 64, so subnets start on multiples of 64 (.0, .64, .128, .192); a block cannot start at .100. The router address 192.168.2.100/26 is therefore a host in 192.168.2.64/26 (usable .65 - .126), while the plan''s "hosts .101 - .162" straddles two blocks. PC3 at .140 is inside the next block, 192.168.2.128/26, so the gateway .100 is not in its subnet and PC3 cannot reach it. Subnets in VLSM must be aligned on their own size; the sheet has to be corrected, hosts must be taken from one block.'
+  find: '`ipconfig` on PC3 shows 192.168.2.140/26 and gateway 192.168.2.100. `show ip route connected` on BR shows the LAN as 192.168.2.64/26, which is the block of the router address rounded down to a multiple of 64. 140 is in the next block (128 - 191). Do the block arithmetic for both: the gateway is not in the PC''s subnet. The fix is to choose addresses from one aligned block, not to change the mask.'
+  solution:
+    PC3: [ipconfig 192.168.2.110 255.255.255.192 192.168.2.100]
+  walk: {from: PC3, to: 192.168.1.10}
+# ---------------------------------------------------------------- ch02-troubleshoot
+- id: addr-host-ip-wrong-subnet
+  module: ch02-troubleshoot
+  title: Branch PC3 cannot reach anything after a re-typed address
+  level: easy
+  minutes: 10
+  lab: wan
+  start: PC3
+  ticket: |
+    **From:** Tom (Branch office)
+    **Subject:** PC3 shows "connected" but cannot open anything
+
+    After the NIC of PC3 was replaced I typed the network settings by hand from the label on the desk. The adapter says it is connected, no yellow warning, but I cannot reach the router, the HQ PCs or the internet. My colleague at the next desk (not in the lab) has no problems. The label says the address is 192.168.2.10 with the mask 255.255.255.0 and the gateway 192.168.2.1.
+  hosts:
+    PC3: {ip: 192.168.12.10}
+  checks:
+  - {node: PC3, command: ping 192.168.2.1, expect: 'Received = [1-4]', label: PC3 reaches its gateway 192.168.2.1}
+  - {node: PC3, command: ping 192.168.1.10, expect: 'Received = [1-4]', label: PC3 reaches HQ (PC1)}
+  - {node: PC3, command: ipconfig, expect: 'IPv4 Address[ .]*: 192\.168\.2\.10\s*$', label: PC3 has the address from the label, 192.168.2.10}
+  - {node: PC3, command: ipconfig, expect: 'Default Gateway[ .]*: 192\.168\.2\.1\s*$', label: PC3 keeps the gateway 192.168.2.1}
+  hints:
+  - The network works for everyone else, so look at what is different on this PC. Which of the four host settings is inconsistent with the other three?
+  - 'Run `ipconfig` on PC3 and compare the address with the gateway and the label. Is the gateway inside the subnet that the address and mask define?'
+  - 'PC3 has 192.168.12.10/24 (a stray "1" in the third octet), so its subnet is 192.168.12.0/24 and the gateway 192.168.2.1 is not in it. Retype the address from the label: `ipconfig 192.168.2.10 255.255.255.0 192.168.2.1`.'
+  cause: The address was typed as 192.168.12.10 instead of 192.168.2.10. With the mask 255.255.255.0 the host is in 192.168.12.0/24, so the gateway 192.168.2.1 is outside its subnet. Windows warns about this; even if the PC ARPs for it anyway, BR ignores ARP from a sender outside its interface subnet, and BR would route replies for 192.168.12.10 elsewhere. It looks "connected" because the link is fine, and nothing at layer 1 or 2 is wrong.
+  find: '`ipconfig` on PC3 shows IPv4 address 192.168.12.10 and gateway 192.168.2.1. Applying the mask shows that the gateway is not in the PC''s own subnet. Following the bottom-up order: link is up, address is wrong. The rule to apply: address, mask and gateway must belong together.'
+  solution:
+    PC3: [ipconfig 192.168.2.10 255.255.255.0 192.168.2.1]
+  walk: {from: PC3, to: 192.168.1.10}
+- id: addr-svi-shutdown
+  module: ch02-troubleshoot
+  title: SW1 cannot be reached by IP, SW2 can
+  level: medium
+  minutes: 15
+  lab: campus
+  start: SW1
+  ticket: |
+    **From:** Network monitoring
+    **Subject:** SW1 (192.168.99.11) is down in the monitoring, users are fine
+
+    The monitoring system lost SW1's management address 192.168.99.11 after last night's "switch clean-up". SW2 (192.168.99.12) answers pings and telnet from the same office PC. The users behind SW1 and SW2 are working normally, the trunk and the EtherChannel between the switches are up. We can reach SW1 on the console, but its address does not respond.
+  config:
+    SW1:
+    - interface vlan 99
+    - shutdown
+  checks:
+  - {node: PC1, command: ping 192.168.99.11, expect: 'Received = [1-4]', label: An office PC reaches SW1 management address}
+  - {node: SW1, command: show ip interface brief, expect: 'Vlan99\s+192\.168\.99\.11\s+YES manual up\s+up', label: SW1 Vlan99 is up/up with 192.168.99.11}
+  - {node: PC1, command: ping 192.168.99.12, expect: 'Received = [1-4]', label: SW2 still answers}
+  - {node: PC2, command: ping 10.2.2.10, expect: 'Received = [1-4]', label: User traffic is unaffected}
+  hints:
+  - The switch forwards user traffic (layer 2) but its own IP address is dead. Which interface carries the switch's management address, and what state is it in?
+  - 'Run `show ip interface brief` on SW1 and compare Vlan99 with the same line on SW2.'
+  - 'Vlan99 is "administratively down" on SW1: the SVI was shut down. Bring it up with `interface vlan 99` and `no shutdown`.'
+  cause: The management SVI Vlan99 on SW1 was administratively shut down in the clean-up. The switch still forwards frames for the access VLANs, so users are unaffected, but the SVI is the switch's only IP interface for management; with it down the address 192.168.99.11 does not answer ARP or ICMP, and the interface is no longer in the routing table.
+  find: '`show ip interface brief` on SW1 shows `Vlan99 192.168.99.11 YES manual administratively down down`, SW2 shows `up up`. `show running-config` has `shutdown` under interface Vlan99. The address and mask are correct and the default gateway is set, so there is nothing else to change.'
+  solution:
+    SW1: [configure terminal, interface vlan 99, no shutdown, end]
+  walk: {from: PC1, to: 192.168.99.11}
+# ---------------------------------------------------------------- ch06-table
+- id: addr-host-route-overrides-connected
+  module: ch06-table
+  title: One server unreachable, the rest of its subnet is fine
+  level: hard
+  minutes: 30
+  lab: campus
+  start: R1
+  ticket: |
+    **From:** Helpdesk
+    **Subject:** Intranet and file server (10.2.2.10) unreachable for everybody
+
+    Since the failover test on Friday nobody can reach the server 10.2.2.10: the intranet page (www.corp.local) and the shares are gone, and DNS lookups against it fail too. The server itself is running, it was pinged successfully from its own console, and the router interface towards the server network shows up/up and has its address 10.2.2.1. Another test host that the network team put in the same 10.2.2.0/24 earlier this week (not in the lab) still works fine.
+  config:
+    R1:
+    - ip route 10.2.2.10 255.255.255.255 192.168.99.11
+  checks:
+  - {node: PC1, command: ping 10.2.2.10, expect: 'Received = [1-4]', label: A Sales PC reaches the server}
+  - {node: PC2, command: 'curl http://www.corp.local', expect: It works, label: An Engineering PC opens the intranet}
+  - {node: R1, command: show ip route static, expect: '10\.2\.2\.10', absent: true, label: The /32 host route is gone}
+  - {node: R1, command: show ip route 10.2.2.77, expect: 'Routing entry for 10\.2\.2\.0/24', label: The server network is still connected directly to R1}
+  hints:
+  - The subnet is fine, one host is not. How does a router choose between a connected /24 and some other route for an address inside it?
+  - '`show ip route 10.2.2.10` on R1 does not name the connected network. Look at the exact entry it chooses, and at `show ip route static`.'
+  - 'A static host route 10.2.2.10/32 via 192.168.99.11 (the management address of SW1, not a router) was left over from the failover test. The /32 is more specific than the connected /24, so it wins. Remove it: `no ip route 10.2.2.10 255.255.255.255 192.168.99.11`.'
+  cause: 'A host route left over from the failover test, `ip route 10.2.2.10 255.255.255.255 192.168.99.11`, points the server at the management address of SW1. Routing always uses the longest matching prefix first, and a /32 beats the connected 10.2.2.0/24 (distance 0 does not matter: distance only compares routes with the same prefix length). All traffic to the server, including the DNS and web services it hosts, goes to a switch that cannot forward it, while any other host in 10.2.2.0/24 is delivered over the connected route. The return path from the server is correct, which makes the fault hard to see from the server.'
+  find: '`show ip route 10.2.2.10` on R1 prints `Routing entry for 10.2.2.10/32`, `Known via "static"` with next hop 192.168.99.11, instead of the connected route. `show ip route static` lists it. `traceroute 10.2.2.10` from a PC stops after R1. The tell-tale is that only one host of a connected subnet fails. Check specific prefixes first: `show ip route <address>` shows the single entry actually used for that destination.'
+  solution:
+    R1: [configure terminal, no ip route 10.2.2.10 255.255.255.255 192.168.99.11, end]
+  walk: {from: PC1, to: 10.2.2.10}
+- id: addr-default-route-wrong-interface
+  module: ch06-table
+  title: Internet gone for both sites after the default route "tidy-up"
+  level: medium
+  minutes: 20
+  lab: wan
+  start: HQ
+  ticket: |
+    **From:** Helpdesk
+    **Subject:** P1: no internet at HQ and at the branch
+
+    The HQ default route was "simplified" last night so that it no longer depends on the provider's address, and written with an exit interface only. After the change nobody at HQ or at the branch can open www.example.com or ping 8.8.8.8. The HQ router can still ping the provider router at 203.0.113.2, the HQ and branch LANs reach each other, and the router shows a gateway of last resort in `show ip route`.
+  config:
+    HQ:
+    - no ip route 0.0.0.0 0.0.0.0 203.0.113.2
+    - ip route 0.0.0.0 0.0.0.0 GigabitEthernet0/2
+  checks:
+  - {node: PC1, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: HQ users (PC1) reach 8.8.8.8}
+  - {node: PC3, command: curl http://www.example.com, expect: It works, label: Branch users (PC3) open www.example.com}
+  - {node: PC1, command: ping 192.168.2.10, expect: 'Received = [1-4]', label: HQ and the branch still reach each other}
+  - {node: HQ, command: show ip route static, expect: '0\.0\.0\.0/0.*203\.0\.113\.2', label: HQ default route points at the ISP address}
+  hints:
+  - A default route exists, but it sends the traffic out of the wrong place. Where does HQ's gateway of last resort point?
+  - '`show ip route` on HQ: read the line for 0.0.0.0/0. Which interface does it use, and which router is behind that interface?'
+  - 'The default route is `ip route 0.0.0.0 0.0.0.0 GigabitEthernet0/2`: G0/2 is the link to BR, not to the ISP (G0/1). Remove it and enter `ip route 0.0.0.0 0.0.0.0 203.0.113.2` (next hop on the ISP link).'
+  cause: 'The new default route names the exit interface GigabitEthernet0/2, which is the WAN link to BR, instead of G0/1 towards the provider (203.0.113.2). The route is valid and installed, so a gateway of last resort exists, but all internet traffic is sent to BR. On an Ethernet link a route with only an exit interface makes the router ARP for every final destination (for instance 8.8.8.8) on that segment; BR does not proxy-ARP for it because the destination is reached back through the same interface, so there is no answer and the traffic is dropped. BR''s own default route (learned from HQ through OSPF) also comes from HQ''s configuration and is not the cause.'
+  find: '`show ip route` on HQ prints `S* 0.0.0.0/0 is directly connected, GigabitEthernet0/2` instead of `via 203.0.113.2`, and `show ip interface brief` shows G0/2 is the BR link. `ping 8.8.8.8` from HQ fails while `ping 203.0.113.2` works. `show ip arp` has no usable entry for 8.8.8.8 (on real IOS: an incomplete ARP entry). A default route should name the next hop (or the correct interface of a point-to-point link).'
+  solution:
+    HQ: [configure terminal, no ip route 0.0.0.0 0.0.0.0 GigabitEthernet0/2, ip route 0.0.0.0 0.0.0.0 203.0.113.2, end]
+  walk: {from: PC1, to: 8.8.8.8}
+- id: addr-default-route-mask-typo
+  module: ch06-table
+  title: R1 has a default route in its config, but no gateway of last resort
+  level: easy
+  minutes: 10
+  lab: route-lab
+  start: R1
+  ticket: |
+    **From:** Helpdesk
+    **Subject:** HQ lost the internet after the routing change
+
+    During the change window the default route on HQ router R1 was re-entered. Now PC1 (192.168.1.10) cannot reach the internet (8.8.8.8) and neither can the branch PC3. HQ and the branch can still ping each other. On R1 the command `show running-config` still shows a static route with the next hop of the internet router.
+  config:
+    R1:
+    - no ip route 0.0.0.0 0.0.0.0 10.0.12.2
+    - ip route 0.0.0.0 255.0.0.0 10.0.12.2
+  checks:
+  - {node: PC1, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: PC1 reaches 8.8.8.8}
+  - {node: PC3, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: PC3 reaches 8.8.8.8}
+  - {node: R1, command: show ip route, expect: 'Gateway of last resort is 10\.0\.12\.2', label: R1 has a gateway of last resort via 10.0.12.2}
+  - {node: PC1, command: ping 192.168.3.10, expect: 'Received = [1-4]', label: HQ still reaches the branch PC3}
+  hints:
+  - The static route is configured but the router says there is no gateway of last resort. What does a default route have to look like in the table?
+  - '`show ip route` on R1: find the static entry and read its destination and prefix length. Compare it with `0.0.0.0/0`.'
+  - 'The route in the table is `0.0.0.0/8`, because the mask was entered as 255.0.0.0 instead of 0.0.0.0. It matches only addresses starting with 0. Replace it: `no ip route 0.0.0.0 255.0.0.0 10.0.12.2`, then `ip route 0.0.0.0 0.0.0.0 10.0.12.2`.'
+  cause: "The default route was typed with the mask 255.0.0.0, which makes it the route 0.0.0.0/8, valid but useless: it covers only destinations 0.0.0.0 - 0.255.255.255. A default route is the one with prefix length 0 (mask 0.0.0.0). R1 therefore has no match for 8.8.8.8, no gateway of last resort, and answers PC1 with \"destination net unreachable\". Traffic for the branch still works because it has its own static route."
+  find: '`show ip route` on R1 prints `Gateway of last resort is not set` although `show running-config` lists an `ip route 0.0.0.0 255.0.0.0 10.0.12.2`. The table shows `S 0.0.0.0/8 [1/0] via 10.0.12.2` instead of `S* 0.0.0.0/0`. `show ip route 8.8.8.8` gives "% Network not in table". PC1 sees `Destination net unreachable` from its gateway: the router itself has no route.'
+  solution:
+    R1: [configure terminal, no ip route 0.0.0.0 255.0.0.0 10.0.12.2, ip route 0.0.0.0 0.0.0.0 10.0.12.2, end]
+  walk: {from: PC1, to: 8.8.8.8}
+# ---------------------------------------------------------------- ch06-tools
+- id: addr-suboptimal-path-via-isp
+  module: ch06-tools
+  title: Branch voice calls take the long way round
+  level: medium
+  minutes: 20
+  lab: route-lab
+  start: R1
+  ticket: |
+    **From:** Voice team
+    **Subject:** Jitter on HQ to branch calls, ISP says our traffic crosses their network
+
+    Calls between HQ (PC1) and the branch (192.168.3.x) have high delay and drop out now and then since the weekend, but everything still works: pings answer, file transfers finish. The direct link between HQ and the branch router R3 is up. The internet provider has noticed in their monitoring that traffic from HQ to our own branch passes through their router R2. Nobody planned that.
+  config:
+    R1:
+    - no ip route 192.168.3.0 255.255.255.0 10.0.13.2
+    - ip route 192.168.3.0 255.255.255.0 10.0.12.2
+  checks:
+  - {node: PC1, command: tracert 192.168.3.10, expect: '10\.0\.13\.2', label: HQ to branch traffic goes over the direct link (hop 10.0.13.2)}
+  - {node: PC1, command: tracert 192.168.3.10, expect: '10\.0\.12\.2', absent: true, label: Traffic no longer crosses R2}
+  - {node: PC1, command: ping 192.168.3.10, expect: 'Received = [1-4]', label: PC1 still reaches PC3}
+  - {node: R1, command: show ip route 192.168.3.10, expect: '\* 10\.0\.13\.2', label: R1 uses next hop 10.0.13.2 for the branch}
+  hints:
+  - Ping works, so only the path is wrong. Which tool shows you the routers in the path?
+  - 'Run `tracert 192.168.3.10` on PC1 and compare the second hop with the topology of the lab. Then `show ip route 192.168.3.10` on R1.'
+  - 'R1''s static route for 192.168.3.0/24 points to 10.0.12.2 (R2) instead of 10.0.13.2 (R3). R2 knows the branch and forwards the traffic, so it still works, but over the provider. Replace the route: `no ip route 192.168.3.0 255.255.255.0 10.0.12.2` and `ip route 192.168.3.0 255.255.255.0 10.0.13.2`.'
+  cause: The static route on R1 for the branch LAN uses the next hop 10.0.12.2, the internet router R2, instead of 10.0.13.2 on the direct link to R3. R2 still has a (backup) route to 192.168.3.0/24 through R3, so the packets arrive, but they make a detour over the provider. The return traffic from PC3 uses R3's default route to R1 and goes directly, so the two directions take different paths. Reachability tests pass, so only a traceroute shows the problem.
+  find: '`tracert 192.168.3.10` from PC1 shows hop 1 R1 (192.168.1.1), hop 2 10.0.12.2 (R2), hop 3 10.0.23.2 (R3) and then PC3, one hop too many; a trace from PC3 back to PC1 shows 192.168.3.1, 10.0.13.1 and the PC only. `show ip route 192.168.3.10` on R1 lists the next hop 10.0.12.2. Asymmetric paths are an indication that two routing entries disagree; compare the next hops on both directions.'
+  solution:
+    R1: [configure terminal, no ip route 192.168.3.0 255.255.255.0 10.0.12.2, ip route 192.168.3.0 255.255.255.0 10.0.13.2, end]
+  walk: {from: PC1, to: 192.168.3.10}
+- id: addr-loop-lan-interface-down
+  module: ch06-tools
+  title: Traceroute to the branch bounces between two routers
+  level: hard
+  minutes: 25
+  lab: route-lab
+  start: R1
+  ticket: |
+    **From:** Helpdesk
+    **Subject:** HQ cannot reach the branch LAN, tracert shows endless hops
+
+    Since the cabling work in the branch cabinet, PC1 cannot reach any device in 192.168.3.0/24. A traceroute from PC1 shows the hops 192.168.1.1, 10.0.13.2, 10.0.13.1, 10.0.13.2, 10.0.13.1 and so on until it gives up. Both routers R1 and R3 are up and the link between them is fine, and the routing configuration was not changed in the last weeks. People at the branch say they "see no link on the router port".
+  config:
+    R3:
+    - interface g0/0
+    - shutdown
+  checks:
+  - {node: PC1, command: ping 192.168.3.10, expect: 'Received = [1-4]', label: PC1 reaches the branch PC3}
+  - {node: PC1, command: tracert 192.168.3.10, expect: 'Trace complete', label: A traceroute from PC1 to PC3 completes}
+  - {node: R3, command: show ip interface brief, expect: 'GigabitEthernet0/0\s+192\.168\.3\.1\s+YES manual up\s+up', label: The branch LAN interface of R3 is up/up}
+  - {node: R3, command: show ip route static, expect: '192\.168\.3\.0', absent: true, label: No static route for the branch LAN was added on R3}
+  hints:
+  - A packet that travels between the same two routers over and over has a routing loop. Which two routes send it back and forth?
+  - 'On R1 `show ip route 192.168.3.10` says "send to R3". Then on R3 the same command: what does R3 do with an address of its own LAN, and why?'
+  - 'R3''s G0/0 is administratively shut, so the connected route 192.168.3.0/24 is gone. R3 falls back on its default route, which points back at R1, while R1''s static route points at R3: the loop. Enter `interface g0/0` and `no shutdown` on R3.'
+  cause: The LAN interface G0/0 of R3 was shut down during the cabling work. The connected route 192.168.3.0/24 disappears from R3's routing table, so for a destination in that network R3 uses its static default route, which points to R1. R1 has the static route 192.168.3.0/24 via R3 and sends it back, so the packet bounces over the link until its TTL expires. PC1 sees TTL expired messages (or timeouts), not a clean unreachable; the traceroute shows the loop, and the cause is not in the routing configuration at all, but one interface.
+  find: '`tracert 192.168.3.10` from PC1 shows the repeating pair 10.0.13.2 / 10.0.13.1: a loop. `show ip route 192.168.3.10` on R3 does not show a connected route but the default route via 10.0.13.1. `show ip interface brief` on R3 lists GigabitEthernet0/0 as `administratively down`. Loops caused by a default route plus a missing connected route are common after interface shutdowns: always check the interfaces at the end of the loop.'
+  solution:
+    R3: [configure terminal, interface g0/0, no shutdown, end]
+  walk: {from: PC1, to: 192.168.3.10}

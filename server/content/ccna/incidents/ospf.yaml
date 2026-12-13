@@ -1,0 +1,246 @@
+incidents:
+# ---------------------------------------------------------------- ch07-rid-dr
+- id: ospf-dr-vlan-split
+  module: ch07-rid-dr
+  title: One router claims to be the DR of a LAN it is alone on
+  level: easy
+  minutes: 10
+  lab: ospf-dr
+  start: R3
+  ticket: |
+    **From:** NOC
+    **Subject:** R3 has no OSPF neighbours, R1/R2/R4 are happy
+
+    After the patch panel clean-up in the server room, monitoring shows that R1, R2 and R4 still see each other, but nobody sees R3 any more and R3's loopback (3.3.3.3) is unreachable from the others. On R3 itself the interface is up/up and OSPF is enabled, and R3 even says it is the **DR** for the segment. Nobody changed a router configuration.
+  config:
+    SW1:
+    - vlan 20
+    - exit
+    - interface fa0/3
+    - switchport access vlan 20
+  checks:
+  - {node: R3, command: show ip ospf neighbor, expect: 'FULL', label: R3 has FULL adjacencies on the LAN again}
+  - {node: R1, command: ping 3.3.3.3, expect: 'Success rate is 100 percent', label: R1 reaches the loopback of R3}
+  - {node: R1, command: show ip ospf neighbor, expect: '3\.3\.3\.3', label: R1 lists R3 as a neighbour}
+  - {node: SW1, command: show vlan brief, expect: '^1\s+default\s+active\s+Fa0/1, Fa0/2, Fa0/3', label: The R3 port is back in the same VLAN as the other routers}
+  hints:
+  - A router that is "DR" with zero neighbours is simply alone on its segment. Is R3 still on the same broadcast domain as the others?
+  - 'Check the layer 2 path: R3 is plugged into one port of SW1. `show vlan brief` and `show interfaces status` on SW1 show which VLAN every port is in. R1, R2 and R4 should be together with R3.'
+  - SW1 port Fa0/3 (R3) was moved to VLAN 20. Put it back with `interface fa0/3` and `switchport access vlan 1` (or `no switchport access vlan`).
+  cause: When the patch panel was tidied up, SW1 port Fa0/3 (the one going to R3) ended up in VLAN 20 while the other router ports are in VLAN 1. OSPF hellos (224.0.0.5) are only flooded inside one VLAN, so R3 hears nothing. Alone on its own broadcast domain, R3 waits out the wait timer, finds no other candidate and elects itself DR. The other three routers keep a perfectly healthy DR/BDR election without R3, which is why they have no alarms except the missing neighbour.
+  find: 'On R3 `show ip ospf neighbor` is empty and `show ip ospf interface g0/0` says "State DR" with "Neighbor Count is 0" and no backup DR. A DR with no neighbours is always a sign of an isolated segment, not of an OSPF parameter problem, because the election is done per broadcast domain. The same command on R1 lists only 2.2.2.2 and 4.4.4.4. Layer 3 settings (area, timers, mask) on R3 are identical to the others, so look at layer 2: `show vlan brief` on SW1 shows Fa0/3 in VLAN 20.'
+  solution:
+    SW1: [configure terminal, interface fa0/3, switchport access vlan 1, end]
+  walk: {from: R1, to: 3.3.3.3}
+
+- id: ospf-dr-all-prio0
+  module: ch07-rid-dr
+  title: Four routers on one LAN, everyone stuck in 2-WAY
+  level: medium
+  minutes: 15
+  lab: ospf-dr
+  start: R1
+  baseCheck: false
+  ticket: |
+    **From:** Nadia (Network engineering)
+    **Subject:** New 4-router LAN: neighbours never come up fully
+
+    We rolled out the new "edge router" interface template to the four routers on the 10.0.0.0/24 LAN. Since then every router lists the other three, but none of them gets past 2-WAY, and nobody can ping the other routers' loopbacks (1.1.1.1, 2.2.2.2, ...). The switch and cabling were checked twice. Only R4, the small branch box, must **never** become the DR. The others have no such restriction.
+  config:
+    R1: [interface g0/0, ip ospf priority 0]
+    R2: [interface g0/0, ip ospf priority 0]
+    R3: [interface g0/0, ip ospf priority 0]
+    R4: [interface g0/0, ip ospf priority 0]
+  checks:
+  - {node: R1, command: show ip ospf neighbor, expect: 'FULL', label: R1 reaches FULL with its neighbours}
+  - {node: R1, command: ping 4.4.4.4, expect: 'Success rate is 100 percent', label: R1 reaches the loopback of R4}
+  - {node: R4, command: ping 2.2.2.2, expect: 'Success rate is 100 percent', label: R4 reaches the loopback of R2}
+  - {node: R4, command: show ip ospf interface g0/0, expect: 'Priority 0', label: R4 still has priority 0 and can never be DR}
+  - {node: R1, command: show ip ospf interface g0/0, expect: 'State (DR|BDR|DROTHER), Priority [1-9]', label: R1 takes part in the election again}
+  - {node: R1, command: show ip ospf interface g0/0, expect: 'Network Type BROADCAST', label: The LAN is still a broadcast network}
+  hints:
+  - 2-WAY with every neighbour on an Ethernet segment is normal between two DROTHERs. It is not normal if there is no DR at all. Who is the DR on this segment?
+  - '`show ip ospf neighbor` shows "Pri 0" and "2WAY/DROTHER" for every neighbour, and `show ip ospf interface g0/0` shows "No designated router on this network". What does priority 0 mean for the election?'
+  - Priority 0 means "never DR or BDR". All four have it, so nobody can be elected. Only R4 should keep 0. On R1, R2 and R3 use `interface g0/0` and `no ip ospf priority` (the default is 1).
+  cause: The new interface template contains `ip ospf priority 0`, intended for the branch router R4 only, and was applied to all four routers. A router with priority 0 is not eligible for DR or BDR. With all four ineligible the election has no candidate, so there is no DR and no BDR. On a broadcast network full adjacencies are only formed with the DR/BDR, so every pair stays in 2-WAY, no database is exchanged and no routes are learned.
+  find: '`show ip ospf neighbor` on any router lists three neighbours, all "2WAY/DROTHER" with Pri 0. `show ip ospf interface g0/0` shows "State DROTHER, Priority 0" and "No designated router on this network". A complete segment without a DR is the signature of priority 0 everywhere. Compare `show running-config interface g0/0` on each router: all carry `ip ospf priority 0`. Remove it from the three routers that may be DR, keep it on R4 (the stated requirement). The new election gives FULL adjacencies within seconds.'
+  solution:
+    R1: [configure terminal, interface g0/0, no ip ospf priority, end]
+    R2: [configure terminal, interface g0/0, no ip ospf priority, end]
+    R3: [configure terminal, interface g0/0, no ip ospf priority, end]
+  walk: {from: R1, to: 4.4.4.4}
+
+- id: ospf-dr-network-type-one-side
+  module: ch07-rid-dr
+  title: Branch lost HQ after the point-to-point standardisation
+  level: medium
+  minutes: 15
+  lab: wan
+  start: BR
+  baseCheck: false
+  ticket: |
+    **From:** Tom (Branch office)
+    **Subject:** No HQ, no internet at the branch since the maintenance window
+
+    The network team standardised the routed links to "point-to-point, no DR election" last night. HQ was done, the branch router belongs to a contractor and was not touched. Since then PC3 cannot reach the HQ PCs or the internet. The WAN interfaces are up/up and the routers ping each other's WAN address.
+  config:
+    HQ:
+    - interface g0/2
+    - ip ospf network point-to-point
+  checks:
+  - {node: PC3, command: ping 192.168.1.10, expect: 'Received = [1-4]', label: Branch PC3 reaches HQ (PC1)}
+  - {node: PC3, command: curl http://www.example.com, expect: It works, label: Branch PC3 opens www.example.com}
+  - {node: BR, command: show ip ospf neighbor, expect: FULL, label: BR has a full OSPF adjacency with HQ}
+  - {node: HQ, command: show ip ospf interface g0/2, expect: 'Network Type POINT_TO_POINT', label: HQ keeps the point-to-point standard on the WAN link}
+  - {node: BR, command: show ip ospf interface g0/1, expect: 'Network Type POINT_TO_POINT', label: BR now follows the same standard}
+  - {node: BR, command: show ip route, expect: '^S', absent: true, label: The branch has no static routes, OSPF carries the routes}
+  hints:
+  - The link works at layer 2 and 3, and the change was made on one side only. Which OSPF interface parameters describe how the link behaves, not just who is on it?
+  - 'Compare `show ip ospf interface` for the WAN interface on both routers, looking at "Network Type" and the "State" line (DR/BDR or P2P).'
+  - HQ G0/2 is POINT_TO_POINT, BR G0/1 is still BROADCAST (the Ethernet default). Make BR follow the standard with `interface g0/1` and `ip ospf network point-to-point`.
+  cause: '`ip ospf network point-to-point` was configured on HQ''s WAN interface only. BR still treats the Ethernet link as a broadcast network and waits for a DR election, while HQ runs it as point-to-point without any election. The two ends no longer agree on how the link works, so the adjacency does not come up properly and OSPF cannot build the topology for this link. BR keeps its connected LAN and loses HQ''s LAN and the default route.'
+  find: '`show ip ospf neighbor` on BR is empty (or stuck short of FULL) although the link pings. `show ip ospf interface g0/2` on HQ says "Network Type POINT_TO_POINT"; the same command on BR says "Network Type BROADCAST" with an election state (DR/BDR/DROTHER). Area, hello/dead timers and mask are equal. Depending on the IOS version a mismatched network type either leaves the neighbours in INIT/2-WAY or lets them reach FULL with an inconsistent LSA, so SPF drops the link; in every case the fix is to make both ends the same type.'
+  solution:
+    BR: [configure terminal, interface g0/1, ip ospf network point-to-point, end]
+  walk: {from: PC3, to: 192.168.1.10}
+
+- id: ospf-dr-prio-wrong-interface
+  module: ch07-rid-dr
+  title: We set R1 as DR on Monday and R4 is still the DR
+  level: hard
+  minutes: 30
+  lab: ospf-dr
+  start: R1
+  baseCheck: false
+  ticket: |
+    **From:** Kofi (Network operations)
+    **Subject:** The weak branch router is still the DR
+
+    R1 is our core router and must be the DR of the 10.0.0.0/24 LAN. R4 is a small branch router that ends up with 90% CPU because it is the DR and floods for everybody. On Monday we added an `ip ospf priority` on R1 to fix this, saved the config and even reloaded all four routers together last night. R4 is still the DR. Everything works, but the routers keep on getting overloaded.
+  config:
+    R1:
+    - interface lo0
+    - ip ospf priority 100
+  checks:
+  - {node: R1, command: show ip ospf interface g0/0, expect: 'State DR,', label: R1 is the DR of the LAN}
+  - {node: R1, command: show ip ospf interface g0/0, expect: 'Priority 100', label: The priority 100 is configured on the LAN interface of R1}
+  - {node: R4, command: show ip ospf interface g0/0, expect: 'State (BDR|DROTHER)', label: R4 is not the DR any more}
+  - {node: R4, command: show ip ospf neighbor, expect: 'FULL/DR', label: R4 is adjacent with the new DR}
+  - {node: R1, command: ping 4.4.4.4, expect: 'Success rate is 100 percent', label: All routers still reach each other}
+  hints:
+  - The priority is only used in the election, and only on the interface that takes part in it. Which interface of R1 carries the command?
+  - '`show running-config | section interface` on R1: where is `ip ospf priority 100`? Then `show ip ospf interface g0/0` for the real priority. Once that is fixed, remember that OSPF does not pre-empt an existing DR.'
+  - The priority sits on loopback 0 instead of G0/0. Move it (`interface lo0`, `no ip ospf priority`; `interface g0/0`, `ip ospf priority 100`). A new election is needed afterwards. Clear the OSPF process on the current DR (R4) first and then on R3, the BDR that takes over (`clear ip ospf process`, answer yes), or on all routers.
+  cause: The `ip ospf priority 100` command was entered on interface Loopback0, which never takes part in a DR election, so G0/0 kept the default priority 1 and nothing changed. Even after the command is put on the right interface, the running election does not change, because OSPF DR election is not pre-emptive. R4 (highest router ID among equal priorities) won the first election and keeps the DR role until it fails or the process is restarted on the DR and BDR.
+  find: '`show ip ospf interface g0/0` on R1 says "State DROTHER, Priority 1" and lists 4.4.4.4 as DR. `show running-config` on R1 shows `ip ospf priority 100` under interface Loopback0. Move the command to G0/0. Then the roles stay as they are, so force a new election: `clear ip ospf process` on R4 makes the BDR (R3) the DR and a new BDR is elected (R1, highest priority); repeat on R3 and R1 becomes the DR. Doing it one router at a time keeps the LAN partly working during the change.'
+  solution:
+    R1: [configure terminal, interface lo0, no ip ospf priority, interface g0/0, ip ospf priority 100, end]
+    R4: [clear ip ospf process, 'yes']
+    R3: [clear ip ospf process, 'yes']
+  walk: {from: R1, to: 4.4.4.4}
+
+# ---------------------------------------------------------------- ch07-config
+- id: ospf-config-passive-default
+  module: ch07-config
+  title: Failover test failed, and nobody can say why
+  level: hard
+  minutes: 25
+  lab: ospf-lab
+  start: R1
+  ticket: |
+    **From:** Kofi (Network operations)
+    **Subject:** R1-R2 link shutdown test: PC1 lost the network
+
+    Last night, as part of the "passive-interface default" hardening on R1, we ran a failover test: we shut the R1-R2 link and expected PC1 to keep working over R1-R3-R2. Instead PC1 lost everything for the 5 minutes of the test, although the R1-R3 link was up and R3 is perfectly fine. The link is now up again and everything seems to work, but the test must pass before the change can be approved.
+  config:
+    R1:
+    - router ospf 1
+    - passive-interface default
+    - no passive-interface g0/1
+  checks:
+  - {node: R1, command: show ip ospf neighbor, expect: '10\.0\.12\.2[^\n]*\n[^\n]*10\.0\.13\.2|10\.0\.13\.2[^\n]*\n[^\n]*10\.0\.12\.2', label: R1 has adjacencies on both WAN links (R2 and R3)}
+  - {node: R1, command: show ip route ospf, expect: '192\.168\.3\.0/24 \[110/2\] via 10\.0\.13\.2', label: R1 reaches the R3 LAN directly over the R1-R3 link}
+  - {node: R1, command: show ip ospf interface brief, expect: 'Gi0/0\s+1\s+0\s', label: The R1 LAN interface still takes part in OSPF so its subnet is advertised}
+  - {node: R1, command: show ip protocols, expect: 'GigabitEthernet0/0', label: The R1 LAN interface is still passive}
+  - {node: R1, command: show ip protocols, expect: 'GigabitEthernet0/2', absent: true, label: The R1-R3 link is no longer passive}
+  hints:
+  - Passive interfaces are fine on LANs and are risky on router links. Which links of R1 can carry a neighbour, and are they all really used for OSPF?
+  - '`show ip ospf neighbor` on R1: how many neighbours are there? `show ip protocols` lists the passive interfaces. R1 has three interfaces that matter: G0/0 (LAN), G0/1 (to R2) and G0/2 (to R3).'
+  - With `passive-interface default` every interface is passive unless `no passive-interface` re-enables it. R1 re-enabled only G0/1. Under `router ospf 1` add `no passive-interface g0/2`. The LAN (G0/0) must stay passive.
+  cause: "R1 was changed to `passive-interface default`, which makes every interface passive, and only G0/1 (to R2) got `no passive-interface`. G0/2, the link to R3, stays passive, so R1 sends no hellos there and never forms an adjacency with R3 (the subnet is still advertised). The network keeps working over the single R1-R2 path, so the problem is invisible until that link is shut: then R1 has no OSPF neighbour left and PC1 is cut off, although the R1-R3 cable is fine."
+  find: '`show ip ospf neighbor` on R1 lists only R2 (2.2.2.2), no entry for R3 (3.3.3.3). R3 has the adjacency with R2 only. `show ip protocols` on R1 shows the passive interfaces G0/0 and G0/2, and `show ip ospf interface brief` shows Gi0/2 with 0 neighbours. The R1-R3 link is also missing from the paths in `show ip route` (192.168.3.0 only via R2). Hidden redundancy loss is the trap: ping tests pass because the primary path works.'
+  solution:
+    R1: [configure terminal, router ospf 1, no passive-interface g0/2, end]
+  walk: {from: PC1, to: 192.168.3.10}
+
+# ---------------------------------------------------------------- ch07-troubleshoot
+- id: ospf-ts-mask-mismatch
+  module: ch07-troubleshoot
+  title: Branch router re-addressed, link pings but OSPF is dead
+  level: easy
+  minutes: 10
+  lab: wan
+  start: BR
+  ticket: |
+    **From:** Tom (Branch office)
+    **Subject:** No HQ, no internet since the WAN re-addressing
+
+    The contractor re-entered the WAN IP address on the branch router during the maintenance window. Both routers can still ping each other over the WAN link, but the branch PC3 reaches neither HQ nor the internet. HQ users are fine.
+  config:
+    BR:
+    - interface g0/1
+    - ip address 10.0.12.2 255.255.255.248
+  checks:
+  - {node: PC3, command: ping 192.168.1.10, expect: 'Received = [1-4]', label: Branch PC3 reaches HQ (PC1)}
+  - {node: PC3, command: curl http://www.example.com, expect: It works, label: Branch PC3 opens www.example.com}
+  - {node: BR, command: show ip ospf neighbor, expect: FULL, label: BR has a full OSPF adjacency with HQ}
+  - {node: BR, command: show running-config interface g0/1, expect: 'ip address 10\.0\.12\.2 255\.255\.255\.252', label: BR uses the /30 mask like HQ}
+  - {node: HQ, command: show running-config interface g0/2, expect: 'ip address 10\.0\.12\.1 255\.255\.255\.252', label: HQ was not changed}
+  hints:
+  - The routers ping each other, so the IP layer works, but OSPF still refuses the neighbour. A hello carries the interface mask on broadcast links.
+  - 'Compare `show ip interface brief` or `show ip ospf interface` on both ends. Look at the mask, not just at the address.'
+  - HQ is 10.0.12.1/30 and BR was set to 10.0.12.2 with mask 255.255.255.248 (/29). Set `ip address 10.0.12.2 255.255.255.252` on BR G0/1.
+  cause: BR's WAN interface was re-addressed with the mask 255.255.255.248 instead of 255.255.255.252. The addresses are still in the same network, so the routers can ping each other, but on a broadcast network OSPF compares the network mask in the hello and ignores a hello with a different mask (mismatched hello parameters). The adjacency therefore never forms and BR learns nothing from HQ.
+  find: '`show ip ospf neighbor` is empty on both routers although `ping 10.0.12.1` works. The interface is in OSPF (`show ip ospf interface brief` lists it on both) and area and timers are equal, which leaves the mask. `show ip ospf interface g0/1` on BR shows 10.0.12.2/29 and on HQ 10.0.12.1/30. On real IOS `debug ip ospf hello` shows "Mismatched hello parameters ... Mask R ... C ..." Point-to-point interfaces skip the mask check, so this is typical of Ethernet links.'
+  solution:
+    BR: [configure terminal, interface g0/1, ip address 10.0.12.2 255.255.255.252, end]
+  walk: {from: PC3, to: 192.168.1.10}
+
+- id: ospf-ts-acl-blocks-ospf
+  module: ch07-troubleshoot
+  title: Branch dead after the WAN port got its security ACL
+  level: hard
+  minutes: 30
+  lab: wan
+  start: HQ
+  baseCheck: false
+  ticket: |
+    **From:** Helpdesk
+    **Subject:** Branch lost HQ right after the firewall hardening
+
+    The security team applied an inbound filter on HQ's WAN port towards the branch ("only ping, web and DNS traffic from the branch LAN, the rest must go") during the change window. Since then PC3 cannot reach HQ or the internet. The line is up on both sides and the addresses are correct. On the branch router the neighbour looks odd, and HQ does not list the branch router at all.
+  config:
+    HQ:
+    - ip access-list extended BRANCH-IN
+    - permit icmp any any
+    - permit tcp 192.168.2.0 0.0.0.255 any
+    - permit udp 192.168.2.0 0.0.0.255 any eq 53
+    - exit
+    - interface g0/2
+    - ip access-group BRANCH-IN in
+  checks:
+  - {node: PC3, command: ping 192.168.1.10, expect: 'Received = [1-4]', label: Branch PC3 reaches HQ (PC1)}
+  - {node: PC3, command: curl http://www.example.com, expect: It works, label: Branch PC3 opens www.example.com}
+  - {node: BR, command: show ip ospf neighbor, expect: FULL, label: BR has a full OSPF adjacency with HQ}
+  - {node: HQ, command: show ip interface g0/2, expect: 'Inbound\s+access list is BRANCH-IN', label: The inbound ACL is still applied to the WAN port}
+  - {node: HQ, command: show access-lists BRANCH-IN, expect: 'permit tcp 192\.168\.2\.0', label: The existing security rules are still in the ACL}
+  - {node: BR, command: show ip route, expect: '^S', absent: true, label: The branch has no static routes, OSPF carries the routes}
+  hints:
+  - One side hears hellos, the other does not. What could filter traffic in only one direction of a link, without touching the OSPF configuration?
+  - '`show ip ospf neighbor` on BR shows INIT, on HQ nothing. `show ip interface g0/2` on HQ shows an inbound access list. OSPF is not TCP, UDP or ICMP: what IP protocol number does it use, and does the list permit it?'
+  - "The ACL on HQ G0/2 ends in an implicit deny ip any any, which drops OSPF (IP protocol 89, to 224.0.0.5 and unicast). Add an entry for the branch router's WAN address above it, in `ip access-list extended BRANCH-IN`: on real IOS `5 permit ospf host 10.0.12.2 any`; this simulator only knows ip/icmp/tcp/udp, so use `5 permit ip host 10.0.12.2 any`. Do not remove the ACL."
+  cause: The new inbound ACL BRANCH-IN on HQ's G0/2 permits ICMP, TCP and DNS but not OSPF. OSPF is its own IP protocol (89), so its hellos from BR are matched by the implicit `deny ip any any` and dropped on arrival at HQ. HQ never hears BR, so HQ's hellos list no neighbour, and BR hears HQ but is never seen in the hello (INIT state, one-way). No adjacency can form, so BR loses HQ's LAN and the default route.
+  find: '`show ip ospf neighbor` on BR shows HQ in INIT (it hears HQ, but HQ does not list BR), and on HQ nothing. INIT is the classic sign of a one-way hello path: an ACL or a unidirectional link. `show ip interface g0/2` on HQ shows "Inbound access list is BRANCH-IN" and `show access-lists` has no entry for OSPF; the counters for the implicit deny are not shown but are inferred from the missing `permit ospf`. Fix by permitting protocol 89 from the branch router in the ACL (`permit ospf host 10.0.12.2 any`), keeping the filter in place.'
+  solution:
+    HQ: [configure terminal, ip access-list extended BRANCH-IN, 5 permit ip host 10.0.12.2 any, end]
+  walk: {from: PC3, to: 192.168.1.10}

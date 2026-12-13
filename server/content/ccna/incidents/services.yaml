@@ -103,43 +103,6 @@ incidents:
   solution:
     R1: [configure terminal, interface g0/0.20, no ip access-group 10 in, interface g0/0.10, ip access-group 10 out, end]
   walk: {from: PC2, to: 10.2.2.10}
-- id: hsrp-vip-mismatch
-  module: ch08-fhrp
-  title: Gateway gone while R1 is in maintenance
-  level: medium
-  minutes: 20
-  lab: hsrp-lab
-  start: R2
-  ticket: |
-    **From:** NOC
-    **Subject:** P2: users on the 192.168.1.0/24 LAN lost their default gateway
-
-    R1 was taken out of service for planned maintenance at 22:00 and its LAN port was shut down on purpose; it has to stay down until the engineer is finished. We were told R2 would carry the traffic through the redundant gateway 192.168.1.254. Instead PC1 and PC2 cannot reach the server 10.9.9.9 and their ARP cache has no entry for 192.168.1.254. R2 itself is up and its uplink to CORE is fine.
-  baseCheck: false
-  config:
-    R1:
-    - interface g0/0
-    - standby 1 ip 192.168.1.254
-    - standby 1 priority 110
-    - standby 1 preempt
-    - shutdown
-    R2:
-    - interface g0/0
-    - standby 2 ip 192.168.1.253
-  checks:
-  - {node: PC1, command: ping 10.9.9.9, expect: 'Received = [1-4]', label: PC1 reaches the server through the redundant gateway}
-  - {node: PC2, command: ping 10.9.9.9, expect: 'Received = [1-4]', label: PC2 reaches the server}
-  - {node: R2, command: show standby brief, expect: 'Gi0/0\s+1\s+\d+\s+Active\s+local\s+\S+\s+192\.168\.1\.254', label: R2 is the active router of group 1 for 192.168.1.254}
-  - {node: R1, command: show ip interface brief, expect: 'GigabitEthernet0/0\s+192\.168\.1\.1\s+YES manual administratively down', label: R1's LAN port is still shut (maintenance continues)}
-  hints:
-  - A virtual gateway only works if the routers agree on the group. Is R2 actually answering for the address the PCs use?
-  - '`show standby brief` on R2 (and on R1 if you like): compare the group number and the Virtual IP with what the PCs have configured as their gateway.'
-  - 'R2 is in HSRP group 2 with virtual IP 192.168.1.253, so it never answers ARP for 192.168.1.254. On R2 interface g0/0: `no standby 2 ip`, `standby 1 ip 192.168.1.254`. Do not touch R1.'
-  cause: R2 was configured with the wrong group and the wrong virtual IP, `standby 2 ip 192.168.1.253`, while R1 has group 1 with 192.168.1.254 (the address the PCs use as gateway). With R1 shut the two never form a group anyway, but R2 happily becomes Active in its own group 2 for .253, so nothing owns 192.168.1.254 and the PCs' ARP requests for their gateway go unanswered.
-  find: '`show standby brief` on R2 shows Grp 2, Active local and Virtual IP 192.168.1.253, whereas the PCs are configured for .254 and R1 (`show running-config interface g0/0`, `show standby brief`) is in Grp 1 with .254. `arp -a` on a PC has no entry for 192.168.1.254. A walk of a ping from PC1 to 10.9.9.9 shows the ARP request for the gateway reaching R2 and being ignored.'
-  solution:
-    R2: [configure terminal, interface g0/0, no standby 2 ip, standby 1 ip 192.168.1.254, end]
-  walk: {from: PC1, to: 10.9.9.9}
 - id: nat-inside-outside-swapped
   module: ch08-nat
   title: HQ users have no internet but the branch does

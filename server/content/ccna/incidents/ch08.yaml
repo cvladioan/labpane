@@ -1,0 +1,577 @@
+incidents:
+- id: dhcp-excluded-whole-scope
+  module: ch08-dhcp-dns
+  title: 'New Sales PC gets no address at all'
+  level: easy
+  minutes: 10
+  lab: campus
+  start: R1
+  ticket: |
+    **From:** Maria (Sales, second floor)
+    **Subject:** PC3 shows "no network" since Monday
+
+    The PC at the back desk (PC3) is set to obtain its address automatically, like every Sales desktop. Since Monday morning it has no usable address (a 169.254.x.x one, or nothing) and cannot reach anything, not even the PC next to it. The cable and the switch port lights are fine, the same PC works on a different network. On Friday the network team "reserved the addresses for the printers and the badge readers" in the Sales network. PC1, which has a fixed address, is not affected.
+  config:
+    R1:
+    - ip dhcp excluded-address 192.168.10.1 192.168.10.254
+  run:
+  - [PC3, ipconfig /release]
+  - [PC3, ipconfig /renew]
+  checks:
+  - {node: PC3, command: ipconfig, expect: 'IPv4 Address[ .]*: 192\.168\.10\.(5\d|[6-9]\d|1\d\d|2[0-4]\d)\s*$', label: PC3 gets an address from the Sales scope (.50 or higher)}
+  - {node: PC3, command: 'curl http://www.corp.local', expect: It works, label: PC3 opens the intranet}
+  - {node: R1, command: show running-config, expect: 'ip dhcp excluded-address 192\.168\.10\.1 192\.168\.10\.49\s*$', label: The infrastructure addresses .1-.49 stay excluded}
+  - {node: R1, command: show running-config, expect: 'ip dhcp excluded-address 192\.168\.10\.1 192\.168\.10\.254', absent: true, label: The exclusion of the whole subnet is gone}
+  hints:
+  - A DHCP server can only hand out an address it is allowed to give. Which commands on the router take addresses out of a scope?
+  - '`show running-config | include dhcp` (or `show ip dhcp pool SALES`) on R1: compare every `ip dhcp excluded-address` range with the pool network and with the range that really has to be reserved.'
+  - 'A second exclusion, `ip dhcp excluded-address 192.168.10.1 192.168.10.254`, removes every host address from the SALES pool. Take it out with `no ip dhcp excluded-address 192.168.10.1 192.168.10.254` (keep the original .1-.49 range), then `ipconfig /renew` on PC3.'
+  cause: 'Someone added `ip dhcp excluded-address 192.168.10.1 192.168.10.254` to reserve addresses for printers and badge readers. Excluded ranges are global and are subtracted from every pool they overlap, so the whole /24 of the SALES pool is excluded and the server has nothing left to offer. PC3 sends DISCOVER but gets no OFFER and falls back to a link-local address. PC1 keeps working because it uses a static address, and PCs that already hold a lease keep it until it expires.'
+  find: '`ipconfig /all` on PC3 shows no DHCP server and a 169.254 address, so the client side and Layer 2 are fine. On R1, `show ip dhcp pool SALES` shows the pool with nothing leased, `show ip dhcp binding` is empty for PC3, and `show running-config | include excluded` shows the second, huge range next to the legitimate .1-.49 one. Fix the range (reserve only the addresses really used, for example .1-.49 already covers them) and renew the lease.'
+  solution:
+    R1: [configure terminal, no ip dhcp excluded-address 192.168.10.1 192.168.10.254, end]
+    PC3: [ipconfig /renew]
+  walk: {from: PC3, to: 10.2.2.10}
+- id: dhcp-relay-on-uplink
+  module: ch08-dhcp-dns
+  title: 'Remote LAN gets no addresses although the relay is configured'
+  level: hard
+  minutes: 25
+  lab: dhcp-lab
+  start: R2
+  ticket: |
+    **From:** Helpdesk
+    **Subject:** P3: Branch PC3 has a 169.254 address, head office PCs are fine
+
+    DHCP for the whole company is served by the router R1 at head office (scopes for 192.168.10.0/24 and 192.168.20.0/24). The head office PCs (PC1, PC2) pick up their addresses without trouble. The branch LAN 192.168.20.0/24 sits behind R2 and PC3 there ends up with a 169.254.x.x address after every reboot. R2 can ping R1 (10.0.0.1) and the other way round, and the engineer who set up R2 last week insists "the helper address is in the config, I checked". PC3 cannot reach anything.
+  config:
+    R1:
+    - ip dhcp excluded-address 192.168.10.1 192.168.10.9
+    - ip dhcp excluded-address 192.168.20.1 192.168.20.9
+    - ip dhcp pool LAN10
+    - network 192.168.10.0 255.255.255.0
+    - default-router 192.168.10.1
+    - exit
+    - ip dhcp pool LAN20
+    - network 192.168.20.0 255.255.255.0
+    - default-router 192.168.20.1
+    - exit
+    R2:
+    - interface g0/1
+    - ip helper-address 10.0.0.1
+  run:
+  - [PC1, ipconfig /renew]
+  - [PC3, ipconfig /renew]
+  checks:
+  - {node: PC3, command: ipconfig, expect: 'IPv4 Address[ .]*: 192\.168\.20\.(1\d|[2-9]\d|\d\d\d)\s*$', label: PC3 gets an address from the 192.168.20.0/24 scope}
+  - {node: PC3, command: ipconfig, expect: 'Default Gateway[ .]*: 192\.168\.20\.1\s*$', label: PC3 learns its gateway 192.168.20.1}
+  - {node: PC3, command: ping 192.168.10.1, expect: 'Received = [1-4]', label: PC3 reaches head office through R2}
+  - {node: R1, command: show ip dhcp binding, expect: '192\.168\.20\.\d+', label: R1 shows a lease in the branch scope}
+  - {node: R2, command: show running-config, expect: 'interface GigabitEthernet0/0\n[^!]*ip helper-address 10\.0\.0\.1', label: The relay sits on the LAN interface g0/0}
+  - {node: PC1, command: ipconfig, expect: 'IPv4 Address[ .]*: 192\.168\.10\.\d+', label: Head office DHCP still works}
+  baseCheck: false
+  hints:
+  - A relay only helps if it sees the client's broadcast. On which interface of R2 does PC3's DHCPDISCOVER arrive, and where is the helper address configured?
+  - '`show running-config` on R2: read `ip helper-address` and the name of the interface it is under. Compare with the interface that has 192.168.20.1 (the gateway of the branch LAN). `show ip dhcp binding` on R1 tells you whether any request ever arrived from 192.168.20.0.'
+  - 'The helper address is under g0/1 (the uplink to R1), where no client ever broadcasts. Move it: `interface g0/1`, `no ip helper-address 10.0.0.1`, `interface g0/0`, `ip helper-address 10.0.0.1`, then `ipconfig /renew` on PC3.'
+  cause: '`ip helper-address 10.0.0.1` was typed under R2 g0/1, the point-to-point link to R1, instead of under g0/0, the branch LAN. The relay agent only converts DHCP broadcasts that arrive on the interface it is configured on; PC3''s DISCOVER arrives on g0/0, which has no helper, so R2 drops it as an ordinary broadcast (routers never forward broadcasts). R1 never sees a request, so no lease exists and PC3 falls back to a 169.254 address. The config line looks right and the path to R1 works, which makes the fault easy to overlook.'
+  find: 'On R2 `show running-config` shows the helper address under g0/1, not under g0/0. On R1 `show ip dhcp binding` has leases for the head office PCs only, and `debug ip dhcp server packet` shows no DISCOVER with giaddr 192.168.20.1. R2 can ping R1, so routing is not the problem; DHCP is a broadcast protocol and needs the relay on the client-facing interface. After the move a renew on PC3 shows the lease on R1 with giaddr 192.168.20.1 selecting the LAN20 pool.'
+  solution:
+    R2: [configure terminal, interface g0/1, no ip helper-address 10.0.0.1, interface g0/0, ip helper-address 10.0.0.1, end]
+    PC3: [ipconfig /renew]
+  walk: {from: PC3, to: 192.168.10.1}
+- id: dhcp-pool-network-typo
+  module: ch08-dhcp-dns
+  title: 'PC1 lost its address after the router was replaced'
+  level: medium
+  minutes: 15
+  lab: dns-lab
+  start: R1
+  ticket: |
+    **From:** Sven (IT support)
+    **Subject:** User LAN has no DHCP since the router swap
+
+    We replaced R1 on Saturday and pasted the saved DHCP scope into the new box. PC1 on the user LAN (192.168.10.0/24) now ends up with a 169.254 address and cannot reach the web server or the name server in the server LAN (10.2.2.0/24). The server LAN itself and the router's two interfaces look fine, and the pool does show up in the configuration with the right name and gateway. The old router used to hand out the name server 10.2.2.53 as well.
+  config:
+    R1:
+    - ip dhcp pool USERS
+    - network 192.168.100.0 255.255.255.0
+    - dns-server 10.2.2.53
+  run:
+  - [PC1, ipconfig /renew]
+  checks:
+  - {node: PC1, command: ipconfig, expect: 'IPv4 Address[ .]*: 192\.168\.10\.(1\d|[2-9]\d|\d\d\d)\s*$', label: PC1 gets an address from 192.168.10.0/24 (outside the .1-.9 exclusion)}
+  - {node: PC1, command: ipconfig /all, expect: 'DNS Servers[ .]*: 10\.2\.2\.53\s*$', label: PC1 receives the name server 10.2.2.53}
+  - {node: PC1, command: 'curl http://www.lab.local', expect: It works, label: PC1 opens www.lab.local by name}
+  - {node: R1, command: show running-config, expect: 'ip dhcp pool USERS\n network 192\.168\.10\.0 255\.255\.255\.0', label: The pool network matches the user LAN}
+  baseCheck: false
+  hints:
+  - 'The router answers a DHCP request only from a pool that matches the subnet of the interface the request came in on. Which subnet is that, and which one does the pool describe?'
+  - '`show ip dhcp pool USERS` on R1 (or `show running-config`): compare the network line of the pool with `show ip interface brief` for g0/0.'
+  - 'The pool says `network 192.168.100.0`, the LAN is 192.168.10.0. Correct it with `ip dhcp pool USERS` and `network 192.168.10.0 255.255.255.0` (keep the default-router and dns-server lines), then `ipconfig /renew` on PC1.'
+  cause: 'In the pasted scope the network statement reads 192.168.100.0/24 instead of 192.168.10.0/24. A DHCP server picks the pool whose network contains the address of the receiving interface (or the giaddr of a relayed request). G0/0 is 192.168.10.1, which is in no pool, so the router stays silent. The default-router and dns-server lines are fine and the pool name looks right, so a quick look at the config does not reveal the fault.'
+  find: '`ipconfig` on PC1 shows 169.254.x.x, so the DISCOVER went unanswered. `show ip dhcp pool` on R1 lists the pool network 192.168.100.0 with no leases, while `show ip interface brief` shows g0/0 as 192.168.10.1. Comparing the two (the pool must contain the interface address, and the default router must be inside the pool network) finds the typo. Fix the network and renew; `show ip dhcp binding` then shows the lease.'
+  solution:
+    R1: [configure terminal, ip dhcp pool USERS, network 192.168.10.0 255.255.255.0, end]
+    PC1: [ipconfig /renew]
+  walk: {from: PC1, to: 10.2.2.80}
+- id: dhcp-dns-option-typo
+  module: ch08-dhcp-dns
+  title: 'Intranet opens by address but not by name on one PC'
+  level: easy
+  minutes: 10
+  lab: campus
+  start: PC3
+  ticket: |
+    **From:** Tom (Sales)
+    **Subject:** www.corp.local cannot be found on my PC
+
+    Since the contractor "tidied" the DHCP scopes my PC (PC3) cannot open the intranet by name: the browser says the server cannot be found. If I type the address of the server, 10.2.2.10, the page loads, and ping 10.2.2.10 works too. Maria's PC1 next to me opens www.corp.local without problems, and so do the Engineering PCs. I did not change anything on my PC, it takes everything from DHCP.
+  config:
+    R1:
+    - ip dhcp pool SALES
+    - dns-server 10.2.2.100
+  run:
+  - [PC3, ipconfig /renew]
+  checks:
+  - {node: PC3, command: ipconfig /all, expect: 'DNS Servers[ .]*: 10\.2\.2\.10\s*$', label: PC3 is told the real name server 10.2.2.10}
+  - {node: PC3, command: nslookup www.corp.local, expect: 'Address:\s+10\.2\.2\.10\s*\n+Name:\s+www\.corp\.local', label: PC3 resolves www.corp.local}
+  - {node: PC3, command: 'curl http://www.corp.local', expect: It works, label: PC3 opens the intranet by name}
+  - {node: R1, command: show running-config, expect: 'ip dhcp pool SALES[\s\S]*?default-router 192\.168\.10\.1\s*\n dns-server 10\.2\.2\.10\s*\n[\s\S]*?ip dhcp pool ENG', label: The SALES pool itself was corrected}
+  hints:
+  - Addresses work, names do not. Which setting turns a name into an address, and where does PC3 get it from?
+  - 'On PC3 `ipconfig /all` shows the DNS server it was given. Is that address really a name server? Compare with PC1 (static) and with `show ip dhcp pool SALES` on R1.'
+  - 'The pool hands out dns-server 10.2.2.100, a host that does not exist (the server is 10.2.2.10). In `ip dhcp pool SALES` set `dns-server 10.2.2.10`, then `ipconfig /renew` on PC3.'
+  cause: 'The SALES pool on R1 contains `dns-server 10.2.2.100`, a typo for 10.2.2.10. Clients get a good address, mask and gateway, so everything by IP works, but every DNS query goes to an address where nothing answers and times out. PC1 works only because it has the right DNS server configured by hand, and Engineering is served by another pool.'
+  find: '`ipconfig /all` on PC3 lists DNS server 10.2.2.100, and `nslookup www.corp.local` times out while `ping 10.2.2.10` works. Pinging 10.2.2.100 gets no answer, and `show running-config` on R1 shows the typo in the SALES pool. The ENG pool has the correct 10.2.2.10. Fixing the pool does not change PC3 until it renews its lease.'
+  solution:
+    R1: [configure terminal, ip dhcp pool SALES, dns-server 10.2.2.10, end]
+    PC3: [ipconfig /renew]
+  walk: {from: PC3, to: www.corp.local, kind: dns}
+- id: nat-acl-misses-branch
+  module: ch08-nat
+  title: 'Branch users have no internet since the move onto the HQ link'
+  level: medium
+  minutes: 15
+  lab: wan
+  start: HQ
+  ticket: |
+    **From:** Helpdesk
+    **Subject:** P2: branch office cannot get out, headquarters can
+
+    Over the weekend the branch office (BR, 192.168.2.0/24) was switched from its own small DSL line to the HQ internet connection; the BR router now has only its link to HQ. Since Monday the branch users (PC3) can reach the HQ servers and ping the HQ router's inside address 192.168.1.1, but pinging 8.8.8.8 or opening www.example.com fails. HQ users (PC1, PC2) browse normally, so the ISP line itself is fine. Nothing was changed on the ISP side.
+  config:
+    HQ:
+    - no access-list 1
+    - access-list 1 permit 192.168.1.0 0.0.0.255
+  checks:
+  - {node: PC3, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: The branch (PC3) reaches the internet}
+  - {node: PC3, command: 'curl http://www.example.com', expect: It works, label: The branch (PC3) opens www.example.com}
+  - {node: PC1, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: HQ (PC1) still reaches the internet}
+  - {node: HQ, command: show access-lists 1, expect: 'permit any', absent: true, label: The NAT ACL was not opened to every address}
+  - {node: HQ, command: show access-lists 1, expect: 'permit 192\.168\.', label: The NAT ACL still permits only the private ranges}
+  hints:
+  - The branch traffic reaches HQ, so the path is fine up to the NAT router. What does the ISP see as the source address of a packet from PC3?
+  - '`show ip nat translations` on HQ while PC3 pings 8.8.8.8: are there entries for 192.168.2.10? Then look at the access list that the `ip nat inside source` line uses (`show access-lists`).'
+  - 'ACL 1 permits only 192.168.1.0/24, so PC3 (192.168.2.0/24) is never translated and leaves with a private source address. Add the branch to the list that NAT uses: `access-list 1 permit 192.168.2.0 0.0.0.255` (or one 192.168.0.0 0.0.255.255 line, as before).'
+  cause: 'The NAT rule `ip nat inside source list 1 interface g0/1 overload` selects what to translate with access list 1, and that ACL permits only the HQ LAN 192.168.1.0/24. Packets from the branch arrive on an inside interface (g0/2) and leave through the outside interface, but they do not match the ACL, so they are routed untranslated. The ISP receives a source address 192.168.2.10 that it cannot route back, so replies never arrive. The branch can still reach HQ-internal addresses because no NAT is needed there.'
+  find: '`show ip nat translations` shows entries for 192.168.1.x only, and `show ip nat statistics` shows the rule with list 1 and a miss counter that rises while PC3 pings. `show access-lists 1` lists a single permit for 192.168.1.0/24. A walk of a ping from PC3 to 8.8.8.8 shows HQ forwarding with the private source unchanged and the ISP dropping the reply. Extend the ACL to the branch subnet (an ACL used for NAT is a "which hosts may be translated" list, not a filter).'
+  solution:
+    HQ: [configure terminal, access-list 1 permit 192.168.2.0 0.0.0.255, end]
+  walk: {from: PC3, to: 8.8.8.8}
+- id: nat-overload-wrong-interface
+  module: ch08-nat
+  title: 'Whole office offline after the NAT line was retyped'
+  level: medium
+  minutes: 15
+  lab: nat-lab
+  start: R1
+  ticket: |
+    **From:** Priya (small office)
+    **Subject:** Internet gone for both PCs since the router config was tidied
+
+    Last night the router configuration was "cleaned up" and the NAT line was retyped from an old template. Since this morning neither PC1 nor PC2 can reach the internet: ping 8.8.8.8 times out and the web test page does not load. Both PCs can still ping the router (192.168.1.1) and the file server SRV, and the router can ping its ISP (198.51.100.2). The ISP checked our line and says packets arrive at their router, but "from a private address".
+  config:
+    R1:
+    - interface g0/0
+    - ip nat inside
+    - interface g0/1
+    - ip nat outside
+    - exit
+    - access-list 1 permit 192.168.1.0 0.0.0.255
+    - ip nat inside source list 1 interface g0/0 overload
+  checks:
+  - {node: PC1, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: PC1 reaches the internet}
+  - {node: PC2, command: 'curl http://8.8.8.8', expect: It works, label: PC2 opens the web server}
+  - {node: R1, command: show ip nat translations, expect: 'icmp 198\.51\.100\.1:\d+\s+192\.168\.1\.11', label: PC1 is translated to the router's public address 198.51.100.1}
+  - {node: R1, command: show running-config, expect: 'ip nat inside source list 1 interface GigabitEthernet0/1 overload', label: The rule translates to the outside interface with overload}
+  baseCheck: false
+  hints:
+  - The ISP sees packets with a private source address, so NAT is "working" but is translating to the wrong thing. To which address does the rule translate the inside hosts?
+  - '`show ip nat translations` on R1: look at the Inside global column. Then read the `ip nat inside source` line in `show running-config` and see which interface it names.'
+  - 'The rule names g0/0 (the LAN, 192.168.1.1) as the translation address, so the "public" address is just the router''s private LAN address. Replace it: `no ip nat inside source list 1 interface g0/0 overload`, `ip nat inside source list 1 interface g0/1 overload`, `clear ip nat translation *`.'
+  cause: 'The rule `ip nat inside source list 1 interface g0/0 overload` tells the router to use the address of g0/0 (192.168.1.1) as the inside global address. The inside hosts are "translated" to another private address, so the packets that reach the ISP still carry a private source that the ISP cannot route back. The interface in this command is the one whose address is used after translation, so it must be the outside interface g0/1 (198.51.100.1). Inside and outside interface roles (`ip nat inside` / `ip nat outside`) are correct, which hides the mistake.'
+  find: '`show ip nat translations` shows inside global 192.168.1.1:port for the PCs (the translated address is private), and `show ip nat statistics` lists the rule with interface GigabitEthernet0/0. Interface roles on g0/0 and g0/1 are right, so the fault is in the rule itself. A walk of a ping from PC1 to 8.8.8.8 shows the packet leaving R1 with source 192.168.1.1 and the ISP having no route back. Change the interface in the rule to the outside one and clear the old translations.'
+  solution:
+    R1: [configure terminal, no ip nat inside source list 1 interface g0/0 overload, ip nat inside source list 1 interface g0/1 overload, end, clear ip nat translation *]
+  walk: {from: PC1, to: 8.8.8.8}
+- id: nat-static-wrong-inside
+  module: ch08-nat
+  title: 'Our web server is unreachable from outside at its public address'
+  level: medium
+  minutes: 20
+  lab: nat-lab
+  start: R1
+  ticket: |
+    **From:** Marketing
+    **Subject:** Website not reachable from the internet
+
+    Our web server (SRV, 192.168.1.100) is published at the public address 203.0.113.5; the ISP routes the block 203.0.113.0/29 to us, and the rule was added by the network team last week. Customers get a timeout on http://203.0.113.5. From the office the server works, and the office PCs browse the internet normally. The server team confirms the web service runs and its address is still 192.168.1.100.
+  config:
+    R1:
+    - interface g0/0
+    - ip nat inside
+    - interface g0/1
+    - ip nat outside
+    - exit
+    - access-list 1 permit 192.168.1.0 0.0.0.255
+    - ip nat inside source list 1 interface g0/1 overload
+    - ip nat inside source static 192.168.1.101 203.0.113.5
+  checks:
+  - {node: WEB, command: 'curl http://203.0.113.5', expect: It works, label: An internet host opens the website at the public address}
+  - {node: R1, command: show ip nat translations, expect: '203\.0\.113\.5\s+192\.168\.1\.100', label: The static mapping 203.0.113.5 maps to the server 192.168.1.100}
+  - {node: R1, command: show running-config, expect: 'ip nat inside source static 192\.168\.1\.101', absent: true, label: The wrong static mapping is gone}
+  - {node: PC1, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: The office PCs still reach the internet through PAT}
+  baseCheck: false
+  hints:
+  - 'The public address is routed to the router, so the packet arrives. What does the router do with a packet for 203.0.113.5: to which inside address does it translate it?'
+  - '`show ip nat translations` and `show running-config` on R1: read the static entry and compare its inside local address with the address that SRV really has.'
+  - 'The static line maps 203.0.113.5 to 192.168.1.101, an address nobody uses. Replace it: `no ip nat inside source static 192.168.1.101 203.0.113.5`, then `ip nat inside source static 192.168.1.100 203.0.113.5`.'
+  cause: 'The static NAT entry was typed with the wrong inside local address (192.168.1.101 instead of 192.168.1.100). Inbound packets to 203.0.113.5 are translated to 192.168.1.101, the router ARPs for it and nobody answers, so the connection times out. Everything else works: PAT for the office PCs does not depend on the static entry, and the server itself is healthy. Because the translation is created by the config (static), `show ip nat translations` lists it even though no traffic uses it, which can mislead into thinking NAT is fine.'
+  find: '`show ip nat translations` lists the static line `203.0.113.5 ---> 192.168.1.101`; the server is .100, which is also what `ipconfig` on SRV shows. `ping 203.0.113.5` from the internet host gets no reply, `show ip arp` on R1 has an incomplete entry for 192.168.1.101 after a test, and a walk from WEB to 203.0.113.5 on port 80 shows the packet translated and then the ARP request going unanswered. Replace the static mapping with the right inside local address; the old one has to be removed explicitly because a second static line for the same global address is rejected.'
+  solution:
+    R1: [configure terminal, no ip nat inside source static 192.168.1.101 203.0.113.5, ip nat inside source static 192.168.1.100 203.0.113.5, end]
+  walk: {from: WEB, to: 203.0.113.5, kind: tcp, port: 80}
+- id: nat-pool-outside-isp-block
+  module: ch08-nat
+  title: 'Office internet died after moving to the public address pool'
+  level: hard
+  minutes: 30
+  lab: nat-lab
+  start: R1
+  ticket: |
+    **From:** Network operations
+    **Subject:** P2: internet gone after the NAT change
+
+    Yesterday we switched the office from translating to the router's WAN address to using the public address block that our ISP assigned to us (203.0.113.0/29). Since then neither PC1 nor PC2 can reach anything on the internet (ping 8.8.8.8 fails, the web server WEB at 8.8.8.8 does not answer). The inside LAN is fine, R1 reaches the ISP at 198.51.100.2 without trouble, and NAT shows translations being created, so "NAT works" according to the change ticket. The ISP says our link is clean and that it routes our block to us.
+  config:
+    R1:
+    - interface g0/0
+    - ip nat inside
+    - interface g0/1
+    - ip nat outside
+    - exit
+    - access-list 1 permit 192.168.1.0 0.0.0.255
+    - ip nat pool PUBLIC 203.0.113.9 203.0.113.14 netmask 255.255.255.248
+    - ip nat inside source list 1 pool PUBLIC overload
+  checks:
+  - {node: PC1, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: PC1 reaches the internet}
+  - {node: PC2, command: 'curl http://8.8.8.8', expect: It works, label: PC2 opens the web server}
+  - {node: R1, command: show running-config, expect: 'ip nat inside source list 1 pool PUBLIC overload', label: Translation still uses the public pool with overload}
+  - {node: R1, command: show ip nat translations, expect: 'icmp 203\.0\.113\.[1-6]:\d+\s+192\.168\.1\.1\d', label: Translations use addresses inside the ISP-routed block 203.0.113.0/29}
+  baseCheck: false
+  hints:
+  - Translations are created, so the first half of NAT works. What must be true for the reply from the internet to find its way back to the translated address?
+  - '`show ip nat translations` on R1: what are the inside global addresses? Compare them with the block that the ISP routes to you (the ticket says 203.0.113.0/29: which addresses are inside it?).'
+  - 'A /29 starting at 203.0.113.0 covers .0 to .7 (usable .1-.6). The pool uses .9-.14, which belong to a different /29, so the ISP has no route back. Redefine the pool: `no ip nat inside source list 1 pool PUBLIC overload`, `no ip nat pool PUBLIC`, `ip nat pool PUBLIC 203.0.113.1 203.0.113.6 netmask 255.255.255.248`, `ip nat inside source list 1 pool PUBLIC overload`, then `clear ip nat translation *`.'
+  cause: 'The pool PUBLIC was defined as 203.0.113.9 - 203.0.113.14, but the ISP only routes 203.0.113.0/29 (addresses .0-.7) to the customer. R1 translates the inside hosts into .9 and sends the packets out, WEB answers to 203.0.113.9, but the ISP does not know a route for that address, so the replies are dropped. Everything on the customer side looks healthy (translations, counters going up), and the ISP truthfully reports a clean link. The mistake is typically one octet in the pool start address.'
+  find: '`show ip nat translations` shows inside global 203.0.113.9:xxxx for the PC addresses, so NAT is translating. `show ip nat statistics` shows the pool PUBLIC and the range. Comparing the range with the assigned block 203.0.113.0/29 (a /29 is 8 addresses, .0-.7) shows that .9-.14 is outside it. A walk of a ping from PC1 to 8.8.8.8 shows the reply from WEB reaching the ISP and being dropped because it has no route for 203.0.113.9. Redefining the pool inside the block fixes it, and the stale translations have to be cleared.'
+  solution:
+    R1: [configure terminal, no ip nat inside source list 1 pool PUBLIC overload, no ip nat pool PUBLIC, ip nat pool PUBLIC 203.0.113.1 203.0.113.6 netmask 255.255.255.248, ip nat inside source list 1 pool PUBLIC overload, end, clear ip nat translation *]
+  walk: {from: PC1, to: 8.8.8.8}
+- id: hsrp-no-preempt-after-reload
+  module: ch08-fhrp
+  title: 'Traffic still takes the backup router after R1 came back'
+  level: easy
+  minutes: 10
+  lab: hsrp-lab
+  start: R1
+  ticket: |
+    **From:** NOC
+    **Subject:** P4: R2 is still the gateway, R1 was supposed to take over again
+
+    The design says R1 is the primary gateway for the 192.168.1.0/24 LAN (priority 110) and R2 only the backup. R1 was reloaded last night for an IOS upgrade, and it is back, its LAN and uplink ports are up and the routing table is normal. Users notice nothing and PC1 and PC2 reach the server 10.9.9.9, but every traceroute still goes through R2, whose uplink is the small backup line. Monitoring shows R2's link at 90 percent since the morning.
+  config:
+    R1:
+    - interface g0/0
+    - standby 1 ip 192.168.1.254
+    - standby 1 priority 110
+    - shutdown
+    R2:
+    - interface g0/0
+    - standby 1 ip 192.168.1.254
+  run:
+  - [R1, configure terminal]
+  - [R1, interface g0/0]
+  - [R1, no shutdown]
+  - [R1, end]
+  checks:
+  - {node: R1, command: show standby brief, expect: 'Gi0/0\s+1\s+110\s+P\s+Active\s+local', label: R1 (priority 110) is the active router again and pre-empts}
+  - {node: R2, command: show standby brief, expect: 'Gi0/0\s+1\s+100\s+\S?\s*Standby\s+192\.168\.1\.1\s', label: R2 is standby with its priority unchanged at 100}
+  - {node: PC1, command: tracert 10.9.9.9, expect: '192\.168\.1\.1\b', label: The path from PC1 goes through R1 (192.168.1.1)}
+  - {node: PC2, command: ping 10.9.9.9, expect: 'Received = [1-4]', label: PC2 still reaches the server}
+  baseCheck: false
+  hints:
+  - Both routers are healthy. Why would a router with the higher priority not take the active role back after it returns?
+  - '`show standby` on R1 prints the priority and the line `Preemption disabled` or `enabled`. Which router is Active, and which has the higher priority?'
+  - 'HSRP pre-emption is off by default: a router that comes back keeps the Standby role even with a higher priority. On R1 g0/0 add `standby 1 preempt`; do not change R2 or the priorities.'
+  cause: 'HSRP elects the active router when the group starts; a later router with a higher priority does not take over unless `standby <group> preempt` is configured, because pre-emption is disabled by default. When R1 reloaded, R2 became active. When R1 returned with priority 110 it became standby only, since its configuration lacks `standby 1 preempt`. Everything works, only the planned traffic path is wrong, and the state stays like that until R2 fails or someone reloads it.'
+  find: '`show standby brief` on R1 shows priority 110, state Standby and no P (preempt) flag, with R2 (192.168.1.2) as the active router. `show standby` says "Preemption disabled". A traceroute from a PC shows the first hop 192.168.1.2. Adding `standby 1 preempt` on R1 makes it take the active role immediately (default delay 0), and R2 turns standby. On real equipment consider `standby 1 preempt delay minimum 60` so a rebooting router has its routes before it takes over.'
+  solution:
+    R1: [configure terminal, interface g0/0, standby 1 preempt, end]
+- id: hsrp-priority-wrong-group
+  module: ch08-fhrp
+  title: 'Backup router is active although R1 has priority 110 configured'
+  level: medium
+  minutes: 20
+  lab: hsrp-lab
+  start: R1
+  ticket: |
+    **From:** Dave (network team)
+    **Subject:** R2 is always the active gateway, our priority setting is ignored
+
+    We migrated the HSRP block from the old template onto the new R1 yesterday. R1 is meant to be the primary gateway and carries `standby ... priority 110` plus `preempt`, R2 is the plain backup with default priority. Nevertheless R2 is the active router, even after we power-cycled both routers together in the maintenance window and R1 came up first. I compared the two configurations twice, both routers have the same virtual IP 192.168.1.254 and the PCs work.
+  config:
+    R1:
+    - interface g0/0
+    - standby 1 ip 192.168.1.254
+    - standby 10 priority 110
+    - standby 1 preempt
+    - shutdown
+    R2:
+    - interface g0/0
+    - standby 1 ip 192.168.1.254
+  run:
+  - [R1, configure terminal]
+  - [R1, interface g0/0]
+  - [R1, no shutdown]
+  - [R1, end]
+  checks:
+  - {node: R1, command: show standby brief, expect: 'Gi0/0\s+1\s+110\s+P\s+Active\s+local\s+192\.168\.1\.2\s+192\.168\.1\.254', label: R1 is active in group 1 with priority 110}
+  - {node: R2, command: show standby brief, expect: 'Gi0/0\s+1\s+100\s+Standby\s+192\.168\.1\.1\s', label: R2 is standby in group 1 with priority 100}
+  - {node: R1, command: show running-config, expect: 'standby 10 ', absent: true, label: No stray HSRP group 10 is left on R1}
+  - {node: PC1, command: ping 10.9.9.9, expect: 'Received = [1-4]', label: PC1 still reaches the server}
+  baseCheck: false
+  hints:
+  - 'The priority is configured, yet `show standby brief` shows 100 for R1. Priorities are a property of a group: which group is the virtual IP in, and which group got the 110?'
+  - '`show standby brief` on R1 lists one row per group number. Is there more than the group that holds 192.168.1.254? Read the standby lines in `show running-config`.'
+  - 'The priority was entered for group 10, not group 1. Remove the stray group and set the priority in the right one: `no standby 10 priority 110`, `standby 1 priority 110` (keep `standby 1 preempt`).'
+  cause: 'The pasted block contains `standby 10 priority 110`, so the priority belongs to HSRP group 10, a group without a virtual IP that does nothing. In group 1, which owns 192.168.1.254, R1 keeps the default priority 100. Priorities tie with R2, and the tie is broken by the higher real IP address, which is R2 (192.168.1.2 against 192.168.1.1). R2 therefore wins and becomes active; R1 stays standby although it has the pre-empt option, because it never gets a higher priority in group 1.'
+  find: '`show standby brief` on R1 shows group 1 with priority 100 (P flag set) and State Standby, plus a second row for group 10 with no virtual IP. `show running-config` shows `standby 10 priority 110`. The tie-break rule (equal priority: highest IP wins) explains why R2 is active. Check the group number on every `standby` line, because HSRP silently accepts a new group number.'
+  solution:
+    R1: [configure terminal, interface g0/0, no standby 10 priority 110, standby 1 priority 110, end]
+- id: hsrp-track-decrement-small
+  module: ch08-fhrp
+  title: 'R1 lost its uplink but stays the gateway'
+  level: hard
+  minutes: 30
+  lab: hsrp-lab
+  start: R1
+  ticket: |
+    **From:** NOC
+    **Subject:** P1: LAN 192.168.1.0/24 has no connectivity beyond the gateway
+
+    The fibre between R1 and CORE was cut by roadworks at 06:10 and will take a day to repair. R1 knows it (its uplink Gi0/1 is down), but PC1 and PC2 cannot reach the server 10.9.9.9 and have lost every external destination. The HSRP design promised failover: R1 tracks its uplink and R2 has a working path to CORE. `show running-config` on R1 shows a `standby 1 track` line, and R2 is healthy, with its uplink up. The fibre stays cut, do not touch the uplink.
+  config:
+    R1:
+    - interface g0/0
+    - standby 1 ip 192.168.1.254
+    - standby 1 priority 110
+    - standby 1 preempt
+    - standby 1 track g0/1 5
+    - interface g0/1
+    - shutdown
+    R2:
+    - interface g0/0
+    - standby 1 ip 192.168.1.254
+    - standby 1 preempt
+  checks:
+  - {node: PC1, command: ping 10.9.9.9, expect: 'Received = [1-4]', label: PC1 reaches the server through the working router}
+  - {node: PC2, command: ping 10.9.9.9, expect: 'Received = [1-4]', label: PC2 reaches the server}
+  - {node: R2, command: show standby brief, expect: 'Gi0/0\s+1\s+100\s+P\s+Active\s+local', label: R2 is active because R1's priority fell below 100}
+  - {node: R1, command: show standby brief, expect: 'Gi0/0\s+1\s+[1-9]\d\s+P\s+Standby', label: R1 is standby with a lowered priority below 100 (tracking works)}
+  - {node: R1, command: show ip interface brief, expect: 'GigabitEthernet0/1\s+10\.1\.1\.1\s+YES manual administratively down', label: The cut uplink is left shut, the fix is in the HSRP config}
+  baseCheck: false
+  hints:
+  - Tracking exists but did not change who is active. What number decides whether R1 or R2 is better, and what happens to it when the uplink fails?
+  - '`show standby brief` on R1: the Pri column shows the current priority. Compare it with R2''s 100, then look at the `Track interface` line in `show standby`.'
+  - 'R1 starts at 110 and loses only 5 when Gi0/1 fails, so it stays at 105, above R2''s 100. The decrement has to drop it below the backup: `standby 1 track g0/1 20` (110 - 20 = 90).'
+  cause: 'Interface tracking was configured, but with decrement 5. When Gi0/1 goes down R1''s priority falls from 110 to 105, which is still higher than R2''s default 100, so R1 remains active even though its path to CORE is dead. The PCs keep sending to the virtual IP, which R1 answers, and R1 has no route out. The decrement must be larger than the difference between the priorities (here more than 10), otherwise tracking changes nothing. Pre-emption is enabled on R2 too, so as soon as R1 drops below 100 R2 takes over.'
+  find: '`show standby` on R1 prints `Track interface GigabitEthernet0/1 state Down decrement 5` and the priority 105 (configured 110). `show ip route` shows no default route because the next hop is on a down interface, and a traceroute from a PC stops at 192.168.1.1. Subtract the decrement from the priority (110 - 5 = 105 > 100) and choose a decrement that puts R1 under R2 (20 gives 90). Re-entering the track command with a new value replaces the old one.'
+  solution:
+    R1: [configure terminal, interface g0/0, standby 1 track g0/1 20, end]
+  walk: {from: PC1, to: 10.9.9.9}
+- id: hsrp-group-mismatch-same-vip
+  module: ch08-fhrp
+  title: 'Both gateways claim 192.168.1.254 and users complain about drops'
+  level: medium
+  minutes: 20
+  lab: hsrp-lab
+  start: R2
+  ticket: |
+    **From:** NOC
+    **Subject:** Duplicate address alarms and flapping MAC on the LAN switch
+
+    Since R2 was reinstalled on Tuesday the access switch logs show the MAC address of the gateway 192.168.1.254 jumping between two values (0000.0c07.ac01 and 0000.0c07.ac02), and PCs report an IP address conflict message for 192.168.1.254 now and then. `show standby brief` is Active on both routers. Browsing is slow and drops now and again, a failover test (switching R1 off) was a mess. R1 was not touched, and both configs show the same virtual address 192.168.1.254.
+  config:
+    R1:
+    - interface g0/0
+    - standby 1 ip 192.168.1.254
+    - standby 1 priority 110
+    - standby 1 preempt
+    R2:
+    - interface g0/0
+    - standby 2 ip 192.168.1.254
+  checks:
+  - {node: R1, command: show standby brief, expect: 'Gi0/0\s+1\s+110\s+P\s+Active\s+local\s+192\.168\.1\.2\s+192\.168\.1\.254', label: R1 is active in group 1 and sees R2 as its standby router}
+  - {node: R2, command: show standby brief, expect: 'Gi0/0\s+1\s+100\s+Standby\s+192\.168\.1\.1\s+local\s+192\.168\.1\.254', label: R2 is standby in the same group 1}
+  - {node: R2, command: show running-config, expect: 'standby 2 ', absent: true, label: R2 has no group 2 any more}
+  - {node: PC1, command: ping 10.9.9.9, expect: 'Received = [1-4]', label: PC1 reaches the server}
+  baseCheck: false
+  hints:
+  - 'Two routers that both say Active for the same virtual IP are not hearing each other. HSRP hellos are only exchanged between members of the same group: compare the group numbers.'
+  - '`show standby brief` on R1 and R2: look at the Grp column. The virtual MAC ends in the hex group number (0000.0c07.acXX), and the switch saw two different ones.'
+  - 'R1 uses group 1, R2 group 2, with the same virtual IP. Move R2 into group 1: `interface g0/0`, `no standby 2 ip`, `standby 1 ip 192.168.1.254`. A PC that cached the group 2 MAC (0000.0c07.ac02) keeps using it until its ARP entry ages out, so clear it with `arp -d`.'
+  cause: 'R2 was configured with `standby 2 ip 192.168.1.254` while R1 uses group 1. Different group numbers mean different virtual MAC addresses (0000.0c07.ac02 against 0000.0c07.ac01) and separate state machines: each router is alone in its group, wins the election and is Active, and both answer ARP requests for the same IP with different MACs. Hosts and the switch see the gateway MAC flip, and IP conflict warnings appear. There is no failover at all, because neither router is standby of the other. The matching virtual IP makes a casual comparison look right.'
+  find: '`show standby brief` on both routers shows Active with `unknown` for the standby router, in two different groups. `show standby` lists the virtual MAC of each group. The access switch''s MAC table and the host''s `arp -a` show the gateway MAC changing. The rule: group number, virtual IP, and version must be identical on all members. Fixing R2 (the reinstalled router) puts it into group 1 as standby.'
+  solution:
+    R2: [configure terminal, interface g0/0, no standby 2 ip, standby 1 ip 192.168.1.254, end]
+    PC1: [arp -d]
+- id: ops-ntp-server-typo
+  module: ch08-ops
+  title: 'Logs from R1 and SW1 cannot be lined up with CORE'
+  level: easy
+  minutes: 10
+  lab: mgmt-lab
+  start: R1
+  ticket: |
+    **From:** Security operations
+    **Subject:** Log correlation impossible for the 192.168.1.0/24 site
+
+    During an incident review we could not put the log lines of R1, SW1 and the core router CORE in order: the timestamps of R1 and SW1 start with an asterisk and are off by a long way compared with CORE, which keeps good time (it is our NTP source, 10.1.1.2). R1 is reachable and everything else in the network works. The NTP configuration was restored from a backup yesterday; SW1 gets its time from R1 and nobody touched it.
+  config:
+    R1:
+    - ntp server 10.1.1.3
+    SW1:
+    - ntp server 192.168.1.1
+  checks:
+  - {node: R1, command: show ntp status, expect: 'Clock is synchronized', label: R1 is synchronized to NTP}
+  - {node: R1, command: show ntp associations, expect: '\*~10\.1\.1\.2\s', label: R1 uses CORE (10.1.1.2) as its selected time source}
+  - {node: SW1, command: show ntp status, expect: 'Clock is synchronized', label: SW1 is synchronized through R1}
+  - {node: R1, command: show running-config, expect: 'ntp server 10\.1\.1\.3', absent: true, label: The wrong server is removed from the configuration}
+  baseCheck: false
+  hints:
+  - A client can only synchronize with a server it can reach and that itself has the right time. Which address is R1 trying to use?
+  - '`show ntp associations` on R1: is the configured server marked with `*` (selected), and what are its stratum and reach? Compare the address with the one on CORE (`show ip interface brief` there).'
+  - 'R1 points to 10.1.1.3, an address nobody owns (CORE is 10.1.1.2). Replace it: `no ntp server 10.1.1.3`, `ntp server 10.1.1.2`. SW1 then follows R1 automatically; on real devices it can take a few minutes until `show ntp status` says synchronized.'
+  cause: 'R1 has `ntp server 10.1.1.3`, a typo for CORE''s 10.1.1.2. NTP requests go to an address that does not answer, so R1 never synchronizes (stratum 16, reach 0). SW1 uses R1 as its server and R1 is itself unsynchronized, so SW1 cannot synchronize either. Both keep a free-running clock that drifts, and an unsynchronized clock marks log timestamps with an asterisk (*). CORE is fine because it is the master.'
+  find: '`show ntp status` on R1 says `Clock is unsynchronized`, and `show ntp associations` lists 10.1.1.3 as configured (~) with stratum 16 and no `*`. Ping 10.1.1.3 fails while ping 10.1.1.2 works. Find the right address on CORE, replace the server, and wait for `*~10.1.1.2` to appear. Then check SW1: it needs R1 as a synchronized source. An old, wrong server left in the configuration is harmless but untidy: remove it.'
+  solution:
+    R1: [configure terminal, no ntp server 10.1.1.3, ntp server 10.1.1.2, end]
+- id: ops-syslog-trap-too-low
+  module: ch08-ops
+  title: 'Audit server never sees the config-change messages'
+  level: medium
+  minutes: 15
+  lab: mgmt-lab
+  start: R1
+  ticket: |
+    **From:** Compliance
+    **Subject:** No config-change records from R1 on the syslog server
+
+    Our audit rule says every configuration change on the routers has to appear on the syslog server LOG (192.168.1.50). R1 was set up to send its logs there last week, and ping from R1 to the server works. But the server has not received a single "configured from console" line, although engineers have been changing R1 daily. The local log buffer of R1 is set to informational, so the device keeps and notices them itself.
+  config:
+    R1:
+    - logging buffered 8192 informational
+    - logging host 192.168.1.50
+    - logging trap errors
+  checks:
+  - {node: R1, command: show logging, expect: 'Trap logging: level informational', label: R1 sends messages down to level informational (6) to the server}
+  - {node: R1, command: show logging, expect: 'Logging to 192\.168\.1\.50', label: The syslog server address is still configured}
+  - {node: LOG, command: syslog, expect: '%SYS-5-CONFIG_I', label: The server has received a config-change message from R1}
+  baseCheck: false
+  hints:
+  - R1 does produce the messages and the server is reachable. What decides which messages leave the router for a syslog host, as opposed to staying in the buffer?
+  - '`show logging` on R1: compare `Buffer logging` with `Trap logging`. The config-change message is %SYS-5-CONFIG_I, so its severity is 5.'
+  - 'The trap level is `errors` (3): only severity 0-3 reach the server, and 5 does not. Raise it with `logging trap informational` (or `notifications`), then make a harmless change so the server receives a message.'
+  cause: 'The router only sends messages to the syslog host whose severity is at or below the `logging trap` level, which was set to errors (3). The buffer was set to informational (6), so the local log shows everything, which hides the difference. The config-change message %SYS-5-CONFIG_I has severity 5 (notification), it is more verbose than level 3, so it never leaves the router. A lower number means more severe; the level is a threshold that includes everything more severe.'
+  find: '`show logging` on R1 prints `Trap logging: level errors` while the buffer has `level informational`. The message format %SYS-5-CONFIG_I shows the severity digit 5, which is above the trap threshold of 3. Setting `logging trap informational` (6, the default) lets severity 0 to 6 through. On a busy router do not choose debugging (7) just to be safe. Test by leaving and entering configuration mode: the server should log %SYS-5-CONFIG_I.'
+  solution:
+    R1: [configure terminal, logging trap informational, end]
+- id: ops-snmp-acl-old-nms
+  module: ch08-ops
+  title: 'New monitoring server cannot poll R1 but can poll the switch'
+  level: hard
+  minutes: 25
+  lab: mgmt-lab
+  start: R1
+  ticket: |
+    **From:** Monitoring team
+    **Subject:** R1 is flagged "SNMP down" since we moved the NMS
+
+    The network monitoring system was migrated to a new host last week: it is now the machine ADMIN (192.168.1.10), the old one was 192.168.1.5. Monitoring polls the switch SW1 (192.168.1.2) with the community "monitor" without a problem, but polls to R1 (192.168.1.1) with the same community time out. Ping from ADMIN to R1 works, the community string was checked character by character, and nobody removed or renamed the SNMP configuration of R1. R1 must stay restricted: only the monitoring server may poll it, not every host on the LAN.
+  config:
+    R1:
+    - access-list 10 permit 192.168.1.5
+    - snmp-server community monitor RO 10
+    - snmp-server location Rack 4, server room
+    SW1:
+    - snmp-server community monitor RO
+    - snmp-server location Rack 4, server room
+  checks:
+  - {node: ADMIN, command: snmpget 192.168.1.1 monitor sysName, expect: 'STRING: R1', label: The monitoring server (ADMIN) can poll R1}
+  - {node: ADMIN, command: snmpget 192.168.1.2 monitor sysName, expect: 'STRING: SW1', label: Polling SW1 still works}
+  - {node: LOG, command: snmpget 192.168.1.1 monitor sysName, expect: 'STRING', absent: true, label: Another LAN host (LOG) is still refused by R1}
+  - {node: R1, command: show snmp community, expect: 'Community name: monitor[\s\S]*?access-list: 10', label: The community on R1 is still tied to an access list}
+  baseCheck: false
+  hints:
+  - Everything lines up (community, reachability), yet only R1 times out. What does R1 have that SW1 does not have on this community?
+  - '`show snmp community` on R1 shows an access list on the community; `show access-lists 10` shows which sources it permits. Which source address do the monitoring polls come from now?'
+  - 'The community "monitor" is bound to ACL 10, which still permits only the old server 192.168.1.5. Add the new one: `ip access-list standard 10`, `permit 192.168.1.10`, and remove the old entry by its sequence number (`no 10`) if that machine is gone. Do not take the ACL off the community.'
+  cause: 'On R1 the community is defined as `snmp-server community monitor RO 10`, so only sources permitted by access list 10 may use it. ACL 10 contains the address of the old monitoring server, 192.168.1.5. Requests from the new server 192.168.1.10 are silently discarded (SNMP gives no error for an unauthorized source), which looks like a timeout. SW1 has the same community without an ACL, so it answers anyone, and that is why polling SW1 works. The restriction itself is intended, so the ACL has to be updated, not removed.'
+  find: '`snmpget 192.168.1.1 monitor sysName` from ADMIN times out while the same command to 192.168.1.2 works, and ping works, so reachability and the community string are fine. `show snmp community` on R1 shows `access-list: 10`, and `show access-lists 10` lists only 192.168.1.5 with no matches. After adding the new address the old one can be removed. A "wrong community" gives the same timeout, so compare with a device where the poll works before changing the string.'
+  solution:
+    R1: [configure terminal, ip access-list standard 10, permit 192.168.1.10, no 10, end]
+- id: ops-ssh-no-domain-no-keys
+  module: ch08-ops
+  title: 'Cannot SSH to R1 after telnet was switched off'
+  level: medium
+  minutes: 20
+  lab: mgmt-lab
+  start: R1
+  ticket: |
+    **From:** Dave (network team)
+    **Subject:** SSH to R1 is refused, telnet is disabled by policy
+
+    Security policy: no more telnet. On R1 I created the local user admin, set the VTY lines to login local and allow only ssh. Now `ssh -l admin 192.168.1.1` from the admin PC says the connection is refused. R1 answers ping, and I only have console access now. I tried `crypto key generate rsa` and the router answered with some warning about a name, then I gave up. SW1 is not part of this task.
+  config:
+    R1:
+    - username admin secret S3cret!
+    - line vty 0 4
+    - login local
+    - transport input ssh
+  checks:
+  - {node: ADMIN, command: ssh -l admin 192.168.1.1, expect: 'accepted', label: ADMIN can open an SSH session to R1}
+  - {node: R1, command: show ip ssh, expect: 'SSH Enabled', label: SSH is enabled on R1}
+  - {node: R1, command: show running-config, expect: 'transport input (telnet|all)', absent: true, label: Telnet was not simply switched back on}
+  - {node: R1, command: show running-config, expect: 'transport input ssh', label: The VTY lines still accept only SSH}
+  baseCheck: false
+  hints:
+  - SSH uses a key pair that has to exist before the router will listen on port 22. What does the router need before it can create that key?
+  - 'The RSA key name is built from the hostname and the domain name. `show ip ssh` and `show running-config | include domain` on R1 tell you whether the domain exists and whether SSH is enabled.'
+  - 'Configure `ip domain-name lab.local` (the hostname R1 is already set), then `crypto key generate rsa modulus 2048`. Keep `transport input ssh` and `login local` on the VTY lines.'
+  cause: 'SSH on IOS needs a hostname, a domain name and an RSA key pair. R1 has the user and the VTY settings, but no `ip domain-name`, and without a domain name `crypto key generate rsa` refuses to create the key (it asks for a domain name first). No keys means the SSH server is not enabled, so port 22 is closed and connections are refused, while ping and everything else work. The VTY and user configuration, which looks complete, is not the problem.'
+  find: '`show ip ssh` on R1 says SSH is disabled, `show crypto key mypubkey rsa` shows no keys, and `show running-config` lacks `ip domain-name`. The attempt to generate keys prints "Please define a domain-name first". The order is: domain name, then keys. After `crypto key generate rsa modulus 2048` the router logs %SSH-5-ENABLED and `show ip ssh` shows SSH Enabled, version 1.99; consider `ip ssh version 2` too.'
+  solution:
+    R1: [configure terminal, ip domain-name lab.local, crypto key generate rsa modulus 2048, end]
+  walk: {from: ADMIN, to: 192.168.1.1, kind: tcp, port: 22}

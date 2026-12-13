@@ -1,0 +1,519 @@
+incidents:
+# ---------------------------------------------------------------- ch12-mixed
+- id: cm-campus-server-native-pool
+  module: ch12-mixed
+  title: Server unreachable, floor two half dead, Sales PC has no address
+  level: hard
+  minutes: 40
+  lab: campus
+  start: R1
+  ticket: |
+    **From:** Helpdesk
+    **Subject:** P1: after the weekend "tidy-up" half the campus is broken, three different complaints
+
+    Three tickets came in within five minutes and the night shift cannot tell whether they belong together.
+
+    1. Nobody on either floor can open the intranet or ping the server at 10.2.2.10. Everyone can still ping their own default gateway, and R1 shows its server-side port as up/up.
+    2. Engineering PC4 (192.168.20.22) on the second floor cannot even reach its own gateway 192.168.20.1. Engineering PC2 on the first floor is fine for everything that works at all (ticket 1 aside).
+    3. Sales PC3 on the second floor reboots to a 169.254.x.x address. Sales PC1 (static address) on the first floor reaches its gateway.
+
+    The change log for the weekend only says "cleaned up R1 and the inter-switch trunk, removed the old DHCP reservation range". Nothing was said about the server.
+  config:
+    R1:
+    - interface g0/1
+    - ip address 10.2.2.1 255.255.255.252
+    - exit
+    - ip dhcp excluded-address 192.168.10.50 192.168.10.254
+    SW1:
+    - interface port-channel 1
+    - switchport trunk native vlan 20
+  baseCheck: false
+  checks:
+  - {node: PC1, command: ping 10.2.2.10, expect: 'Received = [1-4]', label: PC1 (Sales, first floor) reaches the server}
+  - {node: PC4, command: ping 192.168.20.1, expect: 'Received = [1-4]', label: PC4 (Engineering, second floor) reaches its gateway}
+  - {node: PC4, command: ping 10.2.2.10, expect: 'Received = [1-4]', label: PC4 reaches the server}
+  - {node: PC3, command: ipconfig /renew, expect: 'IPv4 Address[ .]*: 192\.168\.10\.', label: PC3 gets a Sales address by DHCP}
+  - {node: PC3, command: ping 10.2.2.10, expect: 'Received = [1-4]', label: PC3 reaches the server with its leased address}
+  - {node: SW1, command: show interfaces trunk, expect: 'Po1\s+on\s+802\.1q\s+trunking\s+1\s*$', label: Po1 is a trunk again with the default native VLAN 1}
+  - {node: SW1, command: show interfaces trunk, expect: 'Po1\s+10,20,99\s*$', label: The Po1 allowed list is still exactly 10,20,99}
+  - {node: R1, command: show running-config interface g0/1, expect: 'ip address 10\.2\.2\.1 255\.255\.255\.0', label: R1 g0/1 has the real /24 server mask}
+  - {node: R1, command: show running-config | include excluded-address, expect: 'excluded-address 192\.168\.10\.1 192\.168\.10\.49', label: The original exclusion for the router and static hosts is still there}
+  - {node: R1, command: show running-config | include excluded-address, expect: 'excluded-address 192\.168\.10\.50', absent: true, label: The wide exclusion that swallowed the Sales pool is gone}
+  hints:
+  - 'There are three separate faults, on three different layers and three different devices. Do not let one symptom hide another: start with what every user shares (the server), then the Engineering floor, then DHCP.'
+  - 'Server: compare the mask on R1 g0/1 with the server''s address (`show running-config interface g0/1`, `show ip route`). Engineering on floor two: `show interfaces trunk` on both SW1 and SW2 and compare the Native vlan column. Sales on floor two: `show ip dhcp pool` / `show running-config | include excluded` on R1 and count what is left to hand out.'
+  - 'Fix 1: on R1 `interface g0/1` then `ip address 10.2.2.1 255.255.255.0`. Fix 2: on SW1 `interface port-channel 1` then `no switchport trunk native vlan` (native must match SW2, which still has VLAN 1). Fix 3: on R1 `no ip dhcp excluded-address 192.168.10.50 192.168.10.254`, then `ipconfig /renew` on PC3.'
+  cause: >-
+    Three unrelated changes landed in one window. (1) R1 g0/1 was given a /30 mask, so the connected route is 10.2.2.0/30 and the server 10.2.2.10 is no longer on the link; R1 has no route to it and every subnet loses the server while gateways still answer. (2) SW1's trunk Po1 got `switchport trunk native vlan 20` while SW2 still uses native VLAN 1. SW1 now sends VLAN 20 frames untagged and SW2 puts them in VLAN 1, so VLAN 20 is cut between the floors (PC4 cannot reach the router behind SW1) while the tagged VLANs 10 and 99 still pass. CDP logs a native VLAN mismatch. (3) A second excluded-address range 192.168.10.50-254 covers the rest of the Sales pool, so R1 has nothing left to lease and PC3 falls back to 169.254.x.x. PC1 and PC2 hide this because they have static addresses.
+  find: >-
+    Bisect from the common symptom. Every PC reaches its gateway but not 10.2.2.10, so the fault sits beyond R1 toward the server: `show ip interface brief` shows g0/1 up/up, but `show ip route` has 10.2.2.0/30 instead of /24 and `show running-config interface g0/1` shows the mask. Next, PC4 fails but PC2 works although both are VLAN 20: only the second floor is affected, so look at the trunk. `show interfaces trunk` on SW1 and SW2 shows native VLAN 20 against 1, and the log has %CDP-4-NATIVE_VLAN_MISMATCH. Last, PC3 is the only DHCP client: `show ip dhcp pool SALES` and the running-config exclusions show 192.168.10.50-254 excluded, so the pool has no free address (`show ip dhcp binding` stays empty). After each fix re-test: the mask first, then the VLAN 20 hosts, then the lease.
+  solution:
+    R1: [configure terminal, interface g0/1, ip address 10.2.2.1 255.255.255.0, exit, no ip dhcp excluded-address 192.168.10.50 192.168.10.254, end]
+    SW1: [configure terminal, interface port-channel 1, no switchport trunk native vlan, end]
+    PC3: [ipconfig /renew]
+  walk: {from: PC4, to: 10.2.2.10}
+
+- id: cm-campus-vty-dns-acl
+  module: ch12-mixed
+  title: Admin locked out of SW1, Sales cannot browse by name, Engineering sees no intranet
+  level: hard
+  minutes: 40
+  lab: campus
+  start: R1
+  ticket: |
+    **From:** Dave (Network admin)
+    **Subject:** After the "hardening sprint" three things are broken and I cannot even telnet to my switch
+
+    The security team ran a hardening sprint on R1 and SW1 last night. This morning:
+
+    - From my workstation PC1 (192.168.10.11, Sales VLAN) telnet to SW1 at 192.168.99.11 fails with "Could not open connection". The VTY password is `cisco`. A colleague on the Engineering side (PC2) says telnet to SW1 works for him.
+    - Sales PC3 (DHCP, second floor) can ping the server by address 10.2.2.10 but typing www.corp.local gives "unable to resolve". PC1 resolves names fine.
+    - Engineering PC4 can ping the server and resolves names, but the intranet page will not open. Sales opens the same page without trouble.
+
+    The sprint notes say: "management access restricted to the admin subnets; server-side filter added; DNS handed out by DHCP reviewed". Nobody wrote down the details.
+  config:
+    SW1:
+    - access-list 5 permit 192.168.99.0 0.0.0.255
+    - access-list 5 permit 192.168.20.0 0.0.0.255
+    - line vty 0 4
+    - password cisco
+    - login
+    - access-class 5 in
+    R1:
+    - ip dhcp pool SALES
+    - dns-server 10.2.2.100
+    - exit
+    - ip access-list extended TO-SRV
+    - permit icmp any any
+    - permit udp any host 10.2.2.10 eq 53
+    - permit tcp 192.168.10.0 0.0.0.255 host 10.2.2.10 eq 80
+    - permit tcp 192.168.20.0 0.0.0.255 host 10.2.2.10 eq 8080
+    - exit
+    - interface g0/1
+    - ip access-group TO-SRV out
+  baseCheck: false
+  run:
+  - [PC3, ipconfig /renew]
+  checks:
+  - {node: PC1, command: telnet 192.168.99.11, expect: 'Connected: TCP 23', label: PC1 (the admin workstation) can telnet to SW1}
+  - {node: PC3, command: telnet 192.168.99.11, expect: 'Connected: TCP 23', absent: true, label: Other Sales PCs still cannot telnet to SW1}
+  - {node: PC3, command: ipconfig /renew, expect: 'IPv4 Address[ .]*: 192\.168\.10\.', label: PC3 renews its Sales lease}
+  - {node: PC3, command: 'curl http://www.corp.local', expect: It works, label: PC3 opens the intranet by name}
+  - {node: PC4, command: 'curl http://www.corp.local', expect: It works, label: PC4 (Engineering) opens the intranet}
+  - {node: SW1, command: show running-config | include access-class, expect: 'access-class 5 in', label: The VTY access-class is still in place}
+  - {node: SW1, command: show access-lists 5, expect: 'permit any', absent: true, label: The VTY ACL was not opened to everybody}
+  - {node: R1, command: show ip interface g0/1, expect: 'Outgoing access list is TO-SRV', label: The server-side ACL is still applied outbound on g0/1}
+  - {node: R1, command: show access-lists TO-SRV, expect: 'permit (ip|tcp) any', absent: true, label: TO-SRV has no catch-all permit}
+  hints:
+  - 'Three faults, three devices: SW1 (who may reach the VTY lines), R1 DHCP (what clients are told) and R1 server filter (what may reach the server). They do not depend on each other, so test each user from the ticket separately.'
+  - 'Telnet: `show running-config | section line vty` and `show access-lists 5` on SW1; compare the permitted networks with PC1''s address. Names: `ipconfig /all` on PC3 and `show running-config | section dhcp` on R1; does that DNS address exist? Intranet: `show access-lists TO-SRV` on R1 and compare the web line for each VLAN with what a browser really uses.'
+  - 'Fix 1: on SW1 `access-list 5 permit host 192.168.10.11` (only the admin, not the whole Sales subnet). Fix 2: on R1 `ip dhcp pool SALES`, `dns-server 10.2.2.10`, then `ipconfig /renew` on PC3. Fix 3: on R1 in `ip access-list extended TO-SRV` remove the `eq 8080` line (`no permit tcp 192.168.20.0 0.0.0.255 host 10.2.2.10 eq 8080`) and add `permit tcp 192.168.20.0 0.0.0.255 host 10.2.2.10 eq 80`.'
+  cause: >-
+    (1) SW1's `access-class 5 in` on the VTY lines uses a standard ACL that permits only the MGMT subnet 192.168.99.0/24 and Engineering 192.168.20.0/24. The admin workstation PC1 is in Sales (192.168.10.11), so its telnet is refused by the implicit deny while PC2 gets in. (2) The SALES DHCP pool on R1 hands out dns-server 10.2.2.100, an address that nobody owns, so DHCP clients in Sales (PC3) can ping by IP but never resolve a name; PC1 has a static resolver and PC4 uses the right one. (3) The outbound ACL TO-SRV on g0/1 permits web traffic from Sales on TCP 80, but the Engineering line was typed with port 8080, so Engineering HTTP to the server hits the implicit deny while ICMP and DNS (permitted explicitly) keep working.
+  find: >-
+    Split the ticket by user, because each user fails at a different layer. Telnet only fails from Sales: `show running-config | section line vty` shows `access-class 5 in` and `show access-lists 5` lists 192.168.99.0 and 192.168.20.0 only, with match counters that grow for PC2's attempts (add the admin host, never `permit any`). PC3 can ping the server but not resolve: `ipconfig /all` shows DNS 10.2.2.100, `ping 10.2.2.100` times out, and `show ip dhcp pool SALES` or the running-config shows where it comes from (fix the pool, then renew; the old lease still carries the wrong DNS). PC4 pings and resolves but gets no page: a TCP-only failure points to an ACL; `show ip interface g0/1` shows TO-SRV outbound and `show access-lists TO-SRV` shows the Engineering line on 8080 with no hits for port 80.
+  solution:
+    SW1: [configure terminal, access-list 5 permit host 192.168.10.11, end]
+    R1: [configure terminal, ip dhcp pool SALES, dns-server 10.2.2.10, exit, ip access-list extended TO-SRV, no permit tcp 192.168.20.0 0.0.0.255 host 10.2.2.10 eq 8080, permit tcp 192.168.20.0 0.0.0.255 host 10.2.2.10 eq 80, end]
+    PC3: [ipconfig /renew]
+  walk: {from: PC4, to: 10.2.2.10, kind: tcp, port: 80}
+
+- id: cm-branch-passive-nat-dns
+  module: ch12-mixed
+  title: Branch cut off from HQ and the internet, HQ PC1 has no link
+  level: hard
+  minutes: 40
+  lab: wan
+  start: HQ
+  ticket: |
+    **From:** NOC
+    **Subject:** P1: branch offline, plus a dead desk at HQ
+
+    After the weekend "OSPF tuning and NAT clean-up" the branch (PC3, 192.168.2.10) cannot reach anything at HQ, nor the internet. HQ itself is fine for PC2 (192.168.1.11): it browses to www.example.com and pings 8.8.8.8 without trouble. PC1 (192.168.1.10) at the next desk shows "network cable unplugged" even though the cable and the patch panel were checked and PC1's own NIC is fine. The ISP has confirmed the HQ-ISP link is clean and has not changed anything.
+  config:
+    BR:
+    - router ospf 1
+    - passive-interface g0/1
+    HQ:
+    - no access-list 1
+    - access-list 1 permit 192.168.1.0 0.0.0.255
+    SW1:
+    - interface fa0/1
+    - shutdown
+  checks:
+  - {node: HQ, command: show ip ospf neighbor, expect: '^2\.2\.2\.2\s+\d+\s+FULL/', label: HQ and BR are FULL OSPF neighbours}
+  - {node: PC1, command: ping 192.168.1.1, expect: 'Received = [1-4]', label: PC1 reaches its gateway again}
+  - {node: PC1, command: 'curl http://www.example.com', expect: It works, label: PC1 browses to the website}
+  - {node: PC3, command: ping 192.168.1.10, expect: 'Received = [1-4]', label: PC3 reaches HQ PC1 across the WAN link}
+  - {node: PC3, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: PC3 reaches the internet through HQ}
+  - {node: PC3, command: 'curl http://www.example.com', expect: It works, label: PC3 opens the website by name}
+  - {node: PC2, command: 'curl http://www.example.com', expect: It works, label: PC2 still works}
+  - {node: BR, command: show running-config | include passive-interface, expect: 'passive-interface GigabitEthernet0/0', label: The BR LAN port is still passive}
+  - {node: BR, command: show running-config | include passive-interface, expect: 'passive-interface GigabitEthernet0/1', absent: true, label: The BR WAN port is no longer passive}
+  - {node: HQ, command: show running-config | include ip route, expect: 'ip route 192\.168\.', absent: true, label: No static route was added at HQ for the branch}
+  - {node: BR, command: show running-config | include ip route, expect: 'ip route', absent: true, label: No static routes on BR}
+  hints:
+  - 'Three faults on three devices: the branch router, the HQ NAT rule and an HQ access switch port. Fix them in the order the symptoms let you test: the OSPF neighbour first, then the internet for the branch, and the dead desk whenever you reach it.'
+  - 'BR: `show ip ospf neighbor` is empty; which interface setting makes a router silent on a link? (`show ip protocols` lists the passive interfaces.) HQ: once OSPF is up, what does `show access-lists 1` match, and which source addresses do the branch packets have when they reach HQ? PC1: `show ip interface brief` on SW1, then compare Fa0/1 with Fa0/2.'
+  - 'Fix 1: on BR `router ospf 1`, `no passive-interface g0/1`. Fix 2: on HQ `no access-list 1`, then `access-list 1 permit 192.168.0.0 0.0.255.255` (the NAT list has to include the branch). Fix 3: on SW1 `interface fa0/1`, `no shutdown`.'
+  cause: >-
+    (1) BR was given `passive-interface g0/1`. A passive interface sends no hellos, so BR never forms a neighbour with HQ over the WAN link, no routes are exchanged and BR gets no default route. (2) The NAT list ACL 1 was rewritten to only 192.168.1.0/24. Once OSPF works, BR traffic reaches HQ on g0/2 but is not matched by the NAT rule, leaves toward the ISP with a private source address and is dropped or never answered. HQ users are unaffected, which hides the fault until fault 1 is fixed. (3) SW1 Fa0/1 (PC1) was left administratively shut down after a cable audit, so PC1 has no link while PC2 on Fa0/2 works.
+  find: >-
+    Work outward from the branch. `show ip ospf neighbor` on BR and HQ is empty; `show ip protocols` on BR marks g0/1 passive, so no hello ever leaves it. After removing passive, BR learns routes and PC3 pings PC1's LAN, but still not 8.8.8.8: HQ routes it fine (HQ users work), so `show ip nat translations` shows no entries for 192.168.2.x and `show access-lists 1` shows the ACL matching 192.168.1.0/24 only. PC1 is independent: link down on the PC means a layer 1/2 cause, and `show ip interface brief` or `show interfaces status` on SW1 shows Fa0/1 administratively down while Fa0/2 is up.
+  solution:
+    BR: [configure terminal, router ospf 1, no passive-interface g0/1, end]
+    HQ: [configure terminal, no access-list 1, access-list 1 permit 192.168.0.0 0.0.255.255, end]
+    SW1: [configure terminal, interface fa0/1, no shutdown, end]
+  walk: {from: PC3, to: 8.8.8.8}
+
+- id: cm-branch-lan-vlan-gw
+  module: ch12-mixed
+  title: Branch PC3 stuck, HQ PC2 isolated, branch LAN invisible from HQ
+  level: hard
+  minutes: 40
+  lab: wan
+  start: HQ
+  ticket: |
+    **From:** Priya (Service desk)
+    **Subject:** P2: three desks, three different problems, one night of changes
+
+    After last night's work at both sites the following are reported:
+
+    - Branch PC3 (192.168.2.10) cannot reach anything, not even its own router at 192.168.2.1. Its address was re-keyed by hand after a desk move.
+    - HQ PC2 (192.168.1.11) lost the network completely, including its default gateway 192.168.1.1. HQ PC1 next to it is fine.
+    - The HQ team also says that even when branch machines are online they cannot be reached from HQ (a ping from PC1 to the branch fails), although the branch link has been up for weeks.
+
+    Change log: "BR router OSPF statements re-entered after the config was pasted", "SW1 port labels updated in Fa0/1-2", "PC3 re-addressed".
+  config:
+    BR:
+    - router ospf 1
+    - no network 192.168.2.0 0.0.0.255 area 0
+    SW1:
+    - vlan 20
+    - name OLD-LAB
+    - exit
+    - interface fa0/2
+    - switchport access vlan 20
+  hosts:
+    PC3: {gw: 192.168.2.254}
+  checks:
+  - {node: PC3, command: ping 192.168.2.1, expect: 'Received = [1-4]', label: PC3 reaches its gateway BR}
+  - {node: PC3, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: PC3 reaches the internet}
+  - {node: PC2, command: ping 192.168.1.1, expect: 'Received = [1-4]', label: PC2 reaches its gateway HQ}
+  - {node: PC2, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: PC2 reaches the internet}
+  - {node: PC1, command: ping 192.168.2.10, expect: 'Received = [1-4]', label: HQ PC1 reaches the branch PC3}
+  - {node: HQ, command: show ip route ospf, expect: '192\.168\.2\.0/24 \[110/\d+\] via 10\.0\.12\.2', label: HQ learns 192.168.2.0/24 from BR by OSPF}
+  - {node: HQ, command: show running-config | include ip route, expect: 'ip route 192\.168\.2\.0', absent: true, label: No static route for the branch LAN was added at HQ}
+  - {node: SW1, command: show interfaces fa0/2 switchport, expect: 'Access Mode VLAN: 1 ', label: PC2''s port is back in the default VLAN 1 (same as PC1)}
+  - {node: PC3, command: ipconfig, expect: 'Default Gateway[ .]*: 192\.168\.2\.1\s*$', label: PC3 keeps a static address with the real gateway}
+  hints:
+  - 'Three independent faults at three places: a host setting at the branch, the HQ access switch, and the routing table at HQ. Check the ones that break a PC''s first hop before the one that only shows up for return traffic.'
+  - 'PC3: `ipconfig` and `arp -a`, compare its gateway with the address on BR g0/0. PC2: `show vlan brief` and `show interfaces fa0/2 switchport` on SW1 and compare Fa0/1 and Fa0/2. HQ cannot reach 192.168.2.0/24: `show ip route` on HQ, then `show ip protocols` / `show running-config | section ospf` on BR to see which networks it advertises.'
+  - 'Fix 1: on PC3 `ipconfig 192.168.2.10 255.255.255.0 192.168.2.1`. Fix 2: on SW1 `interface fa0/2` then `switchport access vlan 1` (or `no switchport access vlan`). Fix 3: on BR `router ospf 1`, `network 192.168.2.0 0.0.0.255 area 0`. Do not add a static route at HQ.'
+  cause: >-
+    (1) PC3 was re-keyed with gateway 192.168.2.254 while the router interface is 192.168.2.1, so its ARP for the gateway is never answered and it cannot leave its subnet (it still has link and a correct address and mask). (2) SW1 Fa0/2 was moved to VLAN 20, a VLAN with no router interface and no other members (IOS created it on the fly), so PC2 is isolated at layer 2 while PC1 in VLAN 1 works. (3) BR's `network 192.168.2.0 0.0.0.255 area 0` statement was lost when the config was pasted back. The BR LAN is then never advertised: HQ has no route to 192.168.2.0/24 and replies to the branch have nowhere to go, while branch-originated internet traffic still works because HQ NAT hides it behind the HQ address.
+  find: >-
+    Start with the PCs that cannot reach their first hop. `arp -a` on PC3 shows no entry for 192.168.2.254, and `ipconfig` shows it; the router is .1. On SW1 `show vlan brief` shows VLAN 20 holding only Fa0/2 while the HQ gateway lives in VLAN 1. After those, PC3 reaches the internet (NAT at HQ answers), but HQ cannot ping PC3: `show ip route` on HQ has no 192.168.2.0/24, `show ip ospf neighbor` is FULL, and BR's `show ip protocols` or running-config has no network statement covering its LAN. The tell-tale is that outbound-only traffic works and the reverse does not.
+  solution:
+    PC3: [ipconfig 192.168.2.10 255.255.255.0 192.168.2.1]
+    SW1: [configure terminal, interface fa0/2, switchport access vlan 1, end]
+    BR: [configure terminal, router ospf 1, network 192.168.2.0 0.0.0.255 area 0, end]
+  walk: {from: PC1, to: 192.168.2.10}
+
+- id: cm-wan-default-loop
+  module: ch12-mixed
+  title: Internet from HQ goes round in circles, branch adjacency gone
+  level: hard
+  minutes: 40
+  lab: wan
+  start: HQ
+  ticket: |
+    **From:** Marta (Network lead)
+    **Subject:** P1: nobody has the internet; traceroute is strange; branch also unhappy
+
+    Since an overnight change nobody at HQ has internet access. PC1 and PC2 can ping their gateway 192.168.1.1 and the ISP's address 203.0.113.2 is reachable from HQ, but pings to 8.8.8.8 time out, and a traceroute from PC1 goes through the branch router at 10.0.12.2, which nobody expects. The branch (PC3) reports its WAN link to HQ "flaps" and it cannot reach anything. Another engineer says the branch should in any case have internet access through HQ, as it did before.
+  config:
+    HQ:
+    - no ip route 0.0.0.0 0.0.0.0 203.0.113.2
+    - ip route 0.0.0.0 0.0.0.0 10.0.12.2
+    - interface g0/2
+    - no ip nat inside
+    BR:
+    - interface g0/1
+    - ip ospf hello-interval 3
+  baseCheck: false
+  checks:
+  - {node: HQ, command: show ip ospf neighbor, expect: '^2\.2\.2\.2\s+\d+\s+FULL/', label: HQ and BR are FULL OSPF neighbours}
+  - {node: PC1, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: PC1 reaches the internet}
+  - {node: PC1, command: traceroute 8.8.8.8, expect: '203\.0\.113\.2', label: The path to the internet goes to the ISP at 203.0.113.2}
+  - {node: PC3, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: PC3 reaches the internet through HQ}
+  - {node: HQ, command: show ip route, expect: 'S\*\s+0\.0\.0\.0/0 \[1/0\] via 203\.0\.113\.2', label: HQ default route points to the ISP}
+  - {node: HQ, command: show running-config | include ip route, expect: 'ip route 0\.0\.0\.0 0\.0\.0\.0 10\.0\.12\.2', absent: true, label: HQ has no default route toward the branch}
+  - {node: HQ, command: show running-config interface g0/2, expect: 'ip nat inside', label: HQ g0/2 is a NAT inside interface}
+  - {node: BR, command: show ip route, expect: 'O\*E2\s+0\.0\.0\.0/0', label: BR learns its default route by OSPF}
+  - {node: BR, command: show running-config | include hello-interval, expect: 'hello-interval 3', absent: true, label: The unusual hello timer on BR is gone}
+  hints:
+  - 'HQ pings out and a traceroute shows the packets heading toward the branch. Draw the two routers and ask where HQ is sending packets for 8.8.8.8, and what BR would do with them. There are three faults; they stack up in this order of visibility.'
+  - '`show ip route` on HQ (the gateway of last resort) and `traceroute 8.8.8.8` from PC1. Then `show ip ospf neighbor` / `show ip ospf interface g0/1` on BR and HQ: compare the Hello and Dead values. After the default route is right, check which HQ interfaces are marked inside/outside for NAT (`show ip nat statistics` or `show running-config interface g0/2`).'
+  - 'Fix 1: on HQ `no ip route 0.0.0.0 0.0.0.0 10.0.12.2` and `ip route 0.0.0.0 0.0.0.0 203.0.113.2`. Fix 2: on BR `interface g0/1`, `no ip ospf hello-interval`. Fix 3: on HQ `interface g0/2`, `ip nat inside`.'
+  cause: >-
+    (1) HQ's default route was changed to point at the branch router (10.0.12.2) instead of the ISP, so internet-bound traffic from HQ is sent to BR (which, with no adjacency, has no default route to forward it on); HQ also keeps advertising it into OSPF with default-information originate, so once the adjacency is up BR sends the same packets straight back and they loop until the TTL expires. (2) BR g0/1 has `ip ospf hello-interval 3` (dead interval derived as 12) against HQ's 10/40; the hello and dead timers must match, so the neighbour never forms or flaps and BR has no routes at all (it cannot forward what HQ sends it). (3) HQ g0/2 lost `ip nat inside`; branch traffic that reaches HQ is therefore routed but never translated, so once routing is repaired the branch still gets no replies from the internet while HQ users do.
+  find: >-
+    From PC1, `traceroute 8.8.8.8` goes to 192.168.1.1 and then to 10.0.12.2, not 203.0.113.2, so look at HQ's `show ip route`: the default points at the branch. Fix it and trace again; BR still cannot forward it because `show ip ospf neighbor` is empty on both sides. `show ip ospf interface g0/1` on BR vs HQ shows Hello 3, Dead 12 against Hello 10, Dead 40. With the adjacency up, PC1 reaches the internet but PC3 does not: `show ip nat translations` has no entries from 192.168.2.10 and `show running-config interface g0/2` lacks `ip nat inside`. Note that the order matters: the loop appears only once OSPF is up.
+  solution:
+    HQ: [configure terminal, no ip route 0.0.0.0 0.0.0.0 10.0.12.2, ip route 0.0.0.0 0.0.0.0 203.0.113.2, interface g0/2, ip nat inside, end]
+    BR: [configure terminal, interface g0/1, no ip ospf hello-interval, end]
+  walk: {from: PC1, to: 8.8.8.8}
+
+# ---------------------------------------------------------------- ch12-labs
+- id: cl-campus-desk-move
+  module: ch12-labs
+  title: Engineer's new laptop gets a Sales address, then none, then switches go dark
+  level: hard
+  minutes: 40
+  lab: campus
+  start: SW2
+  ticket: |
+    **From:** Kevin (Engineering)
+    **Subject:** New laptop on the second-floor desk, nothing works as expected
+
+    I plugged my new laptop (the PC4 desk, second floor, cabled to the same wall port as before) in with DHCP instead of the old fixed address. First it came up with a 192.168.10.x Sales address and could not see any Engineering machine. The network team did "something" and it now says 169.254.x.x. Separately, the network team told me they can no longer reach either switch from the router side (the switches show no response to a ping to 192.168.99.1 from their console) although they still reach each other. PC2 (static, first floor) still reaches its gateway.
+  hosts:
+    PC4: {dhcp: true}
+  config:
+    SW2:
+    - interface fa0/2
+    - switchport access vlan 10
+    R1:
+    - ip dhcp pool ENG
+    - network 192.168.21.0 255.255.255.0
+    - exit
+    SW1:
+    - interface g0/1
+    - switchport trunk allowed vlan 10,20
+  run:
+  - [PC4, ipconfig /renew]
+  checks:
+  - {node: SW2, command: show interfaces fa0/2 switchport, expect: 'Access Mode VLAN: 20 ', label: The PC4 port is in the Engineering VLAN 20}
+  - {node: PC4, command: ipconfig /renew, expect: 'IPv4 Address[ .]*: 192\.168\.20\.', label: PC4 leases an Engineering address}
+  - {node: PC4, command: ping 192.168.20.1, expect: 'Received = [1-4]', label: PC4 reaches its gateway}
+  - {node: PC4, command: ping 192.168.20.21, expect: 'Received = [1-4]', label: PC4 reaches PC2 in the same VLAN across the trunk}
+  - {node: SW2, command: ping 192.168.99.1, expect: 'Success rate is 100 percent', label: SW2 reaches the router in the management VLAN}
+  - {node: SW1, command: ping 192.168.99.1, expect: 'Success rate is 100 percent', label: SW1 reaches the router in the management VLAN}
+  - {node: SW1, command: show interfaces trunk, expect: 'Gi0/1\s+10,20,99\s*$', label: The uplink to R1 carries exactly VLANs 10, 20 and 99}
+  - {node: R1, command: show running-config | include network, expect: 'network 192\.168\.20\.0 255\.255\.255\.0', label: The ENG pool matches the Engineering subnet}
+  hints:
+  - 'Three faults, each on a different device: an access port, a DHCP pool and a trunk. Follow what the laptop does in order: which address it first got, why it gets none now, and then use the second complaint (the switches) as a separate investigation.'
+  - 'The first address was from the Sales pool, so look at the port in `show vlan brief` / `show interfaces fa0/2 switchport` on SW2. After the port is right, the pool for that VLAN must match the relay address of the router interface: `show running-config | section dhcp` on R1. For the switches: `show interfaces trunk` on SW1 (Gi0/1) and ping 192.168.99.1 from each switch.'
+  - 'Fix 1: on SW2 `interface fa0/2`, `switchport access vlan 20`. Fix 2: on R1 `ip dhcp pool ENG`, `network 192.168.20.0 255.255.255.0`, then `ipconfig /renew` on PC4. Fix 3: on SW1 `interface g0/1`, `switchport trunk allowed vlan add 99`.'
+  cause: >-
+    (1) SW2 Fa0/2 is in VLAN 10 (Sales) instead of 20, so the new DHCP laptop broadcasts into the Sales VLAN and gets a Sales lease. (2) The ENG pool on R1 was edited to `network 192.168.21.0`: the router picks the pool from the address of the interface that receives the Discover (192.168.20.1), finds no matching pool, and does not answer, so even in the right VLAN the laptop only gets a link-local address. (3) The R1-facing trunk on SW1 allows only VLANs 10 and 20, so the management VLAN 99 is cut between R1 and the switches. The switches still talk to each other over the other trunk, but they cannot reach their gateway (ping from the console fails) and any off-subnet management is impossible.
+  find: >-
+    The first symptom (a Sales address) says the port is in the wrong VLAN: `show vlan brief` or `show interfaces fa0/2 switchport` on SW2. Fixing it gives no lease at all and `show ip dhcp binding` on R1 is empty: compare `show ip dhcp pool ENG` (network 192.168.21.0) with the subinterface address 192.168.20.1; the pool selected by the receiving interface does not exist. The management problem is independent: SW1 and SW2 can ping each other (VLAN 99 over Po1) but not 192.168.99.1, so look at the trunk to the router: `show interfaces trunk` on SW1 shows Gi0/1 allowed 10,20 only.
+  solution:
+    SW2: [configure terminal, interface fa0/2, switchport access vlan 20, end]
+    R1: [configure terminal, ip dhcp pool ENG, network 192.168.20.0 255.255.255.0, end]
+    SW1: [configure terminal, interface g0/1, switchport trunk allowed vlan add 99, end]
+    PC4: [ipconfig /renew]
+  walk: {from: PC4, to: 192.168.20.1}
+
+- id: cl-campus-acl-subif-srv
+  module: ch12-labs
+  title: Engineering gone, Sales reboots lose their address, nobody reaches the server
+  level: hard
+  minutes: 45
+  lab: campus
+  start: R1
+  ticket: |
+    **From:** Helpdesk
+    **Subject:** P1: Engineering offline since the change window; Sales half broken; server unreachable
+
+    The network team replaced the server NIC and tidied R1 last night (an access list for Sales was added "while we were there"). This morning:
+
+    - All Engineering users (PC2 on floor one, PC4 on floor two, fixed addresses) lost the network: not even the gateway 192.168.20.1 answers.
+    - Sales PC3 (DHCP, floor two) was rebooted and now has a 169.254 address. The DHCP pool did not change. Sales PC1 (fixed address) pings its gateway fine.
+    - Nobody, not even Sales PC1, can reach the intranet server 10.2.2.10. The server team says the machine is up, has its address and mask, and that R1 can ping it without problems.
+  config:
+    R1:
+    - ip access-list extended SALES-IN
+    - permit tcp 192.168.10.0 0.0.0.255 any eq 80
+    - permit tcp 192.168.10.0 0.0.0.255 any eq 443
+    - permit udp 192.168.10.0 0.0.0.255 any eq 53
+    - permit icmp 192.168.10.0 0.0.0.255 any
+    - exit
+    - interface g0/0.10
+    - ip access-group SALES-IN in
+    - exit
+    - interface g0/0.20
+    - shutdown
+  hosts:
+    SRV: {gw: 10.2.2.254}
+  checks:
+  - {node: R1, command: show ip interface brief, expect: 'GigabitEthernet0/0\.20\s+192\.168\.20\.1\s+YES manual up\s+up', label: The Engineering subinterface is up again}
+  - {node: PC2, command: ping 192.168.20.1, expect: 'Received = [1-4]', label: PC2 (floor one) reaches the Engineering gateway}
+  - {node: PC4, command: ping 192.168.20.1, expect: 'Received = [1-4]', label: PC4 (floor two) reaches the Engineering gateway}
+  - {node: PC4, command: ping 10.2.2.10, expect: 'Received = [1-4]', label: Engineering reaches the server}
+  - {node: PC1, command: 'curl http://www.corp.local', expect: It works, label: Sales browses the intranet}
+  - {node: PC3, command: ipconfig /renew, expect: 'IPv4 Address[ .]*: 192\.168\.10\.', label: PC3 leases a Sales address}
+  - {node: PC3, command: ping 10.2.2.10, expect: 'Received = [1-4]', label: PC3 reaches the server with its leased address}
+  - {node: R1, command: show ip interface g0/0.10, expect: 'Inbound  access list is SALES-IN', label: The Sales ACL is still applied inbound}
+  - {node: R1, command: show access-lists SALES-IN, expect: 'permit (ip|udp) any any\s*$', absent: true, label: SALES-IN has no catch-all permit}
+  - {node: SRV, command: ipconfig, expect: 'Default Gateway[ .]*: 10\.2\.2\.1\s*$', label: The server uses R1 (10.2.2.1) as its gateway}
+  hints:
+  - 'Three faults on two devices and one host. The server complaint affects everybody and is a return-path problem; the Engineering outage is at the router; the lost DHCP lease is selective. Handle them one by one and re-test each user.'
+  - 'R1: `show ip interface brief` (status of g0/0.10 and g0/0.20) and `show ip interface g0/0.10` (the ACL). What does a DHCP Discover from a PC with no address look like (source 0.0.0.0, destination 255.255.255.255, UDP 67)? Server: R1 can ping it, remote networks cannot; `ipconfig` on SRV and compare the gateway with R1 g0/1.'
+  - 'Fix 1: on R1 `interface g0/0.20`, `no shutdown`. Fix 2: on R1 `ip access-list extended SALES-IN`, `5 permit udp any any eq 67` (DHCP Discover to the router, which is the DHCP server). Fix 3: on SRV `ipconfig 10.2.2.10 255.255.255.0 10.2.2.1`. Keep the ACL.'
+  cause: >-
+    (1) Someone shut R1 g0/0.20 (the Engineering gateway) and never brought it back, so no Engineering host reaches its gateway. (2) SALES-IN is applied inbound on g0/0.10 and permits only web, DNS and ICMP from Sales. A DHCP Discover from a rebooting client has source 0.0.0.0 and destination 255.255.255.255 UDP 67, so it hits the implicit deny before the router (also the DHCP server) sees it; PC1 is unaffected because it has a static address and uses only permitted protocols. (3) After the NIC swap the server has default gateway 10.2.2.254, an address nobody owns. It still answers R1 (same subnet, no gateway needed) but the replies to every other subnet are sent to a gateway that never answers, so no user can reach it.
+  find: >-
+    Engineering is dead on both floors, including the gateway: start with `show ip interface brief` on R1; g0/0.20 is administratively down. Sales PC3 gets no lease although the pool is fine: `show ip interface g0/0.10` shows SALES-IN inbound, `show access-lists SALES-IN` has no line that matches UDP 67 and the implicit deny is what a Discover hits. Permit DHCP to the router, do not remove the ACL. For the server: R1 pings it, PC1 does not. The classic sign is a wrong default gateway on the server: `ipconfig` on SRV shows 10.2.2.254, `arp -a` on SRV never learns it, and a walk of a ping from PC1 shows the request arriving and the reply leaving toward the wrong next hop.
+  solution:
+    R1: [configure terminal, interface g0/0.20, no shutdown, exit, ip access-list extended SALES-IN, 5 permit udp any any eq 67, end]
+    SRV: [ipconfig 10.2.2.10 255.255.255.0 10.2.2.1]
+    PC3: [ipconfig /renew]
+  walk: {from: PC1, to: 10.2.2.10}
+
+- id: cl-wan-acl-nat-gw
+  module: ch12-labs
+  title: Whole internet down, then only the branch is dead, then OSPF drops
+  level: hard
+  minutes: 40
+  lab: wan
+  start: HQ
+  ticket: |
+    **From:** NOC
+    **Subject:** P1: no internet anywhere since the ISP maintenance window; branch flaky
+
+    During and after the ISP's maintenance window the internet is unreachable for everybody: HQ users, the branch, even HQ itself cannot reach 8.8.8.8, although the ISP says the circuit is up and 203.0.113.2 and 8.8.8.1 respond from HQ. After lunch the ISP said "something on our side was fixed" and HQ users came back, but the branch still has nothing. The branch also shows up and down OSPF messages in its log since HQ's security team "locked down the branch-facing port with an ACL".
+
+    Security policy: the ACL on the branch-facing port must stay (branch may only use web, DNS and ping towards HQ and the internet).
+  config:
+    HQ:
+    - ip access-list extended BR-IN
+    - permit icmp 192.168.2.0 0.0.0.255 any
+    - permit tcp 192.168.2.0 0.0.0.255 any eq 80
+    - permit udp 192.168.2.0 0.0.0.255 any eq 53
+    - exit
+    - interface g0/2
+    - ip access-group BR-IN in
+    - no ip nat inside
+  hosts:
+    WEB: {gw: 8.8.8.2}
+  checks:
+  - {node: HQ, command: ping 8.8.8.8, expect: 'Success rate is 100 percent', label: HQ itself reaches 8.8.8.8}
+  - {node: PC1, command: 'curl http://www.example.com', expect: It works, label: HQ PC1 opens the website}
+  - {node: HQ, command: show ip ospf neighbor, expect: '^2\.2\.2\.2\s+\d+\s+FULL/', label: HQ and BR are FULL OSPF neighbours}
+  - {node: PC3, command: ping 192.168.1.10, expect: 'Received = [1-4]', label: PC3 reaches HQ PC1 over OSPF routes}
+  - {node: PC3, command: 'curl http://www.example.com', expect: It works, label: The branch opens the website}
+  - {node: HQ, command: show ip interface g0/2, expect: 'Inbound  access list is BR-IN', label: The branch ACL is still applied on g0/2}
+  - {node: HQ, command: show access-lists BR-IN, expect: 'permit (ip|udp|tcp) any any\s*$', absent: true, label: BR-IN has no catch-all permit}
+  - {node: HQ, command: show running-config interface g0/2, expect: 'ip nat inside', label: HQ g0/2 is a NAT inside interface}
+  - {node: PC3, command: traceroute 192.168.1.10, expect: '10\.0\.12\.1', label: The branch reaches HQ over the WAN link}
+  hints:
+  - 'Three independent faults: the internet server''s own setting, the way HQ treats the branch-facing port for OSPF, and for NAT. Because the first hides the others, fix the one that stops even HQ first, then work through the branch.'
+  - 'HQ can ping the ISP and 8.8.8.1 but not 8.8.8.8, which sits behind the ISP LAN port: what does a host need to answer a ping from a different subnet (`ipconfig` on WEB)? For the branch: `show ip ospf neighbor` and `show access-lists BR-IN` (which source addresses does it permit? OSPF hellos come from the link address 10.0.12.2, not from the branch LAN), then `show ip nat statistics` / `show running-config interface g0/2` for NAT inside/outside.'
+  - 'Fix 1: on WEB `ipconfig 8.8.8.8 255.255.255.0 8.8.8.1`. Fix 2: on HQ `ip access-list extended BR-IN`, `5 permit ip host 10.0.12.2 any` (on real gear a narrower `permit ospf host 10.0.12.2 any` is better; this simulator does not model the protocol keyword). Fix 3: on HQ `interface g0/2`, `ip nat inside`. Keep the ACL.'
+  cause: >-
+    (1) The web server was left with default gateway 8.8.8.2, an address that nobody owns on the ISP LAN. Requests from every source outside 8.8.8.0/24 reach it, but it cannot send the reply: even HQ's own pings fail, while the ISP and 8.8.8.1 (on-link neighbours) answer. (2) The new ACL BR-IN on HQ g0/2 permits ICMP, web and DNS only for sources in the branch LAN 192.168.2.0/24 and has no entry for OSPF (IP protocol 89, sent from the link address 10.0.12.2), so the hellos from BR (and its LSAs) are discarded by the implicit deny and the neighbour never stays up. (3) HQ g0/2 also lost `ip nat inside`: even with routing back, traffic from the branch arriving there is not translated before leaving toward the ISP, so the private source gets no reply from the internet.
+  find: >-
+    Bisect the failure toward the internet. HQ reaches 203.0.113.2 and 8.8.8.1, not 8.8.8.8: the ISP routers are fine, so check the end host; on WEB `ipconfig` shows a gateway that is not 8.8.8.1 and `traceroute 8.8.8.8` from HQ ends at the ISP. Fixing it gives HQ users internet at once; the branch is still dead. `show ip ospf neighbor` on HQ is empty or flapping, `show access-lists BR-IN` has no entry that matches the link address 10.0.12.2 or OSPF, and the implicit-deny counter increases every 10 seconds. After permitting OSPF PC3 reaches PC1 but not the website; `show ip nat translations` has no entries for 192.168.2.10 and `show running-config interface g0/2` shows no `ip nat inside`.
+  solution:
+    WEB: [ipconfig 8.8.8.8 255.255.255.0 8.8.8.1]
+    HQ: [configure terminal, ip access-list extended BR-IN, 5 permit ip host 10.0.12.2 any, exit, interface g0/2, ip nat inside, end]
+  walk: {from: PC1, to: 8.8.8.8}
+
+- id: cl-wan-area-natout-static-default
+  module: ch12-labs
+  title: Branch PC3 reaches HQ but not the internet; HQ users have no internet either
+  level: hard
+  minutes: 40
+  lab: wan
+  start: HQ
+  ticket: |
+    **From:** Marta (Network lead)
+    **Subject:** P1: both sites lost the internet, and the branch lost HQ before that
+
+    After the late-night "OSPF area redesign" and a router replacement at the ISP edge, none of the HQ or branch PCs can browse or ping 8.8.8.8. The branch could not reach any HQ machine either, until somebody added a "temporary default route on the branch router for the old firewall address 192.168.2.99". Since then PC3 can ping HQ PC1 but nothing beyond HQ. The ISP says it receives traffic from HQ with private source addresses in its logs.
+  config:
+    HQ:
+    - router ospf 1
+    - no network 10.0.12.0 0.0.0.3 area 0
+    - network 10.0.12.0 0.0.0.3 area 1
+    - interface g0/1
+    - no ip nat outside
+    BR:
+    - ip route 0.0.0.0 0.0.0.0 192.168.2.99
+  baseCheck: false
+  checks:
+  - {node: HQ, command: show ip ospf neighbor, expect: '^2\.2\.2\.2\s+\d+\s+FULL/', label: HQ and BR are FULL OSPF neighbours}
+  - {node: PC1, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: HQ PC1 reaches the internet}
+  - {node: PC3, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: Branch PC3 reaches the internet}
+  - {node: PC3, command: ping 192.168.1.10, expect: 'Received = [1-4]', label: Branch PC3 still reaches HQ}
+  - {node: BR, command: show ip route, expect: 'O\*E2\s+0\.0\.0\.0/0', label: BR default route comes from OSPF}
+  - {node: BR, command: show running-config | include ip route, expect: 'ip route', absent: true, label: BR has no static route}
+  - {node: HQ, command: show running-config | include ospf|area, expect: 'area 1', absent: true, label: No area 1 statement is left on HQ}
+  - {node: HQ, command: show running-config interface g0/1, expect: 'ip nat outside', label: HQ g0/1 is the NAT outside interface}
+  hints:
+  - 'Three faults and a timeline: OSPF stops first, then NAT, then the leftover static route that only shows after OSPF is repaired. Re-test from both PCs after each fix and read the routing table of BR each time.'
+  - 'HQ and BR: `show ip ospf neighbor` is empty; compare `show ip ospf interface g0/2` (HQ) with `g0/1` (BR) for the area. NAT: `show ip nat statistics` and `show running-config interface g0/1` on HQ (which side is inside/outside?). BR: `show ip route` and look at the gateway of last resort and its administrative distance.'
+  - 'Fix 1: on HQ `router ospf 1`, `no network 10.0.12.0 0.0.0.3 area 1`, `network 10.0.12.0 0.0.0.3 area 0`. Fix 2: on HQ `interface g0/1`, `ip nat outside`. Fix 3: on BR `no ip route 0.0.0.0 0.0.0.0 192.168.2.99`.'
+  cause: >-
+    (1) HQ's WAN-link network statement was moved to area 1 while BR keeps it in area 0, so the hellos are dropped for mismatched area IDs and the adjacency never forms; HQ and BR learn nothing from each other. (2) `ip nat outside` was removed from HQ g0/1, so nothing is translated on the way to the ISP: private sources leave toward the ISP and the replies never return, which hits HQ users and later the branch. (3) The static default route on BR (via 192.168.2.99, an address on its own LAN with no device) has an administrative distance of 1 and beats the OSPF default (O*E2, AD 110). Once the adjacency is repaired BR learns HQ's LAN (more specific routes still win) so PC3 can reach HQ PC1, but all other destinations go to the dead next hop.
+  find: >-
+    Start with the link between the routers: `show ip ospf neighbor` is empty, the log on HQ/BR says mismatched area ID, `show ip ospf interface g0/2` shows area 1 on HQ and area 0 on BR. After fixing it PC1 still has no internet: `traceroute 8.8.8.8` reaches the ISP, but `show ip nat translations` is empty and `show running-config interface g0/1` has no `ip nat outside`; the ISP sees private sources. Fix NAT and HQ works. PC3 reaches PC1 (specific OSPF route) but not 8.8.8.8: `show ip route` on BR shows `S*` 0.0.0.0/0 via 192.168.2.99 [1/0], which overrides the OSPF default; `ping 192.168.2.99` fails. Remove the stale static route.
+  solution:
+    HQ: [configure terminal, router ospf 1, no network 10.0.12.0 0.0.0.3 area 1, network 10.0.12.0 0.0.0.3 area 0, exit, interface g0/1, ip nat outside, end]
+    BR: [configure terminal, no ip route 0.0.0.0 0.0.0.0 192.168.2.99, end]
+  walk: {from: PC3, to: 8.8.8.8}
+
+- id: cl-wan-static-dns-originate
+  module: ch12-labs
+  title: HQ cannot reach the branch LAN, names fail at HQ and the branch has no internet
+  level: hard
+  minutes: 40
+  lab: wan
+  start: HQ
+  ticket: |
+    **From:** Dave (Network admin)
+    **Subject:** P2: three open tickets after the change freeze ended
+
+    1. HQ PC1 (192.168.1.10) cannot ping the branch PC3 (192.168.2.10). PC3 can ping PC1 (the echo is delivered) but sees no reply.
+    2. The HQ PCs can ping 8.8.8.8 but web pages by name fail with "cannot resolve"; the security team added an egress filter on the ISP link "allowing only web and ping".
+    3. The branch has no internet at all (not even by IP), while its link to HQ is up and the OSPF neighbour is FULL. HQ users are fine.
+
+    The only config someone remembers touching is "routes for the branch" on HQ and the OSPF block on HQ.
+  config:
+    HQ:
+    - ip route 192.168.2.0 255.255.255.0 203.0.113.2
+    - router ospf 1
+    - no default-information originate
+    - exit
+    - ip access-list extended TO-ISP
+    - permit icmp any any
+    - permit tcp any any eq 80
+    - permit tcp any any eq 443
+    - exit
+    - interface g0/1
+    - ip access-group TO-ISP out
+  baseCheck: false
+  checks:
+  - {node: PC1, command: ping 192.168.2.10, expect: 'Received = [1-4]', label: HQ PC1 reaches the branch PC3}
+  - {node: HQ, command: show ip route ospf, expect: '192\.168\.2\.0/24 \[110/\d+\] via 10\.0\.12\.2', label: HQ learns the branch LAN by OSPF}
+  - {node: HQ, command: show running-config | include ip route, expect: 'ip route 192\.168\.2\.0', absent: true, label: The stale static route for the branch LAN is gone}
+  - {node: PC3, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: PC3 reaches the internet}
+  - {node: BR, command: show ip route, expect: 'O\*E2\s+0\.0\.0\.0/0', label: BR learns the default route by OSPF}
+  - {node: PC1, command: 'curl http://www.example.com', expect: It works, label: PC1 browses by name}
+  - {node: PC3, command: 'curl http://www.example.com', expect: It works, label: PC3 browses by name}
+  - {node: HQ, command: show ip interface g0/1, expect: 'Outgoing access list is TO-ISP', label: The egress ACL is still applied outbound on g0/1}
+  - {node: HQ, command: show access-lists TO-ISP, expect: 'permit (ip|udp) any any\s*$', absent: true, label: TO-ISP has no catch-all permit}
+  hints:
+  - 'Three independent faults at HQ: a routing-table entry that overrides OSPF, the OSPF default origination, and the egress ACL. Branch-to-HQ replies, the branch default route and the DNS lookups are separate symptoms; handle them one after another.'
+  - 'HQ: `show ip route 192.168.2.0` (which source wins, what administrative distance?). BR: `show ip route` (is there a gateway of last resort?) and what HQ`s `show running-config | section ospf` advertises. DNS: `show access-lists TO-ISP`: what does the filter allow for UDP?'
+  - 'Fix 1: on HQ `no ip route 192.168.2.0 255.255.255.0 203.0.113.2`. Fix 2: on HQ `router ospf 1`, `default-information originate`. Fix 3: on HQ `ip access-list extended TO-ISP`, `permit udp any any eq 53`.'
+  cause: >-
+    (1) A static route 192.168.2.0/24 via the ISP (203.0.113.2) was added at HQ. It has AD 1 and beats the OSPF route (AD 110), so replies to the branch LAN go to the ISP and die; PC3's pings still reach PC1 because the branch has an OSPF route to HQ. (2) `default-information originate` was removed under HQ's OSPF process, so BR never learns a default route and has no way to the internet (HQ users are unaffected). (3) The egress ACL TO-ISP on g0/1 allows ICMP and TCP 80/443 only, so DNS queries (UDP 53) are dropped by the implicit deny: pings by IP work, names do not, for HQ and, once routing allows it, the branch.
+  find: >-
+    Ticket 1: PC3 pings PC1 and the echo arrives, but the echo reply goes missing, so the return path at HQ is wrong: `show ip route 192.168.2.10` on HQ shows the static route via 203.0.113.2 [1/0] instead of the OSPF route, and a walk of the ping from PC1 follows it to the ISP. Ticket 3: `show ip route` on BR has no gateway of last resort although the neighbour is FULL, so HQ is not originating one: check `show running-config | section router ospf`. Ticket 2: with the IP path fine but names failing, look for a filter: `show ip interface g0/1`, `show access-lists TO-ISP`: the counter on the implicit deny grows with each lookup, and no line permits UDP 53.
+  solution:
+    HQ: [configure terminal, no ip route 192.168.2.0 255.255.255.0 203.0.113.2, router ospf 1, default-information originate, exit, ip access-list extended TO-ISP, permit udp any any eq 53, end]
+  walk: {from: PC1, to: 192.168.2.10}

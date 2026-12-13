@@ -1,0 +1,246 @@
+incidents:
+# ---------------------------------------------------------------- ch01-arp
+- id: r2a-arp-gateway-is-the-switch
+  module: ch01-arp
+  title: PC3 reaches everything on the floor but nothing behind the router
+  level: medium
+  minutes: 15
+  lab: basics-lab
+  start: PC3
+  ticket: |
+    **From:** Priya (Accounts, second floor)
+    **Subject:** After the re-image PC3 cannot reach the server or the internet
+
+    PC3 was re-imaged on Monday and its network settings were typed in by hand from the IT sheet. Since then I can open the shared folders on PC1 and PC2, ping the router at 192.168.1.1 and ping the second-floor switch SW2 (192.168.1.3). But the intranet server SRV (172.16.0.10) and everything on the internet time out. The link light is green, nothing else on my floor is affected, and PC1 and PC2 on the first-floor switch reach the server without trouble. The first hop of a tracert from my PC shows nothing at all.
+  hosts:
+    PC3: {gw: 192.168.1.3}
+  checks:
+  - {node: PC3, command: ping 172.16.0.10, expect: 'Received = [1-4]', label: PC3 reaches the server SRV behind R1}
+  - {node: PC3, command: ipconfig, expect: 'Default Gateway[ .]*: 192\.168\.1\.1\s*$', label: PC3 uses the router 192.168.1.1 as its default gateway}
+  - {node: PC3, command: ipconfig, expect: 'IPv4 Address[ .]*: 192\.168\.1\.13\s*$', label: PC3 keeps its address 192.168.1.13}
+  - {node: R1, command: show ip arp, expect: '192\.168\.1\.13\s', label: R1 learned PC3 in its ARP table (the traffic now reaches the router)}
+  - {node: SW2, command: show running-config, expect: 'ip routing', absent: true, label: SW2 was not turned into a router as a workaround}
+  hints:
+  - Traffic inside the LAN goes straight to the destination's MAC address, but anything for another subnet is sent to the MAC address of the default gateway. PC3 reaches the LAN and not the other subnets, so look at whose MAC PC3 uses for off-subnet packets.
+  - 'Use `arp -a` on PC3 after a failed ping to 172.16.0.10 and see which address it ARPs for. Then compare the MAC next to that address with the MAC of R1 Gi0/0 (`show interfaces g0/0` or `show ip arp` on R1) and with SW2''s (`show interfaces vlan 1`).'
+  - 'PC3''s default gateway is 192.168.1.3, the management address of SW2. SW2 answers ARP for its own address, so the gateway looks reachable, but a layer 2 switch does not route: it discards the packets. Point PC3 at the router: `ipconfig 192.168.1.13 255.255.255.0 192.168.1.1`.'
+  cause: >-
+    PC3's default gateway was typed as 192.168.1.3, which is the management address of SW2, the switch the PC is plugged into, instead of the router 192.168.1.1. The address is inside the PC's subnet and the device owning it answers ARP (and ping), so everything looks healthy: `arp -a` shows a MAC for the "gateway". But for every off-subnet destination the PC addresses the frame to SW2's MAC, and SW2, a layer 2 switch with no `ip routing`, only accepts packets for itself and drops the rest. Local traffic never uses the gateway, which is why the neighbours, the router's own address and SW2 still answer.
+  find: >-
+    Local things work, remote ones do not, so the default gateway is the suspect. `ipconfig` shows 192.168.1.3, which is not R1. A ping to it succeeds, so it is easy to be fooled: check what that address belongs to. `arp -a` on PC3 shows its MAC, and `show interfaces vlan 1` on SW2 shows the same MAC, while R1 Gi0/0 has another one. A switch SVI is a management address, not a gateway. Set the gateway to 192.168.1.1, then check that `show ip arp` on R1 now contains PC3 and that PC3 reaches SRV.
+  solution:
+    PC3: [ipconfig 192.168.1.13 255.255.255.0 192.168.1.1]
+  walk: {from: PC3, to: 172.16.0.10}
+
+# ---------------------------------------------------------------- ch01-interfaces
+- id: r2a-if-uplink-speed-pinned-one-end
+  module: ch01-interfaces
+  title: Second floor uploads crawl at about 90 Mbit/s
+  level: medium
+  minutes: 15
+  lab: basics-lab
+  start: SW2
+  ticket: |
+    **From:** Raj (Finance, second floor)
+    **Subject:** Big uploads to the server are ten times slower than last month
+
+    Everybody on the second floor (the PC3 side, behind SW2) complains that copying files to the intranet server takes forever. A speed test from PC3 never goes above roughly 90 Mbit/s, while people on the first floor (PC1, PC2 on SW1) get close to a gigabit. Nothing is down: pings are fine, there are no error counters that anybody could find, and the link between the two floors was certified as gigabit by the cabling contractor. The description on SW1's uplink port says it goes to SW2's second gigabit port, Gi0/2. Nobody admits to touching SW1 recently.
+  config:
+    SW1:
+    - interface g0/1
+    - description TO-SW2-Gi0/2-1G-FIBRE
+    SW2:
+    - interface g0/1
+    - speed 100
+  baseCheck: false
+  checks:
+  - {node: SW1, command: show interfaces status, expect: 'Gi0/1\s.*connected\s+1\s+a-full\s+a-1000', label: SW1 Gi0/1 negotiates 1000 Mb/s full duplex}
+  - {node: SW2, command: show interfaces status, expect: 'Gi0/1\s.*connected\s+1\s+a-full\s+a-1000', label: SW2 Gi0/1 negotiates 1000 Mb/s full duplex}
+  - {node: SW2, command: show running-config interface g0/1, expect: 'speed|duplex', absent: true, label: No hard-coded speed or duplex is left on SW2 Gi0/1}
+  - {node: SW1, command: show running-config interface g0/1, expect: 'speed|duplex', absent: true, label: SW1 Gi0/1 was not hard-coded as a workaround}
+  - {node: PC3, command: ping 172.16.0.10, expect: 'Received = [1-4]', label: PC3 still reaches the server}
+  hints:
+  - A link that is up with no errors can still be running at the wrong speed. Compare what both ends of the inter-floor link negotiated with what the cable and the ports can do.
+  - '`show interfaces status` on both switches: the Speed column shows `a-100` (negotiated, "a-" prefix) or a plain `100` (set by hand). Do not trust port descriptions, they are free text: `show cdp neighbors` on SW1 tells you which port of SW2 is really on the other end of Gi0/1.'
+  - 'SW2 Gi0/1 has a hand-set `speed 100` (no "a-" prefix in `show interfaces status`). SW1, on auto, senses it and settles at 100 Mb/s too, both full duplex. CDP shows the far end of SW1 Gi0/1 is SW2 Gi0/1, not Gi0/2 as the description claims. Remove the setting: `interface g0/1` then `no speed` on SW2.'
+  cause: >-
+    SW2 Gi0/1 carries a hand-set `speed 100`, a leftover from an old troubleshooting session. SW1's end is still on auto, so it senses the fixed speed on the wire (parallel detection) and links at 100 Mb/s. The duplex is still negotiated, because on IOS a hard-set speed with duplex left on auto keeps auto-negotiating restricted to that speed, so both ends are 100 Mb/s full duplex: no duplex mismatch, no CRC errors, no flapping, ping works. The only symptom is that the one link shared by the whole second floor runs at a tenth of its speed. A stale description on SW1 (it names SW2 Gi0/2, but the cable is on Gi0/1) sends people looking at the wrong port.
+  find: >-
+    No errors and no outage, so look at the negotiated values: `show interfaces status` on SW1 shows Gi0/1 as `a-full a-100` although it is a gigabit port with a gigabit cable. The speed is negotiated, so the other end forces it: on SW2 the Speed column of Gi0/1 is a plain `100`, and `show running-config interface g0/1` shows `speed 100`. The description on SW1 says SW2 Gi0/2, so check with `show cdp neighbors` (and on real gear `show cdp neighbors detail`), which reports what the neighbour itself says: SW2, port Gi0/1. Remove the hard-coded speed with `no speed` and confirm that both ends read `a-full a-1000`.
+  solution:
+    SW2: [configure terminal, interface g0/1, no speed, end]
+  walk: {from: PC3, to: 172.16.0.10}
+
+# ---------------------------------------------------------------- ch01-switching
+- id: r2a-sw-patch-swap-prestaged-vlans
+  module: ch01-switching
+  title: Two desks swapped networks on paper but not in the cabinet
+  level: medium
+  minutes: 15
+  lab: campus
+  start: SW1
+  ticket: |
+    **From:** Helpdesk
+    **Subject:** Maria (Sales, PC1) and Dave (Engineering, PC2) both offline since this morning
+
+    Last night was the planned desk swap between Maria and Dave: the contractor was going to cross two wall sockets in the patch panel, and Kim prepared the switch ports in advance so that the change could be done in one go. In the morning the contractor told us he never got to the panel, nothing was moved. Now neither PC1 nor PC2 can reach its gateway, the file server or each other's department. Their link lights are green and both PCs still have the addresses they have always had. PC3 and PC4 on the second switch are fine.
+  config:
+    SW1:
+    - interface fa0/1
+    - switchport access vlan 20
+    - interface fa0/2
+    - switchport access vlan 10
+  checks:
+  - {node: PC1, command: ping 192.168.10.1, expect: 'Received = [1-4]', label: PC1 (Sales) reaches its gateway}
+  - {node: PC2, command: ping 192.168.20.1, expect: 'Received = [1-4]', label: PC2 (Engineering) reaches its gateway}
+  - {node: PC2, command: ping 192.168.20.22, expect: 'Received = [1-4]', label: PC2 reaches PC4 in the Engineering VLAN across the trunk}
+  - {node: SW1, command: show vlan brief, expect: '^10\s+SALES\s+active\s+.*Fa0/1\b', label: Fa0/1 is in the Sales VLAN 10}
+  - {node: SW1, command: show vlan brief, expect: '^20\s+ENG\s+active\s+.*Fa0/2\b', label: Fa0/2 is in the Engineering VLAN 20}
+  - {node: PC1, command: ipconfig, expect: 'IPv4 Address[ .]*: 192\.168\.10\.11\s*$', label: PC1 keeps its Sales address}
+  hints:
+  - A PC reaches its gateway only if its switch port is in the same VLAN as that gateway's interface. Both PCs lost the gateway at the same moment, after a change that involved both of them.
+  - '`show vlan brief` on SW1 lists which ports belong to which VLAN, and `show mac address-table` shows each PC''s MAC address in a VLAN. Compare them with the VLAN of the address each PC uses (192.168.10.x is Sales = VLAN 10, 192.168.20.x is Engineering = VLAN 20).'
+  - 'Fa0/1 (PC1, Sales address) is in VLAN 20 and Fa0/2 (PC2, Engineering address) is in VLAN 10: the ports were pre-staged for a swap that never happened. Put them back: `interface fa0/1` then `switchport access vlan 10`, and `interface fa0/2` then `switchport access vlan 20`. Changing only one of the two ports is not enough.'
+  cause: >-
+    The switch ports were pre-staged for the desk swap: Fa0/1 was moved to the Engineering VLAN 20 and Fa0/2 to the Sales VLAN 10, expecting the cables to be crossed in the patch panel. The contractor never did the work, so PC1 (a 192.168.10.x Sales address) is on a port in VLAN 20 and PC2 (192.168.20.x) on a port in VLAN 10. Each PC sends its ARP request for the gateway into the wrong VLAN, where nobody owns that address, and the switch will only flood it inside that VLAN. The MAC table shows PC1's MAC learned in VLAN 20 and PC2's in VLAN 10. Link lights stay green because layer 1 is fine, and the second switch is unaffected because only SW1's ports were touched.
+  find: >-
+    Two PCs failing together after a change that touched both: look at what the change did. `show vlan brief` on SW1 shows Fa0/1 under ENG and Fa0/2 under SALES. `show mac address-table` confirms PC1's MAC in VLAN 20 and PC2's in VLAN 10, while `ipconfig` shows each PC with the address of the other VLAN's subnet. The switch will only forward within the VLAN a frame arrived in, so no ARP ever reaches the gateway. Either re-patch the cables or, as here, restore the ports to match the cables that did not move. Verify with a ping to each gateway and to the PC in the same VLAN on SW2.
+  solution:
+    SW1: [configure terminal, interface fa0/1, switchport access vlan 10, interface fa0/2, switchport access vlan 20, end]
+  walk: {from: PC1, to: 192.168.10.1}
+- id: r2a-tcp-ntp-master-lost-after-reload
+  module: ch01-tcpudp
+  title: R1 will not synchronise its clock after the power work
+  level: hard
+  minutes: 25
+  lab: mgmt-lab
+  start: R1
+  ticket: |
+    **From:** Security operations
+    **Subject:** R1 logs have no usable timestamps since the weekend
+
+    Since the weekend's power work the log correlation tool says R1's clock drifts and its time source is "unsynchronised". R1 is configured with `ntp server 10.1.1.2` (CORE) and nobody has changed R1: its configuration is the same as before the weekend. R1 can ping CORE without loss, and CORE is the device that gave the whole site its time before. CORE was reloaded during the power work and came back up without problems. The NTP servers reachable on the internet are blocked by policy, so CORE must stay the source.
+  config:
+    R1:
+    - ntp server 10.1.1.2
+    CORE:
+    - no ntp master
+  baseCheck: false
+  checks:
+  - {node: R1, command: show ntp status, expect: 'Clock is synchronized', label: R1 synchronises with CORE}
+  - {node: CORE, command: show running-config | include ntp, expect: 'ntp master', label: CORE serves time again (ntp master)}
+  - {node: R1, command: show running-config | include ntp, expect: 'ntp server 10\.1\.1\.2', label: R1 still points at CORE}
+  - {node: R1, command: show running-config | include ntp, expect: 'ntp master', absent: true, label: R1 was not made a time source itself}
+  hints:
+  - NTP runs on UDP 123 between a client and a server. The client can reach the server, so ask what the server must be before a client trusts it as a source.
+  - 'Look at both ends: `show ntp status` on R1 and on CORE. A server that is not itself synchronised, or has no time source configured, is not accepted as a reference.'
+  - 'CORE has no `ntp master` any more, so it is unsynchronised (stratum 16) and R1 refuses it. The setting was only in the running configuration and was lost in the reload. Configure `ntp master 3` on CORE (and save the configuration with `copy running-config startup-config`).'
+  cause: >-
+    CORE was the site's time source through `ntp master 3`, but that line had been entered at the console and never saved, so the reload during the power work removed it. CORE now answers NTP requests (UDP 123 is reachable, and R1's polls work) but reports itself as unsynchronised, stratum 16. An NTP client only accepts a server that is synchronised and whose stratum is lower than 16, so R1 stays unsynchronised although nothing on R1 changed and ping works.
+  find: >-
+    R1 is configured correctly: `show running-config | include ntp` shows `ntp server 10.1.1.2` and ping works, so the problem is on the server. `show ntp status` on R1 says "Clock is unsynchronized" and on CORE too (stratum 16, no reference clock). CORE has no time source configured (`show running-config | include ntp` is empty), so it is the one that lost its configuration in the reload. Re-add `ntp master 3` there, wait a moment and check `show ntp status` on both routers, then save with `copy running-config startup-config`. Making R1 its own master would only hide the problem and make the clocks diverge.
+  solution:
+    CORE: [configure terminal, ntp master 3, end]
+
+# ---------------------------------------------------------------- ch02-troubleshoot
+- id: r2a-ts-gateway-is-own-address
+  module: ch02-troubleshoot
+  title: HQ PC1 pings everyone on the LAN but nothing beyond
+  level: medium
+  minutes: 15
+  lab: wan
+  start: PC1
+  ticket: |
+    **From:** Helpdesk
+    **Subject:** PC1 (HQ) has no internet and cannot reach the branch
+
+    Sam's PC1 (HQ, fixed address 192.168.1.10) lost access to the internet and to the branch office after he swapped his network card. He can ping PC2 beside him and the HQ router at 192.168.1.1 and open files on PC2, but a ping to 8.8.8.8 or to the branch PC3 (192.168.2.10) times out, and web pages do not load. PC2 reaches everything. Sam says he typed "the settings from the sheet" and that the address, the mask and the gateway are all filled in.
+  hosts:
+    PC1: {gw: 192.168.1.10}
+  checks:
+  - {node: PC1, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: PC1 reaches the internet}
+  - {node: PC1, command: ping 192.168.2.10, expect: 'Received = [1-4]', label: PC1 reaches the branch PC3}
+  - {node: PC1, command: ipconfig, expect: 'Default Gateway[ .]*: 192\.168\.1\.1\s*$', label: PC1 uses the HQ router 192.168.1.1 as gateway}
+  - {node: PC1, command: ipconfig, expect: 'IPv4 Address[ .]*: 192\.168\.1\.10\s*$', label: PC1 keeps its address 192.168.1.10}
+  hints:
+  - Local traffic works and everything outside the subnet does not, so look at the one setting a host uses only for off-subnet traffic. Read all three values on the screen side by side.
+  - 'Compare `ipconfig` on PC1 with `ipconfig` on PC2. The gateway has to be a router interface in the same subnet. Which address did PC1 get?'
+  - 'The default gateway of PC1 is 192.168.1.10, its own address, not the HQ router 192.168.1.1. Set it right: `ipconfig 192.168.1.10 255.255.255.0 192.168.1.1`.'
+  cause: >-
+    PC1's default gateway was entered as 192.168.1.10, which is PC1's own address (the IP address was typed in both fields). A host that sends off-subnet traffic to "itself" never puts it on the wire, or sends it to its own MAC address, so nothing leaves the NIC. Traffic for the local subnet does not use the gateway, so PC2 and the router address still answer; the address, mask and gateway fields are all filled in, which makes the mistake easy to miss.
+  find: >-
+    Follow the order of checks: own address, the router (works), a remote address (fails). The first thing that differs between a working and a failing PC is the gateway line of `ipconfig`: PC2 shows 192.168.1.1, PC1 shows 192.168.1.10, which is its own address. `tracert 8.8.8.8` does not even show a first hop, and `arp -a` contains only the LAN neighbours that were pinged, never a next hop for off-subnet traffic. Correct the gateway, then ping the router, the branch PC and 8.8.8.8 in that order.
+  solution:
+    PC1: [ipconfig 192.168.1.10 255.255.255.0 192.168.1.1]
+  walk: {from: PC1, to: 8.8.8.8}
+
+# ---------------------------------------------------------------- ch02-vlsm
+- id: r2a-vlsm-branch-supernet-swallows-hq
+  module: ch02-vlsm
+  title: Branch can reach the internet but not the head-office LAN
+  level: hard
+  minutes: 30
+  lab: route-lab
+  start: R3
+  ticket: |
+    **From:** Network planning
+    **Subject:** Branch users lost the head-office file server since the "room for growth" change
+
+    As part of the address re-plan the branch router R3 got a bigger LAN mask "so that the branch has room to grow": its LAN interface still has 192.168.3.1, but the mask was changed to a /22. The branch PCs (PC3 192.168.3.10, PC4 192.168.3.200) keep their /24 settings and still reach the internet (8.8.8.8) and the router. But since the change they cannot reach anything in the head-office LAN 192.168.1.0/24, and PC1 at head office gets no replies from the branch either, although PC1's pings do arrive at the branch. The links between the three routers are all up and nobody touched R1 or R2.
+  config:
+    R3:
+    - interface g0/0
+    - ip address 192.168.3.1 255.255.252.0
+  checks:
+  - {node: PC3, command: ping 192.168.1.10, expect: 'Received = [1-4]', label: Branch PC3 reaches head-office PC1}
+  - {node: PC1, command: ping 192.168.3.200, expect: 'Received = [1-4]', label: PC1 reaches the branch PC4 and gets the reply}
+  - {node: PC3, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: The branch still reaches the internet}
+  - {node: R3, command: show ip route connected, expect: 'C\s+192\.168\.3\.0/24', label: R3 has the branch LAN as 192.168.3.0/24}
+  - {node: R3, command: show running-config, expect: 'ip route 192\.168\.1\.0', absent: true, label: No static route for the HQ LAN was added on R3 as a workaround}
+  hints:
+  - The branch can still go out and PC1's packets arrive, so the forward path works. Ask what R3 does with the reply packet for 192.168.1.10, and which entry of its routing table it uses.
+  - '`show ip route` on R3: look at the connected network of Gi0/0 and compare it with the destination 192.168.1.10. A router uses the most specific matching route, and a connected route means "ARP for the destination on that interface". Calculate the range of the connected network.'
+  - 'The mask 255.255.252.0 (/22, block size 4 in the third octet) makes the connected network of R3 g0/0 192.168.0.0 - 192.168.3.255, which contains the head-office LAN 192.168.1.0/24. R3 now thinks 192.168.1.10 sits on its own LAN, ARPs for it there and gets no answer instead of using its default route. Set the mask back to /24: `interface g0/0` then `ip address 192.168.3.1 255.255.255.0`.'
+  cause: >-
+    R3's LAN interface was given the mask 255.255.252.0, so its connected route became 192.168.0.0/22 (192.168.0.0 - 192.168.3.255). That block contains other people's subnets, among them the head-office LAN 192.168.1.0/24, which lives behind R1. R3 reaches HQ only through its static default route, and a /22 connected route is more specific than 0.0.0.0/0, so for replies to PC1 R3 picks the connected route, sends an ARP request for 192.168.1.10 out of its LAN interface, and nobody there owns that address: the reply is dropped. PC1's requests still arrive (R1 has a /24 static route for the branch), and the branch can still reach the internet because 8.8.8.8 is outside the /22 and uses the default route. A subnet carved out of a block must never overlap or contain a subnet that lives elsewhere.
+  find: >-
+    The pattern "forward packets arrive, replies never come back, the internet works" points to the return path on R3. `show ip route 192.168.1.10` on R3 shows it matched by the connected network on Gi0/0, not by the default route, and `show ip route connected` lists 192.168.0.0/22 instead of 192.168.3.0/24. Work out the /22 range: block size 4 in the third octet, so 192.168.0.0 - 192.168.3.255, which covers HQ's 192.168.1.0/24. On real gear `show ip arp` on R3 shows an Incomplete entry for 192.168.1.10 (the simulator simply shows no entry for it). Fix the mask on the branch LAN interface; do not add a /24 static route on R3 to override it, the connected /22 would still swallow every other block in the range.
+  solution:
+    R3: [configure terminal, interface g0/0, ip address 192.168.3.1 255.255.255.0, end]
+  walk: {from: PC3, to: 192.168.1.10}
+
+# ---------------------------------------------------------------- ch04-access
+- id: r2a-access-native-vlan-typed-on-access-port
+  module: ch04-access
+  title: The VLAN line is in the config, but PC4 is still in the wrong network
+  level: medium
+  minutes: 15
+  lab: campus
+  start: SW2
+  ticket: |
+    **From:** Dave (Engineering)
+    **Subject:** PC4 cannot reach anything, the switch config "has VLAN 20 on the port"
+
+    PC4 (fixed address 192.168.20.22) on SW2 port Fa0/2 lost its network after the port was rebuilt on Thursday. The colleague who did it forwarded me the port configuration: it shows `switchport mode access` and a line with VLAN 20 on it, so he says the port is in Engineering. But PC4 cannot ping its gateway 192.168.20.1, PC2 on the other switch, or the server. PC3 on SW2's first port works and so does everyone on SW1. The link light is green and the PC has the right address.
+  config:
+    SW2:
+    - interface fa0/2
+    - no switchport access vlan
+    - switchport trunk native vlan 20
+  checks:
+  - {node: PC4, command: ping 192.168.20.1, expect: 'Received = [1-4]', label: PC4 reaches its Engineering gateway}
+  - {node: PC4, command: ping 192.168.20.21, expect: 'Received = [1-4]', label: PC4 reaches PC2 in the Engineering VLAN across the trunk}
+  - {node: SW2, command: show interfaces fa0/2 switchport, expect: 'Access Mode VLAN: 20 \(ENG\)', label: Fa0/2 is an access port in VLAN 20}
+  - {node: SW2, command: show interfaces fa0/2 switchport, expect: 'Administrative Mode: static access', label: Fa0/2 is still a static access port}
+  - {node: SW2, command: show running-config interface fa0/2, expect: 'trunk native', absent: true, label: The meaningless native-VLAN line was removed}
+  hints:
+  - The port configuration looks right at first sight, but what matters is what the switch really does with the port. Ask the switch, not the config text, which VLAN the port is in.
+  - '`show vlan brief` and `show interfaces fa0/2 switchport` show the access VLAN the port actually uses. Then read the "VLAN 20" line in `show running-config interface fa0/2` again, word by word: which command is it?'
+  - 'The line is `switchport trunk native vlan 20`: it only matters on a trunk, so on this access port it does nothing and the port stays in the default VLAN 1. Use `switchport access vlan 20` instead and remove the wrong line with `no switchport trunk native vlan`.'
+  cause: >-
+    While the port was rebuilt, the VLAN was set with the wrong command: `switchport trunk native vlan 20` instead of `switchport access vlan 20`. IOS accepts it without complaint because the command is valid, but the native VLAN is only used when the port is a trunk. The port is a static access port with no access VLAN configured, so it uses VLAN 1. PC4, whose address belongs to the Engineering subnet, sends its ARP requests into VLAN 1 where no gateway lives. The config text shows "vlan 20", the link is up, and the neighbouring port on the same switch works, which makes the fault easy to overlook.
+  find: >-
+    Trust the operational state, not the config text: `show vlan brief` does not list Fa0/2 under ENG, it is under the default VLAN 1, and `show interfaces fa0/2 switchport` shows "Access Mode VLAN: 1 (default)" next to "Trunking Native Mode VLAN: 20". Read `show running-config interface fa0/2` precisely: the line is `switchport trunk native vlan 20`. Set `switchport access vlan 20`, remove the useless native-VLAN line, and check with `show vlan brief` and a ping to the gateway and PC2.
+  solution:
+    SW2: [configure terminal, interface fa0/2, switchport access vlan 20, no switchport trunk native vlan, end]
+  walk: {from: PC4, to: 192.168.20.1}
