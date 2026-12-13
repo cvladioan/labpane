@@ -184,7 +184,7 @@ incidents:
   - {node: PC2, command: ipconfig, expect: 'IPv6 Address[ .]*: 2001:db8:a:10::12\s*$', label: PC2 keeps its fixed address}
   - {node: PC1, command: ping 2001:db8:b:1::100, expect: 'Received = [1-4]', label: PC1 still works}
   hints:
-  - Local traffic works and everything off the link fails: look at the default gateway.
+  - 'Local traffic works and everything off the link fails: look at the default gateway.'
   - '`ipconfig` on PC2 shows the gateway. Is that link-local address owned by a router on this LAN? Compare with `show ipv6 interface brief` on R1.'
   - fe80::2 is the link-local address of R2 on the server LAN; nobody answers it on this LAN. R1 is fe80::1 here. Set the PC2 gateway to `fe80::1`.
   cause: >-
@@ -255,7 +255,7 @@ incidents:
   hints:
   - PC3 reaches the other floors via R1 but not the server beyond R2. Compare the type of address PC3 has with the PCs that work.
   - '`ipconfig` on PC3 and `show ipv6 interface brief` on R1: what kind of prefix is on Gi0/1? What routes does R2 hold for the user networks?'
-  - Gi0/1 got `fd00:a:20::1/64`, a unique-local (ULA) prefix. R2 only has a route for 2001:db8:a::/48, so replies to fd00:: addresses go nowhere. Restore the global prefix 2001:db8:a:20::1/64 on Gi0/1 and renew PC3.
+  - 'Gi0/1 got `fd00:a:20::1/64`, a unique-local (ULA) prefix. R2 only has a route for 2001:db8:a::/48, so replies to fd00:: addresses go nowhere. Restore the global prefix 2001:db8:a:20::1/64 on Gi0/1 and renew PC3.'
   cause: >-
     A ULA prefix (fd00::/8, private, never routed on the internet) from a design template was put on R1 Gi0/1 instead of the site's global prefix 2001:db8:a:20::/64. PC3 builds its SLAAC address from the new RA, so it has a perfectly valid fd00:a:20:: address, can talk to R1 and to LAN A (R1 has both networks connected), but traffic to the server is routed by R1 to R2, and R2 has no route back for fd00:a:20::/64: it only knows 2001:db8:a::/48. The replies are dropped. Hosts normally keep the old global address until its lifetime runs out, which is why the faulty state looks inconsistent until PC3 renews.
   find: >-
@@ -400,7 +400,7 @@ incidents:
   cause: >-
     `ipv6 nd ra suppress` on R1 Gi0/0 stops the router from sending Router Advertisements on that link. Hosts send a Router Solicitation, nobody answers, so they never learn the 2001:db8:a:10::/64 prefix or the gateway and keep only their link-local address. Fixed-address devices (PC2) do not need RAs, so they keep working, and Gi0/1 has no suppression so PC3 is fine. The command is meant for interfaces where all hosts are static, like a server VLAN.
   find: >-
-    Link-local only plus a gateway-less host means no RA. Compare the two LAN interfaces of R1 with `show running-config interface`. `show ipv6 interface g0/0` says "ND RAs are suppressed (periodic)" where Gi0/1 says routers advertisements are sent every 200 seconds, and the config line stands out. A packet capture would show an RS from the host and no RA back.
+    Link-local only plus a gateway-less host means no RA. Compare the two LAN interfaces of R1 with `show running-config interface`. `show ipv6 interface g0/0` says "ND RAs are suppressed (periodic)" where Gi0/1 says "ND router advertisements are sent every 200 seconds", and the config line stands out. A packet capture would show an RS from the host and no RA back.
   solution:
     R1: [configure terminal, interface g0/0, no ipv6 nd ra suppress, end]
     PC1: [ipconfig /ipv6 auto]
@@ -431,7 +431,7 @@ incidents:
   hints:
   - PC3 uses a global gateway address. Does that address still exist on R1?
   - '`show ipv6 interface brief` on R1: what is the global address on Gi0/1 and how does it differ from PC3''s gateway?'
-  - R1 Gi0/1 was changed to `ipv6 address 2001:db8:a:20::/64 eui-64`: the interface ID now comes from the MAC (with FFFE inserted). Either give R1 `2001:db8:a:20::1/64` again, or change PC3's gateway to the router's link-local address.
+  - 'R1 Gi0/1 was changed to `ipv6 address 2001:db8:a:20::/64 eui-64`: the interface ID now comes from the MAC (with FFFE inserted). Either give R1 `2001:db8:a:20::1/64` again, or change PC3''s gateway to the router''s link-local address.'
   cause: >-
     With `ipv6 address 2001:db8:a:20::/64 eui-64` the router builds its interface ID from the MAC address of Gi0/1 (split, insert FFFE, flip the U/L bit), so 2001:db8:a:20::1 no longer exists on the LAN. PC3 has a manually set global gateway, which is not updated by RAs, so its neighbour solicitations for 2001:db8:a:20::1 go unanswered and no traffic leaves the subnet. Automatic hosts (SLAAC) are not affected because they take the gateway from RAs, which come from R1's link-local address.
   find: >-
@@ -492,14 +492,14 @@ incidents:
   hosts:
     PC1: {auto6: false}
   checks:
-  - {node: PC1, command: ipconfig, expect: 'IPv6 Address[ .]*: 2001:db8:a:10:[0-9a-f:]*ff:fe', label: PC1 has a SLAAC (EUI-64) address in 2001:db8:a:10::/64}
+  - {node: PC1, command: ipconfig, expect: 'IPv6 Address[ .]*: 2001:db8:a:10:', label: PC1 has a SLAAC address in 2001:db8:a:10::/64}
   - {node: PC1, command: ipconfig, expect: 'Default Gateway[ .]*: fe80::1\s*$', label: PC1 learned the router as its gateway}
   - {node: PC1, command: ping 2001:db8:b:1::100, expect: 'Received = [1-4]', label: PC1 reaches the server}
   - {node: PC3, command: ping 2001:db8:b:1::100, expect: 'Received = [1-4]', label: PC3 still works}
   hints:
   - Only one automatic host on this LAN is affected while the router serves other hosts fine. Is the fault more likely on the router that serves everybody, or on the one machine?
   - '`show ipv6 interface g0/0` and `show running-config interface g0/0` on R1 tell you whether R1 sends router advertisements. Then look at what PC1 does with them (`ipconfig`).'
-  - The new image turned IPv6 autoconfiguration off on PC1, so it ignores router advertisements and keeps only its link-local address. Turn it back on with `ipconfig /ipv6 auto` (on a real host re-enable router discovery / accept RAs in the OS profile).
+  - 'The new image turned IPv6 autoconfiguration off on PC1, so it ignores router advertisements and keeps only its link-local address. Turn it back on with `ipconfig /ipv6 auto`. On real hosts: Windows `netsh interface ipv6 set interface <name> routerdiscovery=enabled`; Linux `sysctl net.ipv6.conf.<if>.accept_ra=1`.'
   cause: >-
     The new image has stateless autoconfiguration (processing of Router Advertisements) disabled on PC1. A host always builds an fe80 link-local address from its MAC, but without RA processing it never learns the prefix 2001:db8:a:10::/64 or the router, so it has no global address and no default gateway. R1 sends RAs normally, which PC3 on the other LAN proves, and PC2 uses a fixed address so it does not need them. A single affected host with a clean router interface points at the host.
   find: >-
@@ -575,8 +575,8 @@ incidents:
 - id: ospf6-transit-prefix-mismatch
   module: ch07-ospfv3
   title: Monitor cannot ping R3 on the R1-R3 link, everything else works
-  level: medium
-  minutes: 15
+  level: easy
+  minutes: 10
   lab: ospf6-lab
   start: R1
   ticket: |
@@ -638,12 +638,12 @@ incidents:
   - {node: R3, command: show ipv6 ospf interface g0/0, expect: 'Passive interface', label: R3 LAN is still passive}
   hints:
   - The configuration looks equal to R1's, but the process is not working. What does every OSPF router need to be unique, and where does it normally come from?
-  - '`show ipv6 protocols` and `show ipv6 ospf` on R3: which Router ID does the process report? Read the %OSPFv3-4-NORTRID message printed when you re-created the process.'
+  - '`show ipv6 protocols` and `show ipv6 ospf` on R3: which Router ID does the process report? (When the process was re-created IOS printed %OSPFv3-4-NORTRID on the console.)'
   - There is no IPv4 address on any router, so OSPFv3 cannot pick a router ID by itself. Set one inside the process, `router-id 3.3.3.3`, as before.
   cause: >-
     OSPFv3 uses a 32-bit router ID even though it routes IPv6. IOS normally takes it from a loopback or the highest IPv4 address; this network has no IPv4 at all. The old process had `router-id 3.3.3.3`. When it was deleted and re-created from a template without that line, the process could not pick an ID (%OSPFv3-4-NORTRID) and does not start, so R3 sends no hellos and has no adjacencies and no routes. Everything else (area, passive, interfaces) looks correct.
   find: >-
-    `show ipv6 ospf neighbor` is empty, `show ipv6 protocols` and `show ipv6 ospf` show Router ID 0.0.0.0, and the console printed %OSPFv3-4-NORTRID when the process was created. `show ip interface brief` has no IPv4 addresses, which explains why nothing can be chosen automatically. Compare the section with R1: `router-id 1.1.1.1` is the only line that is missing.
+    `show ipv6 ospf neighbor` is empty and its header reads Router with ID (0.0.0.0), `show ipv6 protocols` and `show ipv6 ospf` show Router ID 0.0.0.0, and the console printed %OSPFv3-4-NORTRID at paste time (it is gone unless logging is buffered). `show ip interface brief` has no IPv4 addresses, which explains why nothing can be chosen automatically. Compare the section with R1: `router-id 1.1.1.1` is the only line that is missing.
   solution:
     R3: [configure terminal, ipv6 router ospf 1, router-id 3.3.3.3, end]
 

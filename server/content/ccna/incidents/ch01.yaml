@@ -181,36 +181,39 @@ incidents:
   walk: {from: PC1, to: 172.16.0.10}
 
 # ---------------------------------------------------------------- ch01-ethernet
-- id: eth-gateway-is-a-pc
+- id: eth-gateway-mac-cloned
   module: ch01-ethernet
-  title: PC1 reaches the office but not the server
-  level: easy
-  minutes: 10
+  title: PC3 lost the gateway after the VM rebuild, everyone else is fine
+  level: medium
+  minutes: 15
   lab: basics-lab
-  start: PC1
+  start: SW2
   ticket: |
     **From:** Priya (Service desk)
-    **Subject:** PC1 cannot reach SRV, others can
+    **Subject:** PC3 reaches nothing outside its own switch since the rebuild
 
-    PC1 was swapped for a new machine yesterday and IT typed the static address from the sheet. PC1 can ping PC2, PC3, both switches and the router address 192.168.1.1, but anything on the server side (SRV, 172.16.0.10) times out, and so does tracert at the very first hop. PC2 and PC3 reach SRV without problems.
-  hosts:
-    PC1: {gw: 192.168.1.12}
+    PC3 (192.168.1.13, behind SW2) is a virtual machine that was rebuilt this morning. Since then it cannot ping the router 192.168.1.1 or SRV (172.16.0.10), although its address, mask and gateway match the IP sheet and the link is up. PC1 and PC2 on SW1 reach the router and SRV without problems. The VM's network card has its MAC address typed in by hand because the licence server wants a fixed one; the value came from the "MAC address" column of the inventory sheet.
+  run:
+  - [PC3, macaddress 0c1a.04cc.3201]
+  - [PC3, ping 192.168.1.1 -n 1]
+  baseCheck: false
   checks:
-  - {node: PC1, command: ping 172.16.0.10, expect: 'Received = [1-4]', label: PC1 reaches SRV}
-  - {node: PC1, command: ping 192.168.1.1, expect: 'Received = [1-4]', label: PC1 still reaches 192.168.1.1}
-  - {node: PC1, command: ipconfig /all, expect: 'Default Gateway[ .]*: 192\.168\.1\.1\s*$', label: PC1 gateway is the router}
-  - {node: PC1, command: ipconfig /all, expect: 'DHCP Enabled[ .]*: No', label: PC1 keeps its static settings}
+  - {node: PC3, command: ping 192.168.1.1, expect: 'Received = [1-4]', label: PC3 reaches the gateway}
+  - {node: PC3, command: ping 172.16.0.10, expect: 'Received = [1-4]', label: PC3 reaches SRV}
+  - {node: PC3, command: ipconfig /all, expect: '0C-1A-04-CC-32-01', absent: true, label: PC3 no longer uses the router's MAC address}
+  - {node: SW2, command: show mac address-table dynamic, expect: '0c1a\.04cc\.3201\s+DYNAMIC\s+Gi0/1', label: SW2 learns the router's MAC address on the uplink Gi0/1}
   hints:
-  - Local traffic works and only off-subnet traffic fails, so look at what PC1 uses to leave its subnet.
-  - '`ipconfig /all` on PC1 shows the gateway it uses. Then do a walk of a ping to SRV: which destination MAC does the frame carry, and whose is it (`ipconfig /all` on PC2 and on R1)?'
-  - PC1's default gateway is 192.168.1.12, which is PC2, not the router. Set the static address again with the right gateway, `ipconfig 192.168.1.11 255.255.255.0 192.168.1.1`.
+  - Only the machine that was rebuilt is affected, and it has a hand-typed MAC address. What does a switch do with a source MAC address it has never seen on a port?
+  - '`ipconfig /all` on PC3 and `show interfaces g0/0` on R1: compare the Physical Address with the router''s address. Then `show mac address-table` on SW2 and see which port holds the router''s MAC.'
+  - PC3 uses the router's MAC address 0c1a.04cc.3201. Give the VM a unique MAC (`macaddress <new value>`, or remove the override), then ping the gateway again so SW2 relearns the router's MAC on Gi0/1.
   cause: >-
-    The default gateway on PC1 was typed as 192.168.1.12 (PC2) instead of 192.168.1.1. For an off-subnet destination PC1 puts the gateway's MAC in the frame, so it ARPs for 192.168.1.12 and sends every frame for SRV to PC2's MAC with SRV's IP inside. PC2 is not a router and drops the packet. Local destinations are unaffected, which is why the rest of the office still works.
+    The MAC address typed into PC3's NIC settings is the one of R1 Gi0/0 (taken from the wrong row of the inventory sheet). A switch learns by looking at the source MAC of every frame, so as soon as PC3 sends anything SW2 records the router's MAC as reachable on Fa0/3. Every frame that PC3 or SW1's side sends to the gateway's MAC is then delivered to Fa0/3, to PC3 itself, which drops it because the destination IP is not its own. PC3 cannot reach the gateway at all, while PC1 and PC2 behind SW1 (which still points the router's MAC to Gi0/2) keep working.
   find: >-
-    Compare what works with what fails: same subnet is fine, other subnets fail. `ipconfig /all` on PC1 shows the gateway. `arp -a` on PC1 shows the gateway entry with PC2's MAC (compare with `ipconfig /all` on PC2). A walk of a ping from PC1 to SRV shows the frame leaving PC1 with PC2's MAC as destination and stopping there.
+    Only the rebuilt machine fails, so compare its layer 2 identity. `ipconfig /all` on PC3 shows a Physical Address equal to the one in `show interfaces g0/0` on R1. `show mac address-table` on SW2 lists the router's MAC on Fa0/3 (PC3's own port) instead of the uplink Gi0/1. On real gear a duplicate MAC like this also produces MAC-flap messages on the switch that sees it on two ports. Give PC3 a unique MAC, then ping the gateway to let SW2 relearn the router's MAC; `clear mac address-table dynamic` speeds it up.
   solution:
-    PC1: [ipconfig 192.168.1.11 255.255.255.0 192.168.1.1]
-  walk: {from: PC1, to: 172.16.0.10}
+    PC3: [macaddress 0050.06a2.1903]
+    SW2: [clear mac address-table dynamic]
+  walk: {from: PC3, to: 192.168.1.1}
 
 - id: eth-stale-arp-nic-swap
   module: ch01-ethernet
@@ -256,7 +259,7 @@ incidents:
     **From:** Lena (Office manager)
     **Subject:** PC1 and PC2 keep taking turns
 
-    Our two reception PCs are cloned virtual machines, built from the same image on Monday. Since then PC1 (192.168.1.11) and PC2 (192.168.1.12) behave strangely: when one of them is online the other one cannot reach the server or anything else, and a restart of one makes the other drop. PC3 is fine. The IP addresses are different on both machines, I checked twice. IT swapped the cable on PC1, no change.
+    Our two reception PCs are cloned virtual machines, built from the same image on Monday. Since then PC1 (192.168.1.11) and PC2 (192.168.1.12) behave strangely: when one of them is online the other one cannot reach the server or anything else, and a restart of one makes the other drop. PC3 is fine. The IP addresses are different on both machines, I checked twice, and the image has the NIC's MAC address set by hand in the driver settings. IT swapped the cable on PC1, no change.
   run:
   - [PC2, macaddress 0050.060f.1401]
   - [PC2, ping 192.168.1.1 -n 1]
@@ -380,12 +383,12 @@ incidents:
   - {node: SW2, command: show ip interface brief | include Vlan1, expect: 'Vlan1\s+192\.168\.', absent: true, label: Vlan1 carries no address any more}
   hints:
   - "An SVI only works if its VLAN is active on a port that is up. Which VLAN carries management traffic here?"
-  - '`show running-config | section interface Vlan` on SW2 and SW1: compare which SVI holds the management address on each, and `show interfaces trunk` for the VLANs the uplink carries.'
+  - '`show running-config | section interface Vlan` on SW2 and SW1: compare which SVI holds the management address on each, and which interface has the address on SW2.'
   - The address was entered on `interface vlan 1` instead of `interface vlan 99`. Remove it from Vlan1 (`no ip address`), and configure `ip address 192.168.99.12 255.255.255.0` and `no shutdown` on `interface vlan 99`.
   cause: >-
     Kim configured the management address on interface Vlan1 (the default SVI) instead of Vlan99, the management VLAN used everywhere in this network. Vlan1 is not allowed on the trunk to SW1, so the SVI has no way to reach any other device, and the real management SVI (Vlan99) has no address. Frames for 192.168.99.12 arrive in VLAN 99, where SW2 has no IP interface to answer them.
   find: >-
-    Compare with SW1, which is reachable. `show ip interface brief` on SW2 shows the address on Vlan1 (and Vlan1 not up/up since its VLAN is not on the trunk) while Vlan99 is unassigned. `show interfaces trunk` shows VLANs 10,20,99 allowed; VLAN 1 is not. A management address must sit on the SVI of a VLAN that reaches the rest of the network.
+    Compare with SW1, which is reachable. `show ip interface brief` on SW2 shows the address on Vlan1 (and Vlan1 not up/up since its VLAN is not on the trunk) while Vlan99 is unassigned. On the campus uplink only VLANs 10, 20 and 99 are allowed, so VLAN 1 never reaches SW1. A management address must sit on the SVI of a VLAN that reaches the rest of the network.
   solution:
     SW2: [configure terminal, interface vlan 1, no ip address, interface vlan 99, ip address 192.168.99.12 255.255.255.0, no shutdown, end]
   walk: {from: PC1, to: 192.168.99.12}
@@ -401,7 +404,7 @@ incidents:
     **From:** Kevin (Facilities IT)
     **Subject:** PC3 cannot reach anything but its own switch
 
-    On Monday morning PC3 (192.168.1.13, behind SW2) can reach the management address of SW2 (192.168.1.3) but nothing else: not the gateway 192.168.1.1, not SRV, not PC1 or PC2. PC1 and PC2 on SW1 are fine with each other and with the server. Nobody touched PC3. Both switches show their uplink port as connected (green) and a weekend clean-up was done on SW2.
+    On Monday morning PC3 (192.168.1.13, behind SW2) can reach the management address of SW2 (192.168.1.3) but nothing else: not the gateway 192.168.1.1, not SRV, not PC1 or PC2. PC1 and PC2 on SW1 are fine with each other and with the server. Nobody touched PC3. Both switches show their uplink port as connected (green) and there was maintenance over the weekend.
   config:
     SW2:
     - vlan 5
@@ -413,7 +416,6 @@ incidents:
   - {node: PC3, command: ping 192.168.1.1, expect: 'Received = [1-4]', label: PC3 reaches the gateway}
   - {node: PC1, command: ping 192.168.1.13, expect: 'Received = [1-4]', label: PC1 reaches PC3}
   - {node: PC3, command: ping 172.16.0.10, expect: 'Received = [1-4]', label: PC3 reaches SRV}
-  - {node: SW2, command: show interfaces g0/1 switchport, expect: 'Access Mode VLAN: 1 \(default\)', label: The uplink Gi0/1 on SW2 is in VLAN 1}
   - {node: SW2, command: show interfaces fa0/3 switchport, expect: 'Access Mode VLAN: 1 \(default\)', label: PC3's port is still in VLAN 1}
   hints:
   - A link light only tells you about layer 1. Frames can cross a port only inside the VLAN that port belongs to.
@@ -439,7 +441,7 @@ incidents:
     **From:** Lena (Office manager)
     **Subject:** PC1 keeps dropping off the network
 
-    Since the new PC2 was set up on Monday, PC1 (192.168.1.11) works after a restart but a few minutes later it can no longer reach SRV or anything beyond the office, and sometimes it works again by itself. PC2's user says his machine works fine and showed a one-off "IP address conflict" warning when he started it. PC3 has no problems. The switch and the router have not been touched, and both PCs have a static address typed from the IP sheet.
+    Since the new PC2 was set up on Monday, PC1 (192.168.1.11) works after a restart but a few minutes later it can no longer reach SRV or anything beyond the office, and sometimes it works again by itself. PC2's user says his machine works most of the time and showed an "IP address conflict" warning when he started it. PC3 has no problems. The switch and the router have not been touched, and both PCs have a static address typed from the IP sheet.
   hosts:
     PC2: {ip: 192.168.1.11, mask: 255.255.255.0, gw: 192.168.1.1}
   run:
@@ -448,7 +450,7 @@ incidents:
   checks:
   - {node: PC1, command: ping 172.16.0.10, expect: 'Received = [1-4]', label: PC1 reaches SRV}
   - {node: PC2, command: ping 172.16.0.10, expect: 'Received = [1-4]', label: PC2 reaches SRV}
-  - {node: PC2, command: ipconfig, expect: 'IPv4 Address[ .]*: 192\.168\.1\.12', label: PC2 has its own address, 192.168.1.12}
+  - {node: PC2, command: ipconfig, expect: 'IPv4 Address[ .]*: 192\.168\.1\.12', label: "PC2 has its own address, 192.168.1.12"}
   - {node: PC3, command: ping 192.168.1.11, expect: 'Received = [1-4]', label: PC3 reaches PC1}
   - {node: PC3, command: arp -a, expect: '192\.168\.1\.11\s+00-50-06-0f-14-01', label: PC3 resolves 192.168.1.11 to PC1's MAC}
   hints:
@@ -689,8 +691,8 @@ incidents:
   - {node: SW1, command: show interfaces status, expect: 'Gi0/1\s+connected', label: SW1 Gi0/1 is connected}
   - {node: SW2, command: show ip interface brief, expect: 'GigabitEthernet0/1\s+unassigned\s+YES unset\s+up\s+up', label: SW2 Gi0/1 is up/up}
   hints:
-  - A port with a good cable and no config problems is `notconnect` because it does not see a link from the other end. What can the other end do to cause that?
-  - Look at the far end of the cable. `show interfaces status` or `show ip interface brief` on SW2: what is Gi0/1 doing there?
+  - Cable and port config are fine. Does a port show link by itself, or does it depend on the other side?
+  - 'Look at the far end of the cable. `show interfaces status` or `show ip interface brief` on SW2: what is Gi0/1 doing there?'
   - Gi0/1 on SW2 is administratively down. On SW2 run `no shutdown` under `interface g0/1`.
   cause: >-
     Gi0/1 on SW2 was shut down during the maintenance. An administratively down port turns its transmitter off, so the neighbouring port on SW1 sees no link and reports `notconnect` (down/down) rather than anything about shutdown. All the troubleshooting on SW1 and the cable was therefore looking at the wrong end.
@@ -728,7 +730,7 @@ incidents:
   - '`ipconfig /all` on PC3 shows its DNS server; `nslookup` shows the error it gets. Then `show running-config | section ip dhcp pool` on R1.'
   - The SALES pool tells clients to use 10.2.2.1 (the router) as DNS server, but the router does not run a DNS service (nothing listens on UDP 53). Set `dns-server 10.2.2.10` in `ip dhcp pool SALES` and run `ipconfig /renew` on PC3.
   cause: >-
-    The SALES DHCP pool was changed to `dns-server 10.2.2.1`, the router's own address. R1 is the gateway but not a DNS server, so DNS queries (UDP 53) sent there are answered with an ICMP port-unreachable, and nslookup reports "port 53 closed". The real DNS server is 10.2.2.10, which hosts www.corp.local. Statically addressed PCs and the ENG pool still have the correct DNS server, so only DHCP clients of the SALES pool fail.
+    The SALES DHCP pool was changed to `dns-server 10.2.2.1`, the router's own address. R1 is the gateway but not a DNS server, so DNS queries (UDP 53) sent there are answered with an ICMP port-unreachable, and the simulator's nslookup reports "port 53 closed" (a real Windows nslookup shows `DNS request timed out`). The real DNS server is 10.2.2.10, which hosts www.corp.local. Statically addressed PCs and the ENG pool still have the correct DNS server, so only DHCP clients of the SALES pool fail.
   find: >-
     Separate the layers: ping and `curl 10.2.2.10` work, so L3 and TCP port 80 are fine; only name resolution fails. `ipconfig /all` on PC3 shows DNS Servers 10.2.2.1, and `nslookup` fails (a real Windows nslookup shows `DNS request timed out`; the simulator reports port 53 closed because nothing on R1 listens on UDP 53). `show running-config | section ip dhcp pool SALES` shows the dns-server line. A walk (kind dns) from PC3 shows the query reaching R1 and coming back unreachable.
   solution:
@@ -759,12 +761,12 @@ incidents:
   - {node: R1, command: show running-config | include snmp-server community, expect: 'RW', absent: true, label: No read-write community was added}
   hints:
   - SNMP runs over UDP and the agent only answers requests with the right community string. How does the NMS learn it asked wrongly?
-  - '`show running-config | include snmp` on R1: compare the community string character by character with `public`, the one ADMIN sends.'
+  - '`show running-config | include snmp` on R1: compare it with what ADMIN sends.'
   - The router has the community `Public` (capital P) and the NMS uses `public`. Community strings are case sensitive. Remove the wrong one and configure `snmp-server community public RO`.
   cause: >-
     R1's community string is `Public` while the monitoring system polls with `public`. SNMP community strings are case sensitive, and when a request carries a community the agent does not know, it simply discards it (UDP, no error reply), so the NMS only sees a timeout. Nothing is wrong with the network path or the UDP 161 port, which is why ping works.
   find: >-
-    A timeout on UDP gives no clue by itself. Ping works, so reachability is fine. `show running-config | include snmp-server` shows `snmp-server community Public RO`; the NMS sends `public`. From ADMIN `snmpget 192.168.1.1 public` times out. Fix the string (and keep it read-only; do not use RW to make a poll work).
+    A timeout on UDP gives no clue by itself. Ping works, so reachability is fine. `show running-config | include snmp-server` shows `snmp-server community Public RO`; the NMS sends `public`. From ADMIN `snmpget 192.168.1.1 public` times out (simulator syntax; real: `snmpget -v2c -c public 192.168.1.1 sysName.0`). Fix the string (and keep it read-only; do not use RW to make a poll work).
   solution:
     R1: [configure terminal, no snmp-server community Public, snmp-server community public RO, end]
 

@@ -149,7 +149,7 @@ incidents:
     - interface loopback 99
     - ip address 8.8.8.8 255.255.255.255
   checks:
-  - {node: PC1, command: nslookup www.example.com, expect: '8\.8\.8\.8', label: PC1 resolves www.example.com through the DNS server}
+  - {node: PC1, command: nslookup www.example.com, expect: 'Name:\s+www\.example\.com\s+Address:\s+8\.8\.8\.8', label: PC1 resolves www.example.com through the DNS server}
   - {node: PC1, command: curl http://www.example.com, expect: It works, label: PC1 opens www.example.com}
   - {node: PC3, command: curl http://www.example.com, expect: It works, label: The branch opens www.example.com}
   - {node: PC1, command: tracert 8.8.8.8, expect: '203\.0\.113\.2', label: The path to 8.8.8.8 leaves through the ISP link again}
@@ -188,7 +188,7 @@ incidents:
   - {node: R3, command: show running-config | include ip route, expect: 'ip route 8\.8\.8\.8', absent: true, label: No route for 8.8.8.8 was added on R3 as a workaround}
   hints:
   - R1 and R3 both ping 8.8.8.8 and only R3 fails, while PC3 behind R3 works. A ping starts at a source address and the reply must travel back to it. Which source address does a router choose when you do not give one?
-  - 'On R3 compare `ping 8.8.8.8` with `ping 8.8.8.8 source g0/0` (the LAN address). The request clearly arrives, the reply is what dies. Then ask R2, the router that owns 8.8.8.8: `show ip route 10.0.13.2`.'
+  - 'Run `traceroute 8.8.8.8` on R3: R1 answers as hop 1 and then nothing comes back, so the request gets there and the reply is what dies. Ask R2, the router that owns 8.8.8.8, whether it can route to the address R3 used as source: `show ip route 10.0.13.2`.'
   - 'Without `source`, R3 uses the address of the interface it leaves by: 10.0.13.2 on the link to R1. R2 has no route to 10.0.13.0/30 (it is not connected to R2 and nobody configured it), and it has no default route, so the echo reply is dropped. Add the return route on R2: `ip route 10.0.13.0 255.255.255.252 10.0.12.1`.'
   cause: >-
     A router pings with the address of its exit interface as source unless told otherwise. R3 reaches 8.8.8.8 through its default route via R1, so the echo request leaves R3 with the source 10.0.13.2, travels through R1 and arrives at R2's loopback 8.8.8.8. The reply goes to 10.0.13.2, and R2 knows only its connected networks plus the two LAN routes: the link network 10.0.13.0/30 is neither connected to R2 nor routed, and R2 has no default route, so the reply is dropped. R1's probe works because its exit address 10.0.12.1 is on a network connected to R2, and the PCs work because their LAN networks have routes on R2. Nobody noticed because users never send traffic from a link address.
@@ -196,36 +196,39 @@ incidents:
     Same destination, different results by source, so test the return path with the source option: `ping 8.8.8.8 source g0/0` on R3 succeeds because 192.168.3.0/24 has a route on R2, while the plain ping fails. A traceroute from R3 shows R1 as hop 1 and then only stars, because the replies of R2 cannot get back. `show ip route 10.0.13.2` on R2 answers that the network is not in the table, which names the missing route. Add a static route for 10.0.13.0/30 on R2, via R1 (10.0.12.1) or via R3 (10.0.23.2), and confirm the plain ping on R3, and then on R1 and PC3 again.
   solution:
     R2: [configure terminal, ip route 10.0.13.0 255.255.255.252 10.0.12.1, end]
-- id: r2b-tools-pc-stale-dns-server
+- id: r2b-tools-leftover-second-default
   module: ch06-tools
-  title: Branch PC3 cannot open sites by name
-  level: easy
-  minutes: 10
-  lab: wan
-  start: PC3
-  hosts:
-    PC3: {dns: 192.168.2.53}
+  title: Some pings to 8.8.8.8 come back with TTL expired
+  level: medium
+  minutes: 20
+  lab: route-lab
+  start: R1
   ticket: |
-    **From:** Lena (Branch office)
-    **Subject:** PC3 says "server not found" for every website
+    **From:** Marcus (Service desk)
+    **Subject:** Internet is "flaky" from head office, not down
 
-    Since the branch server room was cleared out last week, my browser on PC3 says "server not found" for www.example.com and for every other site. IT told me "the internet is up": the router answers my ping and a ping to 8.8.8.8 also works. The colleagues at head office (PC1, PC2) open the same site without any problem. Nothing was changed on my PC except that it got its network settings re-entered by hand.
+    Since yesterday evening, users at head office say the connection to the test server 8.8.8.8 is unreliable: a ping from PC1 mostly answers, but now and then a line says "TTL expired in transit" or times out, and a download sometimes stalls and then continues. The cables and ports are all up and the ISP shows no problem. The branch LAN is reachable from head office. One of the engineers did "some routing tests for the failover project" on R1 yesterday and said everything was back to normal.
+  config:
+    R1:
+    - ip route 0.0.0.0 0.0.0.0 10.0.13.2
   checks:
-  - {node: PC3, command: nslookup www.example.com, expect: 'Name:\s+www\.example\.com\s+Address:\s+8\.8\.8\.8', label: PC3 resolves www.example.com}
-  - {node: PC3, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: PC3 still reaches 8.8.8.8 by address}
-  - {node: PC3, command: ipconfig /all, expect: 'IPv4 Address[ .]*: 192\.168\.2\.10\s*$', label: PC3 keeps its address 192.168.2.10}
-  - {node: PC3, command: ipconfig /all, expect: 'Default Gateway[ .]*: 192\.168\.2\.1\s*$', label: PC3 keeps the branch router as its gateway}
+  - {node: PC1, command: ping 8.8.8.8, expect: 'Received = 4, Lost = 0', label: PC1 gets all four replies from 8.8.8.8}
+  - {node: PC3, command: ping 8.8.8.8, expect: 'Received = 4, Lost = 0', label: The branch PC3 also gets all replies from 8.8.8.8}
+  - {node: R1, command: show ip route static, expect: '0\.0\.0\.0/0 \[1/0\] via 10\.0\.12\.2', label: R1 keeps its default route via R2}
+  - {node: R1, command: show running-config | include ip route 0.0.0.0, expect: '10\.0\.13\.2', absent: true, label: No default route points to R3 any more}
+  - {node: R1, command: show ip route static, expect: '192\.168\.3\.0/24 \[1/0\] via 10\.0\.13\.2', label: The static route to the branch LAN via R3 is untouched}
+  - {node: PC1, command: ping 192.168.3.10, expect: 'Received = 4', label: PC1 still reaches the branch LAN}
   hints:
-  - The ping to an address works, so the network path is fine. Which tool tests only the step from a name to an address, and which server does it ask?
-  - '`nslookup www.example.com` on PC3 names the server it asked and reports a timeout. Then compare `ipconfig /all` on PC3 and PC1: the DNS Servers line is what differs.'
-  - 'PC3 asks 192.168.2.53, an address in the branch LAN where no DNS server exists any more (it left with the old server room). The working PCs use 8.8.8.8, where the server WEB answers DNS. Set it with `ipconfig /dns 8.8.8.8` and repeat the nslookup.'
+  - 'Look at what changes between pings: some packets arrive and some come back with "TTL expired in transit" from one particular address. Which router sends that message, and why would a packet run out of TTL on a three-router network?'
+  - 'Run `show ip route static` on R1 and read the line for 0.0.0.0/0 carefully: how many next hops does it list? Then `ping 8.8.8.8` several times and compare with a `traceroute 8.8.8.8` from R3 and from R1.'
+  - 'R1 lists two next hops for its default route, 10.0.12.2 (R2) and 10.0.13.2 (R3). R3 has no route to 8.8.8.8 except its own default back to R1, so every packet that R1 hands to R3 bounces between R1 and R3 until the TTL runs out. Remove the leftover test route: `no ip route 0.0.0.0 0.0.0.0 10.0.13.2`.'
   cause: >-
-    When the settings of PC3 were re-entered by hand, the DNS server was taken from an old sheet: 192.168.2.53, the address of the branch DNS server that was removed with the old server room. PC3's DNS queries (UDP 53) go to that address, nobody answers, and the resolver gives up after its timeout. Everything that does not use a name (ping 8.8.8.8, the gateway, routing, NAT) is fine, which is why IT saw the internet as up while the browser could not look up a single name.
+    A second static default route, `ip route 0.0.0.0 0.0.0.0 10.0.13.2`, was left on R1 after the failover tests. Two routes with the same prefix and the same administrative distance are both installed, so R1 shares its traffic between them. The path via R2 works. The path via R3 does not: R3 has no better route than its own default pointing back to R1, so the packet returns to R1, goes out again and loops until its TTL is zero, and R3 or R1 answers "TTL expired in transit". Which flows are hit depends on how the router balances (per packet or per flow), which is why the fault looks random, why traffic to the branch LAN is unaffected (it has its own more specific route), and why the link and interface counters show nothing wrong.
   find: >-
-    Split the problem in two: a ping to 8.8.8.8 works, so layers 1 to 3 are fine, and the failing part is name resolution. `nslookup www.example.com` on PC3 prints the server it asked (192.168.2.53) and a timeout; `ipconfig /all` shows the same DNS server, while PC1 uses 8.8.8.8. `ping` or `tracert` to 192.168.2.53 gets no answer from any hop, because no host owns the address. Point PC3 at a DNS server that exists with `ipconfig /dns 8.8.8.8` and check that nslookup now returns 8.8.8.8 for www.example.com.
+    An intermittent loss with "TTL expired in transit" in the replies points to a forwarding loop that affects only part of the traffic. `traceroute 8.8.8.8` shows a path that sometimes goes R1, R2 and sometimes bounces between R1 and R3 (the same two addresses repeating). On R1, `show ip route` or `show ip route static` lists the default route with two next hops under the same entry, which is the sign of equal-cost load sharing. Compare with R3, whose only default points back to R1. Remove the extra default route (`no ip route 0.0.0.0 0.0.0.0 10.0.13.2`), keep the route via R2 and the branch route via R3, and repeat the pings and the traceroute.
   solution:
-    PC3: [ipconfig /dns 8.8.8.8]
-  walk: {from: PC3, to: www.example.com, kind: dns}
+    R1: [configure terminal, no ip route 0.0.0.0 0.0.0.0 10.0.13.2, end]
+  walk: {from: PC1, to: 8.8.8.8}
 - id: r2b-ospf-wildcard-too-wide
   module: ch07-config
   title: The ISP sees our OSPF and our routers advertise their provider link
@@ -328,37 +331,38 @@ incidents:
     `show ip ospf neighbor` on R3 lists R1 only, `show ip ospf interface brief` shows Gi0/1 but not Gi0/2, and `show ip protocols` lists a network 10.0.32.0 0.0.0.3, which does not exist in the diagram. `show ip interface brief` gives 10.0.23.2/30 on Gi0/2, so the statement has a transposed address. The matching statement on R2 (10.0.0.0/8) was not wrong. Compare the statements with the real interface addresses character by character.
   solution:
     R3: [configure terminal, router ospf 1, no network 10.0.32.0 0.0.0.3 area 0, network 10.0.23.0 0.0.0.3 area 0, end]
-- id: r2b-ospf-transit-passive
+- id: r2b-ospf-wan-address-transposed
   module: ch07-troubleshoot
-  title: PC1 traceroute takes one extra hop since the OSPF clean-up
+  title: R1 and R2 are no longer OSPF neighbours after the interface swap
   level: medium
   minutes: 15
   lab: ospf-lab
   start: R1
   ticket: |
-    **From:** Dave (network team)
-    **Subject:** PC1 goes through the branch router to reach the internet
+    **From:** NOC
+    **Subject:** Alarm: OSPF neighbour R2 lost on R1, link looks fine
 
-    After last night's change window on R1 ("OSPF clean-up") the traceroute from PC1 to the test server 8.8.8.8 shows the branch router R3 (10.0.13.2) as the second hop and only then R2, where it used to go straight to R2. The internet and the branch still work, nothing is down, the interface of R1 towards R2 (G0/1) is up with the right address, and the two routers can ping each other. R1 now lists one OSPF neighbour where it used to list two.
+    After the line card of R2 was swapped last night, our monitoring reports that R1 has only one OSPF neighbour (R3) where it used to have two. The interface of R1 towards R2 is up/up, R2's interface is up/up, and the traffic of head office still reaches the internet, but with an extra hop through the branch router. Colleagues checked the OSPF process on both routers: same area, same timers, nothing is passive. Yet R1 cannot ping R2's link address any more.
   config:
-    R1:
-    - router ospf 1
-    - passive-interface g0/1
+    R2:
+    - interface g0/1
+    - ip address 10.0.21.2 255.255.255.252
   checks:
   - {node: R1, command: show ip ospf neighbor, expect: '2\.2\.2\.2\s+1\s+FULL', label: R1 is adjacent to R2 again}
-  - {node: PC1, command: tracert 8.8.8.8, expect: '10\.0\.12\.2', label: The path from PC1 goes straight to R2 (10.0.12.2)}
-  - {node: R1, command: show ip protocols, expect: 'Passive Interface\(s\):\s*\n\s+GigabitEthernet0/0\s*\n\s+Routing Information', label: Only the LAN interface g0/0 is still passive on R1}
+  - {node: R1, command: ping 10.0.12.2, expect: 'Success rate is 100 percent', label: R1 pings R2 on the link address 10.0.12.2}
+  - {node: R1, command: show ip interface brief, expect: 'GigabitEthernet0/1\s+10\.0\.12\.1\s', label: R1 keeps its address 10.0.12.1 on the link}
   - {node: R1, command: show running-config, expect: 'ip route', absent: true, label: No static route was added on R1 as a workaround}
+  - {node: PC1, command: tracert 8.8.8.8, expect: '10\.0\.12\.2', label: The path from PC1 goes straight to R2 (10.0.12.2)}
   hints:
-  - Count the OSPF neighbours on R1 and on R2. R2 lost R1 too, so the problem is on this link and not in the routing table. The interface is up and the addresses are right, so what else decides whether two routers form a neighbourship?
-  - 'Compare the OSPF view of both ends: `show ip ospf interface g0/1` on R1 against R2, and `show ip protocols` on R1. The last part of that output lists interfaces on which the router neither sends nor accepts hellos.'
-  - 'G0/1 on R1 is listed under Passive Interface(s). A passive interface sends no hellos and ignores the ones it receives, so there is no neighbour on that link even though its subnet is still advertised. Remove it: `router ospf 1`, `no passive-interface g0/1` (only g0/0, the LAN, should stay passive).'
+  - 'The ping between two directly connected routers fails although both interfaces are up. What must two routers on the same link have in common at layer 3 before they can talk to each other, and before OSPF accepts a hello?'
+  - 'Compare the addresses of the two ends: `show ip interface brief` on R1 and on R2, and the IP Address/Mask column of `show ip ospf interface brief`. OSPF is enabled on both ends, so the area, timers and passive state all look right.'
+  - 'R1 has 10.0.12.1/30 on the link, but R2 now has 10.0.21.2/30 on its end. The digits of the third and fourth part are swapped, so the two ends are in different subnets and R1 ignores R2''s hellos. Re-address R2: `interface g0/1`, `ip address 10.0.12.2 255.255.255.252`.'
   cause: >-
-    During the clean-up `passive-interface g0/1` was entered under R1's OSPF process, probably copied from the line for the LAN interface g0/0. A passive interface does not send hellos and does not accept the hellos of its neighbour, so R1 and R2 can never become neighbours on 10.0.12.0/30, and R2's dead timer expires on its side as well. The network statement 10.0.0.0/8 still covers the interface, so the link subnet is still advertised and everything keeps working over the triangle: R1 reaches R2 through R3, which adds a hop. The fault stays invisible until the R1-R3 link has a problem.
+    When the line card of R2 was swapped, the address on its interface towards R1 was re-entered as 10.0.21.2/30 instead of 10.0.12.2/30 (two digits transposed). The network statement 10.0.0.0/8 still matches the new address, so OSPF runs on the interface in area 0 with the default timers and without being passive. But an OSPF hello is accepted only from a router in the same subnet: R1 (10.0.12.1/30) receives a hello from 10.0.21.2, which is not in its subnet, and drops it, and the same happens in the other direction. No neighbour forms on the link, and R1 reaches R2 the long way over R3. R1 cannot ping 10.0.12.2 either, because that address no longer exists on the link: nothing answers the ARP request.
   find: >-
-    The extra hop and the single neighbour say that the direct adjacency is gone while the link is fine (interface up, ping works). Run the checklist for "no neighbour at all" in order: `show ip ospf interface brief` still lists Gi0/1 in area 0 with 0 neighbours, the area and the subnet are the same as on R2, the timers are the defaults, and `show ip protocols` on R1 lists GigabitEthernet0/1 as a passive interface next to the LAN. Remove it with `no passive-interface g0/1`, wait for FULL on `show ip ospf neighbor` and check that the traceroute goes straight to 10.0.12.2.
+    List the neighbours with `show ip ospf neighbor` (R3 only), then walk the checklist in order. `show ip ospf interface brief` shows both ends in area 0 with state DR or BDR and zero neighbours on that link, and `show ip protocols` shows no passive interface there, so those are fine. The timers are the defaults. What is left is layer 3: `show ip interface brief` on R1 and R2 gives 10.0.12.1 against 10.0.21.2. A ping from R2 to 10.0.12.1 even works, because R2 reaches it through R3 and OSPF, which hides the problem on that side, while the ping from R1 to 10.0.12.2 fails. Correct the address on R2 and wait for FULL.
   solution:
-    R1: [configure terminal, router ospf 1, no passive-interface g0/1, end]
+    R2: [configure terminal, interface g0/1, ip address 10.0.12.2 255.255.255.252, end]
   walk: {from: PC1, to: 8.8.8.8}
 - id: r2b-ospf-no-static-default
   module: ch07-troubleshoot

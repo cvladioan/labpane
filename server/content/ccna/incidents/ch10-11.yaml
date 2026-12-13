@@ -69,7 +69,7 @@ incidents:
     **From:** Network team lead
     **Subject:** AP1 will not join, switch port was "standardised"
 
-    As part of a clean-up, the access-layer standard was changed so that every port that faces an access point is a trunk, "because the FlexConnect sites need it". The standard config was pasted onto AP1's port during last night's change window. AP1 runs in local mode (it is not a FlexConnect AP). It is powered, its port is up and shows as a trunk, and still the controller does not list it. The previous config of that port was lost.
+    As part of a clean-up, the access-layer standard was changed so that every port that faces an access point is a trunk, "because the FlexConnect sites need it". The standard config was pasted onto AP1's port during last night's change window. AP1 runs in local mode (it is not a FlexConnect AP). It is powered, its port is up and shows as a trunk, and still the controller does not list it. The previous config of that port was lost. Our standard for local-mode AP ports is an access port.
   config:
     SW1:
     - interface fa0/2
@@ -105,7 +105,7 @@ incidents:
     - no vlan 99
   checks:
   - {node: WLC, command: show ap summary, expect: '^AP1\s+2\s+AIR-AP', label: AP1 has joined the controller again}
-  - {node: SW1, command: show vlan brief, expect: '^99\s+\S+\s+active\s+Fa0/2, Fa0/3, Gi0/1', label: VLAN 99 exists again with the AP, RADIUS and WLC ports in it}
+  - {node: SW1, command: show vlan brief, expect: '^99\s+\S+\s+active\s+Fa0/2, Fa0/3, Gi0/1', label: "VLAN 99 exists again with the AP, RADIUS and WLC ports in it"}
   - {node: SW1, command: show interfaces trunk, expect: '^Gi0/2\s+on\s+802\.1q\s+trunking', label: The router trunk is untouched}
   - {node: R1, command: ping 10.0.99.10, expect: 'Success rate is [1-9]', label: R1 reaches the WLC again}
   hints:
@@ -130,7 +130,7 @@ incidents:
     **From:** Helpdesk
     **Subject:** New staff WLAN is visible but phones do not auto-connect
 
-    The new staff WPA2 network went live this morning. Company phones are pushed a profile for the SSID "Contoso-Staff" and should join on their own. They do not, and users who look in the Wi-Fi list see a network named almost the same, which they cannot join with the usual passphrase because it does not match the saved profile. The WLAN shows as enabled on the controller and the AP is joined.
+    The new staff WPA2 network went live this morning. Company phones are pushed a profile for the SSID "Contoso-Staff" and should join on their own. They do not, and users who look in the Wi-Fi list see a network named almost the same, which they cannot join with the usual passphrase because it does not match the saved profile. The WLAN shows as enabled on the controller and the AP is joined. The WLAN must stay WLAN id 1, because the AP group mapping refers to that id.
   run:
   - [WLC, config interface create staff 10]
   - [WLC, config interface address dynamic-interface staff 10.0.10.5 255.255.255.0 10.0.10.1]
@@ -314,7 +314,7 @@ incidents:
   - '`show wlan 1`: compare WPA2 (RSN IE), WPA3, and the key management list (PSK, SAE). A client uses the first policy it supports.'
   - 'The WLAN is WPA3-only (SAE). Old clients only speak WPA2 with PSK. Run a transition mode on the one SSID: with the WLAN disabled, `config wlan security wpa wpa2 enable 1`, `config wlan security wpa akm psk enable 1`, leave WPA3 and SAE on, then `config wlan enable 1`.'
   cause: The upgrade replaced WPA2-Personal (PSK) by WPA3-Personal only (SAE). Clients built before WPA3 do not implement the SAE handshake, so association succeeds but authentication always fails, even with the right passphrase. Newer devices handle SAE, which is why the problem looks selective. The auditor's requirement is that WPA3 is offered, which a transition mode (WPA2 and WPA3 together on one SSID) satisfies without locking out legacy devices.
-  find: Selective failures by device age point to a capability gap, not a key problem. `show wlan 1` shows WPA2 Disabled, PSK Disabled, WPA3 Enabled and SAE Enabled. The fix keeps what was asked for (WPA3) and restores what the old clients need (WPA2 with PSK) on the same SSID. The WLAN must be disabled to change security settings and enabled afterwards. In the GUI the same step is to tick both WPA2 and WPA3 with PSK and SAE. A long-term plan is to retire the old devices or move them to a separate WPA2 SSID in a restricted VLAN.
+  find: Selective failures by device age point to a capability gap, not a key problem. `show wlan 1` shows WPA2 Disabled, PSK Disabled, WPA3 Enabled and SAE Enabled. The fix keeps what was asked for (WPA3) and restores what the old clients need (WPA2 with PSK) on the same SSID. The WLAN must be disabled to change security settings and enabled afterwards. In the GUI the same step is to tick both WPA2 and WPA3 with PSK and SAE. On real AireOS you would also set PMF to optional for a PSK+SAE transition WLAN (`config wlan security pmf optional 1`); this lab does not model it. A long-term plan is to retire the old devices or move them to a separate WPA2 SSID in a restricted VLAN.
   solution:
     WLC: [config wlan disable 1, config wlan security wpa wpa2 enable 1, config wlan security wpa akm psk enable 1, config wlan enable 1]
 
@@ -365,7 +365,7 @@ incidents:
     **From:** Automation team
     **Subject:** Every API call from the admin PC now fails
 
-    After last night's maintenance on R1, every curl from our admin PC (PC1, 192.168.10.11) to the controller times out or says the host cannot be reached. Nothing else was changed. The controller team says CTRL is up, at 10.10.10.50 with gateway 10.10.10.1 as always, and that it still serves API calls to other clients on its own subnet.
+    After last night's change window every curl from our admin PC (PC1, 192.168.10.11) to the controller (10.10.10.50) times out or says the host cannot be reached. The controller team says CTRL is up and that nothing changed on their side.
   config:
     R1:
     - interface g0/1
@@ -381,7 +381,7 @@ incidents:
   - 'On R1, `show ip interface brief` and compare the address on the controller-facing interface with the gateway the controller is configured to use (10.10.10.1).'
   - R1's Gi0/1 is 10.10.100.1, which is not in 10.10.10.0/24. Set `ip address 10.10.10.1 255.255.255.0` on it.
   cause: R1's interface towards the controller was re-addressed with a typo, 10.10.100.1 instead of 10.10.10.1. The controller network 10.10.10.0/24 is no longer a connected route on R1, so packets from the users have no route to the controller and are dropped (curl reports no route to host or a timeout). The controller's own gateway address, 10.10.10.1, no longer exists either, so its replies cannot leave its subnet.
-  find: A REST call cannot work unless TCP reaches port 443 first. `ping 10.10.10.50` from PC1 fails, `ping 192.168.10.1` works, so PC1 and its gateway are fine. On R1 `show ip route` has no 10.10.10.0/24 connected route, and `show ip interface brief` shows 10.10.100.1 on Gi0/1. Always test the transport before blaming the API.
+  find: Maintenance was on R1, and the controller still serves clients on its own subnet with gateway 10.10.10.1, which points at R1's Gi0/1. A REST call cannot work unless TCP reaches port 443 first. `ping 10.10.10.50` from PC1 fails, `ping 192.168.10.1` works, so PC1 and its gateway are fine. On R1 `show ip route` has no 10.10.10.0/24 connected route, and `show ip interface brief` shows 10.10.100.1 on Gi0/1. Always test the transport before blaming the API.
   solution:
     R1: [configure terminal, interface g0/1, ip address 10.10.10.1 255.255.255.0, end]
   walk: {from: PC1, to: 10.10.10.50, kind: tcp, port: 443}
@@ -445,6 +445,7 @@ incidents:
   - {node: DEV, command: ansible SW2 -m ping, expect: '^SW2 \| SUCCESS', label: Ansible still logs in to SW2}
   - {node: SW1, command: show running-config | section line vty, expect: '^ login local$', label: The vty lines use the local user database}
   - {node: SW1, command: show running-config | section line vty, expect: 'transport input.*telnet', absent: true, label: Telnet is still not allowed}
+  - {node: SW1, command: show running-config | section line vty, expect: '^ password cisco$', absent: true, label: The shared line password is gone}
   hints:
   - The user exists and the password in the inventory is right, yet the login fails. How does the switch decide which database to check the login against?
   - '`show running-config | section line vty` on SW1: compare it with SW2. Look for the command that tells the line where to find the credentials.'
@@ -532,7 +533,8 @@ incidents:
   - {node: R1, command: show ip ospf neighbor, expect: '^2\.2\.2\.2\s+1\s+FULL', label: R1 has its OSPF neighbour R2 again}
   - {node: R1, command: show ip interface brief, expect: '^GigabitEthernet0/2\s+10\.0\.13\.1\s+YES manual administratively down', label: The R1 to R3 link (Gi0/2) is the one that is shut down}
   - {node: R1, command: show ip interface brief, expect: '^GigabitEthernet0/1\s+10\.0\.12\.1\s+YES manual up\s+up', label: The R1 to R2 link (Gi0/1) is up}
-  - {node: PC1, command: ping 192.168.3.10, expect: 'Received = [1-4]', label: PC1 still reaches PC3, now through R2}
+  - {node: R1, command: show running-config interface g0/1, expect: 'description to-R3', absent: true, label: Gi0/1 no longer claims to be the R3 link}
+  - {node: PC1, command: ping 192.168.3.10, expect: 'Received = [1-4]', label: "PC1 still reaches PC3, now through R2"}
   hints:
   - 'The AI''s snippet looks plausible and its description says "to-R3", but a description is only text. Which interface really leads to R3?'
   - 'On R1 compare `show ip ospf neighbor` (the neighbour address and interface) or `show cdp neighbors` with the description lines in `show running-config interface`.'
@@ -560,7 +562,7 @@ incidents:
      auto-cost reference-bandwidth 10000
     ```
 
-    The assistant added: "This is a local setting, so nothing else is affected." Nobody has complained: all pings work and every adjacency is up. But since this morning the route metrics for R1's LAN look like 11 on R2 and R3 while the same kind of link elsewhere shows 1, and the cost dashboard flags the triangle as inconsistent. The design says all three routers use the same reference bandwidth.
+    The assistant added: "This is a local setting, so nothing else is affected." Nobody has complained: all pings work and every adjacency is up. But since this morning R2 and R3 report R1's LAN at metric 11, while R3's LAN shows 2 from R2, and the cost dashboard flags the triangle as inconsistent. The design says all three routers use the same reference bandwidth.
   config:
     R3:
     - interface g0/2
@@ -580,6 +582,7 @@ incidents:
   - {node: R1, command: show ip route ospf, expect: '192\.168\.3\.0/24 \[110/(2|20)\]', label: R1 sees the R3 LAN with a consistent cost}
   - {node: R3, command: show ip route ospf, expect: '192\.168\.1\.0/24 \[110/(2|20)\]', label: R3 sees the R1 LAN with a consistent cost}
   - {node: R2, command: show ip route ospf, expect: '192\.168\.1\.0/24 \[110/(2|20)\]', label: R2 sees the R1 LAN with a consistent cost}
+  - {node: R1, command: show ip ospf | include Reference, expect: 'Reference bandwidth unit is (100|10000) mbps', label: R1 uses the same scale as the design}
   - {node: R1, command: show ip ospf neighbor, expect: '^2\.2\.2\.2\s+1\s+FULL', label: R1 still has R2 as a FULL neighbour}
   - {node: R1, command: show ip ospf neighbor, expect: '^3\.3\.3\.3\s+1\s+FULL', label: R1 still has R3 as a FULL neighbour}
   - {node: R1, command: show running-config | include ip ospf cost, expect: 'ip ospf cost', absent: true, label: No manual interface cost was used to hide the difference}
@@ -590,7 +593,7 @@ incidents:
   cause: >-
     The reference bandwidth is a per-router OSPF setting, not something the neighbours negotiate. The AI's block set it to 10000 Mbit/s on R1 only, so R1 now calculates a cost of 10 for a gigabit link while R2 and R3 still calculate 1 for the same speed (100/1000, rounded up to 1). The adjacencies come up regardless, because cost is not part of the hello, and every path still works. What changes is the metric: R1 advertises its LAN with a cost 10 times higher than the other routers use for links of the same kind, so path comparisons that mix R1's view and the others' view are skewed, and any future change of a link would tip traffic in surprising ways. IOS even warns about it when the command is entered.
   find: >-
-    With no outage, compare metrics. `show ip route ospf` on R2 or R3 shows 192.168.1.0/24 at 11 where an equivalent link elsewhere costs 1, and `show ip ospf interface brief` on R1 lists Cost 10 on every gigabit interface against 1 on R2. `show ip ospf` on each router prints the "Reference bandwidth unit"; R1 says 10000 mbps and the others 100 mbps. The IOS message "Please ensure reference bandwidth is consistent across all routers" is the clue, which the AI's "local setting" claim ignores. Fix it by removing the command from R1, or by deliberately applying the same value on every router, then confirm that all routes show the same scale.
+    With no outage, compare metrics. `show ip route ospf` on R2 or R3 shows 192.168.1.0/24 at 11 while the same view of R3's LAN is 2, and `show ip ospf interface brief` on R1 lists Cost 10 on every gigabit interface against 1 on R2. `show ip ospf` on each router prints the "Reference bandwidth unit"; R1 says 10000 mbps and the others 100 mbps. The IOS message "Please ensure reference bandwidth is consistent across all routers" is the clue, which the AI's "local setting" claim ignores. Fix it by removing the command from R1, or by deliberately applying the same value on every router, then confirm that all routes show the same scale.
   solution:
     R1: [configure terminal, router ospf 1, no auto-cost reference-bandwidth, end]
   walk: {from: PC3, to: 192.168.1.10}

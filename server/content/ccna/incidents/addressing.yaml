@@ -22,7 +22,7 @@ incidents:
   - {node: PC3, command: ping 192.168.2.1, expect: 'Received = [1-4]', label: PC3 reaches its own gateway}
   - {node: PC3, command: ping 192.168.1.10, expect: 'Received = [1-4]', label: PC3 reaches HQ (PC1)}
   - {node: PC3, command: ipconfig, expect: 'IPv4 Address[ .]*: 192\.168\.2\.75\s*$', label: PC3 keeps its fixed address 192.168.2.75}
-  - {node: BR, command: show running-config, expect: 'interface GigabitEthernet0/0\s+ip address 192\.168\.2\.1 255\.255\.255\.0', label: The branch LAN interface is a /24 again}
+  - {node: BR, command: show running-config, expect: 'interface GigabitEthernet0/0\s+ip address 192\.168\.2\.1 255\.255\.255\.(0|128)', label: The branch LAN interface covers PC3 again (/24 or /25)}
   hints:
   - A host and its gateway must be in the same subnet. How many addresses does the router think are on the branch LAN, and where does that range end?
   - 'Compare `show ip interface brief` and `show running-config` on BR with `ipconfig` on PC3. Work out network and broadcast address of the branch LAN from the mask the router uses, then see whether .75 is inside.'
@@ -52,7 +52,7 @@ incidents:
   - {node: PC1, command: ping 192.168.99.12, expect: 'Received = [1-4]', label: An office PC reaches SW2 management address}
   - {node: SW2, command: ping 192.168.99.1, expect: 'Success rate is 100 percent', label: SW2 reaches its default gateway}
   - {node: SW1, command: ping 192.168.99.12, expect: 'Success rate is 100 percent', label: SW1 still reaches SW2}
-  - {node: SW2, command: show running-config, expect: 'interface Vlan99\s+ip address 192\.168\.99\.12 255\.255\.255\.0', label: SW2 keeps 192.168.99.12 with the /24 mask of the MGMT VLAN}
+  - {node: SW2, command: show running-config, expect: 'interface Vlan99\s+ip address 192\.168\.99\.12 255\.255\.255\.(0|128)', label: SW2 keeps 192.168.99.12 with a mask that includes the gateway (/24 or /25)}
   hints:
   - Same-VLAN traffic works (SW1 reaches SW2), traffic from other VLANs does not. What must be true about a switch address and its default gateway for the switch to answer a remote station?
   - 'Check `show running-config` or `show ip interface brief` on SW2 for the mask on Vlan99, and calculate the network and broadcast address of 192.168.99.12 with that mask. Is the gateway 192.168.99.1 inside it?'
@@ -121,39 +121,42 @@ incidents:
   solution:
     BR: [configure terminal, interface g0/0, ip address 192.168.2.1 255.255.254.0, end]
   walk: {from: PC3, to: 192.168.1.10}
-- id: addr-pc-mask-24-in-slash23
+- id: addr-ospf-statement-wrong-half
   module: ch02-subnet-facts
-  title: New branch PC in the upper half of the /23 cannot reach its gateway
+  title: Branch PC3 sends traffic out but nothing ever comes back
   level: medium
   minutes: 15
   lab: wan
-  start: PC3
+  start: BR
   ticket: |
     **From:** Tom (Branch office)
-    **Subject:** PC3 is on the new branch range but cannot reach anything
+    **Subject:** Re-numbered branch LAN: PC3 can reach the router but nothing else
 
-    The branch LAN was enlarged last week to 192.168.2.0/23 (hosts 192.168.2.1 to 192.168.3.254) and the router was changed to match. The lower half is full, so I moved PC3 to 192.168.3.10 and typed the mask 255.255.255.0 and the gateway 192.168.2.1 that I use on every other branch PC. The adapter says connected, but PC3 cannot reach the router, HQ or the internet. The older PCs that stayed in 192.168.2.x are fine.
+    The lower half of the branch range was reserved for the new phone system, so the branch LAN was cut down to the upper half, 192.168.2.128/25 (hosts .129 to .254). BR got 192.168.2.129 on its LAN port and PC3 got 192.168.2.140 with mask 255.255.255.128 and gateway 192.168.2.129, as on the plan sheet. PC3 can ping the router, and from the router I can ping HQ across the WAN link. But from PC3 I cannot reach HQ (192.168.1.10) or any web site, and HQ says they see no branch network at all. The OSPF adjacency is up.
   hosts:
-    PC3: {ip: 192.168.3.10, mask: 255.255.255.0, gw: 192.168.2.1}
+    PC3: {ip: 192.168.2.140, mask: 255.255.255.128, gw: 192.168.2.129}
   config:
     BR:
     - interface g0/0
-    - ip address 192.168.2.1 255.255.254.0
+    - ip address 192.168.2.129 255.255.255.128
+    - exit
+    - router ospf 1
+    - no network 192.168.2.0 0.0.0.255 area 0
+    - network 192.168.2.0 0.0.0.127 area 0
   checks:
-  - {node: PC3, command: ping 192.168.2.1, expect: 'Received = [1-4]', label: PC3 reaches its gateway 192.168.2.1}
   - {node: PC3, command: ping 192.168.1.10, expect: 'Received = [1-4]', label: PC3 reaches HQ (PC1)}
-  - {node: PC1, command: ping 192.168.3.10, expect: 'Received = [1-4]', label: HQ (PC1) reaches PC3 at 192.168.3.10}
-  - {node: PC3, command: ipconfig, expect: 'IPv4 Address[ .]*: 192\.168\.3\.10\s*$', label: PC3 keeps the address 192.168.3.10}
-  - {node: PC3, command: ipconfig, expect: 'Subnet Mask[ .]*: 255\.255\.254\.0\s*$', label: PC3 uses the /23 mask of the new plan}
-  - {node: BR, command: show running-config, expect: 'interface GigabitEthernet0/0\s+ip address 192\.168\.2\.1 255\.255\.254\.0', label: The branch router keeps the /23 on its LAN interface}
+  - {node: PC3, command: 'curl http://www.example.com', expect: It works, label: PC3 opens www.example.com}
+  - {node: HQ, command: show ip route ospf, expect: '^O\s+192\.168\.2\.128', label: HQ learns the branch /25 through OSPF}
+  - {node: BR, command: show running-config, expect: 'interface GigabitEthernet0/0\s+ip address 192\.168\.2\.129 255\.255\.255\.128', label: The branch LAN stays the upper /25 with 192.168.2.129}
+  - {node: HQ, command: show running-config, expect: 'ip route 192\.168\.2\.', absent: true, label: HQ got no static route for the branch}
   hints:
-  - The router has already been changed to the new plan. Work out, from the PC's own address and mask, which range the PC believes is its local network, and compare it with the gateway.
-  - 'Run `ipconfig` on PC3 and `show ip interface g0/0` on BR. A /24 for 192.168.3.10 is 192.168.3.0 - 192.168.3.255; a /23 spans two values of the third octet. Is the gateway 192.168.2.1 inside the range PC3 calculates?'
-  - 'PC3 has 192.168.3.10 with 255.255.255.0, so its subnet is 192.168.3.0/24 and the gateway 192.168.2.1 is off-link for it. The router is right: its /23 is 192.168.2.0 - 192.168.3.255. Give PC3 the mask of the plan: `ipconfig 192.168.3.10 255.255.254.0 192.168.2.1`.'
-  cause: PC3 was moved into the upper half of the new branch /23 (192.168.2.0 - 192.168.3.255) but kept the mask 255.255.255.0 from the old plan. With that /24 mask its subnet is 192.168.3.0/24, so the default gateway 192.168.2.1 is not on its own subnet and it will not ARP for it (Windows warns about this). The router is configured correctly; PC3 cannot reach it, HQ or anything else. PCs that stayed at 192.168.2.x with a /24 still have the gateway inside their /24, which is why they work. A /23 only differs from a /24 in the third octet, so the mistake is easy to miss.
-  find: '`ipconfig` on PC3 shows 192.168.3.10 / 255.255.255.0 and gateway 192.168.2.1. Calculate the subnet with that mask: 192.168.3.0/24, so 192.168.2.1 is outside. `show ip interface g0/0` on BR shows 192.168.2.1/23, and 256 - 254 = 2 means /23 blocks in the third octet are 2-3, so 192.168.3.10 and 192.168.2.1 are in the same /23. The router and the plan are right; the host mask is wrong.'
+  - PC3 reaches its router and the router reaches HQ, so the packets leave the branch. What must be true at HQ for the replies to find their way back, and how does HQ normally learn about the branch LAN?
+  - '`show ip route` on HQ: is there any 192.168.2.x route? Then `show ip protocols` or `show running-config | section ospf` on BR: which interfaces does the OSPF process cover? Calculate the address range of each network statement (network address and wildcard mask) and see whether the LAN address of BR is inside.'
+  - 'BR has the statement `network 192.168.2.0 0.0.0.127 area 0`, which only matches addresses 192.168.2.0 - 192.168.2.127. The LAN port of BR is 192.168.2.129, in the other half, so OSPF is not enabled on it and the LAN is never advertised. Replace the statement with one that matches the upper half: `no network 192.168.2.0 0.0.0.127 area 0` and `network 192.168.2.128 0.0.0.127 area 0` (or the exact interface address with wildcard 0.0.0.0).'
+  cause: When the branch LAN was moved to the upper half 192.168.2.128/25, the OSPF network statement on BR was rewritten as 192.168.2.0 0.0.0.127, which is the wildcard of a /25 but with the network address of the lower half (192.168.2.0 - 192.168.2.127). A network statement only enables OSPF on interfaces whose IP address falls inside the range, so G0/0 (192.168.2.129) no longer matches and the branch LAN is not advertised. The WAN adjacency stays FULL because that statement is separate. PC3 can reach BR and BR forwards its packets to HQ, but HQ has no route back to 192.168.2.128/25 and sends the replies to its default route towards the ISP, where they are lost. Pings from the router itself work because their source is the WAN address.
+  find: 'From PC3 the gateway answers and a ping to HQ times out. A walk of the ping shows the request arriving at PC1 and the reply being dropped at HQ. `show ip route` on HQ has no 192.168.2.x route (only the default to the ISP), although `show ip ospf neighbor` is FULL. On BR `show ip protocols` lists the networks OSPF runs on: 10.0.12.0/30 and 192.168.2.0/25 with the interface G0/0 missing. Work out the range of `192.168.2.0 0.0.0.127` (.0 - .127) and compare it with the LAN address .129. The statement has to match the address of the interface it should enable.'
   solution:
-    PC3: [ipconfig 192.168.3.10 255.255.254.0 192.168.2.1]
+    BR: [configure terminal, router ospf 1, no network 192.168.2.0 0.0.0.127 area 0, network 192.168.2.128 0.0.0.127 area 0, end]
   walk: {from: PC3, to: 192.168.1.10}
 # ---------------------------------------------------------------- ch02-vlsm
 - id: addr-overlap-branch-in-hq-block
@@ -178,7 +181,7 @@ incidents:
   - {node: PC3, command: ping 192.168.1.10, expect: 'Received = [1-4]', label: PC3 reaches HQ (PC1)}
   - {node: PC3, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: The branch PC3 reaches the internet}
   - {node: PC3, command: ipconfig, expect: 'Subnet Mask[ .]*: 255\.255\.255\.192\s*$', label: The branch keeps a /26 (no wasted /24)}
-  - {node: HQ, command: show ip route ospf, expect: '192\.168\.2\.\d+/26 is subnetted[\s\S]*?^O\s+192\.168\.2\.\d+\s', label: HQ learns a branch /26 through OSPF}
+  - {node: HQ, command: show ip route ospf, expect: '192\.168\.(?!1\.)\d+\.\d+/26 is subnetted[\s\S]*?^O\s+192\.168\.(?!1\.)\d+\.\d+\s', label: HQ learns a branch /26 through OSPF}
   - {node: HQ, command: show ip route connected, expect: 'C\s+192\.168\.1\.0/24', label: The HQ LAN is still 192.168.1.0/24}
   hints:
   - Two sites on the same network number cannot be told apart by anyone in between. Compare the address ranges of the two LANs.
@@ -201,7 +204,7 @@ incidents:
     **From:** Helpdesk
     **Subject:** Branch addresses from the VLSM sheet do not work
 
-    The branch PC3 was given 192.168.2.140 with mask 255.255.255.192 and gateway 192.168.2.100 "from the VLSM sheet", and the branch router interface was set to 192.168.2.100/26 from the same sheet (which describes the branch subnet as "a /26 starting at 192.168.2.100", hosts .101 to .162). PC3 cannot reach the router or anything else, although the cabling is correct.
+    The branch PC3 was given 192.168.2.140 with mask 255.255.255.192 and gateway 192.168.2.100, and the branch router interface was set to 192.168.2.100/26, all copied from the VLSM sheet (the sheet lists the branch as "192.168.2.100/26, hosts .101 to .162"). PC3 cannot reach the router or anything else, although the cabling is correct.
   hosts:
     PC3: {ip: 192.168.2.140, mask: 255.255.255.192, gw: 192.168.2.100}
   config:
@@ -232,7 +235,7 @@ incidents:
     **From:** Helpdesk
     **Subject:** Sales laptop PC3 gets a 169.254.x.x address
 
-    After the weekend address re-plan the Sales VLAN was shrunk to a /27 ("the sheet says 30 users, a /27 holds 30"). Since then the new laptop PC3 shows a self-assigned 169.254.x.x address and nothing works, even after unplugging and re-plugging the cable. The desk phones and the printers in Sales, which have fixed addresses between .1 and .49 that the DHCP server has always skipped, keep working, and so does Maria's PC1 with its fixed 192.168.10.11. The DHCP server is R1; its scope is still named SALES.
+    After the weekend address re-plan the Sales VLAN was shrunk to a /27 ("the sheet says 30 users, a /27 holds 30"). Since then the new laptop PC3 shows a self-assigned 169.254.x.x address and nothing works, even after unplugging and re-plugging the cable. The desk phones and the printers in Sales, which have fixed addresses below .30 (the DHCP server has always skipped the range up to .49), keep working, and so does Maria's PC1 with its fixed 192.168.10.11. The DHCP server is R1; its scope is still named SALES.
   config:
     R1:
     - interface g0/0.10
@@ -248,7 +251,7 @@ incidents:
   - {node: PC3, command: ping 10.2.2.10, expect: 'Received = [1-4]', label: PC3 reaches the server}
   - {node: PC1, command: ping 10.2.2.10, expect: 'Received = [1-4]', label: PC1 with its fixed address still works}
   - {node: R1, command: show running-config, expect: 'interface GigabitEthernet0/0\.10\s+encapsulation dot1Q 10\s+ip address 192\.168\.10\.1 255\.255\.255\.(0|128|192)\s*$', label: The Sales subnet is large enough again (/24 to /26)}
-  - {node: R1, command: show running-config, expect: 'ip dhcp pool SALES\s+network 192\.168\.10\.0 255\.255\.255\.(0|128|192)\s*$', label: The SALES scope matches the new subnet size}
+  - {node: R1, command: show running-config, expect: 'ip dhcp pool SALES\s+network 192\.168\.10\.0 (255\.255\.255\.\d+)\s[\s\S]*?interface GigabitEthernet0/0\.10\s+encapsulation dot1Q 10\s+ip address 192\.168\.10\.1 \1\s*$', label: The SALES scope uses the same mask as the interface}
   - {node: R1, command: show running-config, expect: 'ip dhcp excluded-address 192\.168\.10\.1 192\.168\.10\.49', label: The reserved range .1 - .49 is still excluded}
   hints:
   - A 169.254 address means DHCP gave the laptop nothing. The server is up and other scopes work, so ask what the SALES scope can still offer.
@@ -309,7 +312,7 @@ incidents:
   checks:
   - {node: PC3, command: ping 192.168.2.1, expect: 'Received = [1-4]', label: PC3 reaches its gateway 192.168.2.1}
   - {node: PC3, command: ping 192.168.1.10, expect: 'Received = [1-4]', label: PC3 reaches HQ (PC1)}
-  - {node: PC3, command: ipconfig, expect: 'IPv4 Address[ .]*: 192\.168\.2\.10\s*$', label: PC3 has the address from the label, 192.168.2.10}
+  - {node: PC3, command: ipconfig, expect: 'IPv4 Address[ .]*: 192\.168\.2\.10\s*$', label: "PC3 has the address from the label, 192.168.2.10"}
   - {node: PC3, command: ipconfig, expect: 'Default Gateway[ .]*: 192\.168\.2\.1\s*$', label: PC3 keeps the gateway 192.168.2.1}
   hints:
   - The network works for everyone else, so look at what is different on this PC. Which of the four host settings is inconsistent with the other three?
@@ -335,8 +338,8 @@ incidents:
   hosts:
     PC3: {dns: 8.8.4.4}
   checks:
-  - {node: PC3, command: nslookup www.example.com, expect: 'Name:\s+www\.example\.com', label: PC3 resolves www.example.com}
   - {node: PC3, command: 'curl http://www.example.com', expect: It works, label: PC3 opens www.example.com by name}
+  - {node: PC3, command: nslookup www.example.com, expect: 'Name:\s+www\.example\.com', label: PC3 resolves www.example.com}
   - {node: PC3, command: ipconfig, expect: 'IPv4 Address[ .]*: 192\.168\.2\.10\s*$', label: PC3 keeps its address 192.168.2.10}
   - {node: PC3, command: ipconfig, expect: 'Default Gateway[ .]*: 192\.168\.2\.1\s*$', label: PC3 keeps the gateway 192.168.2.1}
   - {node: PC1, command: 'curl http://www.example.com', expect: It works, label: HQ (PC1) still opens www.example.com}
@@ -450,7 +453,7 @@ incidents:
     **From:** Network monitoring
     **Subject:** Branch cannot reach any HQ system since the loopback was added
 
-    To give the monitoring system a stable management address for the branch router, a loopback interface with the address 192.168.1.50 (a free address that looked unused) was added on BR yesterday evening. This morning the branch PC3 cannot reach HQ servers (PC1) any more. Internet access from the branch still works, and the HQ users can reach the branch normally. The link and the routing adjacency to HQ are up. The loopback has to stay as the router's management address, monitoring depends on it.
+    To give the monitoring system a stable management address for the branch router, a loopback interface with the address 192.168.1.50 (a free address that looked unused) was added on BR yesterday evening. This morning the branch PC3 cannot reach HQ servers (PC1) any more. Internet access from the branch still works, but HQ cannot reach the branch PCs either, although the OSPF adjacency is FULL. The link and the routing adjacency to HQ are up. The loopback has to stay as the router's management address, monitoring depends on it.
   config:
     BR:
     - interface loopback 0
@@ -458,7 +461,7 @@ incidents:
   checks:
   - {node: PC3, command: ping 192.168.1.10, expect: 'Received = [1-4]', label: Branch PC3 reaches HQ (PC1)}
   - {node: BR, command: show ip route, expect: 'O\s+192\.168\.1\.0/24', label: BR reaches the HQ LAN through OSPF again}
-  - {node: BR, command: show running-config, expect: 'interface Loopback0\s+ip address (?!192\.168\.1\.)\S+ 255\.255\.255\.255', label: The management loopback still exists, as a /32 outside the HQ LAN}
+  - {node: BR, command: show running-config, expect: 'interface Loopback0\s+ip address (?!192\.168\.1\.)\S+ 255\.255\.255\.255', label: "The management loopback still exists, as a /32 outside the HQ LAN"}
   - {node: HQ, command: show ip route, expect: '^[OS]\s+(?!192\.168\.1\.)\d+\.\d+\.\d+\.\d+/32', label: HQ has a route to the loopback address}
   - {node: PC3, command: curl http://www.example.com, expect: It works, label: Branch PC3 still opens www.example.com}
   - {node: BR, command: show ip route, expect: '^S', absent: true, label: The branch has no static routes}

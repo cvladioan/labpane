@@ -259,9 +259,9 @@ incidents:
   hints:
   - The ACL exists and is applied, yet the guests get through. When an ACL is processed, what happens as soon as a packet matches a line?
   - '`show access-lists` on R1: look at the order of the lines and at the match counters. Which line gets the hits while PC3 pings?'
-  - 'The first line `permit ip any any` matches every packet, so the deny below it is never reached. Make the permit the last line: remove it by sequence number (`no 10` inside the ACL) and add `permit ip any any` again so it lands below the deny.'
+  - 'The first line `permit ip any any` matches every packet, so the deny below it is never reached. Make the permit the last line: remove it by sequence number (`no 10` inside the ACL) and add `permit ip any any` again so it lands below the deny. Simulator note: inserting `5 deny ip 192.168.20.0 0.0.0.255 10.0.0.0 0.0.0.255` above the permit is silently ignored here (it is treated as a duplicate of line 20), so use the remove-and-re-add method.'
   cause: ACL TO-SERVERS has `permit ip any any` as its first line. ACLs are evaluated top to bottom and stop at the first match, so every packet is permitted by line 1 and the deny for the guest LAN below it never matches (its counter stays at zero). The ACL is correctly applied outbound on the server interface, so the only problem is the order of the entries.
-  find: '`show ip interface g0/2` proves the ACL is applied, `show access-lists` shows the permit-any line collecting every match while the deny line shows no matches at all. Compare the order with the intent: specific denies first, the general permit last. A ping from PC3 in a packet walk shows the permit line matching.'
+  find: '`show ip interface g0/2` proves the ACL is applied, `show access-lists` shows the permit-any line collecting every match while the deny line shows no matches at all. Compare the order with the intent: specific denies first, the general permit last. A ping from PC3 in a packet walk shows the permit line matching. On real IOS you could also insert the deny with a lower sequence number such as `5 deny ...`; the simulator ignores such a duplicate of the existing line 20 without any error, so remove and re-add the permit instead.'
   solution:
     R1: [configure terminal, ip access-list extended TO-SERVERS, no 10, permit ip any any, end]
   walk: {from: PC3, to: 10.0.0.10}
@@ -330,6 +330,7 @@ incidents:
   - {node: PC2, command: nslookup www.corp.local, expect: 'Address:\s+10\.2\.2\.10', label: DNS lookups still work}
   - {node: PC2, command: ping 10.2.2.10, expect: 'Received = 0', label: Ping to the server is still blocked for ENG}
   - {node: R1, command: show ip interface g0/0.20, expect: 'Inbound  access list is ENG-IN', label: The filter is still applied inbound on the ENG gateway}
+  - {node: R1, command: show access-lists, expect: 'permit (tcp|ip) any any', absent: true, label: The filter was not opened to all TCP}
   hints:
   - DNS (UDP) gets through and the web (TCP) does not. Compare the two permit lines, looking at which side of the line each address and port is on.
   - '`show access-lists` on R1: after a curl from PC2, which lines have matches? Remember the ACL sits inbound on the ENG interface, so it sees packets as they come from the PCs.'
@@ -406,7 +407,7 @@ incidents:
   - {node: SW1, command: show running-config, expect: 'access-class \S+ in', label: The vty access-class is still in place}
   - {node: SW1, command: show access-lists, expect: 'permit any', absent: true, label: The vty ACL was not opened to everyone}
   hints:
-  - The vty ACL does what it says: it lets one network in and keeps the others out. Compare which network it lets in with the network the admins are on.
+  - 'The vty ACL does what it says: it lets one network in and keeps the others out. Compare which network it lets in with the network the admins are on.'
   - '`show access-lists` on SW1 and `show running-config` under `line vty 0 4`: which ACL is applied with `access-class`, and which source subnet does it permit? Which source address does SW1 see when PC2 connects?'
   - 'ACL 10 permits 192.168.10.0/24 (Sales) instead of Engineering. Replace it: `no access-list 10`, then `access-list 10 permit 192.168.20.0 0.0.0.255`. Keep `access-class 10 in` on the lines.'
   cause: Standard ACL 10, referenced by `access-class 10 in` on the vty lines, permits 192.168.10.0/24 (Sales) instead of the Engineering subnet 192.168.20.0/24. The switch compares the source address of each incoming SSH connection with the ACL, and the implicit deny rejects everything else, so Engineering is locked out and Sales is let in. Pings are not affected because a vty access-class only filters Telnet/SSH sessions to the device, not other traffic.
@@ -483,12 +484,12 @@ incidents:
     - exit
   checks:
   - {node: PC2, command: ssh -l admin 192.168.99.11, expect: 'as admin: accepted', label: The local admin account can SSH to SW1 again}
-  - {node: SW1, command: show running-config, expect: 'aaa authentication login \S+ group tacacs\+ local', label: TACACS+ is still the first method, with a local fallback}
+  - {node: SW1, command: show running-config, expect: 'aaa authentication login \S+ group tacacs\+ local', label: "TACACS+ is still the first method, with a local fallback"}
   - {node: SW1, command: show running-config, expect: '^aaa new-model', label: AAA is still enabled}
   hints:
   - The user exists locally and the connection works, but authentication fails. With AAA enabled, who decides which user database is consulted?
   - '`show running-config | include aaa` on SW1: read the method list `aaa authentication login default ...`. Which methods are listed, and what happens when the first one cannot be reached?'
-  - 'The default list contains only `group tacacs+`, and no TACACS+ server is reachable, so there is no method left to check the local user. Add `local` as a fallback: `aaa authentication login default group tacacs+ local`. Do not remove AAA.'
+  - 'The default list contains only `group tacacs+`, and no TACACS+ server is reachable, so there is no method left to check the local user. Add `local` as a fallback: `aaa authentication login default group tacacs+ local`. Do not remove AAA. In the simulator edit the `default` list (named lists with `login authentication <list>` on the vty lines are not supported here).'
   cause: With `aaa new-model` the vty lines use the default login method list, which here is `group tacacs+` only. The TACACS+ server does not exist yet, so authentication has no answer, and because `local` is not in the list the switch never falls back to the username database. The local `admin` account is therefore never consulted. A method list tries its methods in order and moves on only on an error (such as an unreachable server), so appending `local` keeps TACACS+ as the primary source and keeps the account usable as a break-glass login.
   find: 'Keys, transport and reachability are fine (the connection is accepted), so the failure is in authentication. `show running-config | include aaa` shows `aaa new-model` and a default list with a single method. The line `login local` is not what matters once AAA is on: the lines use the method list. The fix keeps AAA and adds `local` at the end of the list. Reading the whole list before changing it avoids the lockout on the console too, because the default list applies to every line, including the console.'
   solution:

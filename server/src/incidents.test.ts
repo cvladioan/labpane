@@ -27,6 +27,13 @@ for (const inc of incidentDefs().values()) {
     assert.ok(inc.minutes >= 5 && inc.minutes <= 45, 'minutes');
     assert.ok(inc.ticket?.length > 80, 'ticket too short');
     assert.equal(inc.hints?.length, 3, 'exactly 3 hints, vaguest first');
+    // An unquoted ": " or ", " in YAML turns a hint into a mapping or splits a check label.
+    for (const h of inc.hints) assert.equal(typeof h, 'string', `hint is not plain text: ${JSON.stringify(h)}`);
+    for (const c of inc.checks) {
+      const extra = Object.keys(c).filter((k) => !['node', 'command', 'expect', 'absent', 'label'].includes(k));
+      assert.deepEqual(extra, [], `check "${c.label}" has stray keys (quote the label)`);
+      assert.equal(typeof c.label, 'string', 'check label');
+    }
     assert.ok(inc.cause?.length > 40 && inc.find?.length > 40, 'cause and find');
     assert.ok(inc.checks?.length >= 2, 'at least 2 checks');
     assert.ok(Object.keys(inc.solution ?? {}).length, 'solution');

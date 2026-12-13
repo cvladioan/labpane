@@ -128,7 +128,7 @@ incidents:
   - {node: PC4, command: ping 10.2.2.10, expect: 'Received = [1-4]', label: Engineering (PC4) still works}
   - {node: SW2, command: show interfaces trunk, expect: 'Po1\s+on\s+802\.1q\s+trunking\s+(1|10)\s*$', label: Po1 on SW2 is still an 802.1Q trunk}
   - {node: SW1, command: show interfaces trunk, expect: 'Po1\s+on\s+802\.1q\s+trunking\s+(1|10)\s*$', label: Po1 on SW1 is still an 802.1Q trunk}
-  - {node: SW2, command: show interfaces trunk, expect: 'Po1\s+10,20,99\s*$', label: The allowed VLAN list on SW2 Po1 is unchanged (10,20,99)}
+  - {node: SW2, command: show interfaces trunk, expect: 'Po1\s+10,20,99\s*$', label: "The allowed VLAN list on SW2 Po1 is unchanged (10,20,99)"}
   hints:
   - Allowed lists are identical and one VLAN of the same trunk is broken while the others work. Something besides the allowed list has to match on both ends of a trunk, and the console log may already say what.
   - '`show interfaces trunk` on SW1 and on SW2: compare the last column (Native vlan). Also look for `%CDP-4-NATIVE_VLAN_MISMATCH` in `show logging`.'
@@ -268,9 +268,9 @@ incidents:
   - Every VLAN lost its gateway at once and the switches are healthy, so look at what all the router's gateways have in common.
   - '`show ip interface brief` on R1: what is the status of G0/0 itself, and what does that do to G0/0.10, G0/0.20 and G0/0.99?'
   - The physical interface G0/0 is administratively down, which takes every subinterface with it. Use `no shutdown` under `interface g0/0`.
-  cause: The parent interface G0/0 on R1 was left in `shutdown` after the maintenance window. Subinterfaces depend on their parent. When G0/0 is administratively down, G0/0.10, G0/0.20 and G0/0.99 go down/down although their IP addresses and encapsulations are perfectly configured. Every VLAN therefore loses its default gateway, while traffic inside a VLAN (even across the Po1 trunk) is switched without the router and keeps working.
+  cause: The parent interface G0/0 on R1 was left in `shutdown` after the maintenance window. Subinterfaces depend on their parent. When G0/0 is administratively down, G0/0.10, G0/0.20 and G0/0.99 are down too (administratively down on real IOS, down/down in the simulator) although their IP addresses and encapsulations are perfectly configured. Every VLAN therefore loses its default gateway, while traffic inside a VLAN (even across the Po1 trunk) is switched without the router and keeps working.
   find: >-
-    Same-VLAN pings work and every gateway fails, and `show interfaces status` on SW1 shows Gi0/1 (the uplink to R1) as notconnect, so go to the router. `show ip interface brief` on R1 shows G0/0 "administratively down" and all three subinterfaces down/down, with the right addresses; `show running-config interface g0/0` has the `shutdown` line. The server link G0/1 is still up, which tells you R1 itself is fine. A walk of a ping from PC1 to 192.168.10.1 shows the ARP request stopping at SW1, because its uplink toward R1 is down and the frame has nowhere to go.
+    Same-VLAN pings work and every gateway fails, and `show interfaces status` on SW1 shows Gi0/1 (the uplink to R1) as notconnect, so go to the router. `show ip interface brief` on R1 shows G0/0 "administratively down" and all three subinterfaces down too (shown as administratively down on real IOS, down/down in the simulator), with the right addresses; `show running-config interface g0/0` has the `shutdown` line. The server link G0/1 is still up, which tells you R1 itself is fine. A walk of a ping from PC1 to 192.168.10.1 shows the ARP request stopping at SW1, because its uplink toward R1 is down and the frame has nowhere to go.
   solution:
     R1: [configure terminal, interface g0/0, no shutdown, end]
   walk: {from: PC1, to: 192.168.10.1}
@@ -369,7 +369,7 @@ incidents:
     **From:** Anna (Desktop support)
     **Subject:** HR PC2 isolated after the pilot, strange TTL expired from the router
 
-    After a pilot test on DSW1 last week (a test PC was plugged into the HR port in a separate VLAN), HR PC2 (192.168.20.12) cannot ping anything, not even its gateway 192.168.20.1. PC1 (Sales, 192.168.10.11) gets to the internet (8.8.8.8) without trouble. When PC1 pings PC2, it does not time out but returns "TTL expired in transit" from 10.0.0.2, which is R1, our upstream router. The SVIs were configured from the design document and `ip routing` is on. Please do not add static routes, we want the real fix.
+    After a pilot test on DSW1 last week, HR PC2 (192.168.20.12) cannot ping anything, not even its gateway 192.168.20.1. PC1 (Sales, 192.168.10.11) gets to the internet (8.8.8.8) without trouble. When PC1 pings PC2, it does not time out but returns "TTL expired in transit" from 10.0.0.2, which is R1, our upstream router. The SVIs were configured from the design document and `ip routing` is on. Please do not add static routes, we want the real fix.
   config:
     DSW1:
     - ip routing
@@ -511,7 +511,7 @@ incidents:
   cause: >-
     The "interface clean-up" on SW2 put `switchport mode access` on the port-channel interface itself. LACP only cares that the members agree with each other, so Po1 still bundles Fa0/23 and Fa0/24 and shows (SU), but a bundle in access mode carries a single VLAN untagged. SW1's end is still an 802.1Q trunk, so VLAN 10, 20 and 99 tagged frames from SW1 are not understood by SW2 and SW2's untagged frames land in SW1's native VLAN 1. The whole second floor is cut off from the router and the server although every layer 1 and bundling indicator is green.
   find: >-
-    `show etherchannel summary` is healthy on both switches, so look at what the bundle carries. `show interfaces trunk` on SW1 lists Po1 as trunking, but on SW2 it lists nothing. `show interfaces port-channel 1 switchport` on SW2 shows Administrative Mode static access, and `show running-config interface port-channel 1` has the `switchport mode access` line. Switch ports in a bundle inherit their layer 2 mode from the port-channel interface, so fix it there and not on the members. A walk of a ping from PC4 to the server shows the frame leaving SW2 untagged on Po1.
+    `show etherchannel summary` is healthy on both switches, so look at what the bundle carries. `show interfaces trunk` on SW1 lists Po1 as trunking, but on SW2 it lists nothing. `show interfaces port-channel 1 switchport` on SW2 shows Administrative Mode static access, and `show running-config interface port-channel 1` has the `switchport mode access` line. Switch ports in a bundle inherit their layer 2 mode from the port-channel interface, so fix it there and not on the members. A walk of a ping from PC4 to the server shows the frame leaving SW2 untagged on Po1. This is the "bundle healthy, mode wrong" variant: unlike a simple access-mode uplink, the bundling indicators are all green, so the fault is only visible in the trunk and switchport views of the port-channel.
   solution:
     SW2: [configure terminal, interface port-channel 1, switchport mode trunk, end]
     PC3: [ipconfig /renew]

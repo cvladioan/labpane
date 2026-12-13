@@ -32,7 +32,7 @@ incidents:
   - SW3 was given a lower bridge priority (4096) than the two core switches (8192 and 16384). Remove it with `no spanning-tree vlan 10,20 priority` on SW3 (it returns to 32768) so that SW1 wins the election. Do not just disable spanning tree.
   cause: SW3, the access closet switch, carries `spanning-tree vlan 10,20 priority 4096`, the lowest bridge priority in the network, so it wins the root election in both VLANs. Both core switches then use their direct link to SW3 as root port, and the SW1-SW2 link, where SW2 is the one with the worse bridge ID, is the one STP blocks. All core-to-core traffic is now forced through the small closet switch. Nothing is broken, which is why users still work; the tree is simply anchored in the wrong place.
   find: >-
-    Compare `show spanning-tree vlan 10` on the three switches. The Root ID block is identical everywhere and only SW3 prints "This bridge is the root". On SW2 the port toward SW1 (Gi0/1) is Altn BLK and the root port is Gi0/2 toward SW3. `show spanning-tree root` shows the same root for every VLAN. `show running-config | include spanning-tree` on SW3 reveals the priority 4096 line. Priorities are only compared with each other, so whoever has the lowest wins, and a closet switch should never be the lowest. Removing the line is the clean fix; raising SW3 to 61440 also works.
+    Compare `show spanning-tree vlan 10` on the three switches. The Root ID block is identical everywhere and only SW3 prints "This bridge is the root". On SW2 the port toward SW1 (Gi0/1) is Altn BLK and the root port is Gi0/2 toward SW3. `show spanning-tree root` shows the same root for every VLAN. `show running-config | include spanning-tree` on SW3 reveals the priority 4096 line. Priorities are only compared with each other, so whoever has the lowest wins, and a closet switch should never be the lowest. Removing the line is the clean fix; raising SW3 to 61440 also works. The closet must not keep a better priority than SW2.
   solution:
     SW3: [configure terminal, 'no spanning-tree vlan 10,20 priority', end]
   walk: {from: PC1, to: 192.168.10.12}
@@ -66,7 +66,7 @@ incidents:
   - SW1''s priority line covers VLANs 1 and 10 but not VLAN 20, so VLAN 20 falls to the next best bridge, SW2. Add `spanning-tree vlan 20 priority 8192` on SW1 (or use `spanning-tree vlan 10,20 priority 8192`). Keep SW2 as it is.
   cause: "SW1 was configured with `spanning-tree vlan 1,10 priority 8192`, probably copied from an old template that covered the default VLAN and the first data VLAN. VLAN 20 on SW1 therefore still has the default priority 32768, while SW2 has the backup priority 16384 for both VLANs. Spanning tree elects the root per VLAN, so SW2 wins in VLAN 20 and SW1 in VLAN 10. SW1 is therefore not the root in the voice VLAN: in VLAN 20 it reaches the backup root SW2 directly, so voice between the SW1 side and the SW3 closet is forced through SW2 (the SW1-SW3 link is blocked at one of its ends)."
   find: >-
-    Per-VLAN trees are easy to miss when you only look at one VLAN. `show spanning-tree vlan 20` on SW1 shows "Root ID Priority 16404" with a cost and a root port, so SW1 is not the root there. `show spanning-tree root` gives a one-line summary per VLAN and shows two different root addresses. `show running-config` on SW1 shows `spanning-tree vlan 1,10 priority 8192`: VLAN 20 is missing from the list. In production use `spanning-tree vlan 10,20 root primary` or an explicit list that matches `show vlan brief`.
+    Per-VLAN trees are easy to miss when you only look at one VLAN. `show spanning-tree vlan 20` on SW1 shows "Root ID Priority 16404" with a cost and a root port, so SW1 is not the root there. `show spanning-tree root` gives a one-line summary per VLAN and shows two different root addresses. `show running-config` on SW1 shows `spanning-tree vlan 1,10 priority 8192`: VLAN 20 is missing from the list. In production use an explicit list that matches `show vlan brief`, or apply the macro to a switch that has no priority line yet (on a switch that already holds a lower priority the `root primary` macro can raise it).
   solution:
     SW1: [configure terminal, spanning-tree vlan 20 priority 8192, end]
   walk: {from: PC1, to: 192.168.10.12}
@@ -104,7 +104,7 @@ incidents:
   - Gi0/1 on SW3 has a hand-set `spanning-tree cost 600` (a leftover from the fibre test) so the path through SW2 (4 + 4) is cheaper than the direct link (600). Remove it with `no spanning-tree cost` under `interface gi0/1`.
   cause: During the fibre test somebody raised the STP port cost of SW3 Gi0/1 to 600 to push traffic off the link and never removed it. SW3 then compares the direct path to the root (cost 600) with the path via SW2 (4 + 4 = 8) and chooses SW2, so Gi0/2 becomes the root port and Gi0/1 becomes an alternate (blocking) port. The link is healthy and up, but spanning tree will not forward on it, which is why it looks empty while everything else is busy.
   find: >-
-    `show spanning-tree vlan 10` on SW3 shows Gi0/1 as Altn BLK with Cost 600 where the identical Gi0/2 shows cost 4. `show running-config interface gi0/1` shows the manual `spanning-tree cost 600`. A cost that does not match the interface speed (4 for 1 Gbps) is the giveaway. After removing it, the root port moves back to the direct link and SW3's port toward SW2 is the one that blocks (SW2 has the better bridge ID on that link).
+    `show spanning-tree vlan 10` on SW3 shows Gi0/1 as Altn BLK with Cost 600 where the identical Gi0/2 shows cost 4. `show running-config interface gi0/1` shows the manual `spanning-tree cost 600`. A cost that does not match the interface speed (4 for 1 Gbps) is the giveaway. The interface-wide form `spanning-tree cost N` applies to every VLAN; the lesson's `spanning-tree vlan 10 cost N` is per VLAN. After removing it, the root port moves back to the direct link and SW3's port toward SW2 is the one that blocks (SW2 has the better bridge ID on that link).
   solution:
     SW3: [configure terminal, interface gi0/1, no spanning-tree cost, end]
   walk: {from: PC2, to: 192.168.10.11}
@@ -120,7 +120,7 @@ incidents:
     **From:** Priya (Service desk)
     **Subject:** Monthly STP audit: SW2 is the root bridge, SW1 is not
 
-    Last week we rolled out the "STP root bridge" standard to the two core switches, one engineer per switch. SW1 is documented as the primary root and SW2 as the standby for VLANs 10 and 20. Everything works, PC1 and PC2 reach each other, but tonight's audit script reports SW2 as the root bridge for both VLANs and SW1 as a normal non-root bridge. Both core switches show a root-bridge line in their configuration and nobody has touched SW3.
+    Last week we rolled out the "STP root bridge" standard to the two core switches, one engineer per switch. SW1 is documented as the primary root and SW2 as the standby for VLANs 10 and 20. Everything works, PC1 and PC2 reach each other, but tonight's audit script reports SW2 as the root bridge for both VLANs and SW1 as a normal non-root bridge. Nobody has touched SW3.
   config:
     SW1:
     - spanning-tree vlan 10,20 root secondary
@@ -139,9 +139,9 @@ incidents:
   - Both core switches carry a root-bridge command, so one of them must not be doing what you expect. Compare the bridge priority numbers of SW1 and SW2.
   - '`show spanning-tree root` or `show spanning-tree vlan 10` on SW1 and SW2: compare the Bridge ID priority of the two core switches (priority plus VLAN number), then `show running-config | include spanning-tree` on both.'
   - The macros `root primary` and `root secondary` are stored as plain priorities, 24576 and 28672. SW1 got the secondary macro (28672) and SW2 the primary one (24576), so SW2 wins. Make SW1 the primary with `spanning-tree vlan 10,20 root primary` (it picks a value below the current root), or give it an explicit lower priority such as 8192.
-  cause: The two core switches were configured with the right macro but on the wrong box, so SW1 has `spanning-tree vlan 10,20 root secondary` (priority 28672) and SW2 has `spanning-tree vlan 10,20 root primary` (priority 24576). The bridge with the lowest priority wins the election, so SW2 is the root in both VLANs and SW1 is only second best. Traffic still flows, but not along the designed tree, and a failure of SW2 forces a root change in the middle of the network. Both switches show a root line in their configuration, which makes the review look correct at a glance. Only the resulting priorities, 28682 against 24586, show the swap.
+  cause: The two core switches were configured with the right macro but on the wrong box, so SW1 has `spanning-tree vlan 10,20 root secondary` (priority 28672) and SW2 has `spanning-tree vlan 10,20 root primary` (priority 24576). The bridge with the lowest priority wins the election, so SW2 is the root in both VLANs and SW1 is only second best. Traffic still flows, but not along the designed tree, and a failure of SW2 forces a root change in the middle of the network. Both switches have a priority line below the default and the commands were each correct for some switch, so a review of the change tickets looks fine; only the resulting priorities, 28682 against 24586, show the swap.
   find: >-
-    `show spanning-tree vlan 10` on SW1 prints a Root ID with priority 24586 and a root port, and its own Bridge ID priority 28682, so SW1 is not the root; SW2 prints "This bridge is the root" with priority 24586. The running configuration does not keep the macro, it shows the result, `spanning-tree vlan 10,20 priority 28672` on SW1 and `priority 24576` on SW2, which is what the audit script should compare. Fix SW1 with `root primary` (IOS picks 4096 below the current root if 24576 would not win) or an explicit priority below SW2's. Raising SW2's priority above SW1's would also pass, but then the standby role is lost, so the preferred fix is on SW1.
+    `show spanning-tree vlan 10` on SW1 prints a Root ID with priority 24586 and a root port, and its own Bridge ID priority 28682, so SW1 is not the root; SW2 prints "This bridge is the root" with priority 24586. The running configuration does not keep the macro, it shows the result, `spanning-tree vlan 10,20 priority 28672` on SW1 and `priority 24576` on SW2, which is what the audit script should compare. Fix SW1 with `root primary`, which sets 24576, or 4096 below the current root priority if that root is at or below 24576 (here SW1 ends at 20480), or with an explicit priority below SW2's. Raising SW2 to 36864 passes the checks but leaves SW3 (32768) as the better standby, so fix SW1.
   solution:
     SW1: [configure terminal, 'spanning-tree vlan 10,20 root primary', end]
   walk: {from: PC1, to: 192.168.10.12}
@@ -174,7 +174,7 @@ incidents:
   - {node: SW1, command: show spanning-tree vlan 20, expect: This bridge is the root, absent: true, label: SW1 is no longer the root for VLAN 20}
   hints:
   - Both switches have a priority line for both VLANs, so compare the numbers. What happens when the priority values are equal?
-  - Compare the full Bridge ID of SW1 and SW2 in VLAN 20: what decides when the priority is equal?
+  - 'Compare the full Bridge ID of SW1 and SW2 in VLAN 20: what decides when the priority is equal?'
   - SW1 and SW2 both have priority 8192 in VLAN 20, so the lower MAC address (SW1) wins the tie and becomes root. Make SW2 strictly better in VLAN 20, for example `spanning-tree vlan 20 priority 4096` on SW2, and leave SW1 at 8192 as the backup (raising SW1 to 16384 in VLAN 20 works too).
   cause: Both core switches have priority 8192 in VLAN 20. A bridge ID is the priority plus the MAC address, so with equal priorities the lower MAC address decides, and SW1 has the lower MAC. SW1 therefore wins both VLANs, and SW3's root port is the SW1 link for VLAN 10 and VLAN 20, so the SW2 uplink carries no VLAN 20 at all (it is the alternate port there). The design only works when each core switch has a strictly lower priority than its partner in its own VLAN.
   find: >-
@@ -214,7 +214,7 @@ incidents:
   - Slow failover on only one side usually means one device behaves differently from the others. What could differ between the three switches?
   - '`show spanning-tree summary` prints "Switch is in ... mode" on each switch. Compare SW1, SW2 and SW3.'
   - SW3 is still in the default `pvst` mode. Rapid PVST+ falls back to 802.1D timers on every port facing a PVST+ switch. On SW3 enter `spanning-tree mode rapid-pvst`.
-  cause: SW3 never got `spanning-tree mode rapid-pvst`. It still runs classic PVST+ (802.1D) while SW1 and SW2 run Rapid PVST+. The two interoperate, but each port facing the classic switch falls back to legacy 802.1D behaviour, so no proposal and agreement handshake and no fast alternate port promotion. A port that has to start forwarding goes through listening and learning (15 s each), and an indirect failure waits for max age (20 s), which explains the 30 to 50 seconds. A link between two Rapid PVST+ switches negotiates in about a second; here every path ends on a port facing SW3, which does not speak the handshake.
+  cause: SW3 never got `spanning-tree mode rapid-pvst`. It still runs classic PVST+ (802.1D) while SW1 and SW2 run Rapid PVST+. The two interoperate, but each port facing the classic switch falls back to legacy 802.1D behaviour, so no proposal and agreement handshake and no fast alternate port promotion. A port that has to start forwarding goes through listening and learning (15 s each), and so a direct failure takes about 30 s; an indirect failure adds max age (20 s) on top. A link between two Rapid PVST+ switches negotiates in about a second; here every path ends on a port facing SW3, which does not speak the handshake.
   find: >-
     `show spanning-tree summary` on each switch prints the mode (pvst or rapid-pvst); only SW3 says pvst. `show spanning-tree vlan 10` on SW3 shows `protocol ieee` where the others show `protocol rstp`. On real hardware the neighbours also show the port Type as `P2p Peer(STP)` on the links toward the legacy switch. The fix is one global command on SW3, and no reload is needed.
   solution:
@@ -330,8 +330,8 @@ incidents:
   baseCheck: false
   checks:
   - {node: SW3, command: show spanning-tree vlan 10, expect: 'Gi0/1\s+Root FWD\s+4\b', label: SW3 root port is the direct Gi0/1 link with cost 4}
-  - {node: SW1, command: show interfaces status, expect: 'Gi0/2\s+connected\s+trunk\s+a-full\s+a-1000', label: SW1 Gi0/2 negotiates 1000 Mb again}
-  - {node: SW3, command: show interfaces status, expect: 'Gi0/1\s+connected\s+trunk\s+a-full\s+a-1000', label: SW3 Gi0/1 negotiates 1000 Mb again}
+  - {node: SW1, command: show interfaces status, expect: 'Gi0/2\s+connected\s+trunk\s+\S*full\s+\S*1000', label: SW1 Gi0/2 runs at 1000 Mb full duplex again}
+  - {node: SW3, command: show interfaces status, expect: 'Gi0/1\s+connected\s+trunk\s+\S*full\s+\S*1000', label: SW3 Gi0/1 runs at 1000 Mb full duplex again}
   - {node: SW3, command: show spanning-tree summary, expect: Switch is in rapid-pvst mode, label: SW3 still runs Rapid PVST+}
   hints:
   - The spanning tree prefers cheaper paths, and the default port cost is derived from something about the link. Which of SW3's two uplinks costs more, and why?
@@ -416,12 +416,12 @@ incidents:
   hints:
   - No port is down and none is err-disabled, but the switch still sees nothing. Look at the spanning tree port states on SW2 and not at the link states.
   - '`show spanning-tree vlan 10` on SW2: look at the Sts column and the Type column of the uplinks. Then `show running-config interface gi0/1`.'
-  - Root guard was enabled on SW2''s two uplinks, which face the real root. Root guard blocks any port that receives a superior BPDU, and the root''s BPDUs are always superior to SW2''s. Remove it with `no spanning-tree guard root` under `interface range gi0/1 - 2`.
+  - 'Root guard was enabled on SW2''''s two uplinks, which face the real root. Root guard blocks any port that receives a superior BPDU, and the root''''s BPDUs are always superior to SW2''''s. Root guard belongs on SW2 Gi0/2 (facing the closet); only the uplink to the root, Gi0/1, must lose it: `no spanning-tree guard root` under `interface gi0/1`. Removing it from both also passes.'
   cause: Root guard (`spanning-tree guard root`) was put on SW2 Gi0/1 and Gi0/2. Root guard belongs on designated ports that face switches which must never become root. SW2's uplinks face the real root (SW1, and SW3 which relays SW1's BPDUs), so every BPDU that arrives there is superior to SW2's own. Gi0/1 goes root-inconsistent first because it receives SW1's superior BPDU; SW3's alternate port then becomes designated and relays the same superior BPDU, so Gi0/2 follows. Both ports end up in the root-inconsistent state (BKN, ROOT_Inc), where they discard everything. The ports stay physically up, so no link or err-disable alarm fires, but SW2 has no path to the root or to the rest of the network and its closet is isolated.
   find: >-
-    `show spanning-tree vlan 10` on SW2 prints both uplinks as BKN* with the flag *ROOT_Inc, and the log has %SPANTREE-2-ROOTGUARD_BLOCK messages. Unlike BPDU guard, root guard does not err-disable, so `show interfaces status err-disabled` is empty, which is the trap. `show running-config interface gi0/1` shows `spanning-tree guard root`. The guard has to go where the switches below must not take over, not on the ports that lead up to the root.
+    `show spanning-tree vlan 10` on SW2 prints both uplinks as BKN* with the flag *ROOT_Inc, and the log has %SPANTREE-2-ROOTGUARD_BLOCK messages. Unlike BPDU guard, root guard does not err-disable, so `show interfaces status err-disabled` is empty, which is the trap. `show running-config interface gi0/1` shows `spanning-tree guard root`. The guard belongs on designated ports toward switches that must not take over, such as SW2 Gi0/2 facing the closet; only the port that leads up to the root, Gi0/1, must lose it. Removing it from both also passes.
   solution:
-    SW2: [configure terminal, interface range gi0/1 - 2, no spanning-tree guard root, end]
+    SW2: [configure terminal, interface gi0/1, no spanning-tree guard root, end]
   walk: {from: PC1, to: 192.168.10.12}
 
 - id: portfast-trunk-between-switches
@@ -433,7 +433,7 @@ incidents:
   start: SW2
   ticket: |
     **From:** Dave (Network admin)
-    **Subject:** Whole VLAN 10 stutters for a few seconds when the SW2-SW3 cable is re-plugged
+    **Subject:** Whole VLAN 10 stutters for a moment when the SW2-SW3 cable is re-plugged
 
     Whenever someone plugs the cable between SW2 and SW3 back in (or the link flaps), VLAN 10 goes crazy for a moment: pings between PC1 and PC2 fail, both switches log MAC addresses moving between ports, and the broadcast counters spike. Then everything settles by itself. In steady state all is well, `show spanning-tree` looks normal on all three switches and PC1 reaches PC2. The user ports on SW2 and SW3 are fine and PortFast is on them. The link is a normal Gigabit trunk. Please find the configuration that makes link-up unsafe, we cannot wait for the next flap to prove it.
   config:

@@ -93,7 +93,7 @@ incidents:
   - {node: BR, command: show ip ospf neighbor, expect: FULL, label: BR has a full OSPF adjacency with HQ}
   - {node: HQ, command: show ip ospf interface g0/2, expect: 'Network Type POINT_TO_POINT', label: HQ keeps the point-to-point standard on the WAN link}
   - {node: BR, command: show ip ospf interface g0/1, expect: 'Network Type POINT_TO_POINT', label: BR now follows the same standard}
-  - {node: BR, command: show ip route, expect: '^S', absent: true, label: The branch has no static routes, OSPF carries the routes}
+  - {node: BR, command: show ip route, expect: '^S', absent: true, label: "The branch has no static routes, OSPF carries the routes"}
   hints:
   - The link works at layer 2 and 3, and the change was made on one side only. Which OSPF interface parameters describe how the link behaves, not just who is on it?
   - Compare `show ip ospf interface` for the WAN interface on both routers, looking at "Network Type" and the "State" line (DR/BDR or P2P). `show ip route ospf` on BR is empty.
@@ -130,7 +130,7 @@ incidents:
   hints:
   - The priority is only used in the election, and only on the interface that takes part in it. Which interface of R1 carries the command?
   - '`show running-config | section interface` on R1: where is `ip ospf priority 100`? Then `show ip ospf interface g0/0` for the real priority. Once that is fixed, remember that OSPF does not pre-empt an existing DR.'
-  - 'The priority sits on Loopback0 instead of G0/0: move it to `interface g0/0` (and remove it from the loopback). Moving it is not enough, because the DR does not pre-empt: restart OSPF (`clear ip ospf process`) on the current DR and then on the BDR.'
+  - Move the priority to g0/0. The DR does not pre-empt, so restart OSPF on the current DR and then on the BDR.
   cause: The `ip ospf priority 100` command was entered on interface Loopback0, which never takes part in a DR election, so G0/0 kept the default priority 1 and nothing changed. Even after the command is put on the right interface, the running election does not change, because OSPF DR election is not pre-emptive. R4 (highest router ID among equal priorities) won the first election and keeps the DR role until it fails or the process is restarted on the DR and BDR.
   find: '`show ip ospf interface g0/0` on R1 says "State DROTHER, Priority 1" and lists 4.4.4.4 as DR. `show running-config` on R1 shows `ip ospf priority 100` under interface Loopback0. Move the command to G0/0. Then the roles stay as they are, so force a new election: `clear ip ospf process` on R4 makes the BDR (R3) the DR and a new BDR is elected (R1, highest priority); repeat on R3 and R1 becomes the DR. Doing it one router at a time keeps the LAN partly working during the change.'
   solution:
@@ -161,7 +161,7 @@ incidents:
   - {node: R1, command: show ip ospf neighbor, expect: '10\.0\.12\.2[^\n]*\n[^\n]*10\.0\.13\.2|10\.0\.13\.2[^\n]*\n[^\n]*10\.0\.12\.2', label: R1 has adjacencies on both WAN links (R2 and R3)}
   - {node: R1, command: show ip route ospf, expect: '192\.168\.3\.0/24 \[110/2\] via 10\.0\.13\.2', label: R1 reaches the R3 LAN directly over the R1-R3 link}
   - {node: R1, command: show ip ospf interface brief, expect: 'Gi0/0\s+1\s+0\s', label: The R1 LAN interface still takes part in OSPF so its subnet is advertised}
-  - {node: R1, command: show ip protocols, expect: 'GigabitEthernet0/0', label: The R1 LAN interface is still passive}
+  - {node: R1, command: show ip protocols, expect: 'Passive Interface\(s\):[^\n]*\n(\s+\S+\n)*\s+GigabitEthernet0/0', label: The R1 LAN interface is still passive}
   - {node: R1, command: show ip protocols, expect: 'GigabitEthernet0/2', absent: true, label: The R1-R3 link is no longer passive}
   hints:
   - Passive interfaces are fine on LANs and are risky on router links. Which links of R1 can carry a neighbour, and are they all really used for OSPF?
@@ -227,7 +227,7 @@ incidents:
   - {node: PC3, command: curl http://www.example.com, expect: It works, label: Branch PC3 opens www.example.com}
   - {node: BR, command: show ip ospf neighbor, expect: FULL, label: BR has a full OSPF adjacency with HQ}
   - {node: BR, command: show ip protocols, expect: 'Passive Interface\(s\):\s+GigabitEthernet0/0', label: The branch LAN interface is passive}
-  - {node: BR, command: show ip route, expect: '^S', absent: true, label: The branch has no static routes, OSPF carries the routes}
+  - {node: BR, command: show ip route, expect: '^S', absent: true, label: "The branch has no static routes, OSPF carries the routes"}
   hints:
   - The link pings, so layers 1 to 3 are fine, but there is no OSPF neighbour. Which OSPF setting stops a router from sending hellos on one interface while its subnet is still advertised?
   - '`show ip protocols` on BR lists the passive interfaces. Compare that list with the LAN port (G0/0) and the WAN port (G0/1).'
@@ -251,7 +251,7 @@ incidents:
     **From:** Helpdesk
     **Subject:** Branch lost HQ right after the firewall hardening
 
-    The security team applied an inbound filter on HQ's WAN port towards the branch ("only ping, web and DNS traffic from the branch LAN, the rest must go") during the change window. Since then PC3 cannot reach HQ or the internet. The line is up on both sides and the addresses are correct. On the branch router the neighbour looks odd, and HQ does not list the branch router at all.
+    The security team applied an inbound filter on HQ's WAN port towards the branch ("only ping and TCP/UDP traffic from the branch LAN, the rest must go") during the change window. Since then PC3 cannot reach HQ or the internet. The line is up on both sides and the addresses are correct. On the branch router the neighbour looks odd, and HQ does not list the branch router at all.
   config:
     HQ:
     - ip access-list extended BRANCH-IN
@@ -269,7 +269,7 @@ incidents:
   - {node: HQ, command: show access-lists BRANCH-IN, expect: 'permit tcp 192\.168\.2\.0', label: The existing security rules are still in the ACL}
   - {node: HQ, command: show access-lists BRANCH-IN, expect: 'permit ospf', label: OSPF (IP protocol 89) is permitted explicitly}
   - {node: HQ, command: show access-lists BRANCH-IN, expect: 'permit ip any any', absent: true, label: The ACL was not simply opened to everything}
-  - {node: BR, command: show ip route, expect: '^S', absent: true, label: The branch has no static routes, OSPF carries the routes}
+  - {node: BR, command: show ip route, expect: '^S', absent: true, label: "The branch has no static routes, OSPF carries the routes"}
   hints:
   - One side hears hellos, the other does not. What could filter traffic in only one direction of a link, without touching the OSPF configuration?
   - '`show ip ospf neighbor` on BR shows INIT, on HQ nothing. `show ip interface g0/2` on HQ shows an inbound access list. OSPF is not TCP, UDP or ICMP: what IP protocol number does it use, and does the list permit it?'

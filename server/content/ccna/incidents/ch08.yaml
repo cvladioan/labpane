@@ -18,7 +18,7 @@ incidents:
   - [PC3, ipconfig /release]
   - [PC3, ipconfig /renew]
   checks:
-  - {node: PC3, command: ipconfig, expect: 'IPv4 Address[ .]*: 192\.168\.10\.(1\d|[2-9]\d|1\d\d|2[0-4]\d)\s*$', label: PC3 gets an address from the Sales scope 192.168.10.0/24 (not .1-.9)}
+  - {node: PC3, command: ipconfig, expect: 'IPv4 Address[ .]*: 192\.168\.10\.(1\d|[2-9]\d|1\d\d|2[0-4]\d)\s*$', label: PC3 gets an address from the Sales scope 192.168.10.0/24 (not an excluded one)}
   - {node: PC3, command: 'curl http://www.corp.local', expect: It works, label: PC3 opens the intranet}
   - {node: R1, command: show running-config, expect: 'ip dhcp excluded-address 192\.168\.10\.1 192\.168\.10\.(9|[1-4]\d)\s*$', label: The infrastructure addresses at the bottom of the scope (.1 up to .9 or .49) stay excluded}
   - {node: R1, command: show running-config, expect: 'ip dhcp excluded-address 192\.168\.10\.1 192\.168\.10\.254', absent: true, label: The exclusion of the whole subnet is gone}
@@ -145,11 +145,11 @@ incidents:
   - {node: PC1, command: 'curl http://www.lab.local', expect: It works, label: PC1 still opens www.lab.local}
   baseCheck: false
   hints:
-  - The name server is reachable and the PCs use it successfully. What has to be switched on in the router itself before it sends a query for a name it does not know?
+  - The name server is reachable and the PCs use it successfully, yet R1 does not even send a query. What on R1 controls whether it asks DNS at all?
   - '`show running-config` on R1: read the global lines at the top and the ones that mention `ip name-server` or `domain`. Is the router allowed to do DNS lookups at all?'
   - 'The router has `no ip domain-lookup` (the usual lab and exam default that stops slow lookups after a typo). Turn it on with `ip domain-lookup` in global configuration mode, keep the `ip name-server 10.2.2.53` line, then `ping www.lab.local` again.'
   cause: 'R1 has the name server configured, but `no ip domain-lookup` is still in the configuration, so the router never sends a DNS query: it only knows names from its own `ip host` table and answers "Unrecognized host or address" for everything else. PC1 resolves names fine because it uses its own DNS client and the DHCP-supplied server. Many routers carry `no ip domain-lookup` on purpose, so that a mistyped command is not taken as a hostname to telnet to and the console does not hang for a minute; the side effect is that adding `ip name-server` alone is not enough.'
-  find: '`ping 10.2.2.80` works and `ping www.lab.local` fails at once, with no "domain server" line, so no query is sent; a broken name server would show `Translating "www.lab.local"...domain server (10.2.2.53)` and a timeout. PC1 resolving the name proves that the DNS server and the records are healthy. `show running-config` shows `ip name-server 10.2.2.53` together with `no ip domain-lookup`. Enable the lookup (`ip domain-lookup`); do not add static `ip host` entries as a shortcut, they would hide the problem and go stale.'
+  find: '`ping 10.2.2.80` works and `ping www.lab.local` fails at once, with no "domain server" line, so no query is sent (this simulator may still echo a `Translating` line first; the tell is that no `domain server (10.2.2.53)` line follows); a broken name server would show `Translating "www.lab.local"...domain server (10.2.2.53)` and a timeout. PC1 resolving the name proves that the DNS server and the records are healthy. `show running-config` shows `ip name-server 10.2.2.53` together with `no ip domain-lookup`. Enable the lookup (`ip domain-lookup`); do not add static `ip host` entries as a shortcut, they would hide the problem and go stale.'
   solution:
     R1: [configure terminal, ip domain-lookup, end]
   walk: {from: R1, to: www.lab.local, kind: dns}
@@ -268,7 +268,7 @@ incidents:
     **From:** Network operations
     **Subject:** P2: internet gone after the NAT change
 
-    Yesterday we switched the office from translating to the router's WAN address to using the public address block that our ISP assigned to us (203.0.113.0/29). Since then neither PC1 nor PC2 can reach anything on the internet (ping 8.8.8.8 fails, the web server WEB at 8.8.8.8 does not answer). The inside LAN is fine, R1 reaches the ISP at 198.51.100.2 without trouble, and NAT shows translations being created, so "NAT works" according to the change ticket. The ISP says our link is clean and that it routes our block to us.
+    Yesterday we switched the office from translating to the router's WAN address to using the public address block that our ISP assigned to us (203.0.113.0/29). Since then neither PC1 nor PC2 can reach anything on the internet (ping 8.8.8.8 fails and the web server at 8.8.8.8 does not answer). The inside LAN is fine, R1 reaches the ISP at 198.51.100.2 without trouble. The ISP says our link is clean and that it routes our block to us.
   config:
     R1:
     - interface g0/0
@@ -404,8 +404,8 @@ incidents:
   - {node: PC1, command: ping 10.9.9.9, expect: 'Received = [1-4]', label: PC1 reaches the server through the working router}
   - {node: PC2, command: ping 10.9.9.9, expect: 'Received = [1-4]', label: PC2 reaches the server}
   - {node: R2, command: show standby brief, expect: 'Gi0/0\s+1\s+100\s+P\s+Active\s+local', label: R2 is active because R1's priority fell below 100}
-  - {node: R1, command: show standby brief, expect: 'Gi0/0\s+1\s+\d{1,2}\s+P\s+Standby', label: R1 is standby with a lowered priority below 100 (tracking works, any big enough decrement)}
-  - {node: R1, command: show ip interface brief, expect: 'GigabitEthernet0/1\s+10\.1\.1\.1\s+YES manual administratively down', label: The cut uplink is left shut, the fix is in the HSRP config}
+  - {node: R1, command: show standby brief, expect: 'Gi0/0\s+1\s+\d{1,2}\s+P\s+Standby', label: "R1 is standby with a lowered priority below 100 (tracking works, any big enough decrement)"}
+  - {node: R1, command: show ip interface brief, expect: 'GigabitEthernet0/1\s+10\.1\.1\.1\s+YES manual administratively down', label: "The cut uplink is left shut, the fix is in the HSRP config"}
   baseCheck: false
   hints:
   - Tracking exists but did not change who is active. What number decides whether R1 or R2 is better, and what happens to it when the uplink fails?
@@ -501,7 +501,7 @@ incidents:
     - logging host 192.168.1.50
     - logging trap errors
   checks:
-  - {node: R1, command: show logging, expect: 'Trap logging: level (informational|notifications)', label: R1 sends messages of level 5 (notifications) and lower numbers to the server}
+  - {node: R1, command: show logging, expect: 'Trap logging: level (informational|notifications)', label: R1 sends level 5 or less (informational or notifications) to the server and not debugging}
   - {node: R1, command: show logging, expect: 'Logging to 192\.168\.1\.50', label: The syslog server address is still configured}
   - {node: LOG, command: syslog, expect: '%SYS-5-CONFIG_I', label: The server has received a config-change message from R1}
   baseCheck: false
@@ -573,7 +573,7 @@ incidents:
   baseCheck: false
   hints:
   - SSH uses a key pair that has to exist before the router will listen on port 22. What does the router need before it can create that key?
-  - 'The RSA key name is built from the hostname and the domain name. `show ip ssh` and `show running-config | include domain` on R1 tell you whether the domain exists and whether SSH is enabled.'
+  - '`show ip ssh` and `show crypto key mypubkey rsa` on R1: is SSH enabled and does a key pair exist? Then try `crypto key generate rsa` and read the message.'
   - 'Configure `ip domain-name lab.local` (the hostname R1 is already set), then `crypto key generate rsa modulus 2048`. Keep `transport input ssh` and `login local` on the VTY lines.'
   cause: 'SSH on IOS needs a hostname, a domain name and an RSA key pair. R1 has the user and the VTY settings, but no `ip domain-name`, and without a domain name `crypto key generate rsa` refuses to create the key (it asks for a domain name first). No keys means the SSH server is not enabled, so port 22 is closed and connections are refused, while ping and everything else work. The VTY and user configuration, which looks complete, is not the problem.'
   find: '`show ip ssh` on R1 says SSH is disabled, `show crypto key mypubkey rsa` shows no keys, and `show running-config` lacks `ip domain-name`. The attempt to generate keys prints "Please define a domain-name first". The order is: domain name, then keys. After `crypto key generate rsa modulus 2048` the router logs %SSH-5-ENABLED and `show ip ssh` shows SSH Enabled, version 1.99; consider `ip ssh version 2` too.'
