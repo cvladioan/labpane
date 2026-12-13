@@ -49,11 +49,7 @@ export const generators3: Record<string, { title: string; gen: (r: Rng) => Item 
           pairs: [['Ethernet destination MAC', 'ffff.ffff.ffff'], ['Ethernet source MAC', pcMac], ['Target IP (who has ...?)', target], ['Sender IP', pc]],
           explain: `The request is a broadcast (ffff.ffff.ffff) from ${pcMac}: "Who has ${target}? Tell ${pc}". Every device on the LAN reads it; only ${target} answers.`,
         },
-        one(r, 'How does the reply travel back?', `Unicast from ${local ? dstMac : gwMac} straight to ${pcMac}`, [
-          ['As a broadcast to everyone', 'Only the request is broadcast. The owner of the IP already knows who asked, so it replies unicast.'],
-          [`Unicast from ${pcMac} to itself`, 'The reply comes FROM the device that owns the target IP, back TO PC1.'],
-          ['It is not needed: the switch answers', 'Switches do not answer ARP for hosts; the device that owns the IP does.'],
-        ], `The owner of ${target} replies unicast to PC1's MAC. PC1 caches ${target} -> ${local ? dstMac : gwMac} and sends the ping${local ? '' : ' to the gateway\'s MAC, with the destination IP still ' + dst}.`),
+        short(`The ARP reply comes back. What is its SOURCE MAC? (Cisco notation)`, 'text', [local ? dstMac : gwMac], `The owner of ${target} answers, unicast, from its own MAC ${local ? dstMac : gwMac} straight to ${pcMac}. PC1 caches ${target} -> ${local ? dstMac : gwMac} and sends the ping${local ? '' : ` to that MAC, with the destination IP still ${dst}`}.`),
       ], { level: 2, shape: 'predict', concept: 'arp-process', tags: ['arp'] });
     },
   },
