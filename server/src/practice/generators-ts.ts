@@ -385,14 +385,15 @@ Default Gateway . . : ${fault === 'gw-global' ? `${pfx}::99` : 'fe80::1'}`}`;
     gen: (r) => {
       const port = `Gi0/${r.int(2, 24)}`;
       const c = r.pick([
-        { log: `%PM-4-ERR_DISABLE: psecure-violation error detected on ${port}, putting ${port} in err-disable state`, right: 'Port security saw too many or unknown MACs (violation mode shutdown)' },
-        { log: `%SPANTREE-2-BLOCK_BPDUGUARD: Received BPDU on port ${port} with BPDU Guard enabled. Disabling port.`, right: 'BPDU guard: a switch was plugged into a PortFast edge port' },
-        { log: `%PM-4-ERR_DISABLE: link-flap error detected on ${port}, putting ${port} in err-disable state`, right: 'The link went up and down too often (bad cable/NIC)' },
-        { log: `%PM-4-ERR_DISABLE: dhcp-rate-limit error detected on ${port}, putting ${port} in err-disable state`, right: 'Too many DHCP packets: DHCP snooping rate limit exceeded (possible starvation attack)' },
-        { log: `%PM-4-ERR_DISABLE: arp-inspection error detected on ${port}, putting ${port} in err-disable state`, right: 'DAI rate limit exceeded: too many ARP packets on an untrusted port' },
+        { log: `%PM-4-ERR_DISABLE: psecure-violation error detected on ${port}, putting ${port} in err-disable state`, right: 'Port security saw too many or unknown MACs (violation mode shutdown)', cause: 'psecure-violation' },
+        { log: `%SPANTREE-2-BLOCK_BPDUGUARD: Received BPDU on port ${port} with BPDU Guard enabled. Disabling port.`, right: 'BPDU guard: a switch was plugged into a PortFast edge port', cause: 'bpduguard' },
+        { log: `%PM-4-ERR_DISABLE: link-flap error detected on ${port}, putting ${port} in err-disable state`, right: 'The link went up and down too often (bad cable/NIC)', cause: 'link-flap' },
+        { log: `%PM-4-ERR_DISABLE: dhcp-rate-limit error detected on ${port}, putting ${port} in err-disable state`, right: 'Too many DHCP packets: DHCP snooping rate limit exceeded (possible starvation attack)', cause: 'dhcp-rate-limit' },
+        { log: `%PM-4-ERR_DISABLE: arp-inspection error detected on ${port}, putting ${port} in err-disable state`, right: 'DAI rate limit exceeded: too many ARP packets on an untrusted port', cause: 'arp-inspection' },
       ]);
-      if (r.next() < 0.3) return mcq(r, `${block(c.log)}\nYou fixed the cause. How do you bring ${port} back by hand?`, '`shutdown` then `no shutdown` on the interface', ['`no errdisable` on the interface', '`clear port-security`', 'Reload the switch, there is no other way'], 'Or configure automatic recovery: errdisable recovery cause <cause> + errdisable recovery interval.', ['l2-security']);
-      return mcq(r, `${block(c.log)}\nWhat caused this?`, c.right, ['Port security saw too many or unknown MACs (violation mode shutdown)', 'BPDU guard: a switch was plugged into a PortFast edge port', 'The link went up and down too often (bad cable/NIC)', 'Too many DHCP packets: DHCP snooping rate limit exceeded (possible starvation attack)', 'DAI rate limit exceeded: too many ARP packets on an untrusted port'], `${c.right}. Fix the cause first, then shut/no shut (or errdisable recovery).`, ['l2-security']);
+      if (r.next() < 0.3) return { type: 'short', kind: 'text', shape: 'fix', concept: 'ts-errdisable', tags: ['l2-security'], prompt: `${block(c.log)}\nYou fixed the cause. Which global command makes the switch bring such ports back by itself after a timer?`, answer: [`errdisable recovery cause ${c.cause}`], explain: `errdisable recovery cause ${c.cause} (with errdisable recovery interval, default 300 s) re-enables the port automatically. By hand: shutdown, then no shutdown on the interface. If the cause is still there, the port goes err-disabled again.` };
+      const q = mcq(r, `${block(c.log)}\nWhat caused this?`, c.right, ['Port security saw too many or unknown MACs (violation mode shutdown)', 'BPDU guard: a switch was plugged into a PortFast edge port', 'The link went up and down too often (bad cable/NIC)', 'Too many DHCP packets: DHCP snooping rate limit exceeded (possible starvation attack)', 'DAI rate limit exceeded: too many ARP packets on an untrusted port'], `${c.right}. Fix the cause first, then shut/no shut (or errdisable recovery).`, ['l2-security']);
+      return { ...q, fixCmd: { prompt: `You removed the cause. Which global command makes the switch recover ports err-disabled for this reason by itself?`, answer: [`errdisable recovery cause ${c.cause}`] } } as typeof q;
     },
   },
   'fhrp-standby': {

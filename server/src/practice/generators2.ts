@@ -301,7 +301,20 @@ ${proto} ${(inGlobal + ':' + gp).padEnd(22)}${(inLocal + ':' + lp).padEnd(22)}${
         protect: 'Frames from the new MAC are dropped silently (no log, no counter)',
       };
       const right = violated ? res[mode] : 'Nothing: all MACs are within the maximum and are learned';
-      return mcq(r, `${block(cfg)}\n\n${seen} different devices (MACs) send frames on ${intf} through a small hub. What happens when the ${seen === 1 ? 'first' : seen === 2 ? 'second' : seen === 3 ? 'third' : 'fourth'} MAC appears?`, right, [...Object.values(res), 'Nothing: all MACs are within the maximum and are learned'], `Maximum ${max}, ${seen} MACs: ${violated ? `violation, mode ${mode}.` : 'no violation.'} shutdown = err-disable (default); restrict = drop + log + count; protect = drop only.`, ['port-security']);
+      void right;
+      const nth = seen === 1 ? 'first' : seen === 2 ? 'second' : seen === 3 ? 'third' : 'fourth';
+      const state = violated && mode === 'shutdown' ? 'err-disabled' : 'up';
+      const counts = violated && mode !== 'protect';
+      return {
+        type: 'short', kind: 'text', level: 2, shape: 'predict', concept: 'port-security', tags: ['port-security'],
+        prompt: `${block(cfg)}\n\n${seen} different devices (MACs) send frames on ${intf} through a small hub. The ${nth} MAC appears.`,
+        answer: state === 'up' ? ['up'] : ['err-disabled', 'errdisabled', 'err-disable'],
+        explain: `Maximum ${max}, ${seen} MACs: ${violated ? `a violation in mode ${mode}.` : 'no violation.'} shutdown = err-disable (default); restrict = drop + log + count; protect = drop only.`,
+        parts: [
+          { type: 'short', kind: 'text', prompt: `What state is ${intf} in afterwards? (up or err-disabled)`, answer: state === 'up' ? ['up'] : ['err-disabled', 'errdisabled', 'err-disable'], explain: violated ? (mode === 'shutdown' ? `Mode shutdown (the default) err-disables the port on the first violation, cutting off every device on it.` : `Mode ${mode} only drops the frames from the extra MAC; the port stays up for the others.`) : `${seen} MAC${seen > 1 ? 's' : ''} with a maximum of ${max}: no violation, so the port stays up and learns ${seen > 1 ? 'them' : 'it'} as sticky.` },
+          { type: 'short', kind: 'text', prompt: 'Does the violation counter go up? (yes or no)', answer: [counts ? 'yes' : 'no'], explain: !violated ? 'No violation happened, so nothing is counted.' : mode === 'protect' ? 'protect drops silently: no counter and no log, which makes it hard to notice.' : `${mode} counts every violation${mode === 'restrict' ? ' and sends a syslog/SNMP message' : ' and logs it'}; the count shows in show port-security interface.` },
+        ],
+      } as Omit<PracticeItem, 'id'>;
     },
   },
   'dhcp-snoop-dai': {
