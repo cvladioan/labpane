@@ -496,7 +496,7 @@ Vl${grp * 10}       ${grp}    ${myP} ${pre ? 'P' : ' '} ${active ? 'Active ' : '
       const comm = r.pick(['netops', 'monitor', 'noc-ro', 'labRO']);
       const wrongCase = comm.charAt(0).toUpperCase() + comm.slice(1);
       const acl = r.int(10, 99);
-      const sc = r.pick([
+      const list = [
         [`The syslog server ${nms} receives nothing when interfaces go up/down (severity 5). R1 has \`logging host ${nms}\` and \`logging trap ${lvl}\`.`, `logging trap ${lvl} only sends severity 0-${lvl}; link up/down is 5 (notifications)`],
         [`The NMS ${nms} polls R1 with community "${comm}" and times out. R1 has \`snmp-server community ${wrongCase} RO ${acl}\`, and ACL ${acl} permits the NMS.`, 'The community string does not match (it is case-sensitive)'],
         [`The NMS ${nms} times out polling R1. R1: \`snmp-server community ${comm} RO ${acl}\`, \`access-list ${acl} permit ${otherNet} 0.0.0.255\`.`, `ACL ${acl} does not permit the NMS address`],
@@ -505,9 +505,21 @@ Vl${grp * 10}       ${grp}    ${myP} ${pre ? 'P' : ' '} ${active ? 'Active ' : '
         [`The NMS tries \`snmpset\` with community "${comm}" to change an interface description and gets an error; reads work. R1: \`snmp-server community ${comm} RO\`.`, 'The community is read-only (RO); writes need an RW community or SNMPv3 with write access'],
         [`Traps never reach ${nms}. R1 has \`snmp-server host ${nms} version 2c ${comm}\` but no \`snmp-server enable traps\`.`, 'Traps are not enabled (snmp-server enable traps)'],
         [`A firewall between R1 and the syslog server ${nms} only allows TCP 514.`, 'Syslog uses UDP 514 by default, so it is blocked'],
-      ] as [string, string][]);
+      ] as [string, string][];
+      const sc = r.pick(list);
       const all = [`logging trap ${lvl} only sends severity 0-${lvl}; link up/down is 5 (notifications)`, 'The community string does not match (it is case-sensitive)', `ACL ${acl} does not permit the NMS address`, 'SCP server is not enabled or AAA authorization is missing (ip scp server enable + aaa authorization exec)', 'No NTP: the clocks are not synchronised (and service timestamps should use datetime)', 'The community is read-only (RO); writes need an RW community or SNMPv3 with write access', 'Traps are not enabled (snmp-server enable traps)', 'Syslog uses UDP 514 by default, so it is blocked'];
-      return mcq(r, sc[0], sc[1], all, `${sc[1]}.`, ['ops']);
+      const fixes: { prompt: string; answer: string[] }[] = [
+        { prompt: 'Which global command makes link up/down messages reach the server?', answer: ['logging trap 5', 'logging trap notifications'] },
+        { prompt: `Which global command fixes it (keep ACL ${acl})?`, answer: [`snmp-server community ${comm} ro ${acl}`] },
+        { prompt: `Which line added to ACL ${acl} lets the NMS poll?`, answer: [`access-list ${acl} permit ${nms}`, `access-list ${acl} permit host ${nms}`] },
+        { prompt: 'AAA authorization is in place. Which global command is still needed?', answer: ['ip scp server enable'] },
+        { prompt: 'The company time server is 10.0.0.123. Which global command fixes the clocks?', answer: ['ntp server 10.0.0.123'] },
+        { prompt: 'Which global command adds a read-write community named nmswrite?', answer: ['snmp-server community nmswrite rw'] },
+        { prompt: 'Which global command fixes it?', answer: ['snmp-server enable traps'] },
+        { prompt: 'Which transport and port must the firewall allow for syslog? (for example tcp 22)', answer: ['udp 514', 'udp/514', '514 udp'] },
+      ];
+      const q = mcq(r, sc[0], sc[1], all, `${sc[1]}.`, ['ops']);
+      return { ...q, fixCmd: fixes[list.indexOf(sc)] } as typeof q;
     },
   },
   'ts-device-access': {
