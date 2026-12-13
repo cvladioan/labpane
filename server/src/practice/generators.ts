@@ -25,6 +25,10 @@ const mcq = (r: Rng, prompt: string, right: string, wrong: string[], explain: st
   return { type: 'mcq', prompt, options: opts, answer: opts.indexOf(right), explain };
 };
 const macOf = (r: Rng) => Array.from({ length: 3 }, () => r.int(0, 0xffff).toString(16).padStart(4, '0')).join('.');
+const sumOf = (b: string) => {
+  const parts = [...b].map((c, i) => (c === '1' ? 128 >> i : 0)).filter(Boolean);
+  return `${parts.length ? parts.join(' + ') : '0'} = ${parts.reduce((a, x) => a + x, 0)}`;
+};
 const hex2 = (n: number) => n.toString(16).padStart(2, '0');
 
 function macForward(r: Rng, vlans: boolean): Omit<PracticeItem, 'id'> {
@@ -99,9 +103,9 @@ export const generators: Record<string, { title: string; gen: Gen }> = {
     gen: (r) => {
       const p = r.int(8, 30);
       const q = r.int(0, 2);
-      if (q === 0) return { type: 'short', kind: 'ip', prompt: `Write **/${p}** as a dotted-decimal subnet mask.`, answer: [maskOf(p)], explain: `/${p} = ${p} one-bits = ${maskOf(p)}.` };
-      if (q === 1) return { type: 'short', kind: 'prefix', prompt: `What prefix length is the mask **${maskOf(p)}**?`, answer: [`/${p}`, String(p)], explain: `${maskOf(p)} has ${p} one-bits, so /${p}.` };
-      return { type: 'short', kind: 'ip', prompt: `What wildcard mask matches a whole **/${p}** subnet (as used in ACLs and OSPF network statements)?`, answer: [wildcardOf(p)], explain: `Wildcard = 255.255.255.255 - mask ${maskOf(p)} = ${wildcardOf(p)}.` };
+      if (q === 0) return { type: 'short', kind: 'ip', prompt: `Write **/${p}** as a dotted-decimal subnet mask.`, answer: [maskOf(p)], explain: `/${p} = ${p} one-bits, filled 8 per octet from the left: ${maskOf(p)}. A partial octet with k ones is 256 - 2^(8-k).` };
+      if (q === 1) return { type: 'short', kind: 'prefix', prompt: `What prefix length is the mask **${maskOf(p)}**?`, answer: [`/${p}`, String(p)], explain: `Count the ones: 255 = 8 per full octet, and ${maskOf(p).split('.').find((o) => o !== '255') ?? '255'} = ${Number(maskOf(p).split('.').find((o) => o !== '255') ?? 255).toString(2).padStart(8, '0').replace(/0+$/, '').length} in the partial one. Total ${p}, so /${p}.` };
+      return { type: 'short', kind: 'ip', prompt: `What wildcard mask matches a whole **/${p}** subnet (as used in ACLs and OSPF network statements)?`, answer: [wildcardOf(p)], explain: `Wildcard = 255.255.255.255 minus the mask ${maskOf(p)}, octet by octet = ${wildcardOf(p)}. The 0 bits mean "must match", the 1 bits mean "any value".` };
     },
   },
   'hosts-to-prefix': {
@@ -110,7 +114,7 @@ export const generators: Record<string, { title: string; gen: Gen }> = {
       const hosts = r.pick([2, 5, 6, 12, 14, 20, 28, 30, 45, 60, 62, 100, 120, 126, 200, 250, 254, 300, 500, 1000]);
       let p = 30;
       while (usableHosts(p) < hosts) p--;
-      return { type: 'short', kind: 'prefix', prompt: `A LAN needs **${hosts}** usable host addresses. What is the longest prefix (smallest subnet) that fits?`, answer: [`/${p}`, String(p)], explain: `/${p} gives ${usableHosts(p)} usable hosts${p < 30 ? `; /${p + 1} would give only ${usableHosts(p + 1)}` : ''}.`, tags: ['subnetting'] };
+      return { type: 'short', kind: 'prefix', prompt: `A LAN needs **${hosts}** usable host addresses. What is the longest prefix (smallest subnet) that fits?`, answer: [`/${p}`, String(p)], explain: `${hosts} hosts + network + broadcast need ${2 ** (32 - p)} addresses (the next power of 2): /${p} gives ${usableHosts(p)} usable hosts${p < 30 ? `; /${p + 1} would give only ${usableHosts(p + 1)}` : ''}.`, tags: ['subnetting'] };
     },
   },
   'which-subnet': {
@@ -169,8 +173,8 @@ export const generators: Record<string, { title: string; gen: Gen }> = {
       const n = r.pick([0, 128, 192, 224, 240, 248, 252, 254, 255, r.int(1, 254), r.int(1, 254)]);
       const b = n.toString(2).padStart(8, '0');
       return r.next() < 0.5
-        ? { type: 'short', kind: 'number', prompt: `Convert binary **${b}** to decimal.`, answer: [String(n)], explain: `${b} = ${n}.` }
-        : { type: 'short', kind: 'text', prompt: `Convert **${n}** to an 8-bit binary number.`, answer: [b], explain: `${n} = ${b}.` };
+        ? { type: 'short', kind: 'number', prompt: `Convert binary **${b}** to decimal.`, answer: [String(n)], explain: `Add the place values of the 1 bits (128 64 32 16 8 4 2 1): ${sumOf(b)}.` }
+        : { type: 'short', kind: 'text', prompt: `Convert **${n}** to an 8-bit binary number.`, answer: [b], explain: `Take the biggest bit value that fits, then the rest: ${sumOf(b)}, so ${b}.` };
     },
   },
   'mac-forward': { title: 'Switch forwarding decision (MAC table, VLANs)', gen: (r) => macForward(r, true) },

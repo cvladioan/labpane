@@ -26,6 +26,43 @@ const chain = (exhibit: string, parts: Part[], o: { level: number; shape: Practi
   ({ ...(parts[0] as Item), prompt: exhibit, parts, ...o }) as Item;
 
 export const generators3: Record<string, { title: string; gen: (r: Rng) => Item }> = {
+  // ch02-binary: AND an address with its mask, octet by octet
+  'and-network': {
+    title: 'Find the network address by ANDing',
+    gen: (r) => {
+      const p = r.pick([17, 18, 19, 20, 21, 22, 23, 25, 26, 27, 28, 29, 30]);
+      const k = Math.floor(p / 8); // 0-based interesting octet
+      const ip = [10 + r.int(0, 180), r.int(0, 255), r.int(0, 255), r.int(1, 254)];
+      const mask = [0, 1, 2, 3].map((i) => (i < k ? 255 : i > k ? 0 : 256 - 2 ** (8 - (p - 8 * k))));
+      const net = ip.map((o, i) => o & mask[i]);
+      const bin = (n: number) => n.toString(2).padStart(8, '0');
+      const ord = ['first', 'second', 'third', 'fourth'][k];
+      return chain(`Host **${ip.join('.')}/${p}** (mask ${mask.join('.')}).`, [
+        short(`Write the ${ord} octet of the address (${ip[k]}) in binary.`, 'text', [bin(ip[k])], `${ip[k]} = ${bin(ip[k])}. The ${ord} octet is the interesting one because the mask there is ${mask[k]}, neither 255 nor 0.`),
+        short(`AND it with the mask octet ${mask[k]} (${bin(mask[k])}). What decimal value do you get?`, 'number', [String(net[k])], `${bin(ip[k])} AND ${bin(mask[k])} = ${bin(net[k])} = ${net[k]}. A 1 survives only where both have a 1, so the host bits on the right become 0.`),
+        short('So what is the network address?', 'ip', [net.join('.')], `Octets under 255 copy over, octets under 0 become 0, and the interesting octet is ${net[k]}: ${net.join('.')}/${p}.`),
+      ], { level: 3, shape: 'explain', concept: 'and-network', tags: ['subnetting'] });
+    },
+  },
+  // ch02-vlsm: allocate largest first
+  'vlsm-plan': {
+    title: 'Plan a VLSM allocation, largest first',
+    gen: (r) => {
+      const pfx = (h: number) => { let p = 30; while (2 ** (32 - p) - 2 < h) p--; return p; };
+      let a = 0, b = 0, c = 0;
+      do { a = r.int(33, 120); b = r.int(15, 60); c = r.int(3, 28); } while (!(pfx(a) < pfx(b) && pfx(b) < pfx(c)) || 2 ** (32 - pfx(a)) + 2 ** (32 - pfx(b)) + 2 ** (32 - pfx(c)) + 4 > 256);
+      const x = r.int(0, 255), base = `192.168.${x}.`;
+      const pa = pfx(a), pb = pfx(b), pc = pfx(c);
+      const sa = 2 ** (32 - pa), sb = 2 ** (32 - pb), sc = 2 ** (32 - pc);
+      const netB = sa, netC = sa + sb, link = sa + sb + sc;
+      return chain(`From **${base}0/24**, give subnets to LAN A (**${a}** hosts), LAN B (**${b}** hosts), LAN C (**${c}** hosts) and one point-to-point link, largest first, starting at ${base}0.`, [
+        short('What prefix does LAN A get?', 'prefix', [`/${pa}`, String(pa)], `${a} hosts need ${2 ** Math.ceil(Math.log2(a + 2))} addresses: /${pa} gives ${sa - 2} usable${pa < 30 ? `, /${pa + 1} only ${sa / 2 - 2}` : ''}. LAN A takes ${base}0 - ${base}${sa - 1}.`),
+        short('What is LAN B\'s network address?', 'ip', [`${base}${netB}`], `LAN B (${b} hosts) needs /${pb} (${sb - 2} usable). It starts right after LAN A ends (${base}${sa - 1}): ${base}${netB}/${pb}.`),
+        short('What is LAN C\'s network address?', 'ip', [`${base}${netC}`], `LAN C (${c} hosts) needs /${pc} (${sc - 2} usable). LAN B ends at ${base}${netC - 1}, so C is ${base}${netC}/${pc}.`),
+        short('What is the network address of the /30 link?', 'ip', [`${base}${link}`], `LAN C ends at ${base}${link - 1}, so the /30 is ${base}${link} (hosts .${link + 1} and .${link + 2}). Going largest first, each block lands on its own boundary.`),
+      ], { level: 3, shape: 'build', concept: 'vlsm', tags: ['subnetting'] });
+    },
+  },
   // ch01-arp: ARP with simple /24 networks (no subnetting yet)
   'arp-process': {
     title: 'ARP step by step',

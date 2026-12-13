@@ -36,21 +36,46 @@ export const tsGenerators: Record<string, { title: string; level: number; gen: G
       if (fault === 'ip') ip = intToIp(base + size + r.int(2, 20));
       if (fault === 'dns') shownDns = '0.0.0.0';
       const rows = `IPv4 Address. . . . : ${ip}\nSubnet Mask . . . . : ${mask}\nDefault Gateway . . : ${dg}\nDNS Servers . . . . : ${shownDns}`;
-      const right = {
+      const why: Record<typeof fault, string> = {
+        gateway: `The gateway must be inside ${net}/${p}; ${dg} is not.`,
+        mask: `${mask} is /${shortP}; the router uses /${p}.`,
+        ip: `${ip} is not inside ${net}/${p}, the VLAN 10 subnet.`,
+        dns: 'DNS Servers shows 0.0.0.0, so no names can be resolved.',
+        none: 'Every setting matches the router.',
+      };
+      const sign: Record<typeof fault, string> = {
+        gateway: `the gateway outside ${net}/${p}`, mask: `a mask other than ${maskOf(p)}`, ip: `an IP outside ${net}/${p}`, dns: 'DNS Servers 0.0.0.0', none: 'every setting matching the router',
+      };
+      const labels: Record<typeof fault, string> = {
         gateway: 'The default gateway is the wrong address (not the router\'s VLAN 10 interface)',
         mask: 'The subnet mask is wrong, so the PC thinks remote hosts are local',
         ip: 'The PC\'s IP address is in the wrong subnet for this VLAN',
         dns: 'No DNS server, so names fail but IP addresses work',
         none: 'The PC settings are fine: look further on (switch, router, server)',
+      };
+      const others = r.shuffle((Object.keys(labels) as (typeof fault)[]).filter((f) => f !== fault)).slice(0, 3);
+      const options = r.shuffle([fault, ...others]);
+      const cause = {
+        type: 'mcq' as const,
+        prompt: 'What is the most likely problem?',
+        options: options.map((f) => labels[f]),
+        answer: options.indexOf(fault),
+        notes: options.map((f) => (f === fault ? '' : `If it were this, ipconfig would show ${sign[f]}. Look again at the output.`)),
+        explain: `Subnet ${net}/${p} (mask ${maskOf(p)}), gateway ${gw}. ${why[fault]}`,
+      };
+      const fix = {
+        gateway: { type: 'short' as const, kind: 'ip' as const, prompt: 'What should the default gateway be?', answer: [gw], explain: `The router's VLAN 10 interface, ${gw}, is the only gateway inside ${net}/${p}.` },
+        mask: { type: 'short' as const, kind: 'ip' as const, prompt: 'What should the subnet mask be?', answer: [maskOf(p)], explain: `The router uses /${p} = ${maskOf(p)}. With /${shortP}, ${server} looks local, so the PC ARPs for it instead of using the gateway.` },
+        ip: { type: 'short' as const, kind: 'ip' as const, prompt: 'Which network address must the PC\'s IP fall in?', answer: [net], explain: `VLAN 10 is ${net}/${p}; the PC needs a free host address from that range (not ${gw}).` },
+        dns: { type: 'short' as const, kind: 'text' as const, prompt: 'Which command-line tool, on Windows or Linux, confirms that names do not resolve? (tool name)', answer: ['nslookup', 'dig'], explain: 'nslookup www.example.com fails while ping to an IP address works: a pure DNS fault. Then set the DNS server (here 10.10.10.53) or fix the DHCP option.' },
+        none: { type: 'short' as const, kind: 'ip' as const, prompt: 'Which address do you ping first to move the search beyond the PC?', answer: [gw], explain: `The settings are right, so test the path: ping the gateway ${gw}, then beyond it, to find where it breaks.` },
       }[fault];
-      return mcq(
-        r,
-        `PC on VLAN 10. The router's VLAN 10 interface is **${gw}/${p}**. \`ipconfig\` on the PC:\n\n${block(rows)}\n\n${fault === 'mask' ? `Websites open fine, but the user cannot reach the file server **${server}** in VLAN 20 (behind the same router).` : 'The user cannot open a website by name.'} What is the most likely problem?`,
-        right,
-        ['The default gateway is the wrong address (not the router\'s VLAN 10 interface)', 'The subnet mask is wrong, so the PC thinks remote hosts are local', 'The PC\'s IP address is in the wrong subnet for this VLAN', 'No DNS server, so names fail but IP addresses work', 'The PC settings are fine: look further on (switch, router, server)'],
-        `Subnet ${net}/${p} (mask ${maskOf(p)}), gateway ${gw}. ${right}.`,
-        ['addressing'],
-      );
+      return {
+        ...cause,
+        prompt: `PC on VLAN 10. The router's VLAN 10 interface is **${gw}/${p}**. \`ipconfig\` on the PC:\n\n${block(rows)}\n\n${fault === 'mask' ? `Websites open fine, but the user cannot reach the file server **${server}** in VLAN 20 (behind the same router).` : 'The user cannot open a website by name.'}`,
+        parts: [cause, fix],
+        level: 4, shape: 'diagnose', concept: 'ts-host-config', tags: ['addressing'],
+      } as Omit<PracticeItem, 'id'>;
     },
   },
   'ts-vlan-trunk': {
