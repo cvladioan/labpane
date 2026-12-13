@@ -78,8 +78,40 @@ export interface CheckResult {
   expected: string; // human-readable right answer
 }
 
-/** mcq: answer is the chosen option index. short: free text compared per kind. */
+const idxList = (a: string | number) =>
+  String(a)
+    .split(',')
+    .map((x) => x.trim())
+    .filter((x) => x !== '')
+    .map(Number);
+
+/** The learner's answer in words, for the result card and the exam review. */
+export function answerText(item: PracticeItem, answer: string | number): string {
+  if (item.type === 'mcq') return item.options?.[Number(answer)] ?? String(answer);
+  if (item.type === 'multi') return idxList(answer).map((i) => item.options?.[i] ?? '?').join(' + ');
+  if (item.type === 'match') return idxList(answer).map((i, k) => `${item.lefts?.[k]} → ${item.options?.[i] ?? '?'}`).join('; ');
+  return String(answer);
+}
+/** The right answer in words. */
+export function expectedText(item: PracticeItem): string {
+  if (item.type === 'mcq') return item.options![item.answer as number];
+  if (item.type === 'multi') return (item.answer as number[]).map((i) => item.options![i]).join(' + ');
+  if (item.type === 'match') return (item.answer as number[]).map((i, k) => `${item.lefts![k]} → ${item.options![i]}`).join('; ');
+  return String([item.answer].flat()[0]);
+}
+
+/** mcq: answer is the chosen option index. multi: "0,2". match: "2,0,1" (option index per left). short: free text compared per kind. */
 export function checkAnswer(item: PracticeItem, answer: string | number): CheckResult | null {
+  if (item.type === 'multi') {
+    const got = [...new Set(idxList(answer))].sort((a, b) => a - b);
+    const want = [...(item.answer as number[])].sort((a, b) => a - b);
+    return { correct: got.length === want.length && got.every((x, i) => x === want[i]), expected: expectedText(item) };
+  }
+  if (item.type === 'match') {
+    const got = idxList(answer);
+    const want = item.answer as number[];
+    return { correct: got.length === want.length && got.every((x, i) => x === want[i]), expected: expectedText(item) };
+  }
   if (item.type === 'mcq') {
     const idx = typeof answer === 'number' ? answer : Number(answer);
     return { correct: idx === item.answer, expected: item.options![item.answer as number] };

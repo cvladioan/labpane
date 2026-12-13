@@ -3,6 +3,7 @@ import { api, type CourseChapter, type CourseModule, type ExamSummary, type Sess
 import type { PaneState } from '../types';
 import type { View } from '../App';
 import { Readiness } from './Readiness';
+import { GoalsPanel } from './Goals';
 
 const DAY = 86_400_000;
 const readKey = (m: string) => `labpane:read:${m}`;
@@ -52,8 +53,6 @@ export function Home(props: {
   const step = cur && stepFor(cur);
   const mastered = all.filter((m) => m.stats.mastered).length;
   const days = profile?.examDate ? Math.ceil((new Date(`${profile.examDate}T09:00:00`).getTime() - Date.now()) / DAY) : null;
-  const weeks = days !== null && days > 0 ? Math.max(1, days / 7) : null;
-  const perWeek = weeks ? Math.ceil((all.length - mastered) / weeks) : null;
   const lastExam = exams.find((e) => e.finishedAt && e.score !== undefined);
 
   if (!profile || !chapters.length) return <div className="home"><p className="muted">Loading…</p></div>;
@@ -68,7 +67,6 @@ export function Home(props: {
           <div className="muted small">
             {mastered}/{all.length} modules mastered
             {profile.examDate && ` · exam ${fmtDate(profile.examDate)}`}
-            {perWeek !== null && mastered < all.length && ` · about ${perWeek} module${perWeek === 1 ? '' : 's'} a week to finish in time`}
             {' · '}
             <button className="linklike" onClick={() => setEditDate(!editDate)}>
               {profile.examDate ? 'change date' : 'set your exam date'}
@@ -117,6 +115,8 @@ export function Home(props: {
           ))}
         </div>
       )}
+
+      <GoalsPanel byId={new Map(all.map((m) => [m.id, m]))} onOpenModule={(m) => onOpenModule(m)} onRecord={() => onShow('record')} refreshKey={all.reduce((a, m) => a + m.stats.attempts, 0)} />
 
       <h3 className="home-h">Every day</h3>
       <div className="home-tools">

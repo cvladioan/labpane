@@ -9,9 +9,20 @@ import { builtinTopologies } from '../topologies.js';
 
 /** Content files put the right option first; shuffle per item (stable, seeded by its id). */
 function shuffleMcq(it: PracticeItem): PracticeItem {
-  if (it.type !== 'mcq' || !it.options || typeof it.answer !== 'number') return it;
   let h = 2166136261;
   for (const c of it.id) h = Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0;
+  // "Choose two": answer lists the right options' indexes in the content order.
+  if (it.type === 'multi' && it.options && Array.isArray(it.answer)) {
+    const right = (it.answer as number[]).map((i) => it.options![i]);
+    const options = rng(h).shuffle([...it.options]);
+    return { ...it, options, answer: right.map((o) => options.indexOf(o)).sort((a, b) => a - b) };
+  }
+  // Matching: pairs left -> right; the right column is shuffled, answer = its index for each left.
+  if (it.type === 'match' && it.pairs) {
+    const options = rng(h).shuffle(it.pairs.map((p) => p[1]));
+    return { ...it, lefts: it.pairs.map((p) => p[0]), options, answer: it.pairs.map((p) => options.indexOf(p[1])) };
+  }
+  if (it.type !== 'mcq' || !it.options || typeof it.answer !== 'number') return it;
   const right = it.options[it.answer];
   const options = rng(h).shuffle([...it.options]);
   return { ...it, options, answer: options.indexOf(right) };
@@ -124,6 +135,8 @@ export function validate(c: Course) {
         if (it.type === 'short' && (it.answer === undefined || it.answer === '')) throw new Error(`${it.id}: short item needs answer`);
         if (it.type === 'lab' && (!it.checks?.length || !(it.lab ?? m.lab))) throw new Error(`${it.id}: lab item needs lab and checks`);
         if (it.type === 'free' && !it.rubric) throw new Error(`${it.id}: free item needs a rubric`);
+        if (it.type === 'multi' && (!it.options || !Array.isArray(it.answer) || (it.answer as number[]).length < 2 || (it.answer as number[]).some((i) => !(i >= 0 && i < it.options!.length)))) throw new Error(`${it.id}: bad multi answer`);
+        if (it.type === 'match' && (!it.pairs || it.pairs.length < 3 || new Set(it.pairs.map((p) => p[1])).size !== it.pairs.length)) throw new Error(`${it.id}: match needs 3+ pairs with distinct right sides`);
       }
     }
 }

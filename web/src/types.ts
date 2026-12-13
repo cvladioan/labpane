@@ -155,7 +155,8 @@ export interface LabPane {
 // Course practice (chapters > modules > items). Items reach the browser without answers.
 export interface PracticeItemView {
   id: string;
-  type: 'mcq' | 'short' | 'free' | 'lab';
+  type: 'mcq' | 'short' | 'free' | 'lab' | 'multi' | 'match';
+  lefts?: string[]; // match: left column
   prompt: string;
   options?: string[];
   kind?: string;
@@ -172,7 +173,8 @@ export interface PracticeResult {
   expected?: string;
   explain?: string;
   feedback?: string; // tutor's words on a free answer
-  checks?: { label: string; ok: boolean; output?: string }[];
+  checks?: { label: string; ok: boolean; output?: string; found?: string }[];
+  tips?: string[]; // lab: review tips after a pass
 }
 export interface ModuleProgress {
   module: string;

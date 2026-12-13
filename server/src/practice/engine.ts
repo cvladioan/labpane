@@ -137,6 +137,7 @@ export function publicItem(it: PracticeItem) {
     type: it.type,
     prompt: it.prompt,
     options: it.options,
+    lefts: it.lefts,
     kind: it.kind,
     hints: it.hints,
     lab: it.lab,

@@ -1,3 +1,4 @@
+import { useStudyReminder } from './components/Goals';
 import { TutorSettingsButton } from './components/TutorSettings';
 import { DisplaySettingsButton } from './components/DisplaySettings';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -10,6 +11,7 @@ import { ExamView } from './components/ExamView';
 import { FlashcardView } from './components/FlashcardView';
 import { DailyView } from './components/DailyView';
 import { SpeedDrillView } from './components/SpeedDrillView';
+import { StudyRecord } from './components/StudyRecord';
 import { dailyApi } from './api';
 import { Home } from './components/Home';
 import { REVIEW_PROMPT, STARTERS } from './prompts';
@@ -26,15 +28,16 @@ function useIsPhone() {
   return phone;
 }
 
-const VIEWS = ['home', 'exam', 'cards', 'daily', 'speed'] as const;
+const VIEWS = ['home', 'exam', 'cards', 'daily', 'speed', 'record'] as const;
 export type View = (typeof VIEWS)[number] | 'session';
-const VIEW_TITLE: Record<Exclude<View, 'session'>, string> = { home: 'Home', exam: 'Mock exam', cards: 'Flashcards', daily: "Today's practice", speed: 'Speed drills' };
+const VIEW_TITLE: Record<Exclude<View, 'session'>, string> = { home: 'Home', exam: 'Mock exam', cards: 'Flashcards', daily: "Today's practice", speed: 'Speed drills', record: 'Study record' };
 
 const emptyPane: PaneState = { activeTab: 'topology', diagrams: [] };
 
 export default function App() {
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   // Which screen is in front: Home, a session (module or free chat), or one of the study tools.
+  useStudyReminder();
   const [view, setView] = useState<View>(() => {
     if (localStorage.getItem('labpane.exam')) return 'exam';
     const h = location.hash.slice(1);
@@ -440,6 +443,10 @@ export default function App() {
             onShow={show}
             onFree={openFree}
           />
+        </main>
+      ) : view === 'record' ? (
+        <main className="exam-main" id="main" tabIndex={-1}>
+          <StudyRecord onBack={() => show('home')} />
         </main>
       ) : view === 'speed' ? (
         <main className="exam-main" id="main" tabIndex={-1}>

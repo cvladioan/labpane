@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { db } from '../db.js';
 import { loadCourse, type ModuleDef } from './course.js';
 import { generate } from './generators.js';
-import { checkAnswer } from './check.js';
+import { checkAnswer, answerText, expectedText } from './check.js';
 import { allItems, publicItem, recordAttempt } from './engine.js';
 import { rng } from './rng.js';
 import type { PracticeItem } from './types.js';
@@ -49,7 +49,7 @@ interface ExamRow {
 }
 
 const domainOf = (m: ModuleDef) => (m.exam?.[0] ?? '').split('.')[0];
-const autoGraded = (it: PracticeItem) => it.type === 'mcq' || it.type === 'short';
+const autoGraded = (it: PracticeItem) => it.type === 'mcq' || it.type === 'short' || it.type === 'multi' || it.type === 'match';
 
 /** Pick `size` items: per-domain counts by blueprint weight, ~1 in 4 from generators, no module over-represented. */
 export function buildExam(track: string, size: number, seed = Date.now()): ExamItem[] {
@@ -128,7 +128,7 @@ export function submitExam(id: string, answers: Record<string, string | number>)
   const review = items.map((e) => {
     const a = answers?.[e.item.id];
     const given = a === undefined || a === '' ? undefined : a;
-    const res = given === undefined ? { correct: false, expected: e.item.type === 'mcq' ? e.item.options![e.item.answer as number] : String([e.item.answer].flat()[0]) } : checkAnswer(e.item, given)!;
+    const res = given === undefined ? { correct: false, expected: expectedText(e.item) } : checkAnswer(e.item, given)!;
     const d = per.get(e.domain) ?? { correct: 0, total: 0 };
     d.total++;
     if (res.correct) d.correct++;
@@ -144,7 +144,7 @@ export function submitExam(id: string, answers: Record<string, string | number>)
       type: e.item.type,
       prompt: e.item.prompt,
       options: e.item.options,
-      given: e.item.type === 'mcq' && given !== undefined ? e.item.options![Number(given)] : given,
+      given: given !== undefined ? answerText(e.item, given) : given,
       expected: res.expected,
       correct: res.correct,
       explain: e.item.explain,

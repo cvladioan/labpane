@@ -1,7 +1,7 @@
 // One module's progress, for the module's Progress tab: the level ladder, labs, weak items,
 // flashcards and the last 14 days. The whole-exam readiness view lives in readiness.ts.
 import { db } from '../db.js';
-import { findModule } from './course.js';
+import { findModule, loadCourse } from './course.js';
 import { allItems, moduleStats } from './engine.js';
 import { allCards } from './flashcards.js';
 import { levelOf } from './levels.js';
@@ -107,4 +107,31 @@ export function moduleProgress(track: string, moduleId: string, now = new Date()
     activeDays: days.filter((d) => d.attempts).length,
     lastActive: rows.length ? rows[rows.length - 1].created_at : null,
   };
+}
+
+/** Everything done so far, per chapter and module: for the printable study record. */
+export function studyRecord(track: string) {
+  const c = loadCourse(track);
+  const chapters = (c?.chapters ?? []).map((ch) => ({
+    title: ch.title,
+    modules: ch.modules
+      .filter((m) => !m.optional)
+      .map((m) => {
+        const p = moduleProgress(track, m.id)!;
+        return {
+          id: m.id,
+          title: m.title,
+          done: Math.min(p.stats.done, p.stats.target),
+          target: p.stats.target,
+          recent: p.stats.recent,
+          mastered: p.stats.mastered,
+          level: p.stats.level,
+          labsDone: p.labs.done,
+          labsTotal: p.labs.total,
+          attempts: p.stats.attempts,
+          lastActive: p.lastActive,
+        };
+      }),
+  }));
+  return { generatedAt: new Date().toISOString(), chapters };
 }

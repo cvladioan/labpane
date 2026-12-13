@@ -1,4 +1,6 @@
 // Practice flow for module sessions: shared by the HTTP routes and the tutor's tools.
+import { answerText } from './check.js';
+import { explainFailure, configTips } from './labfeedback.js';
 import * as store from '../db.js';
 import { execLab, getLab } from '../labs.js';
 import { findModule } from './course.js';
@@ -135,7 +137,7 @@ export function practiceAnswer(sessionId: string, itemId: string, answer: string
   }
   const res = checkAnswer(item, typeof answer === 'number' ? answer : text)!;
   recordAttempt(session.track, m.id, item.id, text, res.correct);
-  pane.practice!.result = { itemId: item.id, correct: res.correct, answer: item.type === 'mcq' ? item.options![Number(answer)] : text, expected: res.expected, explain: item.explain };
+  pane.practice!.result = { itemId: item.id, correct: res.correct, answer: answerText(item, answer), expected: res.expected, explain: item.explain };
   refreshStats(sessionId, pane);
   return { pane: save(sessionId, pane) };
 }
@@ -165,14 +167,29 @@ export async function checkLabItem(sessionId: string, itemId?: string) {
     const out = (r as any).output ?? '';
     const hit = new RegExp(c.expect, 'm').test(out);
     const ok = !(r as any).error && (c.absent ? !hit : hit);
-    results.push({ label: c.label, ok, output: ok ? undefined : `${c.node}# ${c.command}\n${((r as any).error ?? out).slice(-600)}` });
+    results.push({
+      label: c.label,
+      ok,
+      output: ok ? undefined : `${c.node}# ${c.command}\n${((r as any).error ?? out).slice(-600)}`,
+      found: ok ? undefined : explainFailure(c, out, (r as any).error),
+    });
   }
   const passed = results.every((r) => r.ok);
+  // On a pass: review tips from the running-config of each device the task graded.
+  let tips: string[] | undefined;
+  if (passed) {
+    tips = [];
+    for (const node of [...new Set((item.checks ?? []).map((c) => c.node))]) {
+      const r = await execLab(labId, node, 'show running-config').catch(() => undefined);
+      if (r && (r as any).output) tips.push(...configTips(node, (r as any).output));
+    }
+    tips = tips.slice(0, 3);
+  }
   const prev = pane.practice!.result;
   const already = prev?.itemId === item.id ? prev.correct : undefined;
   // First check counts as the attempt; a later pass after a failed first check is recorded as the fix.
   if (already === undefined || (already === false && passed)) recordAttempt(session.track, m.id, item.id, passed ? 'checks passed' : 'checks failed', passed);
-  pane.practice!.result = { itemId: item.id, correct: passed ? true : already === true ? true : false, checks: results, explain: item.explain };
+  pane.practice!.result = { itemId: item.id, correct: passed ? true : already === true ? true : false, checks: results, explain: item.explain, tips };
   refreshStats(sessionId, pane);
   return { pane: save(sessionId, pane), passed, results };
 }

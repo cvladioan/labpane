@@ -13,7 +13,8 @@ import { emptyPane, type PaneState, type ServerEvent } from './types.js';
 import { publicPane, checkPrediction, predictionMessage } from './pane.js';
 import { loadCourse, findModule } from './practice/course.js';
 import { searchCourse } from './practice/search.js';
-import { moduleProgress } from './practice/progress.js';
+import { moduleProgress, studyRecord } from './practice/progress.js';
+import { goals, saveGoalSettings, studyCalendar } from './practice/goals.js';
 import { startExam, getExam, saveAnswers, submitExam, listExams, readiness } from './practice/exam.js';
 import { studyQueue, gradeCard, previewIntervals, stats as flashStats, type FlashGrade } from './practice/flashcards.js';
 import { moduleStats, allItems } from './practice/engine.js';
@@ -103,6 +104,21 @@ app.put<{ Body: Partial<TutorSettings> }>('/api/settings/tutor', async (req, rep
 });
 
 app.get('/api/profile', async () => studyProfile());
+app.get<{ Querystring: { track?: string } }>('/api/record', async (req) => studyRecord(req.query.track ?? 'ccna'));
+app.get<{ Querystring: { track?: string } }>('/api/goals', async (req) => goals(req.query.track ?? 'ccna'));
+app.put<{ Body: any }>('/api/goals/settings', async (req, reply) => {
+  try {
+    const b = (req.body ?? {}) as any;
+    return saveGoalSettings({ dailyGoal: b.dailyGoal, reminder: b.reminder, studyDays: b.studyDays });
+  } catch (e: any) {
+    return reply.code(400).send({ error: String(e.message ?? e) });
+  }
+});
+app.get('/api/goals/calendar.ics', async (req, reply) => {
+  const base = `${req.protocol}://${req.headers.host ?? 'localhost'}/`;
+  reply.header('content-type', 'text/calendar; charset=utf-8').header('content-disposition', 'attachment; filename="labpane-study.ics"');
+  return studyCalendar(base);
+});
 app.put<{ Body: Partial<StudyProfile> }>('/api/profile', async (req, reply) => {
   try {
     return saveStudyProfile({ examDate: req.body?.examDate, experience: req.body?.experience });

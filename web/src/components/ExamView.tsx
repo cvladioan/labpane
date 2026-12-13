@@ -1,3 +1,4 @@
+import { MatchInput, MultiInput, parseIdx, pickCount } from './ItemInputs';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, type ExamResult, type ExamState, type ExamSummary } from '../api';
 
@@ -201,7 +202,16 @@ function ExamRunner(props: { exam: ExamState; busy: boolean; onFinish: (a: Recor
       </div>
       <div className="practice-card exam-card" key={it.id}>
         <div className="exam-prompt md">{md(it.prompt)}</div>
-        {it.type === 'mcq' ? (
+        {it.type === 'multi' ? (
+          <MultiInput options={it.options!} n={pickCount(it.prompt)} value={parseIdx(answers[it.id])} onChange={(v) => set(v.join(','))} />
+        ) : it.type === 'match' ? (
+          <MatchInput
+            lefts={it.lefts!}
+            options={it.options!}
+            value={answers[it.id] !== undefined && answers[it.id] !== '' ? parseIdx(answers[it.id]) : it.lefts!.map(() => -1)}
+            onChange={(v) => set(v.join(','))}
+          />
+        ) : it.type === 'mcq' ? (
           <div className="pc-options">
             {it.options!.map((o, k) => (
               <button key={k} className={`pc-option ${answers[it.id] === k ? 'picked' : ''}`} onClick={() => set(k)}>

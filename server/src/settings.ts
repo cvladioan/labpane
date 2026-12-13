@@ -23,8 +23,8 @@ export interface TutorSettings {
   classmate: boolean; // Sam, the AI classmate, joins discussions
 }
 
-const get = (k: string) => (db.prepare('SELECT value FROM settings WHERE key = ?').get(k) as { value: string } | undefined)?.value;
-const set = (k: string, v: string) => db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(k, v);
+export const get = (k: string) => (db.prepare('SELECT value FROM settings WHERE key = ?').get(k) as { value: string } | undefined)?.value;
+export const set = (k: string, v: string) => db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(k, v);
 
 export function tutorSettings(): TutorSettings {
   return { model: get('tutor.model') ?? process.env.LABPANE_MODEL ?? DEFAULT_MODEL, effort: get('tutor.effort') ?? process.env.LABPANE_EFFORT ?? DEFAULT_EFFORT, classmate: (get('tutor.classmate') ?? '1') === '1' };

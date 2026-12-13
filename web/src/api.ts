@@ -78,6 +78,40 @@ export interface ModuleProgressData {
   activeDays: number;
   lastActive: string | null;
 }
+export interface GoalSettings {
+  dailyGoal: number;
+  reminder: string;
+  studyDays: number[];
+}
+export interface Milestone {
+  id: string;
+  title: string;
+  about: string;
+  done: boolean;
+  progress?: string;
+}
+export interface GoalsData {
+  settings: GoalSettings;
+  today: number;
+  goalMet: boolean;
+  streak: number;
+  best: number;
+  freezes: number;
+  frozen: string[];
+  milestones: Milestone[];
+  plan: {
+    examDate: string;
+    daysLeft: number | null;
+    modulesLeft: number;
+    perWeek: number;
+    phase: 'no-date' | 'done' | 'review' | 'learn';
+    week: { id: string; title: string; chapter: string; done: number; target: number; started: boolean }[];
+    thisWeek: { date: string; answers: number; study: boolean }[];
+    weeklyTarget: number;
+    weeklyDone: number;
+    review?: string;
+  };
+}
 export interface CourseChapter {
   id: string;
   title: string;
@@ -98,6 +132,7 @@ export interface ExamItemView {
   type: 'mcq' | 'short' | string;
   prompt: string;
   options?: string[];
+  lefts?: string[];
   kind?: string;
   module: string;
   moduleTitle: string;
@@ -145,6 +180,8 @@ export interface StudyProfile {
 
 export const api = {
   profile: () => fetch('/api/profile').then(j<StudyProfile>),
+  goals: () => fetch('/api/goals').then(j<GoalsData>),
+  saveGoals: (g: Partial<GoalSettings>) => fetch('/api/goals/settings', { method: 'PUT', ...json(g) }).then(j<GoalSettings>),
   saveProfile: (p: Partial<StudyProfile>) => fetch('/api/profile', { method: 'PUT', ...json(p) }).then(j<StudyProfile>),
   flashcards: (module?: string, track = 'ccna') => fetch(`/api/flashcards?track=${track}${module ? `&module=${encodeURIComponent(module)}` : ''}`).then(j<FlashQueue>),
   flashStats: (track = 'ccna') => fetch(`/api/flashcards/stats?track=${track}`).then(j<FlashStats>),

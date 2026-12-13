@@ -6,12 +6,15 @@ import { api } from '../api';
 import type { PaneState, PracticeItemView, PracticeResult } from '../types';
 import { MiniMap } from './TopologyView';
 import { StepBar } from './StepBar';
+import { MatchInput, MultiInput, pickCount } from './ItemInputs';
 
 const TYPE_LABEL: Record<PracticeItemView['type'], string> = {
   mcq: 'Question',
   short: 'Short answer',
   free: 'Explain it',
   lab: 'Lab task',
+  multi: 'Choose more than one',
+  match: 'Match the pairs',
 };
 
 const md = (s: string) => <ReactMarkdown remarkPlugins={[remarkGfm]}>{s}</ReactMarkdown>;
@@ -73,6 +76,7 @@ export function PracticeView(props: { sessionId: string; pane: PaneState; busy: 
   const item = p?.item;
   const result: PracticeResult | undefined = p?.result && item && p.result.itemId === item.id ? p.result : undefined;
   const [text, setText] = useState('');
+  const [picks, setPicks] = useState<number[]>([]); // multi: chosen options; match: option per left (-1 empty)
   const [hints, setHints] = useState(0);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
@@ -81,6 +85,7 @@ export function PracticeView(props: { sessionId: string; pane: PaneState; busy: 
 
   useEffect(() => {
     setText('');
+    setPicks(item?.type === 'match' ? (item.lefts ?? []).map(() => -1) : []);
     setHints(0);
     setError(undefined);
     setTimeout(() => input.current?.focus(), 0);
@@ -177,6 +182,42 @@ export function PracticeView(props: { sessionId: string; pane: PaneState; busy: 
             </div>
           )}
 
+          {item.type === 'multi' && (
+            <div className="pc-multi">
+              <MultiInput
+                options={item.options!}
+                n={pickCount(item.prompt)}
+                value={answered ? parseIdxFromText(item.options!, result!.answer) : picks}
+                onChange={setPicks}
+                disabled={answered || pending}
+                right={answered ? new Set((result!.expected ?? '').split(' + ')) : undefined}
+              />
+              {!answered && (
+                <button className="btn" disabled={picks.length !== pickCount(item.prompt) || pending} onClick={() => answer(picks.join(','))}>
+                  Check
+                </button>
+              )}
+            </div>
+          )}
+
+          {item.type === 'match' && (
+            <div className="pc-match">
+              <MatchInput
+                lefts={item.lefts!}
+                options={item.options!}
+                value={picks}
+                onChange={setPicks}
+                disabled={answered || pending}
+                expected={answered ? (result!.expected ?? '').split('; ').map((x) => x.split(' → ').slice(1).join(' → ')) : undefined}
+              />
+              {!answered && (
+                <button className="btn" disabled={picks.some((x) => x < 0) || pending} onClick={() => answer(picks.join(','))}>
+                  Check
+                </button>
+              )}
+            </div>
+          )}
+
           {item.type === 'short' && (
             <form
               className="pc-short"
@@ -231,6 +272,7 @@ export function PracticeView(props: { sessionId: string; pane: PaneState; busy: 
                     <li key={i} className={r ? (r.ok ? 'ok' : 'bad') : ''}>
                       <span className="check-mark">{r ? (r.ok ? '✓' : '✗') : '○'}</span>
                       <span>{c.label}</span>
+                      {r && !r.ok && r.found && <div className="check-found">{mdInline(r.found)}</div>}
                       {r && !r.ok && r.output && (
                         <details>
                           <summary>output</summary>
@@ -241,6 +283,7 @@ export function PracticeView(props: { sessionId: string; pane: PaneState; busy: 
                   );
                 })}
               </ul>
+              {result?.tips && result.tips.length > 0 && <LabTips tips={result.tips} />}
               <div className="pc-buttons">
                 {!labOpen ? (
                   <button className="btn" onClick={openLab} disabled={pending}>
@@ -283,7 +326,7 @@ export function PracticeView(props: { sessionId: string; pane: PaneState; busy: 
             <div className="pc-result">
               <div className="verdict" role="status">
                 {result!.correct ? 'Right.' : item.type === 'lab' ? 'Not yet: fix what failed and check again.' : 'Not quite.'}
-                {!result!.correct && result!.expected && item.type !== 'mcq' && (
+                {!result!.correct && result!.expected && item.type !== 'mcq' && item.type !== 'multi' && item.type !== 'match' && (
                   <>
                     {' '}
                     Expected <code>{result!.expected}</code>.
@@ -405,13 +448,37 @@ export function LabTaskStrip({ sessionId, pane, onTab, onNextTask }: { sessionId
               {result.checks.map((r, i) => (
                 <li key={i} className={r.ok ? 'ok' : 'bad'}>
                   <span className="check-mark">{r.ok ? '✓' : '✗'}</span> {r.label}
+                  {!r.ok && r.found && <div className="check-found">{mdInline(r.found)}</div>}
                 </li>
               ))}
             </ul>
           )}
+          {result?.tips && result.tips.length > 0 && <LabTips tips={result.tips} />}
         </div>
       )}
       {error && <div className="pc-error">{error}</div>}
     </div>
   );
+}
+
+/** Review notes after a passed lab task: what a colleague would point out in the config. */
+function LabTips({ tips }: { tips: string[] }) {
+  return (
+    <div className="lab-tips">
+      <b>Passed. Tips from a review of your config:</b>
+      <ul>
+        {tips.map((t, i) => (
+          <li key={i}>{mdInline(t)}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** The picked options back from the answer text "A + B". */
+function parseIdxFromText(options: string[], answer?: string) {
+  return (answer ?? '')
+    .split(' + ')
+    .map((o) => options.indexOf(o))
+    .filter((i) => i >= 0);
 }
