@@ -64,3 +64,28 @@ test('the next step of a multi-step item follows the step just answered', () => 
   assert.equal(nxt?.step, 2);
   db.prepare('DELETE FROM practice_attempts').run();
 });
+
+test('order items: shuffled at load, graded by position, never shown already solved', async () => {
+  const { checkAnswer, expectedText } = await import('./practice/check.js');
+  const { expandParts } = await import('./practice/course.js');
+  const { generate } = await import('./practice/generators.js');
+  const steps = ['a', 'b', 'c', 'd'];
+  const it = { id: 'o1', type: 'order', prompt: 'p', steps, explain: 'x' } as any;
+  // grading: answer is the option index for each position
+  const options = ['c', 'a', 'd', 'b'];
+  const item = { ...it, options, answer: steps.map((s) => options.indexOf(s)) };
+  assert.equal(checkAnswer(item, '1,3,0,2')!.correct, true);
+  assert.equal(checkAnswer(item, '3,1,0,2')!.correct, false);
+  assert.equal(expectedText(item), 'a → b → c → d');
+  // new templates expand into valid steps
+  for (const t of ['packet-walk', 'capture-read', 'traceroute-read', 'dhcp-walk', 'ipsec-packet', 'dns-fault', 'ospfv3-fault', 'wlan-auth-fault', 'agent-workflow', 'prompt-quality']) {
+    for (let s = 1; s <= 50; s++) {
+      const parts = expandParts({ id: `${t}:${s}`, ...generate(t, s) } as any);
+      assert.ok(parts.length >= 2, `${t} has steps`);
+      for (const p of parts) {
+        if (p.type === 'mcq') assert.ok(p.notes && p.notes.every((n, i) => (i === p.answer) === !n), `${t}:${s} notes`);
+        if (p.type === 'order') assert.ok(p.steps && p.steps.length >= 3, `${t}:${s} order`);
+      }
+    }
+  }
+});

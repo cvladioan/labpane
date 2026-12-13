@@ -1,4 +1,4 @@
-import { MatchInput, MultiInput, parseIdx, pickCount } from './ItemInputs';
+import { MatchInput, MultiInput, OrderInput, parseIdx, pickCount } from './ItemInputs';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, type ExamResult, type ExamState, type ExamSummary } from '../api';
 
@@ -209,6 +209,12 @@ function ExamRunner(props: { exam: ExamState; busy: boolean; onFinish: (a: Recor
             lefts={it.lefts!}
             options={it.options!}
             value={answers[it.id] !== undefined && answers[it.id] !== '' ? parseIdx(answers[it.id]) : it.lefts!.map(() => -1)}
+            onChange={(v) => set(v.join(','))}
+          />
+        ) : it.type === 'order' ? (
+          <OrderInput
+            options={it.options!}
+            value={answers[it.id] !== undefined && answers[it.id] !== '' ? parseIdx(answers[it.id]) : it.options!.map((_, k) => k)}
             onChange={(v) => set(v.join(','))}
           />
         ) : it.type === 'mcq' ? (

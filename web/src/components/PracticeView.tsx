@@ -6,10 +6,11 @@ import { api } from '../api';
 import type { PaneState, PracticeItemView, PracticeResult } from '../types';
 import { MiniMap } from './TopologyView';
 import { StepBar } from './StepBar';
-import { MatchInput, MultiInput, pickCount } from './ItemInputs';
+import { MatchInput, MultiInput, OrderInput, pickCount } from './ItemInputs';
 
 const TYPE_LABEL: Record<PracticeItemView['type'], string> = {
   mcq: 'Question',
+  order: 'Put in order',
   short: 'Short answer',
   free: 'Explain it',
   lab: 'Lab task',
@@ -85,7 +86,7 @@ export function PracticeView(props: { sessionId: string; pane: PaneState; busy: 
 
   useEffect(() => {
     setText('');
-    setPicks(item?.type === 'match' ? (item.lefts ?? []).map(() => -1) : []);
+    setPicks(item?.type === 'match' ? (item.lefts ?? []).map(() => -1) : item?.type === 'order' ? (item.options ?? []).map((_, i) => i) : []);
     setHints(0);
     setError(undefined);
     setTimeout(() => input.current?.focus(), 0);
@@ -228,6 +229,23 @@ export function PracticeView(props: { sessionId: string; pane: PaneState; busy: 
             </div>
           )}
 
+          {item.type === 'order' && (
+            <div className="pc-order">
+              <OrderInput
+                options={item.options!}
+                value={picks}
+                onChange={setPicks}
+                disabled={answered || pending}
+                expected={answered ? (result!.expected ?? '').split(' → ') : undefined}
+              />
+              {!answered && (
+                <button className="btn" disabled={pending} onClick={() => answer(picks.join(','))}>
+                  Check
+                </button>
+              )}
+            </div>
+          )}
+
           {item.type === 'short' && (
             <form
               className="pc-short"
@@ -336,7 +354,7 @@ export function PracticeView(props: { sessionId: string; pane: PaneState; busy: 
             <div className="pc-result">
               <div className="verdict" role="status">
                 {result!.correct ? 'Right.' : item.type === 'lab' ? 'Not yet: fix what failed and check again.' : 'Not quite.'}
-                {!result!.correct && result!.expected && item.type !== 'mcq' && item.type !== 'multi' && item.type !== 'match' && (
+                {!result!.correct && result!.expected && item.type !== 'mcq' && item.type !== 'multi' && item.type !== 'match' && item.type !== 'order' && (
                   <>
                     {' '}
                     Expected <code>{result!.expected}</code>.

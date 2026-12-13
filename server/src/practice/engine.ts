@@ -168,7 +168,7 @@ export function publicItem(it: PracticeItem) {
     step: it.step,
     of: it.of,
     // "How sure are you?" on level 3-4 auto-graded items: confident misses come back first.
-    askSure: levelOf(it) >= 3 && ['mcq', 'multi', 'match', 'short'].includes(it.type),
+    askSure: levelOf(it) >= 3 && ['mcq', 'multi', 'match', 'order', 'short'].includes(it.type),
   };
 }
 export type PublicItem = ReturnType<typeof publicItem>;

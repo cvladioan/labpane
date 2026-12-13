@@ -11,10 +11,11 @@ export interface LabCheck {
 
 export interface PracticeItem {
   id: string; // stable id; generated items: gen:<type>:<seed>
-  type: 'mcq' | 'short' | 'free' | 'lab' | 'multi' | 'match';
+  type: 'mcq' | 'short' | 'free' | 'lab' | 'multi' | 'match' | 'order';
   prompt: string; // markdown
   options?: string[]; // mcq, multi; match: the right-hand side, shuffled
   pairs?: [string, string][]; // match (content): left -> right
+  steps?: string[]; // order (content): the steps in the right order
   lefts?: string[]; // match: the left-hand side, in order
   answer?: number | number[] | string | string[]; // mcq: index; multi: right indexes; match: option index per left; short: accepted answers
   kind?: AnswerKind; // short: how to compare

@@ -1,0 +1,332 @@
+// Question redesign (2026-12): ten templates that ask for reasoning, not recall.
+// Each builds one exhibit and two or three steps (predict, explain, diagnose, order, fix),
+// and every wrong option carries a note saying what that choice would mean.
+import type { Rng } from './rng.js';
+import type { PracticeItem } from './types.js';
+
+type Item = Omit<PracticeItem, 'id'>;
+type Part = Partial<PracticeItem>;
+const block = (s: string) => '```\n' + s + '\n```';
+const macOf = (r: Rng) => Array.from({ length: 3 }, () => r.int(0, 0xffff).toString(16).padStart(4, '0')).join('.');
+
+/** Single-answer step: first pair is the right one; every other pair is [option, note]. */
+function one(r: Rng, prompt: string, right: string, wrong: [string, string][], explain: string): Part {
+  const all = r.shuffle([[right, ''] as [string, string], ...wrong]);
+  return { type: 'mcq', prompt, options: all.map((x) => x[0]), notes: all.map((x) => x[1]), answer: all.findIndex((x) => x[0] === right), explain };
+}
+/** "Choose N": rights and [wrong, note] pairs. */
+function some(r: Rng, prompt: string, rights: string[], wrong: [string, string][], explain: string): Part {
+  const all = r.shuffle([...rights.map((x) => [x, ''] as [string, string]), ...wrong]);
+  return { type: 'multi', prompt, options: all.map((x) => x[0]), notes: all.map((x) => x[1]), answer: all.map((x, i) => (rights.includes(x[0]) ? i : -1)).filter((i) => i >= 0), explain };
+}
+const order = (prompt: string, steps: string[], explain: string): Part => ({ type: 'order', prompt, steps, explain });
+const short = (prompt: string, kind: PracticeItem['kind'], answer: string[], explain: string): Part => ({ type: 'short', kind, prompt, answer, explain });
+/** One exhibit, several steps. */
+const chain = (exhibit: string, parts: Part[], o: { level: number; shape: PracticeItem['shape']; concept: string; tags: string[] }): Item =>
+  ({ ...(parts[0] as Item), prompt: exhibit, parts, ...o }) as Item;
+
+export const generators3: Record<string, { title: string; gen: (r: Rng) => Item }> = {
+  // ch06-path: what changes hop by hop
+  'packet-walk': {
+    title: 'Walk a packet across two routers',
+    gen: (r) => {
+      const a = r.int(1, 99), b = r.int(100, 199);
+      const pc = `192.168.${a}.${r.int(10, 99)}`, srv = `192.168.${b}.${r.int(10, 99)}`;
+      const m = { pc: macOf(r), r1in: macOf(r), r1out: macOf(r), r2in: macOf(r), r2out: macOf(r), srv: macOf(r) };
+      const ttl0 = r.pick([64, 128]);
+      const seg = r.int(1, 3);
+      const segName = ['', 'PC1 to R1', 'R1 to R2', 'R2 to SRV'][seg];
+      const src = [m.pc, m.r1out, m.r2out][seg - 1], dst = [m.r1in, m.r2in, m.srv][seg - 1];
+      const exhibit = `PC1 **${pc}** (MAC ${m.pc}), gateway R1 G0/0 **192.168.${a}.1** (MAC ${m.r1in}).
+R1 G0/1 **10.0.12.1** (MAC ${m.r1out}) links to R2 G0/1 **10.0.12.2** (MAC ${m.r2in}).
+R2 G0/0 **192.168.${b}.1** (MAC ${m.r2out}) is the gateway for SRV **${srv}** (MAC ${m.srv}).
+All ARP caches are already full. PC1 sends a ping to SRV with TTL ${ttl0}.`;
+      const fields: Part = {
+        type: 'match',
+        prompt: `On the link **${segName}**, what is in each header field?`,
+        pairs: [
+          ['Source MAC', src],
+          ['Destination MAC', dst],
+          ['Source IP', pc],
+          ['Destination IP', srv],
+        ],
+        explain: `IP addresses stay ${pc} -> ${srv} end to end. MACs only describe the current link: here ${src} (the sender on this link) to ${dst} (the receiver on this link). Each router strips the old frame and builds a new one.`,
+      };
+      return chain(exhibit, [
+        fields,
+        some(r, 'What does each router change before it forwards the packet? (choose two)', ['It writes a new source and destination MAC', 'It lowers the TTL by 1'], [
+          ['It replaces the source IP with its own', 'That is NAT, and there is none here. Routing alone never touches the IP addresses.'],
+          ['It sets the destination IP to the next hop', 'The next hop is only used to find the next MAC (by ARP). The destination IP stays the server.'],
+          ['Nothing: routers forward the frame unchanged', 'The frame always changes: a router ends one layer 2 link and starts another.'],
+        ], 'A router decrements TTL (and fixes the checksum) and re-frames the packet for the next link. Source and destination IP stay the same unless NAT is configured.'),
+        short(`What TTL does the packet have when SRV receives it?`, 'number', [String(ttl0 - 2)], `Two routers, each subtracts 1: ${ttl0} - 2 = ${ttl0 - 2}. The switches in between do not touch TTL.`),
+      ], { level: 3, shape: 'predict', concept: 'packet-walk', tags: ['routing'] });
+    },
+  },
+
+  // ch01-tcpudp: read a capture
+  'capture-read': {
+    title: 'Read a packet capture',
+    gen: (r) => {
+      const cli = `10.1.${r.int(1, 50)}.${r.int(10, 200)}`, srv = r.pick(['203.0.113.10', '198.51.100.25', '93.184.216.34']);
+      const svc = r.pick([['443', 'HTTPS'], ['22', 'SSH'], ['80', 'HTTP'], ['25', 'SMTP']] as const);
+      const eph = r.int(49152, 65000);
+      const s1 = r.int(1000, 900000), s2 = r.int(1000, 900000);
+      const rows = [
+        `1  0.000  ${cli} -> ${srv}  TCP  ${eph} -> ${svc[0]} [SYN] Seq=${s1}`,
+        `2  0.021  ${srv} -> ${cli}  TCP  ${svc[0]} -> ${eph} [SYN, ACK] Seq=${s2} Ack=${s1 + 1}`,
+        `3  0.021  ${cli} -> ${srv}  TCP  ${eph} -> ${svc[0]} [ACK] Seq=${s1 + 1} Ack=${s2 + 1}`,
+        `4  0.022  ${cli} -> ${srv}  TCP  ${eph} -> ${svc[0]} [PSH, ACK] Seq=${s1 + 1} Ack=${s2 + 1} Len=${r.int(80, 500)}`,
+      ];
+      const exhibit = `A capture on the client:\n\n${block('No Time   Source -> Destination        Info\n' + rows.join('\n'))}`;
+      return chain(exhibit, [
+        short('Which frame number completes the three-way handshake?', 'number', ['3'], 'SYN (1), SYN-ACK (2), ACK (3). After frame 3 both sides have agreed on sequence numbers and data can flow (frame 4).'),
+        one(r, 'What does the client\'s port tell you?', `${eph} is an ephemeral port the client chose for this connection`, [
+          [`${eph} is the service the client is using`, `The service is the server's well-known port, ${svc[0]} (${svc[1]}). The client picks a random high port as its own.`],
+          [`${eph} means the connection is encrypted`, 'Port numbers say nothing about encryption by themselves; they identify the application endpoints.'],
+          [`${eph} is the sequence number`, 'Sequence numbers are in the Seq= field; ports are the numbers before and after the arrow.'],
+        ], `Clients use a temporary (ephemeral) source port from 49152-65535; the destination port ${svc[0]} identifies ${svc[1]} on the server. The reply flips them.`),
+        one(r, `What would the server send instead of frame 2 if nothing listened on port ${svc[0]}?`, 'A TCP RST (reset)', [
+          ['An ICMP port unreachable', 'That is what a host sends for a closed UDP port. TCP answers a SYN to a closed port with RST.'],
+          ['Nothing at all', 'Silence is what a firewall that drops the SYN causes. A host with a closed port actively refuses with RST.'],
+          ['A SYN-ACK with Len=0', 'A SYN-ACK means the port is open and accepting the connection.'],
+        ], 'A closed TCP port answers SYN with RST, ACK. No answer at all usually means a firewall or ACL dropped the SYN.'),
+      ], { level: 3, shape: 'explain', concept: 'capture-read', tags: ['tcp'] });
+    },
+  },
+
+  // ch06-tools: traceroute output
+  'traceroute-read': {
+    title: 'Read traceroute output',
+    gen: (r) => {
+      const dst = `172.16.${r.int(1, 200)}.${r.int(2, 250)}`;
+      const hops = [`10.0.1.1`, `10.0.12.2`, `10.0.23.3`, `10.0.34.4`];
+      const kind = r.pick(['silent-mid', 'stops'] as const);
+      const stopAt = r.int(2, 3);
+      const ms = () => `${r.int(1, 30)} msec`;
+      const lines: string[] = [];
+      if (kind === 'silent-mid') {
+        hops.forEach((h, i) => lines.push(`  ${i + 1} ${i === 1 ? '*  *  *' : `${h} ${ms()} ${ms()} ${ms()}`}`));
+        lines.push(`  5 ${dst} ${ms()} ${ms()} ${ms()}`);
+      } else {
+        for (let i = 0; i < stopAt; i++) lines.push(`  ${i + 1} ${hops[i]} ${ms()} ${ms()} ${ms()}`);
+        for (let i = stopAt; i < stopAt + 3; i++) lines.push(`  ${i + 1} *  *  *`);
+      }
+      const exhibit = `R0# traceroute ${dst}\nType escape sequence to abort.\nTracing the route to ${dst}\n${block(lines.join('\n'))}`;
+      const last = kind === 'stops' ? hops[stopAt - 1] : dst;
+      const cause =
+        kind === 'silent-mid'
+          ? one(r, 'What does hop 2 tell you?', 'That router does not send ICMP Time Exceeded (filtered or rate-limited); the path itself works', [
+              ['Packets are lost at hop 2', 'Later hops and the destination answer, so packets clearly pass hop 2. Only its replies are missing.'],
+              ['Hop 2 is a switch', 'Switches do not decrement TTL, so they never appear in traceroute at all.'],
+              ['The destination is unreachable', `The last line shows ${dst} answering: it is reachable.`],
+            ], 'Each line is a router answering an expiring probe. Stars in the middle with answers after them mean that one router stays quiet; traffic still passes.')
+          : one(r, 'What is the most likely problem?', `Packets stop after ${hops[stopAt - 1]}: the next router has no route onward, or an ACL drops the probes`, [
+              [`${hops[stopAt - 1]} is down`, `${hops[stopAt - 1]} answered, so it is up. The trouble is what comes after it.`],
+              ['The destination is just slow', 'Slowness shows as high msec values, not stars on every later hop.'],
+              ['Traceroute does not work through routers', 'Every line that answered is a router: that is exactly how traceroute works.'],
+            ], `The last router that answered is ${hops[stopAt - 1]}. Start there: check its routing table for ${dst} and any ACL on the way out, then the next hop.`);
+      return chain(exhibit, [
+        short('What is the address of the last device that answered?', 'ip', [last], kind === 'stops' ? `Hop ${stopAt} (${hops[stopAt - 1]}) is the last line with an address; every later probe timed out.` : `The final hop, ${dst}, answered: the trace reached the destination.`),
+        cause,
+        order('Put the way traceroute works in order.', [
+          'R0 sends probes with TTL 1',
+          'The first router lowers TTL to 0, drops the probe and returns ICMP Time Exceeded',
+          'R0 sends probes with TTL 2, then 3, and so on',
+          'The destination answers (port unreachable or echo reply) and the trace ends',
+        ], 'Traceroute uses TTL on purpose: each router that drops an expiring probe reveals itself with ICMP Time Exceeded. The destination answers differently, which ends the trace.'),
+      ], { level: 3, shape: 'explain', concept: 'traceroute-read', tags: ['tools'] });
+    },
+  },
+
+  // ch08-dhcp-dns: DHCP across a relay
+  'dhcp-walk': {
+    title: 'DHCP through a relay',
+    gen: (r) => {
+      const v = r.pick([10, 20, 30, 40]);
+      const gw = `10.${v}.0.1`, server = `10.99.${r.int(1, 9)}.${r.int(10, 50)}`;
+      const exhibit = `PCs in VLAN ${v} (10.${v}.0.0/24) get addresses from a DHCP server at **${server}** in another subnet. R1 G0/0.${v} is ${gw}/24, the PCs' gateway. The server has pools for 10.10.0.0/24, 10.20.0.0/24, 10.30.0.0/24 and 10.40.0.0/24.`;
+      const pools = [10, 20, 30, 40].map((x) => `The 10.${x}.0.0/24 pool`);
+      return chain(exhibit, [
+        order('Put the DHCP exchange in order.', ['DISCOVER (client broadcast)', 'OFFER (server proposes an address)', 'REQUEST (client asks for that address)', 'ACK (server confirms the lease)'], 'DORA: Discover, Offer, Request, Acknowledge. The client keeps using broadcasts until it has an address.'),
+        short(`What command on R1 G0/0.${v} lets the PCs' DISCOVER reach ${server}?`, 'text', [`ip helper-address ${server}`], `Routers do not forward broadcasts. ip helper-address ${server} turns the DISCOVER into a unicast to the server, sourced from ${gw}.`),
+        one(r, 'How does the server know which pool to use?', pools[[10, 20, 30, 40].indexOf(v)], pools.filter((p) => !p.includes(`10.${v}.`)).map((p) => [p, `The relay writes its own interface address (${gw}) in the giaddr field; ${gw} is in 10.${v}.0.0/24, not this pool.`] as [string, string]), `R1 puts ${gw} in the giaddr field. The server picks the pool whose subnet contains giaddr: 10.${v}.0.0/24.`),
+      ], { level: 3, shape: 'order', concept: 'dhcp-walk', tags: ['dhcp'] });
+    },
+  },
+
+  // ch09-vpn: what an IPsec tunnel puts on the wire
+  'ipsec-packet': {
+    title: 'What an IPsec tunnel packet looks like',
+    gen: (r) => {
+      const h1 = `10.1.${r.int(1, 50)}.${r.int(10, 200)}`, h2 = `10.2.${r.int(1, 50)}.${r.int(10, 200)}`;
+      const p1 = `203.0.113.${r.int(2, 250)}`, p2 = `198.51.100.${r.int(2, 250)}`;
+      const port = r.pick([443, 22, 3389, 1433]);
+      const exhibit = `Site A host **${h1}** opens TCP port ${port} on site B host **${h2}**. R1 (public ${p1}) and R2 (public ${p2}) run a site-to-site IPsec tunnel (ESP, tunnel mode) between them.`;
+      return chain(exhibit, [
+        { type: 'match', prompt: 'On the Internet between R1 and R2, what does each header carry?', pairs: [['Outer source IP', p1], ['Outer destination IP', p2], ['Inner source IP (encrypted)', h1], ['Inner destination IP (encrypted)', h2]], explain: `Tunnel mode wraps the whole original packet (${h1} -> ${h2}) inside ESP and a new IP header between the tunnel endpoints (${p1} -> ${p2}). Only the outer header is routed on the Internet.` },
+        some(r, 'Which can someone sniffing the Internet link see? (choose two)', [`The tunnel endpoints ${p1} and ${p2}`, 'That the packet is ESP (IP protocol 50)'], [
+          [`The real hosts ${h1} and ${h2}`, 'The original IP header is inside the encrypted payload.'],
+          [`The TCP port ${port}`, 'The TCP header is inside the encrypted payload too.'],
+          ['The application data', 'ESP encrypts the data; that is the point of the tunnel.'],
+        ], 'An observer sees the outer header (endpoint addresses, protocol ESP) and packet sizes and timing. Everything from the original IP header on is encrypted.'),
+        one(r, `Why can the private addresses ${h1} and ${h2} cross the Internet at all?`, 'They are hidden inside packets addressed to the public tunnel endpoints', [
+          ['ISPs route private addresses for VPN customers', 'ISPs drop RFC 1918 destinations; nothing on the Internet routes them.'],
+          ['NAT translates them on R1', 'No NAT is needed: the tunnel carries them encrypted, and R2 unwraps the original packet.'],
+          ['ESP adds a route for them', 'ESP does not route; the outer IP header does, to the public endpoint.'],
+        ], 'Internet routers only see the outer header (public addresses). R2 decrypts and forwards the inner packet into site B.'),
+      ], { level: 3, shape: 'predict', concept: 'ipsec-packet', tags: ['vpn'] });
+    },
+  },
+
+  // ch08-dhcp-dns: a DNS fault from evidence
+  'dns-fault': {
+    title: 'Troubleshoot: DNS',
+    gen: (r) => {
+      const name = r.pick(['intranet', 'files', 'wiki', 'crm']) + '.corp.example';
+      const right = `10.20.${r.int(1, 50)}.${r.int(10, 200)}`;
+      const wrongIp = `10.20.${r.int(51, 99)}.${r.int(10, 200)}`;
+      const dnsSrv = '10.0.0.53';
+      const fault = r.pick(['stale-a', 'no-record', 'wrong-dns', 'no-dns'] as const);
+      const pcDns = fault === 'wrong-dns' ? '8.8.8.8' : fault === 'no-dns' ? '(none)' : dnsSrv;
+      const ns =
+        fault === 'stale-a' ? `Server:  ${dnsSrv}\nName:    ${name}\nAddress: ${wrongIp}`
+        : fault === 'no-record' ? `Server:  ${dnsSrv}\n*** ${dnsSrv} can't find ${name}: Non-existent domain`
+        : fault === 'wrong-dns' ? `Server:  dns.google\nAddress: 8.8.8.8\n*** dns.google can't find ${name}: Non-existent domain`
+        : `*** Default servers are not available\nServer:  UnKnown\nAddress: 127.0.0.1`;
+      const exhibit = `Users cannot open **${name}**. The server really is at **${right}**, and \`ping ${right}\` works from PC1.\n\nPC1 ipconfig /all: DNS Servers . . . : ${pcDns}\n\n${block(`C:\\> nslookup ${name}\n${ns}`)}`;
+      const C = {
+        'stale-a': ['The A record points to the wrong address', `DNS answers, but with ${wrongIp}`, `Update the A record for ${name} to ${right}`],
+        'no-record': ['The internal DNS server has no record for the name', 'NXDOMAIN (Non-existent domain) from the internal server', `Add an A record for ${name} -> ${right} on ${dnsSrv}`],
+        'wrong-dns': ['PC1 asks a public DNS server that cannot know internal names', 'Server: dns.google, and the answer is NXDOMAIN', `Set PC1's DNS server to ${dnsSrv} (fix the DHCP pool's dns-server)`],
+        'no-dns': ['PC1 has no DNS server configured', '"Default servers are not available"', `Give PC1 a DNS server: ${dnsSrv} (dns-server in the DHCP pool)`],
+      } as const;
+      const [cause, sign, fix] = C[fault];
+      const others = (Object.keys(C) as (keyof typeof C)[]).filter((k) => k !== fault);
+      return chain(exhibit, [
+        one(r, 'What is the cause?', cause, others.map((k) => [C[k][0], `If it were this, nslookup would show ${C[k][1]}.`] as [string, string]), `The evidence: ${sign}. Ping by IP works, so the network is fine; only name resolution fails.`),
+        one(r, 'What fixes it?', fix, others.map((k) => [C[k][2], `That fixes a different fault (${C[k][1]}).`] as [string, string]), `${fix}. Then ipconfig /flushdns on the PC and test with nslookup again.`),
+      ], { level: 4, shape: 'diagnose', concept: 'dns-fault', tags: ['dns'] });
+    },
+  },
+
+  // ch07-ospfv3: OSPFv3 adjacency faults
+  'ospfv3-fault': {
+    title: 'Troubleshoot: OSPFv3',
+    gen: (r) => {
+      const fault = r.pick(['not-enabled', 'area', 'no-rid', 'passive'] as const);
+      const ifn = r.pick(['G0/1', 'G0/2']);
+      const area = fault === 'area' ? '1' : '0';
+      const cfg = [
+        'ipv6 unicast-routing',
+        ...(fault === 'no-rid' ? [] : ['interface Loopback0', ' ip address 1.1.1.1 255.255.255.255']),
+        `interface ${ifn}`,
+        ' ipv6 address 2001:db8:12::1/64',
+        ...(fault === 'not-enabled' ? [] : [` ipv6 ospf 1 area ${area}`]),
+        'ipv6 router ospf 1',
+        ...(fault === 'passive' ? [` passive-interface ${ifn}`] : []),
+      ];
+      const log =
+        fault === 'no-rid' ? '%OSPFv3-4-NORTRID: Process OSPFv3-1-IPv6 could not pick a router-id, please configure manually'
+        : fault === 'area' ? `%OSPFv3-4-ERRRCV: Received invalid packet: mismatched area ID from backbone area from fe80::2, ${ifn}`
+        : '(no OSPFv3 log messages)';
+      const exhibit = `R1 and R2 share link ${ifn} (2001:db8:12::/64). R2 is correct, in area 0. R1 shows no OSPFv3 neighbor.\n\n${block(`R1# show running-config (relevant lines)\n${cfg.join('\n')}\n\nR1# show logging | include OSPFv3\n${log}`)}`;
+      const C = {
+        'not-enabled': ['OSPFv3 is not enabled on the interface', `no "ipv6 ospf 1 area 0" under ${ifn}`, `ipv6 ospf 1 area 0`],
+        area: ['The interface is in the wrong area', '"mismatched area ID" in the log, and area 1 under the interface', `ipv6 ospf 1 area 0`],
+        'no-rid': ['OSPFv3 has no router ID because R1 has no IPv4 address', 'NORTRID in the log, and no IPv4 address anywhere', 'router-id 1.1.1.1'],
+        passive: ['The interface is passive, so no hellos are sent', `passive-interface ${ifn} under ipv6 router ospf 1`, `no passive-interface ${ifn}`],
+      } as const;
+      const [cause, , fix] = C[fault];
+      const others = (Object.keys(C) as (keyof typeof C)[]).filter((k) => k !== fault);
+      const where = fault === 'no-rid' || fault === 'passive' ? 'under ipv6 router ospf 1' : `under interface ${ifn}`;
+      return chain(exhibit, [
+        one(r, 'Why is there no neighbor?', cause, others.map((k) => [C[k][0], `If it were this, you would see ${C[k][1]}.`] as [string, string]), `The evidence: ${C[fault][1]}. OSPFv3 is enabled per interface, needs a 32-bit router ID (taken from an IPv4 address or set by hand), and both ends must agree on the area.`),
+        short(`What command fixes it (${where})?${fault === 'no-rid' ? ' Use router ID 1.1.1.1.' : ''}`, 'text', fix.includes('area 0') ? [fix, `${fix}.0.0.0`] : [fix], `${fix} ${where}. Then check with show ipv6 ospf neighbor: R2 should reach FULL.`),
+      ], { level: 4, shape: 'diagnose', concept: 'ospfv3-fault', tags: ['ospfv3'] });
+    },
+  },
+
+  // ch10-security: WPA3 / 802.1X faults
+  'wlan-auth-fault': {
+    title: 'Troubleshoot: WPA3 and 802.1X logins',
+    gen: (r) => {
+      const ssid = r.pick(['CORP', 'STAFF', 'OFFICE']);
+      const fault = r.pick(['radius-down', 'secret', 'psk', 'wpa3-only'] as const);
+      const ent = fault === 'radius-down' || fault === 'secret';
+      const log =
+        fault === 'radius-down' ? `*radiusTransportThread: RADIUS server 10.0.0.20:1812 failed to respond to request for client ...\n*radiusTransportThread: RADIUS server 10.0.0.20:1812 marked DEAD`
+        : fault === 'secret' ? `*radiusTransportThread: Invalid RADIUS message authenticator for response from server 10.0.0.20:1812`
+        : fault === 'psk' ? `*Dot1x_NW_MsgTask: Client ... 4-way handshake failed: MIC error (message 2)`
+        : `*apfMsConnTask: Client ... association rejected: AKM not supported (SAE required)`;
+      const exhibit = `WLAN **${ssid}** uses ${ent ? 'WPA2/WPA3-Enterprise (802.1X, RADIUS 10.0.0.20)' : fault === 'wpa3-only' ? 'WPA3-Personal only (SAE), no transition mode' : 'WPA2-Personal (PSK)'}. ${fault === 'wpa3-only' ? 'Older laptops cannot join; new phones can.' : 'Clients cannot join.'}\n\n${block(`(WLC) > show msglog\n${log}`)}`;
+      const C = {
+        'radius-down': ['The RADIUS server does not answer', 'RADIUS "failed to respond" and "marked DEAD"', 'Restore reachability to the RADIUS server (routing, firewall, service running)'],
+        secret: ['The RADIUS shared secret differs between WLC and server', '"Invalid RADIUS message authenticator"', 'Set the same shared secret on the WLC and on the RADIUS server'],
+        psk: ['The client uses the wrong passphrase', 'a 4-way handshake MIC error', 'Give the user the right passphrase (or change it on the WLAN and the clients)'],
+        'wpa3-only': ['Older clients do not support WPA3 SAE', '"AKM not supported (SAE required)" only for old clients', 'Enable WPA2/WPA3 transition mode (or update the old clients)'],
+      } as const;
+      const [cause, sign, fix] = C[fault];
+      const others = (Object.keys(C) as (keyof typeof C)[]).filter((k) => k !== fault);
+      return chain(exhibit, [
+        one(r, 'What is the cause?', cause, others.map((k) => [C[k][0], `If it were this, the log would show ${C[k][1]}.`] as [string, string]), `The evidence: ${sign}. ${ent ? 'In 802.1X the WLC is the authenticator and relays EAP to RADIUS; if WLC and RADIUS cannot talk, nobody logs in.' : 'Personal mode checks the passphrase in the 4-way handshake (WPA2) or SAE (WPA3).'}`),
+        one(r, 'What fixes it?', fix, others.map((k) => [C[k][2], `That fixes a different fault (${C[k][1]}).`] as [string, string]), `${fix}.`),
+      ], { level: 4, shape: 'diagnose', concept: 'wlan-auth-fault', tags: ['wireless'] });
+    },
+  },
+
+  // ch11-ai: an AI agent changing the network safely
+  'agent-workflow': {
+    title: 'Safe workflow for an AI agent that changes the network',
+    gen: (r) => {
+      const task = r.pick([
+        ['add VLAN 30 to the access switches', 'vlan 30 / name SALES'],
+        ['change the NTP server on all routers', 'ntp server 10.0.0.123'],
+        ['add a line to the edge ACL', 'permit tcp any host 203.0.113.10 eq 443'],
+        ['raise the OSPF cost on a backup link', 'ip ospf cost 100'],
+      ]);
+      const exhibit = `An AI agent with access to your devices through an API is asked to **${task[0]}** (\`${task[1]}\`).`;
+      return chain(exhibit, [
+        order('Put a safe workflow in order.', [
+          'Collect the current config and state (show commands, read only)',
+          'Propose the exact change as a diff, with a rollback plan',
+          'A human reviews and approves the change',
+          'Apply it to one device first and verify',
+          'Roll out to the rest and verify again',
+        ], 'Read first, propose a reviewable diff, get human approval, then change in small verified steps. Each step limits how far a wrong change can spread.'),
+        one(r, 'Which permission fits the agent best?', 'Read-only by default; write only through the approved change, with every action logged', [
+          ['Full admin, so it never gets stuck', 'An agent that can change anything can break anything, including by acting on a wrong guess.'],
+          ['No access at all; it only writes text', 'Then it cannot collect real state, and its proposal is a guess.'],
+          ['Write access but no logging, to keep it fast', 'Without a log nobody can audit or undo what the agent did.'],
+        ], 'Least privilege: the agent reads freely, writes only what a human approved, and leaves an audit trail.'),
+      ], { level: 3, shape: 'order', concept: 'agent-workflow', tags: ['ai'] });
+    },
+  },
+
+  // ch11-ai: what makes a good prompt for network work
+  'prompt-quality': {
+    title: 'Compare two prompts for a network task',
+    gen: (r) => {
+      const t = r.pick([
+        { goal: 'find why OSPF neighbors on R1 G0/1 are stuck in EXSTART', data: 'show ip ospf interface g0/1 and show interfaces g0/1 output' },
+        { goal: 'write an extended ACL that lets only 10.1.1.0/24 reach the web server 10.9.9.9 on HTTPS', data: 'the current ACL and the interface it is applied to' },
+        { goal: 'check why users in VLAN 20 get 169.254 addresses', data: 'show ip dhcp pool, show run | section dhcp and the SVI config' },
+      ]);
+      const a = `"${t.goal.charAt(0).toUpperCase() + t.goal.slice(1).replace(/ on .*| that .*| in .*/, '')}?"`;
+      const b = `"Goal: ${t.goal}. Here is ${t.data}: <pasted>. Explain the likely cause, give the exact IOS commands to fix it, and the show commands to verify. Say if anything is missing."`;
+      const exhibit = `Two prompts to an AI assistant:\n\n**Prompt A:** ${a}\n\n**Prompt B:** ${b}`;
+      return chain(exhibit, [
+        one(r, 'Which prompt will give a more useful answer, and why?', 'B: it states the goal, gives the real device output, and asks for verify steps', [
+          ['A: shorter prompts give more focused answers', 'Short is fine, but without the device output the model can only guess generic causes.'],
+          ['B: longer prompts are always better', 'Length is not the point; B is better because of WHAT it adds (goal, data, verification).'],
+          ['Both are equal; the model knows networking', 'The model knows networking in general, not your devices. Only the pasted output tells it about them.'],
+        ], 'Good prompts give context (the goal), evidence (real output), and the form of answer you want (fix + verify). Then you still check the answer against the device.'),
+        some(r, 'Before pasting output into a public AI tool, what should you remove or check? (choose two)', ['Passwords, secrets and SNMP communities', 'Whether company policy allows sharing this data'], [
+          ['Interface names', 'Interface names are not sensitive and the model needs them.'],
+          ['The show command you used', 'The command helps the model read the output.'],
+          ['Line numbers in the ACL', 'Line numbers are part of the logic it must reason about.'],
+        ], 'Strip credentials (passwords, keys, communities) and follow data policy. Keep the technical details the model needs.'),
+      ], { level: 3, shape: 'compare', concept: 'prompt-quality', tags: ['ai'] });
+    },
+  },
+};

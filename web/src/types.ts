@@ -155,7 +155,7 @@ export interface LabPane {
 // Course practice (chapters > modules > items). Items reach the browser without answers.
 export interface PracticeItemView {
   id: string;
-  type: 'mcq' | 'short' | 'free' | 'lab' | 'multi' | 'match';
+  type: 'mcq' | 'short' | 'free' | 'lab' | 'multi' | 'match' | 'order';
   lefts?: string[]; // match: left column
   prompt: string;
   options?: string[];

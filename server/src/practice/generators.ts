@@ -7,6 +7,7 @@ import { expand6, compress6, eui64 } from './ipv6.js';
 import { generators2 } from './generators2.js';
 import { labGenerators } from './generators-lab.js';
 import { tsGenerators } from './generators-ts.js';
+import { generators3 } from './generators3.js';
 import { GEN_LEVEL } from './levels.js';
 import { enrich, noted } from './enrich.js';
 
@@ -455,7 +456,7 @@ export const generators: Record<string, { title: string; gen: Gen }> = {
   },
 };
 
-Object.assign(generators, generators2);
+Object.assign(generators, generators2, generators3);
 for (const [k, g] of Object.entries({ ...labGenerators, ...tsGenerators })) {
   generators[k] = g;
   GEN_LEVEL[k] = g.level;

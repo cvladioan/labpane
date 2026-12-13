@@ -120,3 +120,61 @@ export function MatchInput(props: {
     </div>
   );
 }
+
+/**
+ * Ordering: move steps up and down (buttons, or drag). value = option indexes in the learner's order.
+ * After answering, each row shows whether it sits in the right place.
+ */
+export function OrderInput(props: {
+  options: string[];
+  value: number[];
+  onChange: (v: number[]) => void;
+  disabled?: boolean;
+  expected?: string[]; // after answering: the right order, as text
+}) {
+  const { options, value, onChange, disabled, expected } = props;
+  const [drag, setDrag] = useState<number | null>(null);
+  const move = (from: number, to: number) => {
+    if (disabled || to < 0 || to >= value.length || from === to) return;
+    const next = [...value];
+    const [x] = next.splice(from, 1);
+    next.splice(to, 0, x);
+    onChange(next);
+  };
+  return (
+    <ol className="order" aria-label="Put the steps in order">
+      {value.map((o, k) => {
+        const ok = expected ? options[o] === expected[k] : undefined;
+        return (
+          <li
+            key={o}
+            className={`order-row ${ok === true ? 'right' : ok === false ? 'wrong' : ''}`}
+            draggable={!disabled}
+            onDragStart={() => setDrag(k)}
+            onDragOver={(e) => drag !== null && e.preventDefault()}
+            onDrop={(e) => {
+              e.preventDefault();
+              if (drag !== null) move(drag, k);
+              setDrag(null);
+            }}
+            onDragEnd={() => setDrag(null)}
+          >
+            <span className="order-n">{k + 1}</span>
+            <span className="order-text">{mdInline(options[o])}</span>
+            {!disabled && (
+              <span className="order-btns">
+                <button className="btn small ghost" aria-label={`Move step ${k + 1} up`} disabled={k === 0} onClick={() => move(k, k - 1)}>
+                  ↑
+                </button>
+                <button className="btn small ghost" aria-label={`Move step ${k + 1} down`} disabled={k === value.length - 1} onClick={() => move(k, k + 1)}>
+                  ↓
+                </button>
+              </span>
+            )}
+            {ok === false && <span className="match-fix">→ {expected!.indexOf(options[o]) + 1}</span>}
+          </li>
+        );
+      })}
+    </ol>
+  );
+}

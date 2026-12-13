@@ -25,6 +25,12 @@ function shuffleMcq(it: PracticeItem): PracticeItem {
     const options = rng(h).shuffle(it.pairs.map((p) => p[1]));
     return { ...it, lefts: it.pairs.map((p) => p[0]), options, answer: it.pairs.map((p) => options.indexOf(p[1])) };
   }
+  // Ordering: steps are written in the right order; shown shuffled, answer = option index for each position.
+  if (it.type === 'order' && it.steps) {
+    let options = rng(h).shuffle([...it.steps]);
+    if (options.every((o, i) => o === it.steps![i])) options = [...options.slice(1), options[0]];
+    return { ...it, options, answer: it.steps.map((s) => options.indexOf(s)) };
+  }
   if (it.type !== 'mcq' || !it.options || typeof it.answer !== 'number') return it;
   const right = it.options[it.answer];
   const options = rng(h).shuffle([...it.options]);
@@ -161,6 +167,7 @@ export function validate(c: Course) {
         if (it.type === 'free' && !it.rubric) throw new Error(`${it.id}: free item needs a rubric`);
         if (it.type === 'multi' && (!it.options || !Array.isArray(it.answer) || (it.answer as number[]).length < 2 || (it.answer as number[]).some((i) => !(i >= 0 && i < it.options!.length)))) throw new Error(`${it.id}: bad multi answer`);
         if (it.notes && (it.type === 'mcq' || it.type === 'multi') && it.notes.length !== it.options!.length) throw new Error(`${it.id}: notes must match options`);
+        if (it.type === 'order' && (!it.steps || it.steps.length < 3 || new Set(it.steps).size !== it.steps.length)) throw new Error(`${it.id}: order needs 3+ distinct steps`);
         if (it.type === 'match' && (!it.pairs || it.pairs.length < 3 || new Set(it.pairs.map((p) => p[1])).size !== it.pairs.length)) throw new Error(`${it.id}: match needs 3+ pairs with distinct right sides`);
       }
     }

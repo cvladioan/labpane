@@ -90,6 +90,7 @@ export function answerText(item: PracticeItem, answer: string | number): string 
   if (item.type === 'mcq') return item.options?.[Number(answer)] ?? String(answer);
   if (item.type === 'multi') return idxList(answer).map((i) => item.options?.[i] ?? '?').join(' + ');
   if (item.type === 'match') return idxList(answer).map((i, k) => `${item.lefts?.[k]} → ${item.options?.[i] ?? '?'}`).join('; ');
+  if (item.type === 'order') return idxList(answer).map((i) => item.options?.[i] ?? '?').join(' → ');
   return String(answer);
 }
 /** The right answer in words. */
@@ -97,6 +98,7 @@ export function expectedText(item: PracticeItem): string {
   if (item.type === 'mcq') return item.options![item.answer as number];
   if (item.type === 'multi') return (item.answer as number[]).map((i) => item.options![i]).join(' + ');
   if (item.type === 'match') return (item.answer as number[]).map((i, k) => `${item.lefts![k]} → ${item.options![i]}`).join('; ');
+  if (item.type === 'order') return (item.answer as number[]).map((i) => item.options![i]).join(' → ');
   return String([item.answer].flat()[0]);
 }
 
@@ -106,6 +108,12 @@ export function checkAnswer(item: PracticeItem, answer: string | number): CheckR
     const got = [...new Set(idxList(answer))].sort((a, b) => a - b);
     const want = [...(item.answer as number[])].sort((a, b) => a - b);
     return { correct: got.length === want.length && got.every((x, i) => x === want[i]), expected: expectedText(item) };
+  }
+  if (item.type === 'order') {
+    const got = idxList(answer);
+    const want = item.answer as number[];
+    const placed = got.filter((x, i) => x === want[i]).length;
+    return { correct: got.length === want.length && placed === want.length, expected: expectedText(item) };
   }
   if (item.type === 'match') {
     const got = idxList(answer);

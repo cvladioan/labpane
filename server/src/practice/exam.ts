@@ -49,7 +49,8 @@ interface ExamRow {
 }
 
 const domainOf = (m: ModuleDef) => (m.exam?.[0] ?? '').split('.')[0];
-const autoGraded = (it: PracticeItem) => it.type === 'mcq' || it.type === 'short' || it.type === 'multi' || it.type === 'match';
+// Later steps of a multi-step item lean on the step before, so exams only use step 1.
+const autoGraded = (it: PracticeItem) => (it.step ?? 1) === 1 && ['mcq', 'short', 'multi', 'match', 'order'].includes(it.type);
 
 /** Pick `size` items: per-domain counts by blueprint weight, ~1 in 4 from generators, no module over-represented. */
 export function buildExam(track: string, size: number, seed = Date.now()): ExamItem[] {
