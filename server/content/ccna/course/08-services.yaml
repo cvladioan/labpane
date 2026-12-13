@@ -549,6 +549,43 @@ modules:
     prompt: A user says "the Internet is down". Put the quick checks in a sensible order.
     steps: ['ipconfig /all: is there a valid address, not 169.254?', ping the default gateway, ping 8.8.8.8 (an address on the Internet), nslookup www.example.com]
     explain: 'Each step clears one layer: DHCP, then the local link and gateway, then routing to the Internet, then DNS. The first failing step names the fault.'
+  - id: dns1
+    type: lab
+    level: 2
+    read: DNS on IOS and Windows
+    lab: dns-lab
+    prompt: 'DNS lab: PC1 gets its address from R1 but cannot look up names. Make R1''s DHCP pool USERS hand out the DNS server 10.2.2.53, renew on PC1, and confirm that nslookup finds www.lab.local.'
+    start: R1
+    hints: ['On R1: `ip dhcp pool USERS`, `dns-server 10.2.2.53`.', 'On PC1: `ipconfig /renew`, then `nslookup www.lab.local`.']
+    checks:
+    - {node: PC1, command: ipconfig /all, expect: 'DNS Servers .*: 10\.2\.2\.53', label: PC1 received the DNS server by DHCP}
+    - {node: PC1, command: nslookup www.lab.local, expect: 'Address:\s+10\.2\.2\.80', label: www.lab.local resolves to 10.2.2.80}
+    explain: DHCP option 6 carries the DNS server. Clients only pick up a change at their next lease renewal, which is why changing the pool alone does not fix a PC that is already running.
+  - id: dns2
+    type: lab
+    level: 2
+    read: DNS on IOS and Windows
+    lab: dns-lab
+    prompt: Let R1 itself resolve names through DNS1, so that ping www.lab.local works from the router. Also add a static name FILES for 10.2.2.90 that works even if DNS1 is down.
+    start: R1
+    hints: ['`ip domain-lookup`, `ip name-server 10.2.2.53`.', '`ip host FILES 10.2.2.90`; check with `show hosts`.']
+    checks:
+    - {node: R1, command: ping www.lab.local, expect: '\[OK\][\s\S]*!!!', label: R1 resolves www.lab.local through DNS1 and pings it}
+    - {node: R1, command: show hosts, expect: ^FILES\s+.*10\.2\.2\.90, label: R1 has the static entry FILES}
+    explain: '`no ip domain-lookup` (common in labs) turns off all DNS queries on the router. `ip host` entries are checked first and need no server.'
+  - id: dns3
+    type: lab
+    level: 4
+    read: DNS on IOS and Windows
+    lab: dns-broken
+    prompt: '"The intranet is down": http://www.lab.local fails on PC1, but the server team says WEB (10.2.2.80) is fine. Prove where the problem is with nslookup and curl, then fix it on R1 without opening more than needed.'
+    start: PC1
+    hints: ['`curl http://10.2.2.80` works but `nslookup www.lab.local` times out: names are the problem, not the web server.', R1's ACL TO-SERVERS (out on G0/1) permits only web and ICMP. Add `permit udp 192.168.10.0 0.0.0.255 host 10.2.2.53 eq domain`.]
+    checks:
+    - {node: PC1, command: nslookup www.lab.local, expect: 'Address:\s+10\.2\.2\.80', label: PC1 resolves www.lab.local}
+    - {node: PC1, command: 'curl http://www.lab.local', expect: It works, label: PC1 opens the intranet by name}
+    - {node: R1, command: show access-lists TO-SERVERS, expect: permit udp 192\.168\.10\.0 0\.0\.0\.255 host 10\.2\.2\.53 eq domain, label: Only DNS to DNS1 was added}
+    explain: 'Users experience a DNS failure as "the site is down". Testing by address and by name separates the two: if the address works and the name does not, look at the path to the DNS server, including ACLs that forget UDP 53.'
 - id: ch08-nat
   title: NAT and PAT
   topology: ccna-reference

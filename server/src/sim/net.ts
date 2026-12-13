@@ -173,6 +173,8 @@ export function protoUp(st: SimState, d: Device, f: Iface): boolean {
     }
     case 'loop':
       return true;
+    case 'tunnel':
+      return tunnelUp(st, d, f);
     case 'svi': {
       const v = Number(f.name.slice(4));
       return vlanExists(d, v) && l2Ports(st, d).some((p) => carries(st, d, p, v));
@@ -182,7 +184,7 @@ export function protoUp(st: SimState, d: Device, f: Iface): boolean {
 
 export type IfStatus = 'up' | 'down' | 'administratively down';
 export const lineStatus = (st: SimState, d: Device, f: Iface): IfStatus =>
-  !f.adminUp ? 'administratively down' : f.kind === 'svi' || f.kind === 'subif' || f.kind === 'po' ? (protoUp(st, d, f) ? 'up' : 'down') : f.kind === 'loop' || physUp(st, d, f) ? 'up' : 'down';
+  !f.adminUp ? 'administratively down' : f.kind === 'svi' || f.kind === 'subif' || f.kind === 'po' ? (protoUp(st, d, f) ? 'up' : 'down') : f.kind === 'loop' || f.kind === 'tunnel' || physUp(st, d, f) ? 'up' : 'down';
 
 // ---------- spanning tree (PVST+ / Rapid PVST+), computed in its converged state ----------
 
@@ -495,6 +497,27 @@ export interface L3If {
   mac: string;
 }
 
+/** The address a GRE tunnel uses as its outer source (from an interface name or an address). */
+export function tunnelSrcIp(st: SimState, d: Device, f: Iface): string | undefined {
+  if (!f.tunSrc) return undefined;
+  if (isIpStr(f.tunSrc)) return f.tunSrc;
+  const s = d.ifaces.find((x) => x.name === f.tunSrc);
+  return s && s.ip && s.kind !== 'tunnel' && protoUp(st, d, s) ? s.ip : undefined;
+}
+const isIpStr = (s: string) => /^\d+\.\d+\.\d+\.\d+$/.test(s);
+
+/** IOS brings a GRE tunnel up when it has a usable source and a route to the destination (not through itself). */
+let tunnelEval = 0; // while a tunnel's state is being worked out, tunnels count as down (no route through itself)
+export function tunnelUp(st: SimState, d: Device, f: Iface): boolean {
+  if (tunnelEval || !f.adminUp || !f.tunDst || !tunnelSrcIp(st, d, f)) return false;
+  tunnelEval++;
+  try {
+    return lookup(routingTable(st, d), f.tunDst).length > 0;
+  } finally {
+    tunnelEval--;
+  }
+}
+
 export function l3Ifaces(st: SimState, d: Device, upOnly = true): L3If[] {
   const out: L3If[] = [];
   if (d.kind === 'host') {
@@ -710,11 +733,13 @@ export interface Pkt {
   src: string;
   dst: string;
   ttl: number;
-  proto: 'icmp' | 'tcp' | 'udp';
+  proto: 'icmp' | 'tcp' | 'udp' | 'gre';
   id: number;
   icmp?: { type: IcmpType; code?: number };
   l4?: { sport: number; dport: number; flags?: 'S' | 'SA' | 'R' };
   dhcp?: Dhcp;
+  gre?: { inner?: Pkt; ospf?: OspfHello }; // GRE (IP protocol 47): the packet or OSPF hello carried in the tunnel
+  dns?: { q: string; a?: string }; // a DNS query (UDP 53) and, in the reply, the answer ('' = no such name)
 }
 export interface Pkt6 {
   src: string;
@@ -730,7 +755,7 @@ export interface OspfHello { dev: string; iface: string; rid: string; ip: string
 interface Frame { src: string; dst: string; vlan?: number; arp?: Arp; ip?: Pkt; ip6?: Pkt6; ospf?: OspfHello }
 interface Delivery { dev: string; iface: string; frame: Frame }
 
-export interface PingEvent { dev: string; id: number; type: IcmpType | 'syn-ack' | 'rst' | 'dhcp' | 'ra'; from: string; ttl: number; code?: number; dhcp?: Dhcp; ra?: { prefixes: { a: string; len: number }[]; iface: string } }
+export interface PingEvent { dev: string; id: number; type: IcmpType | 'syn-ack' | 'rst' | 'dhcp' | 'ra' | 'dns'; from: string; ttl: number; code?: number; dhcp?: Dhcp; dns?: { q: string; a?: string }; ra?: { prefixes: { a: string; len: number }[]; iface: string } }
 
 const isRouting = (d: Device) => d.kind === 'router' || (d.kind === 'l3switch' && d.ipRouting);
 export const isServerMsg = (op: Dhcp['op']) => op === 'offer' || op === 'ack' || op === 'nak';
@@ -1036,12 +1061,61 @@ export class DataPlane {
     if (ok === 'denied') this.unreach(d, me.ip, pkt, 13);
   }
 
+  /** Wrap a packet (or an OSPF hello) in GRE and route the outer packet toward the tunnel destination. */
+  greSend(d: Device, t: Iface, gre: NonNullable<Pkt['gre']>, id: number): 'sent' | 'no-route' | 'arp' | 'denied' {
+    const src = tunnelSrcIp(this.st, d, t);
+    if (!src || !t.tunDst) return 'no-route';
+    if ((this.greDepth = (this.greDepth ?? 0) + 1) > 4) return 'no-route'; // recursive routing through the tunnel itself
+    try {
+      return this.sendIp(d, { src, dst: t.tunDst, ttl: 255, proto: 'gre', id, gre });
+    } finally {
+      this.greDepth--;
+    }
+  }
+  private greDepth?: number;
+
+  /** GRE arriving at a tunnel endpoint: find the matching tunnel and hand the inner packet in on it. */
+  private greIn(d: Device, pkt: Pkt): void {
+    const t = d.ifaces.find((f) => f.kind === 'tunnel' && f.tunDst === pkt.src && tunnelSrcIp(this.st, d, f) === pkt.dst && protoUp(this.st, d, f));
+    if (!t || !t.ip || !t.mask) return;
+    const me: L3If = { iface: t, ip: t.ip, mask: t.mask, mac: '0000.0000.0000' };
+    if (pkt.gre?.ospf) return this.ospfRx(d, t, pkt.gre.ospf);
+    const inner = pkt.gre?.inner;
+    if (!inner) return;
+    if (t.aclIn && !aclCheck(d.acls?.[t.aclIn], this.view(inner))) return this.unreach(d, me.ip, inner, 13);
+    if (this.ownIps(d).includes(inner.dst)) return this.local(d, inner);
+    if (!isRouting(d)) return;
+    if (inner.ttl <= 1) {
+      if (inner.icmp?.type === 'echo' || inner.proto !== 'icmp') this.sendIp(d, { src: me.ip, dst: inner.src, ttl: 255, proto: 'icmp', id: inner.id, icmp: { type: 'ttl-exceeded' } });
+      return;
+    }
+    const ok = this.sendIp(d, { ...inner, ttl: inner.ttl - 1 }, me);
+    if (ok === 'no-route') this.unreach(d, me.ip, inner, 0);
+  }
+
   /** A packet addressed to this device. */
-  private local(d: Device, pkt: Pkt) {
+  private local(d: Device, pkt: Pkt): void {
     const ttl0 = d.kind === 'host' ? 128 : 255;
+    if (pkt.proto === 'gre') return d.kind === 'host' ? undefined : this.greIn(d, pkt);
     if (pkt.proto === 'icmp') {
       if (pkt.icmp!.type === 'echo') this.sendIp(d, { src: pkt.dst, dst: pkt.src, ttl: ttl0, proto: 'icmp', id: pkt.id, icmp: { type: 'echo-reply' } });
       else this.events.push({ dev: d.name, id: pkt.id, type: pkt.icmp!.type, from: pkt.src, ttl: pkt.ttl, code: pkt.icmp!.code });
+      return;
+    }
+    if (pkt.proto === 'udp' && pkt.dns) {
+      if (pkt.l4?.sport === 53) {
+        this.events.push({ dev: d.name, id: pkt.id, type: 'dns', from: pkt.src, ttl: pkt.ttl, dns: pkt.dns });
+        return;
+      }
+      // A DNS server answers from its records; anything else answers port unreachable.
+      const serves = d.kind === 'host' ? (d.host?.services ?? []).includes(53) : false;
+      if (!serves) {
+        this.unreach(d, pkt.dst, pkt, 3);
+        return;
+      }
+      const recs = d.host?.records ?? {};
+      const key = Object.keys(recs).find((k) => k.toLowerCase() === pkt.dns!.q.toLowerCase().replace(/\.$/, ''));
+      this.sendIp(d, { src: pkt.dst, dst: pkt.src, ttl: ttl0, proto: 'udp', id: pkt.id, l4: { sport: 53, dport: pkt.l4!.sport }, dns: { q: pkt.dns.q, a: key ? recs[key] : '' } });
       return;
     }
     if (pkt.proto === 'tcp' && pkt.l4) {
@@ -1138,6 +1212,7 @@ export class DataPlane {
     }
     // Outbound access list: only for packets being routed through, never the router's own traffic
     if (via && out.iface.aclOut && !aclCheck(d.acls?.[out.iface.aclOut], this.view(pkt))) return 'denied';
+    if (out.iface.kind === 'tunnel') return this.greSend(d, out.iface, { inner: pkt.src ? pkt : { ...pkt, src: out.ip } }, pkt.id);
     const e = d.arp.find((a) => a.ip === nh && a.iface === out!.iface.name);
     if (e) {
       this.l3Send(d, out.iface, { src: out.mac, dst: e.mac, ip: pkt });
@@ -1151,6 +1226,7 @@ export class DataPlane {
 
   // --- OSPF hellos (224.0.0.5, flooded by switches like any multicast) ---
   ospfHello(d: Device, f: Iface, h: OspfHello) {
+    if (f.kind === 'tunnel') return void this.greSend(d, f, { ospf: h }, nextId());
     const mac = f.kind === 'subif' ? parentOf(d, f)!.mac : f.kind === 'svi' ? baseMac(d) : f.mac;
     this.l3Send(d, f, { src: mac, dst: h.v6 ? '3333.0000.0005' : '0100.5e00.0005', ospf: h });
   }
@@ -1377,6 +1453,24 @@ export function tcpConnect(st: SimState, d: Device, dst: string, port: number, n
   return 'timeout';
 }
 
+/** A DNS lookup over UDP 53 through the data plane, so routes, NAT and ACLs on the way all matter. */
+export function dnsQuery(st: SimState, d: Device, server: string, name: string, now = Date.now()): { a: string } | 'nx' | 'timeout' | 'unreachable' | 'refused' {
+  const id = nextId();
+  const pkt: Pkt = { src: '', dst: server, ttl: d.kind === 'host' ? 128 : 255, proto: 'udp', id, l4: { sport: 49152 + (id % 16000), dport: 53 }, dns: { q: name } };
+  for (let i = 0; i < 3; i++) {
+    const dp = new DataPlane(st, now);
+    const r = dp.sendIp(d, { ...pkt, src: '' });
+    fixSource(st, d, dp, server);
+    if (r === 'no-route') return 'unreachable';
+    dp.run();
+    const ev = dp.events.find((e) => e.dev === d.name && e.id === id);
+    if (!ev) continue;
+    if (ev.type === 'dns') return ev.dns?.a ? { a: ev.dns.a } : 'nx';
+    return ev.code === 3 ? 'refused' : 'unreachable';
+  }
+  return 'timeout';
+}
+
 /** Full DHCP exchange for a host: discover, offer, request, ack. Returns the ack or undefined.
  *  Like a real client it retransmits, so a first packet lost to ARP on a relay path does not matter. */
 export function dhcpRenew(st: SimState, d: Device, now = Date.now()): Dhcp | undefined {
@@ -1421,7 +1515,10 @@ function fixSource(st: SimState, d: Device, dp: DataPlane, dst: string, forced?:
       if (r) src = (r.nh ? l3.find((x) => sameNet(r.nh!, x.ip, x.mask)) : l3.find((x) => x.iface.name === r.iface))?.ip;
     }
   }
-  const fill = (f: Frame) => f.ip && !f.ip.src && (f.ip.src = src ?? '0.0.0.0');
+  const fill = (f: Frame) => {
+    if (f.ip && !f.ip.src) f.ip.src = src ?? '0.0.0.0';
+    if (f.ip?.gre?.inner && !f.ip.gre.inner.src) f.ip.gre.inner.src = src ?? '0.0.0.0';
+  };
   dp.queue.forEach((q) => fill(q.frame));
   dp.pending.forEach((p) => !p.pkt.src && (p.pkt.src = src ?? '0.0.0.0'));
 }

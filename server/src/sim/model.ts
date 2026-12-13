@@ -6,7 +6,9 @@ export type SwMode = 'access' | 'trunk' | 'dynamic auto' | 'dynamic desirable';
 
 export interface Iface {
   name: string; // full IOS name: FastEthernet0/1, GigabitEthernet0/0.10, Vlan10, Loopback0, eth0
-  kind: 'phys' | 'svi' | 'subif' | 'loop' | 'nic' | 'po';
+  kind: 'phys' | 'svi' | 'subif' | 'loop' | 'nic' | 'po' | 'tunnel';
+  tunSrc?: string; // GRE tunnel: source interface name or address
+  tunDst?: string; // GRE tunnel: destination address
   adminUp: boolean;
   description?: string;
   mac: string;
@@ -142,7 +144,7 @@ export interface AclEntry {
   seq: number;
   action: 'permit' | 'deny' | 'remark';
   text?: string; // remark text
-  proto?: 'ip' | 'icmp' | 'tcp' | 'udp';
+  proto?: 'ip' | 'icmp' | 'tcp' | 'udp' | 'gre';
   src?: AddrSpec;
   sport?: PortSpec;
   dst?: AddrSpec;
@@ -201,7 +203,7 @@ export interface Device {
   extra: string[]; // accepted global lines we do not model, kept in running-config
   lines: { con: string[]; vty: string[] };
   host?: {
-    ip?: string; mask?: string; gw?: string; dns?: string; dhcp?: boolean; services?: number[]; syslog?: string[]; ip6?: string; len6?: number; gw6?: string; auto6?: boolean; slaac6?: boolean;
+    ip?: string; mask?: string; gw?: string; dns?: string; dhcp?: boolean; services?: number[]; records?: Record<string, string>; syslog?: string[]; ip6?: string; len6?: number; gw6?: string; auto6?: boolean; slaac6?: boolean;
     api?: import('./apps.js').ApiState; // a network controller with a REST API
     vars?: Record<string, string>; // shell variables on a PC ($TOKEN, $SW1_ID), filled by `set` and by API replies
     wlc?: import('./apps.js').WlcState; // a wireless LAN controller (its console is the WLC CLI)
@@ -248,6 +250,7 @@ const IF_TYPES: { full: string; short: string }[] = [
   { full: 'Vlan', short: 'Vl' },
   { full: 'Loopback', short: 'Lo' },
   { full: 'Port-channel', short: 'Po' },
+  { full: 'Tunnel', short: 'Tu' },
   { full: 'Ethernet', short: 'Et' },
 ];
 
@@ -266,7 +269,7 @@ export function parseIfName(typed: string): string | undefined {
   // "e" alone is ambiguous on IOS; prefer exact-prefix order like IOS (fa, gi, vl, lo, po, et)
   const t = hits.length === 1 ? hits[0] : hits.find((h) => h.short.toLowerCase() === word.slice(0, 2) && word.length >= 2);
   if (!t) return undefined;
-  if (t.full === 'Vlan' || t.full === 'Loopback' || t.full === 'Port-channel') {
+  if (t.full === 'Vlan' || t.full === 'Loopback' || t.full === 'Port-channel' || t.full === 'Tunnel') {
     if (!/^\d+$/.test(num)) return undefined;
   } else if (!/^\d+(\/\d+){1,2}(\.\d+)?$/.test(num)) return undefined;
   return t.full + num;

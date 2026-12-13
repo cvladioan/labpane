@@ -1739,3 +1739,74 @@ modules:
       prompt: If every site must reach every other site directly (full mesh of 7 sites), how many tunnels?
       answer: ['21']
       explain: 'n(n-1)/2 = 7 x 6 / 2 = 21 tunnels: full mesh grows fast, which is why DMVPN exists.'
+  - id: gre1
+    type: lab
+    level: 2
+    read: GRE tunnels on IOS
+    lab: gre-lab
+    prompt: 'VPN lab: on HQ, create Tunnel0 with address 172.16.0.1/30, sourced from G0/1 and pointing at BR''s public address 198.51.100.1. Check that it comes up.'
+    start: HQ
+    hints: ['`interface tunnel0`, `ip address 172.16.0.1 255.255.255.252`, `tunnel source g0/1`, `tunnel destination 198.51.100.1`.', '`show ip interface brief` should list Tunnel0 up/up: HQ has a default route toward 198.51.100.1.']
+    checks:
+    - {node: HQ, command: show ip interface brief, expect: ^Tunnel0\s+172\.16\.0\.1\s+YES \w+ up\s+up, label: HQ Tunnel0 is up/up with 172.16.0.1}
+    - {node: HQ, command: show interfaces tunnel0, expect: 'Tunnel source 203\.0\.113\.1 \(GigabitEthernet0/1\), destination 198\.51\.100\.1', label: HQ tunnels from G0/1 to 198.51.100.1}
+    explain: A GRE tunnel is up as soon as the router has a source address and a route to the destination. It says nothing yet about the far end, which is why you test with a ping across it next.
+  - id: gre2
+    type: lab
+    level: 2
+    read: GRE tunnels on IOS
+    lab: gre-lab
+    prompt: Build the other end on BR (172.16.0.2/30, source G0/1, destination HQ's public address), then prove the tunnel carries traffic with a ping from BR to 172.16.0.1.
+    start: BR
+    hints: ['Mirror HQ: source g0/1, destination 203.0.113.1.', 'From BR: `ping 172.16.0.1`.']
+    checks:
+    - {node: BR, command: ping 172.16.0.1, expect: '!!!', label: BR reaches HQ through the tunnel}
+    explain: 'Each end''s destination is the other end''s source address. The ping''s ICMP packet travels inside GRE: the ISP sees only 198.51.100.1 to 203.0.113.1, protocol 47.'
+  - id: gre3
+    type: lab
+    level: 3
+    read: GRE tunnels on IOS
+    lab: gre-lab
+    prompt: PC1 still cannot reach SRV (192.168.50.20) because the ISP has no routes to private networks. Add one static route on each site router so the LANs use the tunnel, then trace from PC1 to SRV.
+    start: PC1
+    hints: ['HQ: `ip route 192.168.50.0 255.255.255.0 172.16.0.2`. BR: `ip route 192.168.10.0 255.255.255.0 172.16.0.1`.', 'The trace should show 172.16.0.2 as hop 2: the ISP never appears.']
+    checks:
+    - {node: PC1, command: ping 192.168.50.20, expect: Reply from 192\.168\.50\.20, label: PC1 reaches SRV}
+    - {node: PC1, command: tracert 192.168.50.20, expect: ^\s+2 .*172\.16\.0\.2, label: The path goes through the tunnel (hop 2 is BR's tunnel address)}
+    explain: Both directions need a route. The ISP never sees 192.168.x.x addresses because they travel inside GRE, which is why the trace jumps from HQ straight to BR's tunnel address.
+  - id: gre4
+    type: lab
+    level: 3
+    read: GRE tunnels on IOS
+    lab: gre-lab
+    prompt: Replace the static routes with OSPF process 1, area 0, on HQ and BR, advertising the tunnel network and each LAN. Remove the static routes so OSPF's routes are installed.
+    start: HQ
+    hints: ['HQ: `router ospf 1`, `network 172.16.0.0 0.0.0.3 area 0`, `network 192.168.10.0 0.0.0.255 area 0`, then `no ip route 192.168.50.0 255.255.255.0 172.16.0.2`.', Do the same on BR. `show ip ospf neighbor` shows the neighbour on Tunnel0.]
+    checks:
+    - {node: HQ, command: show ip ospf neighbor, expect: FULL/\s*-\s+\S+\s+172\.16\.0\.2\s+Tunnel0, label: HQ and BR are OSPF neighbours over Tunnel0}
+    - {node: HQ, command: show ip route ospf, expect: '^O\s+192\.168\.50\.0/24 \[110/\d+\] via 172\.16\.0\.2', label: HQ learns BR's LAN from OSPF}
+    - {node: BR, command: show ip route static, expect: 192\.168\.10\.0, absent: true, label: BR has no static route left}
+    explain: OSPF hellos are multicast, which a plain IPsec tunnel cannot carry; GRE can. The tunnel is point-to-point, so there is no DR (FULL/ -), and its 100 kbit/s default bandwidth gives it cost 1000.
+  - id: gre5
+    type: lab
+    level: 4
+    read: Things that go wrong
+    lab: gre-broken
+    prompt: 'Broken VPN: the tunnel was set up last night, but PC1 cannot reach SRV. HQ''s Tunnel0 shows up/up. Start with the tunnel configuration on both routers and fix what does not match.'
+    start: BR
+    hints: ['Compare `show interfaces tunnel0` on HQ and BR: each destination must be the other side''s source address.', BR points at 203.0.113.5; HQ is 203.0.113.1.]
+    checks:
+    - {node: BR, command: show interfaces tunnel0, expect: destination 203\.0\.113\.1$, label: BR's tunnel points at HQ's public address}
+    explain: Up/up only proves a route to the destination exists, so a typo in the destination keeps the tunnel up while every packet goes to the wrong place. Always compare both ends.
+  - id: gre6
+    type: lab
+    level: 4
+    read: GRE tunnels on IOS
+    lab: gre-broken
+    prompt: The tunnel destinations now match, but PC1 still cannot reach SRV. Find what drops the tunnel traffic at HQ and fix it without opening anything else from the internet.
+    start: HQ
+    hints: ['`show ip interface g0/1 | include access list` and `show access-lists FROM-ISP`.', Add `permit gre host 198.51.100.1 host 203.0.113.1` to FROM-ISP.]
+    checks:
+    - {node: PC1, command: ping 192.168.50.20, expect: Reply from 192\.168\.50\.20, label: PC1 reaches SRV through the tunnel}
+    - {node: HQ, command: show access-lists FROM-ISP, expect: permit gre host 198\.51\.100\.1 host 203\.0\.113\.1, label: FROM-ISP permits only GRE from BR}
+    explain: The inbound ACL allowed TCP replies and ICMP but not IP protocol 47, so BR's GRE packets were dropped as they arrived. Permit GRE from the one peer address only; with IPsec you would permit ESP (50) and UDP 500 instead.

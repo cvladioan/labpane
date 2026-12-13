@@ -57,6 +57,12 @@ R1(config-subif)# ip helper-address 10.1.99.10
 
 If the helper address were on G0/0.10 by mistake, PC5's broadcasts would never leave VLAN 20 and Windows would fall back to 169.254.x.x.
 
+### DNS on IOS and Windows
+- On a PC: `ipconfig /all` shows the DNS server; `nslookup www.lab.local` asks it directly and shows which server answered. "Non-existent domain" means the server answered but has no such name; "timed out" means the query or the reply never arrived (routing or an ACL blocking UDP 53).
+- On a router: `ip domain-lookup` (on by default) plus `ip name-server 10.2.2.53` lets `ping www.lab.local` work. `ip host FILES 10.2.2.90` adds a static name that needs no server. `show hosts` lists both.
+- DHCP hands out the server with `dns-server` in the pool; clients pick it up at their next renewal (`ipconfig /renew`).
+- An ACL that permits only web traffic to the servers silently breaks names: allow `udp ... eq domain` (53) to the DNS server too.
+
 ### Also on the exam
 - DHCP uses **UDP 67** (server) and **68** (client); DNS uses **UDP 53** for queries and TCP 53 for large answers and zone transfers. ACLs must allow these.
 - A DNS record has a **TTL**: how long resolvers cache it.

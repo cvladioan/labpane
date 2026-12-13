@@ -40,6 +40,7 @@ export function bwOf(d: Device, f: Iface): number {
   if (f.bandwidth) return f.bandwidth;
   const base = f.kind === 'subif' ? f.name.split('.')[0] : f.name;
   if (f.kind === 'loop') return 8_000_000;
+  if (f.kind === 'tunnel') return 100; // IOS GRE tunnels default to 100 kbit/s
   if (base.startsWith('FastEthernet')) return 100_000;
   if (base.startsWith('Ethernet')) return 10_000;
   void d;
@@ -95,7 +96,7 @@ export function ospfIfaces(st: SimState, d: Device, upOnly = true, fam: Fam = 4)
       mask = f.mask;
       prefixes = [f.kind === 'loop' ? { net: f.ip, len: 32 } : { net: network(f.ip, f.mask), len: maskToLen(f.mask) }];
     }
-    const type = x?.net === 'point-to-point' ? 'POINT_TO_POINT' : f.kind === 'loop' ? 'LOOPBACK' : 'BROADCAST';
+    const type = x?.net === 'point-to-point' || (f.kind === 'tunnel' && x?.net !== 'broadcast') ? 'POINT_TO_POINT' : f.kind === 'loop' ? 'LOOPBACK' : 'BROADCAST';
     const hello = x?.hello ?? 10;
     out.push({ f, ip, mask, area, passive: type === 'LOOPBACK' || isPassive(d, f, fam), how, prefixes, type, cost: ospfCost(d, f, fam), prio: x?.prio ?? 1, hello, dead: x?.dead ?? hello * 4 });
   }

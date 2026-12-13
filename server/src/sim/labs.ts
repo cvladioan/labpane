@@ -18,7 +18,7 @@ export interface SimLabDef {
   title: string;
   description: string;
   cli?: string;
-  devices: Record<string, { kind: DeviceKind; model?: string; config?: string[]; ip?: string; mask?: string; gw?: string; dhcp?: boolean; services?: number[]; mac?: string; ip6?: string; gw6?: string; auto6?: boolean;
+  devices: Record<string, { kind: DeviceKind; model?: string; config?: string[]; ip?: string; mask?: string; gw?: string; dhcp?: boolean; services?: number[]; records?: Record<string, string>; dns?: string; mac?: string; ip6?: string; gw6?: string; auto6?: boolean;
     // appliances on a host: 'api' controller (user/pass), 'wlc' wireless controller (mgmtVlan), 'ap' access point (wlc = controller address)
     role?: 'api' | 'wlc' | 'ap' | 'dev'; user?: string; pass?: string; mgmtVlan?: number; wlc?: string }>;
   links: [string, string, string, string][]; // devA, ifA, devB, ifB (short names are fine)
@@ -50,7 +50,7 @@ export function buildLab(def: SimLabDef, now = Date.now()): SimState {
   for (const [name, d] of Object.entries(def.devices)) {
     const dev = newDevice(name, d.kind, { model: d.model });
     if (d.kind === 'host') {
-      dev.host = { ip: d.ip, mask: d.mask, gw: d.gw, dhcp: d.dhcp || undefined, services: d.services, auto6: d.auto6 || undefined };
+      dev.host = { ip: d.ip, mask: d.mask, gw: d.gw, dhcp: d.dhcp || undefined, services: d.services, records: d.records, dns: d.dns, auto6: d.auto6 || undefined };
       if (d.ip6) {
         const [a, len] = d.ip6.split('/');
         Object.assign(dev.host, { ip6: a, len6: Number(len ?? 64), gw6: d.gw6 });

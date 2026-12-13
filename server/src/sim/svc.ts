@@ -42,7 +42,7 @@ export function natOut(d: Device, pkt: Pkt, outIf: L3If, now: number): Pkt | nul
   const nat = d.nat;
   if (!nat) return pkt;
   const port = portOf(pkt, 'src');
-  const proto = pkt.proto;
+  const proto = pkt.proto === 'gre' ? 'any' : pkt.proto;
   // an existing translation
   const ext = nat.trans.find((t) => t.il === pkt.src && t.proto === proto && t.ilp === port && t.ol === pkt.dst);
   if (ext) {
@@ -59,7 +59,7 @@ export function natOut(d: Device, pkt: Pkt, outIf: L3If, now: number): Pkt | nul
     if (!s.proto && (proto === 'tcp' || proto === 'udp' || proto === 'icmp')) addTrans(nat.trans, { proto, il: pkt.src, ilp: port, ig: s.global, igp: port, ol: pkt.dst, olp: portOf(pkt, 'dst'), at: now });
     return out;
   }
-  const view = { src: pkt.src, dst: pkt.dst, proto, sport: pkt.l4?.sport, dport: pkt.l4?.dport };
+  const view = { src: pkt.src, dst: pkt.dst, proto: pkt.proto, sport: pkt.l4?.sport, dport: pkt.l4?.dport };
   for (const r of nat.rules) {
     const acl = d.acls?.[r.acl];
     if (!acl || !aclCheck(acl, view)) continue;

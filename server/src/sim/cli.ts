@@ -8,8 +8,8 @@ import {
 import { apConsole, apiConsole, curl, varLine, wlcLine, WLC_PROMPT } from './apps.js';
 import { devLine, devPrompt } from './ansible.js';
 import {
-  baseMac, carries, l3Ifaces, lineStatus, linkUp, logChanges, opMode, peerOf, ping, probe, protoUp, routingTable,
-  snapshot, timestamp, vlanExists, type RouteEntry, l2Ports, physUp, logicalOf, bundleState, members, poOf, channelProto,
+  baseMac, carries, l3Ifaces, lineStatus, tunnelSrcIp, linkUp, logChanges, opMode, peerOf, ping, probe, protoUp, routingTable,
+  snapshot, timestamp, vlanExists, type RouteEntry, dnsQuery, l2Ports, physUp, logicalOf, bundleState, members, poOf, channelProto,
   stpVlan, stpForwarding, L2_FIELDS, isSw, type StpBridge, tcpConnect, dhcpRenew, errRecover,
   l3Ifaces6, routingTable6, lookup6, isRouting6, v6On, refreshSlaac, type Route6, negotiate, duplexMismatch,
 } from './net.js';
@@ -221,11 +221,12 @@ const CMDS: Cmd[] = [
     p: ['ping ipv6 <word>', 'ping ipv6 <word> repeat <n>', 'ping <word>', 'ping <word> repeat <n>', 'ping <word> source <line>', 'ping <word> repeat <n> source <line>', 'ping <word> source <word> repeat <n>'],
     modes: EXEC, kinds: ALLDEV,
     h: (c) => {
-      const dst = c.v[1] === 'ipv6' ? c.v[2]! : c.v[1]!;
+      let dst = c.v[1] === 'ipv6' ? c.v[2]! : c.v[1]!;
       if (isIp6(dst)) return pingV6(c, dst);
       if (!isIp(dst)) {
-        c.out.push(`% Unrecognized host or address, or protocol not running.`);
-        return;
+        const ip = routerResolve(c, dst);
+        if (!ip) return;
+        dst = ip;
       }
       const vals = c.v.slice(2);
       let count = 5;
@@ -258,7 +259,11 @@ const CMDS: Cmd[] = [
     h: (c) => {
       let dst = c.v[1] === 'ipv6' ? c.v[2]! : c.v[1]!;
       if (isIp6(dst)) dst = norm6(dst)!;
-      else if (!isIp(dst)) return void c.out.push('% Unrecognized host or address, or protocol not running.');
+      else if (!isIp(dst)) {
+        const ip = routerResolve(c, dst);
+        if (!ip) return;
+        dst = ip;
+      }
       c.out.push('Type escape sequence to abort.', `Tracing the route to ${dst}`, 'VRF info: (vrf in name/id, vrf out name/id)');
       traceLines(c, dst, (hop, from, times) => c.out.push(`  ${hop} ${from ? from + ' ' : ''}${times.map((t) => (t === undefined ? '*' : `${t} msec`)).join(' ')}`.replace(/  +\*/, ' *')));
     },
@@ -340,6 +345,10 @@ const CMDS: Cmd[] = [
         '',
         'Host                      Port  Flags      Age Type   Address(es)',
       );
+      for (const l of c.d.extra.filter((x) => x.startsWith('ip host '))) {
+        const [, , name, ip] = l.split(' ');
+        c.out.push(`${pad(name, 26)}None  (perm, OK)  0   IP     ${ip}`);
+      }
     },
   },
   { p: ['show ip default-gateway'], modes: EXEC, kinds: ALLDEV, h: (c) => void c.out.push(c.d.defaultGateway ?? '0.0.0.0') },
@@ -467,6 +476,14 @@ const CMDS: Cmd[] = [
     h: (c) => ipRoute(c),
   },
   { p: ['ip domain-lookup'], noP: ['ip domain-lookup'], modes: CFG, kinds: ALLDEV, h: (c) => void (c.d.domainLookup = !c.no) },
+  {
+    p: ['ip host <word> <ip>'], noP: ['ip host <word>', 'ip host <word> <ip>'], modes: CFG, kinds: ALLDEV,
+    h: (c) => {
+      const name = c.v[2]!;
+      c.d.extra = c.d.extra.filter((l) => !l.toLowerCase().startsWith(`ip host ${name.toLowerCase()} `));
+      if (!c.no) c.d.extra.push(`ip host ${name} ${c.v[3]}`);
+    },
+  },
   { p: ['ip domain-name <word>'], noP: ['ip domain-name', 'ip domain-name <word>'], modes: CFG, kinds: ALLDEV, h: (c) => extraLine(c, 'ip domain-name', c.v[2]) },
   { p: ['enable secret <word>'], noP: ['enable secret', 'enable secret <word>'], modes: CFG, kinds: ALLDEV, h: (c) => void (c.d.enableSecret = c.no ? undefined : c.v[2]) },
   { p: ['enable password <word>'], noP: ['enable password', 'enable password <word>'], modes: CFG, kinds: ALLDEV, h: (c) => extraLine(c, 'enable password', c.v[2]) },
@@ -601,6 +618,22 @@ const CMDS: Cmd[] = [
           c.d.vlans[String(f.voiceVlan)] = vlanName(f.voiceVlan);
           c.out.push(`% Access VLAN does not exist. Creating vlan ${f.voiceVlan}`);
         }
+      }),
+  },
+  {
+    p: ['tunnel source <line>', 'tunnel destination <ip>', 'tunnel mode gre ip'], noP: ['tunnel source', 'tunnel source <line>', 'tunnel destination', 'tunnel destination <ip>', 'tunnel mode gre ip'], modes: IFM, kinds: ALLDEV,
+    h: (c) =>
+      eachIf(c, (f) => {
+        if (f.kind !== 'tunnel') throw new Invalid(c.at(0));
+        if (c.v[1] === 'mode') return;
+        if (c.v[1] === 'destination') return void (f.tunDst = c.no ? undefined : c.v[2]);
+        if (c.no) return void (f.tunSrc = undefined);
+        const raw = c.v[2]!.replace(/\s+/g, '');
+        if (isIp(raw)) return void (f.tunSrc = raw);
+        const n = parseIfName(raw);
+        const s = n && findIface(c.d, n);
+        if (!s || s === f) throw new Invalid(c.at(2));
+        f.tunSrc = s.name;
       }),
   },
   {
@@ -3418,6 +3451,13 @@ function createIface(c: Ctx, name: string): Iface {
     d.ifaces.push(f);
     return f;
   }
+  if (name.startsWith('Tunnel')) {
+    if (d.kind !== 'router' && d.kind !== 'l3switch') throw new Invalid(c.at(1));
+    const f = newIface(name, 'tunnel', '0000.0000.0000', false);
+    f.adminUp = true;
+    d.ifaces.push(f);
+    return f;
+  }
   if (name.startsWith('Loopback')) {
     const f = newIface(name, 'loop', '0000.0000.0000', false);
     f.adminUp = true;
@@ -3525,6 +3565,36 @@ function ipRoute(c: Ctx) {
   c.d.routes.push({ net, mask, nh, iface, ad });
 }
 
+/** IOS name lookup: static `ip host` entries first, then the name servers if domain lookup is on. */
+function routerResolve(c: Ctx, name: string): string | undefined {
+  const st = c.d.extra.find((l) => l.toLowerCase().startsWith(`ip host ${name.toLowerCase()} `));
+  if (st) return st.split(' ')[3];
+  const ns = c.d.extra.filter((x) => x.startsWith('ip name-server ')).flatMap((x) => x.slice(15).split(/\s+/));
+  if (!c.d.domainLookup) {
+    c.out.push(`Translating "${name}"`, '% Unrecognized host or address, or protocol not running.');
+    return undefined;
+  }
+  for (const server of ns.length ? ns : ['255.255.255.255']) {
+    c.out.push(`Translating "${name}"...domain server (${server})`);
+    if (!isIp(server) || server === '255.255.255.255') continue;
+    const r = dnsQuery(c.st, c.d, server, name, c.now);
+    if (typeof r === 'object') {
+      c.out[c.out.length - 1] += ' [OK]';
+      return r.a;
+    }
+  }
+  c.out.push('% Unrecognized host or address, or protocol not running.');
+  return undefined;
+}
+
+/** PC name lookup through its DNS server. Returns the address, or the reason it failed. */
+function pcResolve(st: SimState, d: Device, name: string, now: number): { ip: string } | { err: 'nodns' | 'nx' | 'timeout' | 'unreachable' | 'refused'; server?: string } {
+  const server = d.host?.dns;
+  if (!server || !isIp(server)) return { err: 'nodns' };
+  const r = dnsQuery(st, d, server, name, now);
+  return typeof r === 'object' ? { ip: r.a } : { err: r, server };
+}
+
 function extraLine(c: Ctx, key: string, value: string | undefined) {
   c.d.extra = c.d.extra.filter((l) => !(l === key || l.startsWith(key + ' ')));
   if (!c.no && value !== undefined) c.d.extra.push(value ? `${key} ${value}` : key);
@@ -3556,6 +3626,10 @@ function ifaceConfig(d: Device, f: Iface): string[] {
   const l: string[] = [];
   if (f.description) l.push(` description ${f.description}`);
   if (f.kind === 'subif' && f.dot1q) l.push(` encapsulation dot1Q ${f.dot1q.vlan}${f.dot1q.native ? ' native' : ''}`);
+  if (f.kind === 'tunnel') {
+    if (f.tunSrc) l.push(` tunnel source ${f.tunSrc}`);
+    if (f.tunDst) l.push(` tunnel destination ${f.tunDst}`);
+  }
   if (isL2(f) && isSwitch(d)) {
     if (d.kind === 'l3switch' && f.trunkEncap) l.push(` switchport trunk encapsulation ${f.trunkEncap}`);
     if (f.nativeVlan !== 1) l.push(` switchport trunk native vlan ${f.nativeVlan}`);
@@ -3851,7 +3925,15 @@ function showInterfaces(c: Ctx) {
     c.out.push(`${f.name} is ${ls}, line protocol is ${pu ? 'up' : 'down'}${tag} `);
     const mac = f.kind === 'svi' ? baseMac(c.d) : f.mac;
     const hw = f.kind === 'svi' ? 'EtherSVI' : f.kind === 'loop' ? 'Loopback' : f.name.startsWith('Fast') ? 'Fast Ethernet' : 'Gigabit Ethernet';
-    c.out.push(f.kind === 'loop' ? '  Hardware is Loopback' : `  Hardware is ${hw}, address is ${mac} (bia ${mac})`);
+    c.out.push(f.kind === 'loop' ? '  Hardware is Loopback' : f.kind === 'tunnel' ? '  Hardware is Tunnel' : `  Hardware is ${hw}, address is ${mac} (bia ${mac})`);
+    if (f.kind === 'tunnel') {
+      if (f.ip && f.mask) c.out.push(`  Internet address is ${f.ip}/${maskToLen(f.mask)}`);
+      c.out.push('  MTU 17916 bytes, BW 100 Kbit/sec, DLY 50000 usec, ', '     reliability 255/255, txload 1/255, rxload 1/255', '  Encapsulation TUNNEL, loopback not set', '  Keepalive not set');
+      const sip = tunnelSrcIp(c.st, c.d, f);
+      const sname = f.tunSrc && !isIp(f.tunSrc) ? ` (${f.tunSrc})` : '';
+      c.out.push(`  Tunnel linestate evaluation ${protoUp(c.st, c.d, f) ? 'up' : 'down'}`, `  Tunnel source ${sip ?? f.tunSrc ?? 'UNKNOWN'}${sname}, destination ${f.tunDst ?? 'UNKNOWN'}`, '  Tunnel protocol/transport GRE/IP', '    Key disabled, sequencing disabled', '    Checksumming of packets disabled', '  Tunnel TTL 255, Fast tunneling enabled', '  Tunnel transport MTU 1476 bytes');
+      continue;
+    }
     if (f.description) c.out.push(`  Description: ${f.description}`);
     if (f.ip && f.mask && !isL2(f)) c.out.push(`  Internet address is ${f.ip}/${maskToLen(f.mask)}`);
     const gig = f.name.startsWith('Gigabit');
@@ -4056,6 +4138,8 @@ function hostHelp() {
     '  arp -a                           show the ARP cache',
     '  arp -d                           clear the ARP cache',
     '  telnet <ip> [port]               test a TCP connection (default port 23)',
+    '  nslookup <name> [server]         ask the DNS server for a name',
+    '  ipconfig /dns <ip>               set the DNS server (DHCP also sets it)',
     '  curl <ip>                        fetch a web page (TCP port 80)',
     '  curl -X <METHOD> -H "Name: value" -d \'{json}\' -u user:pass https://<ip>/<path>',
     '                                   call a REST API (the controller in the automation labs)',
@@ -4099,6 +4183,14 @@ function hostLine(st: SimState, d: Device, line: string, now: number): string {
     if (r !== undefined) return r;
   }
   if (cmd === 'curl') {
+    // Resolve a host name in the URL through the PC's DNS server first, like a real curl.
+    const hm = line.match(/https?:\/\/([A-Za-z][\w.-]*[A-Za-z])(?=[:/\s]|$)/) ?? (t.length === 2 ? t[1].match(/^()([A-Za-z][\w-]*\.[\w.-]*[A-Za-z])$/) : null);
+    if (hm) {
+      const name = hm[1] || hm[2];
+      const rr = pcResolve(st, d, name, now);
+      if (!('ip' in rr)) return `curl: (6) Could not resolve host: ${name}\n`;
+      return hostLine(st, d, line.replace(hm[0], hm[0].replace(name, rr.ip)), now);
+    }
     const r = curl(st, d, line, now, (dev, lines) => {
       const s = newSession(dev, 'config');
       for (const l of [...lines, 'end']) execLine(st, s, l, now);
@@ -4240,6 +4332,40 @@ function hostLine(st: SimState, d: Device, line: string, now: number): string {
     if (all) out.push(`   DNS Servers . . . . . . . . . . . : ${h.dns ?? '0.0.0.0'}`);
     out.push('');
     return out.join('\n') + '\n';
+  }
+  if (cmd === 'nslookup') {
+    const name = t[1];
+    if (!name) return 'Usage: nslookup <name> [server]\n';
+    const server = t[2] ?? h.dns;
+    if (!server || !isIp(server)) return '*** Default servers are not available\nServer:  UnKnown\nAddress:  127.0.0.1\n\n*** UnKnown can\'t find ' + name + ': No response from server\n';
+    const r = dnsQuery(st, d, server, name, now);
+    const head = `Server:  ${Object.values(st.devices).find((x) => x.host?.ip === server)?.hostname ?? 'UnKnown'}\nAddress:  ${server}\n\n`;
+    if (typeof r === 'object') return `${head}Name:    ${name}\nAddress:  ${r.a}\n`;
+    if (r === 'nx') return `${head}*** ${server} can't find ${name}: Non-existent domain\n`;
+    if (r === 'refused') return `${head}*** ${server} can't find ${name}: No response from server (port 53 closed)\n`;
+    return `DNS request timed out.\n    timeout was 2 seconds.\nServer:  UnKnown\nAddress:  ${server}\n\n*** Request to UnKnown timed-out\n`;
+  }
+  if (cmd === 'ipconfig' && ['/dns', '/flushdns'].includes((t[1] ?? '').toLowerCase())) {
+    if (t[1].toLowerCase() === '/flushdns') return '\nWindows IP Configuration\n\nSuccessfully flushed the DNS Resolver Cache.\n';
+    if (!t[2] || !isIp(t[2])) return 'Usage: ipconfig /dns <server-ip>\n';
+    h.dns = t[2];
+    return '';
+  }
+  if (['ping', 'tracert', 'traceroute', 'curl', 'telnet'].includes(cmd) && t[1]) {
+    const raw = t[1].replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+    if (!isIp(raw) && !isIp6(raw) && !raw.startsWith('-') && !raw.startsWith('$') && !raw.startsWith('%') && /[a-z]/i.test(raw)) {
+      const r = pcResolve(st, d, raw, now);
+      if ('err' in r) {
+        if (cmd === 'ping') return `Ping request could not find host ${raw}. Please check the name and try again.\n`;
+        if (cmd === 'curl') return `curl: (6) Could not resolve host: ${raw}\n`;
+        if (cmd === 'telnet') return `Connecting To ${raw}...Could not open connection to the host, on port ${t[2] ?? 23}: Connect failed\n`;
+        return `Unable to resolve target system name ${raw}.\n`;
+      }
+      const res = hostLine(st, d, [t[0], t[1].replace(raw, r.ip), ...t.slice(2)].join(' '), now);
+      if (cmd === 'ping') return res.replace(`Pinging ${r.ip} with`, `Pinging ${raw} [${r.ip}] with`);
+      if (cmd !== 'curl' && cmd !== 'telnet') return res.replace(`Tracing route to ${r.ip} over`, `Tracing route to ${raw} [${r.ip}]\nover`);
+      return res;
+    }
   }
   if (cmd === 'ping') {
     let dst = t[1];

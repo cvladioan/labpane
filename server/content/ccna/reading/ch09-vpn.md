@@ -58,6 +58,21 @@ PC1 192.168.10.10 at HQ sends to SRV 192.168.50.20 at the branch. HQ router's pu
 
 If the tunnel is up but only one direction works, compare the crypto ACLs: each side must be the mirror image of the other.
 
+### GRE tunnels on IOS
+GRE (IP protocol 47) wraps any packet, including multicast such as OSPF hellos, in a new IP header between two public addresses. It adds no encryption, so real sites run GRE inside IPsec, but the routing part is the same and the lab uses plain GRE.
+
+```
+HQ(config)# interface tunnel0
+HQ(config-if)# ip address 172.16.0.1 255.255.255.252
+HQ(config-if)# tunnel source g0/1
+HQ(config-if)# tunnel destination 198.51.100.1
+```
+
+- The tunnel comes **up/up** as soon as it has a source and a route to the destination, even if the far end is not configured. Test it with a ping to the far tunnel address.
+- Route the private LANs over the tunnel: a static route via the far tunnel address, or OSPF on the tunnel network. OSPF treats the tunnel as point-to-point (no DR) with cost 1000 (100 kbit/s).
+- An ACL on the internet-facing interface must permit `gre` between the two public addresses, or the tunnel is up but carries nothing.
+- `show interfaces tunnel0` shows the source, destination and "Tunnel protocol/transport GRE/IP".
+
 ### Also on the exam
 - Plain IPsec carries only unicast IP, so routing protocols such as OSPF run over **GRE over IPsec** (or a VTI).
 - Remote-access VPNs usually use **SSL/TLS** (e.g. Cisco AnyConnect/Secure Client) to an ASA/FTD; site-to-site VPNs use IPsec between routers or firewalls.

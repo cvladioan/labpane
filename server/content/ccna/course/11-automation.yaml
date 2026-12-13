@@ -1221,3 +1221,61 @@ modules:
       prompt: '"Dead timer expired" means R7 stopped receiving what? (one word)'
       answer: [hellos, hello]
       explain: 'No hellos for the dead interval (40 s by default): check the link and the neighbour.'
+  - id: ai1
+    type: lab
+    level: 3
+    read: Check the output
+    lab: ai-review
+    prompt: 'Ticket: "R2 has no OSPF neighbour toward R3." The AI assistant proposes:
+
+      ```
+
+      R2(config)# interface g0/2
+
+      R2(config-if)# ip ospf hello-interval 30
+
+      ```
+
+      Check the evidence on R2 and R3 before you accept it. Fix the problem so the R2–R3 adjacency comes up with the standard timers used everywhere else.'
+    start: R2
+    hints: ['Compare `show ip ospf interface g0/2` on R2 and R3: which one is the odd one out?', 'R3 G0/2 has hello 30. The right fix is on R3: `interface g0/2`, `no ip ospf hello-interval`.']
+    checks:
+    - {node: R2, command: show ip ospf neighbor, expect: ^3\.3\.3\.3\s+\d+\s+FULL, label: R2 and R3 are FULL neighbours}
+    - {node: R2, command: show ip ospf interface g0/2, expect: 'Hello 10, Dead 40', label: R2 keeps the standard 10/40 timers}
+    - {node: R3, command: show ip ospf interface g0/2, expect: 'Hello 10, Dead 40', label: R3 is back on the standard timers}
+    explain: 'The proposal would also bring the neighbour up, but by copying the mistake to R2 and leaving a non-standard link. An AI suggestion that "works" can still be wrong: check which side differs from the design before changing anything.'
+  - id: ai2
+    type: lab
+    level: 3
+    read: Check the output
+    lab: ai-review
+    prompt: 'Ticket: "PC1 cannot reach PC3 (192.168.3.10)." The AI assistant proposes, for the single-area design:
+
+      ```
+
+      R3(config)# router ospf 1
+
+      R3(config-router)# network 192.168.3.0 0.0.0.255 area 1
+
+      ```
+
+      Find the real cause, then apply a corrected version that keeps the network single-area and does not send hellos to the PCs.'
+    start: R3
+    hints: ['`show ip route ospf` on R1: 192.168.3.0/24 is missing. On R3, `show ip ospf interface brief` lists only G0/1 and G0/2.', 'Use area 0, not area 1, and add `passive-interface g0/0`.']
+    checks:
+    - {node: R1, command: show ip route ospf, expect: ^O\s+192\.168\.3\.0, label: R1 learns 192.168.3.0/24 as an intra-area (O) route}
+    - {node: R3, command: show ip ospf interface g0/0, expect: 'Area 0,[\s\S]*No Hellos \(Passive interface\)', label: R3 G0/0 is in area 0 and passive}
+    - {node: PC1, command: ping 192.168.3.10, expect: Reply from 192\.168\.3\.10, label: PC1 reaches PC3}
+    explain: The assistant found the right cause (the LAN was not in OSPF) but the wrong area, which would make R3 an ABR and the route O IA. It also forgot passive-interface. Keep the evidence, fix the details.
+  - id: ai3
+    type: lab
+    level: 4
+    read: 'Worked example: a safe agent workflow for an OSPF problem'
+    lab: ai-review
+    prompt: 'Verify the result before you close the tickets, as the workflow says: from PC1, trace to PC3 and to R2''s loopback 2.2.2.2. Both must succeed and the PC3 path must go R1 → R3 directly.'
+    start: PC1
+    hints: ['`tracert 192.168.3.10` should show 192.168.1.1 then 10.0.13.2.', '`ping 2.2.2.2` checks the R1–R2 side.']
+    checks:
+    - {node: PC1, command: tracert 192.168.3.10, expect: ^\s+2 .*10\.0\.13\.2, label: PC1 reaches PC3 via R3's direct link}
+    - {node: PC1, command: ping 2.2.2.2, expect: Reply from 2\.2\.2\.2, label: PC1 reaches R2's loopback}
+    explain: Closing a ticket on "the agent said it is fixed" skips the step that catches mistakes. Before-and-after evidence (neighbours, routes, end-to-end tests) is what goes into the ticket.

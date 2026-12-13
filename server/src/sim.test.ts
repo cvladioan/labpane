@@ -769,6 +769,21 @@ const SOLUTIONS: Record<string, [string, string[]][]> = {
   'ch07-ospfv3/sim10': [['R2', ['conf t', 'int g0/1', 'no ipv6 ospf hello-interval', 'end']]],
   'ch07-ospfv3/sim11': [['R2', ['conf t', 'ipv6 router ospf 1', 'no passive-interface g0/2', 'end']]],
   'ch07-ospfv3/sim12': [['R3', ['conf t', 'int g0/0', 'ipv6 ospf 1 area 0', 'end']]],
+  'ch08-dhcp-dns/dns1': [['R1', ['conf t', 'ip dhcp pool USERS', 'dns-server 10.2.2.53', 'end']], ['PC1', ['ipconfig /renew']]],
+  'ch08-dhcp-dns/dns2': [['R1', ['conf t', 'ip domain-lookup', 'ip name-server 10.2.2.53', 'ip host FILES 10.2.2.90', 'end']]],
+  'ch08-dhcp-dns/dns3': [['R1', ['conf t', 'ip access-list extended TO-SERVERS', 'permit udp 192.168.10.0 0.0.0.255 host 10.2.2.53 eq domain', 'end']]],
+  'ch09-vpn/gre1': [['HQ', ['conf t', 'interface tunnel0', 'ip address 172.16.0.1 255.255.255.252', 'tunnel source g0/1', 'tunnel destination 198.51.100.1', 'end']]],
+  'ch09-vpn/gre2': [['BR', ['conf t', 'int tu0', 'ip address 172.16.0.2 255.255.255.252', 'tunnel source g0/1', 'tunnel destination 203.0.113.1', 'end']]],
+  'ch09-vpn/gre3': [['HQ', ['conf t', 'ip route 192.168.50.0 255.255.255.0 172.16.0.2', 'end']], ['BR', ['conf t', 'ip route 192.168.10.0 255.255.255.0 172.16.0.1', 'end']]],
+  'ch09-vpn/gre4': [
+    ['HQ', ['conf t', 'router ospf 1', 'network 172.16.0.0 0.0.0.3 area 0', 'network 192.168.10.0 0.0.0.255 area 0', 'exit', 'no ip route 192.168.50.0 255.255.255.0 172.16.0.2', 'end']],
+    ['BR', ['conf t', 'router ospf 1', 'network 172.16.0.0 0.0.0.3 area 0', 'network 192.168.50.0 0.0.0.255 area 0', 'exit', 'no ip route 192.168.10.0 255.255.255.0 172.16.0.1', 'end']],
+  ],
+  'ch09-vpn/gre5': [['BR', ['conf t', 'interface tunnel0', 'tunnel destination 203.0.113.1', 'end']]],
+  'ch09-vpn/gre6': [['HQ', ['conf t', 'ip access-list extended FROM-ISP', 'permit gre host 198.51.100.1 host 203.0.113.1', 'end']]],
+  'ch11-ai/ai1': [['R3', ['conf t', 'interface g0/2', 'no ip ospf hello-interval', 'end']]],
+  'ch11-ai/ai2': [['R3', ['conf t', 'router ospf 1', 'network 192.168.3.0 0.0.0.255 area 0', 'passive-interface g0/0', 'end']]],
+  'ch11-ai/ai3': [],
 };
 
 test('every simulator lab builds from its definition', () => {
