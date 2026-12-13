@@ -33,7 +33,11 @@ export function ModuleProgress(props: { sessionId: string; module: string; refre
           <div className="eyebrow">This module</div>
           <h3>{d.title}</h3>
           <div className="muted small">
-            {s.mastered ? 'Mastered' : `${done}/${s.target} items done`}
+            {s.mastered
+              ? 'Mastered'
+              : s.learned && s.check
+                ? `Learned. Check from ${s.check.due}: ${s.check.done}/10 mixed answers so far (needs 80%)`
+                : `${done}/${s.target} items done`}
             {s.recent !== null && ` · ${pct(s.recent)} on your last ${Math.min(20, s.attempts)} answers (mastery needs 85%)`}
           </div>
         </div>

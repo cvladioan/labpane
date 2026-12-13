@@ -7,6 +7,7 @@ import { checkAnswer } from '../practice/check.js';
 import type { PracticeItem } from '../practice/types.js';
 
 const verbose = process.argv.includes('--verbose');
+const strict = process.argv.includes('--strict');
 const course = loadCourse('ccna');
 if (!course) throw new Error('no course');
 const root = path.resolve('content', 'ccna');
@@ -66,9 +67,94 @@ for (const f of readdirSync(path.join(root, 'flashcards'))) {
     if (l.trim() && !l.startsWith('#') && !/^.+ :: .+$/.test(l)) issues.push(`flashcards/${f}:${i + 1}: bad line`);
   });
 }
+// ---- Question redesign rules (deep understanding), per core module ----
+const RULES = { mcqShare: 0.25, templateCap: 15, handShare: 0.4, l1Max: 0.2, l4Min: 0.15, shapes: 4 };
+/** The first module a template may appear in: nothing is tested before it is taught. */
+const TEMPLATE_HOME: Record<string, string> = {
+  'binary-octet': 'ch02-binary', 'mask-prefix': 'ch02-binary', 'subnet-facts': 'ch02-subnet-facts', 'which-subnet': 'ch02-subnet-facts',
+  'hosts-to-prefix': 'ch02-vlsm', 'local-or-remote': 'ch02-subnet-facts', 'ts-host-config': 'ch02-troubleshoot',
+  'ipv6-compress': 'ch03-format', 'ipv6-type': 'ch03-types', 'eui64': 'ch03-slaac', 'ts-ipv6': 'ch03-slaac',
+  'mac-forward': 'ch04-access', 'trunk-pass': 'ch04-trunks', 'ts-vlan-trunk': 'ch04-trunks', 'etherchannel-modes': 'ch04-etherchannel',
+  'etherchannel-summary': 'ch04-etherchannel', 'cdp-lldp-read': 'ch04-etherchannel', 'ts-etherchannel': 'ch04-etherchannel',
+  'stp-root': 'ch05-election', 'stp-cost': 'ch05-election', 'ts-stp': 'ch05-rstp', 'stp-guard': 'ch05-edge',
+  'longest-match': 'ch06-table', 'admin-distance': 'ch06-table', 'ts-routing': 'ch06-path',
+  'ospf-cost': 'ch07-concepts', 'ospf-rid': 'ch07-rid-dr', 'ospf-dr': 'ch07-rid-dr', 'ts-ospf-neighbor': 'ch07-config',
+  'ts-dhcp': 'ch08-dhcp-dns', 'nat-terms': 'ch08-nat', 'nat-config': 'ch08-nat', 'ts-nat': 'ch08-nat', 'fhrp-active': 'ch08-fhrp',
+  'fhrp-standby': 'ch08-fhrp', 'ts-fhrp': 'ch08-fhrp', 'ts-ops': 'ch08-ops',
+  'acl-match': 'ch09-acl', 'wildcard-match': 'ch09-acl', 'ts-acl': 'ch09-acl', 'port-security': 'ch09-l2sec', 'dhcp-snoop-dai': 'ch09-l2sec',
+  'ts-errdisable': 'ch09-l2sec', 'ts-device-access': 'ch09-access',
+  'ts-wireless': 'ch10-rf', 'wlan-security': 'ch10-security', 'json-read': 'ch11-sdn', 'ts-api': 'ch11-sdn',
+  'interface-errors': 'ch01-interfaces', 'autoneg-result': 'ch01-interfaces', 'virt-scenario': 'ch01-virtualization',
+  'lab-static-loopback': 'ch06-static', 'lab-floating-static': 'ch06-static', 'lab-default-route': 'ch06-static', 'lab-interface-shut': 'ch06-table',
+  'lab-ospf-rid': 'ch07-rid-dr', 'lab-ospf-advertise': 'ch07-config', 'lab-ospf-cost': 'ch07-config', 'lab-ospf-passive': 'ch07-config',
+};
+/** Pure recall: flashcards now, not questions. */
+const RETIRED = new Set(['port-numbers', 'admin-distance', 'syslog-severity', 'rest-api', 'wifi-channels', 'ai-ops', 'qos-ntp']);
+/** The thinking each template asks for (hand-written items carry their own shape). */
+export const TEMPLATE_SHAPE: Record<string, string> = {};
+for (const t of ['binary-octet', 'mask-prefix', 'subnet-facts', 'hosts-to-prefix', 'ipv6-compress', 'eui64', 'stp-cost', 'ospf-cost', 'wildcard-match', 'which-subnet', 'ipv6-type']) TEMPLATE_SHAPE[t] = 'recall';
+for (const t of ['local-or-remote', 'mac-forward', 'trunk-pass', 'longest-match', 'acl-match', 'etherchannel-modes', 'stp-root', 'ospf-rid', 'ospf-dr', 'fhrp-active', 'port-security', 'stp-guard', 'autoneg-result', 'dhcp-snoop-dai', 'virt-scenario', 'wlan-security']) TEMPLATE_SHAPE[t] = 'predict';
+for (const t of ['interface-errors', 'etherchannel-summary', 'cdp-lldp-read', 'nat-terms', 'json-read', 'fhrp-standby', 'nat-config']) TEMPLATE_SHAPE[t] = 'explain';
+for (const t of Object.keys(TEMPLATE_HOME)) if (t.startsWith('ts-')) TEMPLATE_SHAPE[t] = 'diagnose';
+for (const t of Object.keys(TEMPLATE_HOME)) if (t.startsWith('lab-')) TEMPLATE_SHAPE[t] = 'build';
+const shapeOf = (it: PracticeItem) => it.shape ?? (it.source ? TEMPLATE_SHAPE[it.source] : undefined) ?? (it.type === 'lab' ? 'build' : it.type === 'free' ? 'teach' : 'recall');
+
+const order = course.chapters.flatMap((c) => c.modules.map((m) => m.id));
+const redesign: string[] = [];
+const rx = (m: string, what: string) => redesign.push(`${m}: ${what}`);
+const headings = (md: string) => new Set([...md.matchAll(/^#{2,4}\s+(.+)$/gm)].map((x) => x[1].trim().toLowerCase()));
+for (const ch of course.chapters) for (const m of ch.modules) {
+  if (m.optional) continue;
+  const items = m.items;
+  const n = items.length || 1;
+  const mixed = m.id.startsWith('ch12-');
+  const single = items.filter((i) => i.type === 'mcq').length;
+  if (single / n > RULES.mcqShare) rx(m.id, `single-answer MCQ ${Math.round((100 * single) / n)}% > ${RULES.mcqShare * 100}%`);
+  const bySrc: Record<string, number> = {};
+  for (const i of items) if (i.source) bySrc[i.source] = (bySrc[i.source] ?? 0) + 1;
+  for (const [src, k] of Object.entries(bySrc)) {
+    if (k > RULES.templateCap) rx(m.id, `template ${src} ${k} > ${RULES.templateCap}`);
+    if (RETIRED.has(src)) rx(m.id, `retired template ${src} (${k})`);
+    const home = TEMPLATE_HOME[src];
+    if (!mixed && home && order.indexOf(home) > order.indexOf(m.id)) rx(m.id, `template ${src} is taught later (${home})`);
+  }
+  const hand = items.filter((i) => !i.source).length;
+  if (hand / n < RULES.handShare) rx(m.id, `hand-written ${Math.round((100 * hand) / n)}% < ${RULES.handShare * 100}%`);
+  const lv = [0, 0, 0, 0, 0];
+  for (const i of items) lv[i.level ?? 2]++;
+  if (lv[1] / n > RULES.l1Max) rx(m.id, `level 1 ${Math.round((100 * lv[1]) / n)}% > ${RULES.l1Max * 100}%`);
+  if (lv[4] / n < RULES.l4Min) rx(m.id, `level 4 ${Math.round((100 * lv[4]) / n)}% < ${RULES.l4Min * 100}%`);
+  const shapes = new Set(items.map(shapeOf));
+  if (shapes.size < RULES.shapes) rx(m.id, `only ${shapes.size} shapes (${[...shapes].join(', ')})`);
+  const lesson = headings(m.reading ?? '');
+  let noWhy = 0, thinWhy = 0, noNotes = 0, badRead = 0;
+  for (const it of items) {
+    if (it.type === 'lab' || it.type === 'free') continue;
+    const why = (it.explain ?? '').trim();
+    if (!why) noWhy++;
+    else {
+      const right = it.type === 'mcq' ? it.options![it.answer as number] : it.type === 'short' ? String([it.answer].flat()[0]) : '';
+      if (why.length < 40 || (right && norm(why).replace(/[.]/g, '') === norm(right).replace(/[.]/g, ''))) thinWhy++;
+    }
+    if (!it.source && (it.type === 'mcq' || it.type === 'multi')) {
+      const right = new Set([it.answer].flat().map(Number));
+      if (!it.notes || it.options!.some((_, k) => !right.has(k) && !it.notes![k]?.trim())) noNotes++;
+    }
+    if (it.read && !lesson.has(it.read.trim().toLowerCase())) badRead++;
+  }
+  if (noWhy) rx(m.id, `${noWhy} items without a reason`);
+  if (thinWhy) rx(m.id, `${thinWhy} reasons that only repeat the answer`);
+  if (noNotes) rx(m.id, `${noNotes} hand-written MCQ/multi without per-option notes`);
+  if (badRead) rx(m.id, `${badRead} lesson links to a missing heading`);
+}
+
 console.log(rows.join('\n'));
 console.log(`\n${total} items in ${rows.length} modules; ${issues.length} issues`);
 const byKind: Record<string, number> = {};
 for (const s of issues) { const k = s.replace(/^[^:]+: /, '').replace(/\(.*\)|".*"/g, '').trim(); byKind[k] = (byKind[k] ?? 0) + 1; }
 console.log(byKind);
 if (verbose) console.log(issues.join('\n'));
+const failing = new Set(redesign.map((r) => r.split(':')[0]));
+console.log(`\nRedesign rules: ${redesign.length} problems in ${failing.size} modules`);
+if (verbose || strict) console.log(redesign.join('\n'));
+if (strict && redesign.length) process.exit(1);

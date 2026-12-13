@@ -246,7 +246,7 @@ app.post<{ Params: { id: string } }>('/api/sessions/:id/practice/answer', practi
   if (typeof body.itemId !== 'string' || (typeof body.answer !== 'string' && typeof body.answer !== 'number')) throw new PracticeError('itemId and answer are required');
   const pending = store.getPane(id).practice?.item;
   if (pending?.type === 'free' && isRunning(id)) throw new PracticeError('The tutor is still replying. Send your answer when it is done.', 409);
-  const r = practiceAnswer(id, body.itemId, body.answer);
+  const r = practiceAnswer(id, body.itemId, body.answer, typeof body.sure === 'boolean' ? body.sure : undefined);
   if (r.forward) startTurn(id, r.forward);
   return r;
 }));

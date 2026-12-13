@@ -165,6 +165,10 @@ export interface PracticeItemView {
   checks?: { node: string; label: string }[];
   level?: number;
   byTutor?: boolean;
+  shape?: string; // predict, explain, diagnose ... (question redesign)
+  step?: number; // multi-step item: this step
+  of?: number; // multi-step item: number of steps
+  askSure?: boolean; // ask "how sure are you?" before answering
 }
 export interface PracticeResult {
   itemId: string;
@@ -175,6 +179,10 @@ export interface PracticeResult {
   feedback?: string; // tutor's words on a free answer
   checks?: { label: string; ok: boolean; output?: string; found?: string }[];
   tips?: string[]; // lab: review tips after a pass
+  note?: string; // the misconception behind the option the learner picked (wrong answers)
+  notes?: { option: string; note: string }[]; // every wrong option's note, shown after answering
+  read?: string; // lesson section to read again
+  sure?: boolean; // the learner said they were sure (false: guessing)
 }
 export interface ModuleProgress {
   module: string;
@@ -184,6 +192,8 @@ export interface ModuleProgress {
   target: number;
   recent: number | null;
   mastered: boolean;
+  learned?: boolean; // all items right at target accuracy, waiting for the delayed check
+  check?: { due: string; done: number; recent: number | null; passed: boolean }; // mixed re-check 3+ days later
   level?: number; // current rung of the easy-to-hard ladder
   levels?: { level: number; name: string; about: string; items: number; drills: boolean; attempts: number; recent: number | null; passed: boolean; skipped?: boolean }[];
 }

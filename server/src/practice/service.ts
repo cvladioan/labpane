@@ -124,7 +124,7 @@ export function showPracticeTopology(sessionId: string) {
 }
 
 /** Learner answers the current item. mcq/short are checked here; free answers go to the tutor. */
-export function practiceAnswer(sessionId: string, itemId: string, answer: string | number) {
+export function practiceAnswer(sessionId: string, itemId: string, answer: string | number, sure?: boolean) {
   const { session, module: m, pane, item } = current(sessionId, itemId);
   if (pane.practice!.result?.itemId === item.id && pane.practice!.result.correct !== null) throw new PracticeError('Already answered. Press Next.', 409);
   const text = String(answer).slice(0, 2000);
@@ -136,10 +136,25 @@ export function practiceAnswer(sessionId: string, itemId: string, answer: string
     return { pane, forward: `[practice ${item.id}] ${item.prompt}\n\nMy answer: ${text}` };
   }
   const res = checkAnswer(item, typeof answer === 'number' ? answer : text)!;
-  recordAttempt(session.track, m.id, item.id, text, res.correct);
-  pane.practice!.result = { itemId: item.id, correct: res.correct, answer: answerText(item, answer), expected: res.expected, explain: item.explain };
+  recordAttempt(session.track, m.id, item.id, text, res.correct, sure);
+  pane.practice!.result = { itemId: item.id, correct: res.correct, answer: answerText(item, answer), expected: res.expected, explain: item.explain, sure, ...optionNotes(item, answer, res.correct) };
   refreshStats(sessionId, pane);
   return { pane: save(sessionId, pane) };
+}
+
+/** Per-option notes: the note on the option picked (when wrong), every wrong option's note, and the lesson section. */
+export function optionNotes(item: PracticeItem, answer: string | number, correct: boolean) {
+  const out: { note?: string; notes?: { option: string; note: string }[]; read?: string } = {};
+  if (item.read) out.read = item.read;
+  if (!item.notes || !item.options) return out;
+  const right = new Set([item.answer].flat().map(Number));
+  const picked = String(answer).split(',').map((x) => Number(x.trim())).filter((x) => !Number.isNaN(x));
+  if (!correct) {
+    const wrongPick = picked.find((i) => !right.has(i) && item.notes![i]);
+    if (wrongPick !== undefined) out.note = item.notes[wrongPick];
+  }
+  out.notes = item.options.map((o, i) => ({ option: o, note: item.notes![i] })).filter((x, i) => x.note && !right.has(i));
+  return out;
 }
 
 /** Tutor grades a free answer (or overrides any item after discussing it). */

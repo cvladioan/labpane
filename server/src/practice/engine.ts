@@ -42,9 +42,15 @@ export function setUnlockedLevel(moduleId: string, level: number) {
   else db.prepare('INSERT INTO level_unlocks (module, level) VALUES (?, ?) ON CONFLICT(module) DO UPDATE SET level = excluded.level').run(moduleId, level);
 }
 
+// "How sure are you?" on hard items: 1 sure, 0 guessing, NULL not asked.
+if (!(db.prepare("SELECT COUNT(*) AS n FROM pragma_table_info('practice_attempts') WHERE name = 'sure'").get() as { n: number }).n)
+  db.exec('ALTER TABLE practice_attempts ADD COLUMN sure INTEGER');
+
 export const allItems = (m: ModuleDef) => [...m.items, ...customItems(m.id)];
 
 export const MASTERY = { window: 20, accuracy: 0.85 };
+/** Delayed check: a module counts as mastered only when it still goes right days later, in mixed practice. */
+export const DELAYED = { days: 3, window: 10, accuracy: 0.8 };
 
 export interface ModuleStats {
   module: string;
@@ -54,6 +60,8 @@ export interface ModuleStats {
   target: number;
   recent: number | null; // accuracy over the last MASTERY.window attempts
   mastered: boolean;
+  learned: boolean; // every item right at target accuracy; mastered once the delayed check passes too
+  check: { due: string; done: number; recent: number | null; passed: boolean };
   level: number; // current rung of the ladder (the lowest available level not yet passed)
   levels: LevelStats[];
 }
@@ -104,6 +112,8 @@ export function moduleStats(m: ModuleDef): ModuleStats {
   const target = fixed ? Math.max(1, allItems(m).length) : m.target;
   const last = rows.slice(-MASTERY.window);
   const recent = last.length ? last.filter((r) => r.correct).length / last.length : null;
+  const learned = done >= target && (recent ?? 0) >= MASTERY.accuracy;
+  const check = delayedCheck(rows);
   return {
     module: m.id,
     attempts: rows.length,
@@ -111,9 +121,20 @@ export function moduleStats(m: ModuleDef): ModuleStats {
     done,
     target,
     recent,
-    mastered: done >= target && (recent ?? 0) >= MASTERY.accuracy,
+    learned,
+    check,
+    mastered: learned && check.passed,
     ...ladder(m, rows),
   };
+}
+
+/** Answers given at least DELAYED.days after the module's first practice: the last DELAYED.window must be mostly right. */
+export function delayedCheck(rows: { correct: number; created_at: string }[]) {
+  const first = rows[0] ? Date.parse(rows[0].created_at) : Date.now();
+  const dueMs = first + DELAYED.days * 86400000;
+  const after = rows.filter((r) => Date.parse(r.created_at) >= dueMs).slice(-DELAYED.window);
+  const recent = after.length ? after.filter((r) => r.correct).length / after.length : null;
+  return { due: new Date(dueMs).toISOString().slice(0, 10), done: after.length, recent, passed: after.length >= DELAYED.window && (recent ?? 0) >= DELAYED.accuracy };
 }
 
 /** Rebuild an item from its id: hand-written ids are "<module>/<id>", generated ones "gen:<type>:<seed>". */
@@ -143,6 +164,11 @@ export function publicItem(it: PracticeItem) {
     lab: it.lab,
     level: levelOf(it),
     checks: it.checks?.map((c) => ({ node: c.node, label: c.label })),
+    shape: it.shape,
+    step: it.step,
+    of: it.of,
+    // "How sure are you?" on level 3-4 auto-graded items: confident misses come back first.
+    askSure: levelOf(it) >= 3 && ['mcq', 'multi', 'match', 'short'].includes(it.type),
   };
 }
 export type PublicItem = ReturnType<typeof publicItem>;
@@ -168,7 +194,7 @@ export function familyOf(it: PracticeItem): string {
 
 export function nextItem(track: string, m: ModuleDef, seed = Date.now(), exclude?: string): PracticeItem | undefined {
   const items = allItems(m);
-  const rows = db.prepare('SELECT item_id, correct FROM practice_attempts WHERE module = ? ORDER BY id').all(m.id) as { item_id: string; correct: number }[];
+  const rows = db.prepare('SELECT item_id, correct, sure FROM practice_attempts WHERE module = ? ORDER BY id').all(m.id) as { item_id: string; correct: number; sure: number | null }[];
   const lastIdx = new Map<string, number>();
   const everRight = new Set<string>();
   rows.forEach((r, i) => {
@@ -180,9 +206,18 @@ export function nextItem(track: string, m: ModuleDef, seed = Date.now(), exclude
   const n = rows.length;
   const justAsked = rows.length ? rows[rows.length - 1].item_id : undefined;
 
+  // 0. A multi-step item: the next step follows the one just answered.
+  const prev = justAsked ? items.find((x) => x.id === justAsked) : undefined;
+  if (prev?.chain && prev.step && prev.of && prev.step < prev.of) {
+    const nextStep = items.find((x) => x.chain === prev.chain && x.step === prev.step! + 1);
+    if (nextStep && nextStep.id !== exclude) return nextStep;
+  }
+  const byConcept = (it?: PracticeItem) => (it?.concept ? `concept:${it.concept}` : undefined);
+
   // 1. Retry a miss once at least 3 other items have come in between. A generated miss is settled
   //    by any later right answer of the same kind; an item missed 3 times is left to the tutor.
-  const typeOf = (id: string) => (id.startsWith('gen:') ? id.split(':')[1] : id);
+  const itemOf = new Map(items.map((x) => [x.id, x]));
+  const typeOf = (id: string) => (id.startsWith('gen:') ? id.split(':')[1] : byConcept(itemOf.get(id)) ?? id);
   const lastRightOfType = new Map<string, number>();
   rows.forEach((r, i) => r.correct && lastRightOfType.set(typeOf(r.item_id), i));
   const misses = new Map<string, number>();
@@ -193,11 +228,21 @@ export function nextItem(track: string, m: ModuleDef, seed = Date.now(), exclude
     .filter(([id]) => (misses.get(id) ?? 0) < 3)
     .filter(([id]) => id !== exclude)
     .map(([id]) => id);
+  // Misses the learner was sure about come back first.
+  const sureMiss = new Set(rows.filter((r) => !r.correct && r.sure === 1).map((r) => r.item_id));
+  missed.sort((a, b) => Number(sureMiss.has(b)) - Number(sureMiss.has(a)));
   if (missed.length) {
     const id = missed[0];
     if (id.startsWith('gen:')) return generate(id.split(':')[1], seed);
     const it = items.find((x) => x.id === id);
-    if (it) return it;
+    // Come back in another form: an unseen item on the same concept, preferably another shape.
+    if (it?.concept) {
+      const alt = items
+        .filter((x) => x.concept === it.concept && !lastIdx.has(x.id) && x.id !== exclude && (!x.chain || x.step === 1))
+        .sort((a, b) => Number(a.shape === it.shape) - Number(b.shape === it.shape));
+      if (alt.length) return alt[0];
+    }
+    if (it) return it.chain && it.step !== 1 ? items.find((x) => x.chain === it.chain && x.step === 1) ?? it : it;
   }
   // 2-4 follow the ladder: work at the current level, with lower levels as occasional review.
   const { level: cur, levels: lvls } = ladder(m, rows);
@@ -233,7 +278,7 @@ export function nextItem(track: string, m: ModuleDef, seed = Date.now(), exclude
   }
   const recentFam = new Set(rows.slice(-3).map((r) => byId.get(r.item_id)).filter((x): x is PracticeItem => !!x).map(familyOf));
   const unseen = items
-    .filter((x) => !lastIdx.has(x.id) && x.id !== exclude && lv(x) <= cur && lv(x) >= floor)
+    .filter((x) => !lastIdx.has(x.id) && x.id !== exclude && lv(x) <= cur && lv(x) >= floor && (!x.chain || x.step === 1 || lastIdx.has(`${x.chain}.${x.step! - 1}`)))
     .map((x, i) => ({ x, i, fam: famRight.get(familyOf(x)) ?? 0 }))
     .sort((a, b) => lv(a.x) - lv(b.x) || Math.min(a.fam, 2) - Math.min(b.fam, 2) || a.i - b.i)
     .map((e) => e.x);
@@ -261,12 +306,12 @@ export function nextItem(track: string, m: ModuleDef, seed = Date.now(), exclude
   return any.sort((a, b) => (lastIdx.get(a.id) ?? -1) - (lastIdx.get(b.id) ?? -1))[0] ?? items[0];
 }
 
-export function recordAttempt(track: string, moduleId: string, itemId: string, answer: string, correct: boolean) {
-  db.prepare('INSERT INTO practice_attempts (track, module, item_id, answer, correct) VALUES (?, ?, ?, ?, ?)').run(track, moduleId, itemId, answer.slice(0, 2000), correct ? 1 : 0);
+export function recordAttempt(track: string, moduleId: string, itemId: string, answer: string, correct: boolean, sure?: boolean) {
+  db.prepare('INSERT INTO practice_attempts (track, module, item_id, answer, correct, sure) VALUES (?, ?, ?, ?, ?, ?)').run(track, moduleId, itemId, answer.slice(0, 2000), correct ? 1 : 0, sure === undefined ? null : sure ? 1 : 0);
 }
 
 export function recentMisses(moduleId: string, limit = 5) {
-  return db.prepare('SELECT item_id, answer, created_at FROM practice_attempts WHERE module = ? AND correct = 0 ORDER BY id DESC LIMIT ?').all(moduleId, limit) as { item_id: string; answer: string; created_at: string }[];
+  return db.prepare('SELECT item_id, answer, created_at, sure FROM practice_attempts WHERE module = ? AND correct = 0 ORDER BY sure DESC, id DESC LIMIT ?').all(moduleId, limit) as { item_id: string; answer: string; created_at: string; sure: number | null }[];
 }
 
 export { checkAnswer };

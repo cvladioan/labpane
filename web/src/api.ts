@@ -203,8 +203,8 @@ export const api = {
     fetch(`/api/course/modules/${encodeURIComponent(module)}/progress?track=${track}`).then(j<ModuleProgressData>),
   course: (track: string) => fetch(`/api/course?track=${track}`).then(j<{ track: string; chapters: CourseChapter[] }>),
   practiceNext: (id: string, skip = false) => fetch(`/api/sessions/${id}/practice/next`, { method: 'POST', ...json({ skip }) }).then(j<{ pane: PaneState }>),
-  practiceAnswer: (id: string, itemId: string, answer: string | number) =>
-    fetch(`/api/sessions/${id}/practice/answer`, { method: 'POST', ...json({ itemId, answer }) }).then(j<{ pane: PaneState }>),
+  practiceAnswer: (id: string, itemId: string, answer: string | number, sure?: boolean) =>
+    fetch(`/api/sessions/${id}/practice/answer`, { method: 'POST', ...json({ itemId, answer, sure }) }).then(j<{ pane: PaneState }>),
   practiceLevel: (id: string, level: number) => fetch(`/api/sessions/${id}/practice/level`, { method: 'POST', ...json({ level }) }).then(j<{ pane: PaneState }>),
   practiceLabs: (id: string) => fetch(`/api/sessions/${id}/practice/labs`).then(j<{ tasks: LabTask[] }>),
   practicePick: (id: string, itemId: string, tab?: 'practice' | 'lab') =>

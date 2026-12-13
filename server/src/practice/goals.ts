@@ -113,7 +113,7 @@ function milestones(track: string, act: Map<string, number>, best: number, maste
     m('streak7', 'One week', 'A 7-day streak (earns a freeze)', best, 7),
     m('cards200', 'Card shark', 'Review 200 flashcards', cards, 200),
     m('lab10', 'Lab regular', 'Pass 10 different lab tasks', labs, 10),
-    m('mastered1', 'First module mastered', 'Every item done and 85% on recent answers', mastered, 1),
+    m('mastered1', 'First module mastered', 'Every item done, 85% on recent answers, and still right 3 days later', mastered, 1),
     m('exam1', 'Dry run', 'Finish a mock exam', scores.length, 1),
     m('right1000', 'Thousand right', 'Get 1,000 practice items right', right, 1000),
     m('lab40', 'Lab rat', 'Pass 40 different lab tasks', labs, 40),

@@ -5,7 +5,7 @@
 // the date, so a reload shows the same session minus what was answered today.
 import { db } from '../db.js';
 import { loadCourse, type ModuleDef } from './course.js';
-import { allItems, ladder, publicItem, type PublicItem } from './engine.js';
+import { allItems, delayedCheck, ladder, publicItem, type PublicItem } from './engine.js';
 import { loadDrills } from './buildit.js';
 import { levelOf } from './levels.js';
 import { rng } from './rng.js';
@@ -30,7 +30,8 @@ const hash = (s: string) => {
 const iv = (n: number) => INTERVALS[Math.min(n, INTERVALS.length - 1)] * DAY;
 
 /** Items the daily session can ask: hand-written, not labs (they need the lab). */
-export const dailyItem = (it: PracticeItem | undefined) => !!it && !it.id.startsWith('gen:') && it.type !== 'lab';
+// Multi-step items only come in daily practice when they stand alone (the first step carries the exhibit and question).
+export const dailyItem = (it: PracticeItem | undefined) => !!it && !it.id.startsWith('gen:') && it.type !== 'lab' && (!it.chain || it.step === 1);
 
 /** Reorders so the same module never comes twice in a row where that can be avoided. */
 export function interleave<T extends { module: string }>(xs: T[]): T[] {
@@ -79,7 +80,13 @@ export function buildDaily(track: string, now = Date.now()) {
     const overdue = streak ? now - h.last - iv(streak) : now - h.last - RETRY_MS;
     if (overdue >= 0) reviews.push({ module: h.module, it: it!, overdue });
   }
-  reviews.sort((a, b) => b.overdue - a.overdue);
+  // Modules waiting for their delayed check (3+ days after first practice) get their reviews first.
+  const checkDue = new Set(started.filter((id) => {
+    const mine = rows.filter((x) => x.module === id);
+    const c = delayedCheck(mine);
+    return !c.passed && now >= Date.parse(c.due);
+  }));
+  reviews.sort((a, b) => Number(checkDue.has(b.module)) - Number(checkDue.has(a.module)) || b.overdue - a.overdue);
   const picked = reviews.slice(0, MAX_REVIEWS);
 
   // 2. Fresh items from started modules, at or below the module's ladder level, easiest first, round-robin.

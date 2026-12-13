@@ -27,4 +27,17 @@ export interface PracticeItem {
   tags?: string[];
   level?: number; // 1 recall, 2 apply, 3 read/build, 4 troubleshoot (default: guessed)
   topology?: string; // built-in topology id shown with the item (default: the module's)
+  // Deep-understanding fields (question redesign, 2026-12):
+  shape?: Shape; // what kind of thinking the item asks for
+  concept?: string; // the idea it tests; a miss comes back as another item on the same concept
+  notes?: string[]; // mcq/multi: per option (same order as options), the misconception behind a wrong pick
+  read?: string; // heading of the lesson section it tests
+  chain?: string; // multi-step item: id of the parent, steps follow each other
+  step?: number; // 1-based step in the chain
+  of?: number; // number of steps in the chain
+  parts?: Partial<PracticeItem>[]; // content only: steps on one exhibit, expanded at load
+  source?: string; // generated (bank) items: the template that made it
 }
+
+export const SHAPES = ['recall', 'predict', 'explain', 'diagnose', 'justify', 'compare', 'order', 'fix', 'teach', 'build'] as const;
+export type Shape = (typeof SHAPES)[number];

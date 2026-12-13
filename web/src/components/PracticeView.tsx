@@ -94,6 +94,10 @@ export function PracticeView(props: { sessionId: string; pane: PaneState; busy: 
     if (result && result.correct !== null) nextBtn.current?.focus();
   }, [result?.correct, result]);
 
+  // "How sure are you?" on hard items: a guess that turns out wrong is less worrying than a sure miss.
+  const [unsure, setUnsure] = useState(false);
+  useEffect(() => setUnsure(false), [item?.id]);
+
   const run = async (fn: () => Promise<unknown>) => {
     setPending(true);
     setError(undefined);
@@ -107,7 +111,7 @@ export function PracticeView(props: { sessionId: string; pane: PaneState; busy: 
   };
   const next = () => run(() => api.practiceNext(sessionId));
   const skip = () => run(() => api.practiceNext(sessionId, true));
-  const answer = (a: string | number) => item && run(() => api.practiceAnswer(sessionId, item.id, a));
+  const answer = (a: string | number) => item && run(() => api.practiceAnswer(sessionId, item.id, a, item.askSure ? !unsure : undefined));
   const checkLab = () => item && run(() => api.practiceCheckLab(sessionId, item.id));
   const openLab = () =>
     item?.lab &&
@@ -158,9 +162,15 @@ export function PracticeView(props: { sessionId: string; pane: PaneState; busy: 
             <span className={`type-tag t-${item.type}`}>{TYPE_LABEL[item.type]}</span>
             {item.byTutor && <span className="muted small">written by your tutor</span>}
             {item.level && <span className="level-tag">Level {item.level}</span>}
+            {item.of && item.of > 1 && <span className="level-tag step-tag">Step {item.step} of {item.of}</span>}
             {item.id.startsWith('gen:') && <span className="muted small">{item.type === 'lab' ? 'generated lab' : 'drill'}</span>}
           </div>
           <div className="pc-prompt">{md(item.prompt)}</div>
+          {item.askSure && !answered && (
+            <label className="pc-sure small">
+              <input type="checkbox" checked={unsure} onChange={(e) => setUnsure(e.target.checked)} /> I'm not sure (guessing)
+            </label>
+          )}
 
           {item.type === 'mcq' && (
             <div className="pc-options">
@@ -333,8 +343,31 @@ export function PracticeView(props: { sessionId: string; pane: PaneState; busy: 
                   </>
                 )}
               </div>
+              {result!.note && !result!.correct && (
+                <div className="pc-note">
+                  <strong>About your pick:</strong> {md(result!.note)}
+                </div>
+              )}
               {result!.feedback && <div className="feedback">{md(result!.feedback)}</div>}
               {result!.explain && (result!.correct !== false || item.type !== 'lab') && <div className="explain">{md(result!.explain)}</div>}
+              {result!.notes && result!.notes.length > 0 && (
+                <details className="pc-notes">
+                  <summary>Why the other options are wrong</summary>
+                  <ul>
+                    {result!.notes.map((n) => (
+                      <li key={n.option}>
+                        <strong>{n.option}</strong>: {n.note}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+              {result!.read && !result!.correct && (
+                <div className="pc-read small">
+                  Read again: <button className="link-btn" onClick={() => onTab('read')}>{result!.read}</button>
+                  {result!.sure === true && <span className="muted"> · You were sure, so this one comes back soon.</span>}
+                </div>
+              )}
               <div className="pc-buttons">
                 <button
                   className="btn ghost"
