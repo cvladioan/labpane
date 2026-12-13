@@ -160,6 +160,84 @@ export function enrich(type: string, it: Omit<PracticeItem, 'id'>, r: Rng): Omit
 
 // Predict-style templates: notes for their fixed distractors, keyed by option text.
 const PREDICT: Record<string, [RegExp, string][]> = {
+  'ts-errdisable': [
+    [/no errdisable/, 'There is no such interface command. An err-disabled port comes back with shutdown / no shutdown, or errdisable recovery.'],
+    [/clear port-security/, 'That clears learned secure MACs; it does not re-enable an err-disabled port.'],
+    [/Reload/, 'No reload needed: shutdown / no shutdown on the port, or errdisable recovery, brings it back.'],
+  ],
+  'dhcp-snoop-dai': [
+    [/forwarded to the clients/, 'Server messages (OFFER/ACK) are dropped on untrusted ports. That is the whole point of snooping.'],
+    [/port becomes trusted/, 'Trust is only ever set by an admin (ip dhcp snooping trust). An attack never promotes a port.'],
+    [/real server is disabled/, 'The switch only filters frames on its own ports; it cannot disable a remote server.'],
+    [/switch drops it$/, 'Client messages (DISCOVER, REQUEST) are allowed on untrusted ports; only server messages are blocked.'],
+    [/err-disabled/, 'This event does not err-disable the port. Only a rate-limit violation, or storm-control action shutdown, does that.'],
+    [/answered by the switch/, 'The switch is not a DHCP server here; it only filters. The DISCOVER goes on to the real server.'],
+    [/update their ARP caches/, 'That is exactly the spoofing DAI stops: the ARP is checked against the binding table and dropped.'],
+    [/gateway is shut down/, 'DAI drops the bad ARP; it does nothing to the real gateway.'],
+    [/learns a new binding/, 'Bindings come only from real DHCP exchanges that snooping watched, never from ARP.'],
+    [/dropped forever/, 'Storm control filters only the excess broadcast traffic, and only while it stays above the level.'],
+    [/only logs/, 'The default action filters (drops) the excess; logging alone is not an action.'],
+    [/^DHCP snooping$/, 'DHCP snooping filters IPv4 DHCP server messages, not IPv6 Router Advertisements.'],
+    [/^BPDU guard$/, 'BPDU guard reacts to STP BPDUs, not to IPv6 RAs.'],
+    [/^Port security$/, 'Port security limits MAC addresses; it does not look at RAs.'],
+    [/no ip dhcp snooping. on the access/, 'Snooping is enabled per VLAN; the fix is to trust the port the real server sits behind.'],
+    [/port-security. on Gi0\/1/, 'Port security on the uplink would limit MACs there; the OFFERs are dropped because Gi0/1 is untrusted.'],
+    [/^Enable DAI$/, 'DAI checks ARP; it would not make DHCP OFFERs pass.'],
+  ],
+  'wlan-security': [
+    [/with TKIP|TKIP only/, 'TKIP is the old WPA stopgap, deprecated. WPA2 uses AES-CCMP.'],
+    [/^WEP/, 'WEP is broken and can be cracked in minutes. Never use it.'],
+    [/^WPA3-Enterprise with RADIUS$|^WPA3-Enterprise$|^WPA2-Enterprise$|802.1X with RADIUS/, 'Enterprise means per-user logins through RADIUS; it fits staff, not one shared passphrase or a guest portal.'],
+    [/long PSK/, 'A PSK is one shared passphrase for everyone; it cannot use each employee\'s own credentials.'],
+    [/MAC filtering/, 'MAC addresses are sent in clear and easy to spoof; MAC filtering is not authentication.'],
+    [/^RC4$/, 'RC4 is the WEP/TKIP cipher. WPA2 uses AES-CCMP.'],
+    [/GCMP-256 only/, 'GCMP-256 comes with WPA3 (192-bit mode); WPA2 uses AES-CCMP.'],
+    [/^Rogue APs$/, 'Rogue AP detection is a WLC/WIPS feature, not part of SAE.'],
+    [/^Jamming$/, 'Jamming is RF interference; no encryption protects against it.'],
+    [/^MAC spoofing$/, 'SAE protects the passphrase exchange, not MAC addresses.'],
+    [/^Supplicant$/, 'The supplicant is the client device asking for access.'],
+    [/^Authentication server$/, 'The authentication server is RADIUS (e.g. ISE), which checks the credentials.'],
+    [/^Certificate authority$/, 'A CA issues certificates; it is not one of the three 802.1X roles.'],
+    [/^WPA3-Personal$/, 'WPA3-Personal is strong, so it is not the weakest option here.'],
+  ],
+  'json-read': [
+    [/^Object$/, 'An object is { ... }. This value starts with [ , so it is an array (whose elements happen to be objects).'],
+    [/^String$/, 'A string is in double quotes; this value is in square brackets.'],
+    [/^Number$/, 'A number has no brackets or quotes.'],
+    [/^"true"$/, 'In quotes it would be a string. JSON booleans are bare lowercase true/false.'],
+    [/^null$/, 'null is a separate value; the field here holds a boolean.'],
+    [/^(true|false)$/, 'Read the value in the JSON again: it is the other boolean.'],
+    [/trailing comma/i, 'Look at the end of the object: there is no comma before the closing brace.'],
+    [/double quotes$/, 'Check the quotes: are they double quotes, and are keys quoted?'],
+    [/comma is missing/, 'Count the commas: each key/value pair here is separated properly.'],
+    [/key is not in double quotes/, 'Check the keys: are they all in double quotes?'],
+    [/Nothing, it is valid/, 'A JSON parser would reject this. Check quotes, commas and brackets.'],
+  ],
+  'fhrp-standby': [
+    [/^Both, they load-balance/, 'One HSRP group has exactly one active router. Load sharing needs a second group.'],
+    [/^Neither, the group is down/, 'The State column shows Active or Standby, so the group is up.'],
+    [/^R1 \(this router\)/, 'R1 shows "local" in the Active column only when it is the active router. Check where "local" is.'],
+    [/^The router at/, 'Check the Active column: "local" means R1 itself is active.'],
+    [/priority port/, 'There is no such thing. P stands for preempt.'],
+    [/passive/, 'HSRP has no passive mode. P stands for preempt.'],
+    [/learned from the peer/, 'Priority is set locally on each router. P stands for preempt.'],
+    [/^\d+\.\d+\.\d+\.\d+$/, 'That is one router\'s own address. If that router fails, hosts lose their gateway. Hosts use the virtual IP.'],
+  ],
+  'ts-stp': [
+    [/^Yes: "This bridge is the root"/, 'The output does not say "This bridge is the root": Root ID and Bridge ID differ and there is a root port.'],
+    [/^No: the root ID differs/, 'The output says "This bridge is the root", Root ID equals Bridge ID, and there is no root port.'],
+    [/lowest MAC on the network/, 'One switch\'s output cannot show every MAC on the network. Read Root ID vs Bridge ID instead.'],
+    [/Cannot tell without show cdp/, 'show spanning-tree already says it: compare Root ID with Bridge ID, and look for a root port.'],
+    [/^Gi0\/5$/, 'Gi0/5 is an edge port (Desg FWD, P2p Edge): it is forwarding to a host.'],
+    [/^Gi0\/[12]$/, 'That port is the Root port (Root FWD): SW3\'s best path to the root. The blocking one is marked Altn BLK.'],
+    [/RSTP never blocks/, 'RSTP blocks redundant paths too; it calls them alternate ports (Altn BLK).'],
+    [/priority 32769|priority 28673/, 'Priorities must be multiples of 4096, and it would have to be LOWER than the root\'s to win.'],
+    [/cost 1$/, 'Cost changes which path is best to the root; it does not make this switch the root.'],
+    [/portfast$/, 'PortFast is for edge ports; it has nothing to do with the root election.'],
+    [/priority 0$/, 'SW3 is already root, so no change is needed.'],
+    [/priority \d+$/, 'Only a priority lower than the current root\'s bridge ID makes SW3 root.'],
+    [/^Nothing: SW3 already is root/, 'SW3 is not root now: the output shows a root port and a different Root ID.'],
+  ],
   'local-or-remote': [
     [/itself$/, 'Only a destination inside your own subnet is ARPed directly. Work out the subnet range from the mask first.'],
     [/default gateway/, 'The gateway is only used for destinations outside your own subnet. Check whether the destination falls inside your range.'],
@@ -176,7 +254,7 @@ const PREDICT: Record<string, [RegExp, string][]> = {
     [/^Forms, using PAgP/, 'PAgP needs at least one side in desirable, and both sides must run PAgP.'],
     [/^Forms, using LACP/, 'LACP needs at least one side in active, and both sides must run LACP.'],
     [/^Forms, with no negotiation/, 'on only bundles with on at the other end.'],
-    [/LACP and PAgP do not mix/, 'Check which protocol each mode belongs to: active/passive are LACP, desirable/auto are PAgP.'],
+    [/LACP and PAgP do not (mix|talk)/, 'Check which protocol each mode belongs to: active/passive are LACP, desirable/auto are PAgP.'],
     [/both sides only wait/, 'passive and auto only answer. Look for a side that actively asks.'],
     [/on only works with on/, 'This applies only when one side is set to on.'],
   ],
@@ -185,6 +263,8 @@ const PREDICT: Record<string, [RegExp, string][]> = {
     [/[Rr]oot-inconsistent/, 'Root guard only reacts to superior BPDUs: a better root trying to appear behind this port.'],
     [/straight to forwarding/, 'PortFast skips listening and learning, but guards still act on BPDUs.'],
     [/Nothing changes/, 'Check whether the event in the question is exactly the one this feature watches for.'],
+    [/listening and learning/, 'Listening and learning happen when a port first comes up without PortFast. This port is already up, or has PortFast, and the event does not restart those states.'],
+    [/BPDUs are ignored/, 'Only BPDU filter makes a port ignore BPDUs. Look at which feature is configured.'],
   ],
   'port-security': [
     [/err-disabled|shuts? down/i, 'Only violation mode shutdown (the default) err-disables the port.'],
@@ -193,9 +273,16 @@ const PREDICT: Record<string, [RegExp, string][]> = {
     [/^Nothing/, 'Count the MACs against the maximum: a violation happens only beyond it.'],
   ],
 };
+const PREDICT_SHAPE: Record<string, PracticeItem['shape']> = { 'ts-errdisable': 'fix', 'dhcp-snoop-dai': 'predict', 'wlan-security': 'justify', 'json-read': 'explain', 'fhrp-standby': 'explain', 'ts-stp': 'explain' };
 function predictNotes(type: string, it: Omit<PracticeItem, 'id'>): Omit<PracticeItem, 'id'> {
   const rules = PREDICT[type];
   if (!rules || it.type !== 'mcq' || !it.options) return it;
   const notes = it.options.map((o, i) => (i === it.answer ? '' : rules.find(([m]) => m.test(o))?.[1] ?? ''));
-  return notes.some(Boolean) ? { ...it, notes, shape: 'predict', concept: type } : it;
+  return notes.some(Boolean) ? { ...it, notes, shape: it.shape ?? PREDICT_SHAPE[type] ?? 'predict', concept: it.concept ?? type } : it;
+}
+
+/** Attach per-option notes to an MCQ (computed from the option text) plus optional shape/concept. */
+export function noted<T extends Omit<PracticeItem, 'id'>>(it: T, note: (opt: string) => string, extra: Partial<PracticeItem> = {}): T {
+  if (it.type !== 'mcq' || !it.options) return { ...it, ...extra };
+  return { ...it, ...extra, notes: it.options.map((o, i) => (i === it.answer ? '' : note(o))) };
 }

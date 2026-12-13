@@ -126,7 +126,7 @@ test('generator items are technically sound over many seeds', async () => {
   });
 
   each('longest-match', (it, s) => {
-    const dst = it.prompt.match(/packet arrives for \*\*([\d.]+)\*\*/)![1];
+    const dst = [it.prompt, ...(it.parts ?? []).map((x) => x.prompt)].join('\n').match(/packet arrives for \*\*([\d.]+)\*\*/)![1];
     if ((it.answer as string[])[0] !== '198.51.100.1') return;
     for (const [n, p] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['127.0.0.0', 8], ['172.16.0.0', 12], ['192.168.0.0', 16]] as const)
       assert.ok(!inSubnet(dst, n, p), `longest-match:${s} default-route destination ${dst}`);

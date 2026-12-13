@@ -3,6 +3,7 @@
 // security, wireless and automation. Same rules as generators.ts: a seed
 // always rebuilds the same item, and every answer is auto-checkable.
 import type { Rng } from './rng.js';
+import { noted } from './enrich.js';
 import type { PracticeItem } from './types.js';
 
 type Gen = (r: Rng) => Omit<PracticeItem, 'id'>;
@@ -14,6 +15,29 @@ const mcq = (r: Rng, prompt: string, right: string, wrong: string[], explain: st
 const block = (s: string) => '```\n' + s + '\n```';
 const macOf = (r: Rng) => Array.from({ length: 3 }, () => r.int(0, 0xffff).toString(16).padStart(4, '0')).join('.');
 const hex = (n: number, w: number) => n.toString(16).padStart(w, '0');
+
+const VIRT_NOTES: Record<string, string> = {
+ "Type 1 (bare-metal) hypervisor": "Type 1 runs directly on the hardware, with no host OS underneath.",
+ "Type 2 (hosted) hypervisor": "Type 2 runs as an application on a normal OS (VirtualBox, VMware Workstation).",
+ "Container runtime": "A container runtime runs containers on a host OS; it does not run guest operating systems.",
+ "Virtual switch": "A virtual switch forwards frames between VMs; it does not run them.",
+ "Cloud controller": "A cloud controller orchestrates many hosts; it is not what runs VMs on your laptop.",
+ "A virtual machine": "A VM runs its own full guest OS with its own kernel.",
+ "A type 1 hypervisor": "A hypervisor IS the layer that runs VMs; it shares nothing with a guest kernel.",
+ "A physical server": "A physical server runs its own OS on its own hardware.",
+ "The upstream physical router": "Two VMs in the same VLAN on one host need no router, and their traffic need not leave the server.",
+ "The default gateway": "The gateway is only used between subnets; same-host VM traffic is switched.",
+ "A VRF": "A VRF separates routing tables on a router; it does not forward frames between VMs.",
+ "One routing table per interface": "A VRF can hold many interfaces; the split is per customer or service, not per interface.",
+ "Faster routing": "VRFs are about separation, not speed.",
+ "A virtual switch for VMs": "That is a vSwitch, inside a hypervisor. A VRF is a routing table on a router.",
+ "Virtual machines": "Each VM boots a full OS: slower to start and heavier than containers.",
+ "Physical servers": "Racking 50 servers takes days, not seconds.",
+ "Type 2 hypervisor VMs": "Still full VMs, with a host OS underneath adding more overhead.",
+ "Containers": "Containers share the host kernel, so a kernel flaw affects them all.",
+ "Processes on one OS": "Processes share one OS and memory space: the weakest isolation here.",
+ "VLANs on a vSwitch": "VLANs separate traffic, not workloads' CPU, memory and kernel."
+};
 
 export const generators2: Record<string, { title: string; gen: Gen }> = {
   // ch01-interfaces
@@ -60,14 +84,14 @@ export const generators2: Record<string, { title: string; gen: Gen }> = {
       const fallback = speed >= 1000 ? 'full' : 'half';
       const right = `Speed ${speed} Mb/s, ${fallback} duplex`;
       const mismatch = fallback !== forcedDuplex;
-      return mcq(
+      return noted(mcq(
         r,
         `${sw ? 'SW1 Gi0/1' : 'R1 G0/0'} is hard-coded to \`speed ${speed}\` and \`duplex ${forcedDuplex}\` (autonegotiation off). The PC NIC on the other end is left on auto. What does the PC end up with?`,
         right,
         [`Speed ${speed} Mb/s, ${fallback === 'full' ? 'half' : 'full'} duplex`, `Speed 1000 Mb/s, full duplex`, 'The link stays down'],
         `The auto side senses the speed from the signal (parallel detection), but duplex cannot be sensed, so at 10/100 it falls back to half duplex.${mismatch ? ' Here that is a duplex mismatch: expect late collisions on the half side and CRC errors on the full side.' : ' Here both ends happen to agree.'}`,
         ['interfaces'],
-      );
+      ), (o) => (o.includes('1000') ? `The forced side runs ${speed} Mb/s; the auto side detects that from the signal and cannot pick a faster speed.` : o.includes('stays down') ? 'The speed can be sensed from the signal (parallel detection), so the link comes up. Only duplex cannot be sensed.' : `Duplex cannot be sensed from the signal. With no negotiation partner the auto side assumes half duplex at 10/100, whatever the forced side uses.`), { shape: 'predict', concept: 'autoneg-result' });
     },
   },
   // ch01-virtualization
@@ -84,7 +108,7 @@ export const generators2: Record<string, { title: string; gen: Gen }> = {
         ['Which one gives stronger isolation between workloads?', 'Virtual machines', ['Containers', 'Processes on one OS', 'VLANs on a vSwitch'], 'Each VM has its own kernel; a kernel bug in a container host affects all containers.'],
       ];
       const [q, right, wrong, explain] = r.pick(qs);
-      return mcq(r, q, right, wrong, explain, ['virtualization']);
+      return noted(mcq(r, q, right, wrong, explain, ['virtualization']), (o) => VIRT_NOTES[o] ?? '', { shape: 'justify', concept: 'virt-scenario' });
     },
   },
   // ch04-etherchannel
@@ -139,7 +163,8 @@ Group  Port-channel  Protocol    Ports
       }
       const f = flags[badPort].slice(-2, -1);
       const meaning: Record<string, string> = { s: 'Suspended: its settings do not match the bundle (speed, duplex, VLANs, trunk mode)', I: 'Stand-alone: it gets no LACP/PAgP from the other side, so it works as a normal port', D: 'Down: the physical link is down' };
-      return mcq(r, `${block(out)}\n\nWhat does the flag on **${ports[badPort]}** tell you?`, meaning[f], Object.values(meaning).concat('Bundled and forwarding'), 'P = bundled, s = suspended (mismatch), I = stand-alone (no negotiation partner), D = down.', ['etherchannel']);
+      const why: Record<string, string> = { s: 'That would show (s): the port negotiated but its settings differ from the other members.', I: 'That would show (I): no LACP/PAgP partner answered, so the port runs alone.', D: 'That would show (D): the link itself is down (cable, shutdown, far end off).' };
+      return noted(mcq(r, `${block(out)}\n\nWhat does the flag on **${ports[badPort]}** tell you?`, meaning[f], Object.values(meaning).concat('Bundled and forwarding'), `The flag is (${f}). P = bundled, s = suspended (settings mismatch: check speed, duplex, allowed VLANs and trunk mode against the other members), I = stand-alone (no negotiation partner: check the mode on the far end), D = down (check the cable and shutdown).`, ['etherchannel']), (o) => (o.startsWith('Bundled') ? 'Bundled ports show (P). This one shows a different letter.' : why[Object.entries(meaning).find(([, v]) => v === o)![0]]), { shape: 'explain', concept: 'etherchannel-summary' });
     },
   },
   'cdp-lldp-read': {
@@ -155,9 +180,11 @@ Group  Port-channel  Protocol    Ports
         : `Device ID   Local Intrfce   Holdtme   Capability   Platform    Port ID\n${dev.padEnd(12)}${local.padEnd(16)}${r.int(120, 179)}       ${cap.padEnd(13)}${plat.padEnd(12)}${remote}`;
       const q = r.int(0, 2);
       const cmd = lldp ? 'show lldp neighbors' : 'show cdp neighbors';
-      if (q === 0) return mcq(r, `On SW1, \`${cmd}\`:\n\n${block(out)}\n\nWhich interface on **the neighbor** connects to SW1?`, remote.replace('Gig ', 'Gi'), [local.replace('Gig ', 'Gi'), 'Gi0/1 on SW1', 'It cannot be told from this output'], `"Local Intf" is SW1's own port; "Port ID" is the neighbor's port.`, ['cdp']);
-      if (q === 1) return mcq(r, `On SW1, \`${cmd}\`:\n\n${block(out)}\n\nWhich SW1 interface leads to ${dev}?`, local.replace('Gig ', 'Gi'), [remote.replace('Gig ', 'Gi'), 'Gi0/0', 'Vlan1'], `"Local Intf" is the port on the device where you ran the command.`, ['cdp']);
-      return mcq(r, `You need neighbor discovery with a **${r.pick(['non-Cisco IP phone', 'Juniper switch', 'Linux server running lldpd', 'multi-vendor network'])}**. What do you enable?`, 'LLDP (`lldp run`), the open IEEE 802.1AB standard', ['CDP (`cdp run`), it works with every vendor', 'Nothing: CDP is on by default and sees all devices', 'SNMP'], 'CDP is Cisco-proprietary (on by default); LLDP is the standard (off by default on IOS).', ['lldp']);
+      const ex = { shape: 'explain' as const, concept: 'cdp-lldp-read' };
+      const L = local.replace('Gig ', 'Gi'), R = remote.replace('Gig ', 'Gi');
+      if (q === 0) return noted(mcq(r, `On SW1, \`${cmd}\`:\n\n${block(out)}\n\nWhich interface on **the neighbor** connects to SW1?`, R, [L, 'Gi0/1 on SW1', 'It cannot be told from this output'], `"Local Intf" is SW1's own port; "Port ID" is the neighbor's port, learned from the neighbor's own advertisement.`, ['cdp']), (o) => (o === L ? `${L} is under "Local Intf": that is SW1's port, not the neighbor's.` : /cannot/.test(o) ? 'It can: the Port ID column is the neighbor telling you which of its ports sent the advertisement.' : 'The question asks about the neighbor\'s port, which is in the Port ID column.'), ex);
+      if (q === 1) return noted(mcq(r, `On SW1, \`${cmd}\`:\n\n${block(out)}\n\nWhich SW1 interface leads to ${dev}?`, L, [R, 'Gi0/0', 'Vlan1'], `"Local Intf" is the port on the device where you ran the command.`, ['cdp']), (o) => (o === R ? `${R} is the Port ID: ${dev}'s own port, not SW1's.` : o === 'Vlan1' ? 'CDP/LLDP run per physical link, so neighbors are listed on physical ports, never on SVIs.' : 'That port is not in the output. Read the Local Intf column.'), ex);
+      return noted(mcq(r, `You need neighbor discovery with a **${r.pick(['non-Cisco IP phone', 'Juniper switch', 'Linux server running lldpd', 'multi-vendor network'])}**. What do you enable?`, 'LLDP (`lldp run`), the open IEEE 802.1AB standard', ['CDP (`cdp run`), it works with every vendor', 'Nothing: CDP is on by default and sees all devices', 'SNMP'], 'CDP is Cisco-proprietary (on by default); LLDP is the standard (off by default on IOS).', ['lldp']), (o) => (/CDP/.test(o) && !/Nothing/.test(o) ? 'CDP is Cisco-proprietary: other vendors do not send or read it.' : /Nothing/.test(o) ? 'CDP is on by default, but only Cisco devices speak it, so this neighbor stays invisible.' : 'SNMP reads data from a device you already know; it does not discover directly connected neighbors.'), { shape: 'justify', concept: 'cdp-lldp-read' });
     },
   },
   // ch05-edge
@@ -190,8 +217,8 @@ ${proto} ${(inGlobal + ':' + gp).padEnd(22)}${(inLocal + ':' + lp).padEnd(22)}${
       const term = r.pick(['inside local', 'inside global', 'outside global'] as const);
       const val = { 'inside local': inLocal, 'inside global': inGlobal, 'outside global': outGlobal }[term];
       if (r.next() < 0.5)
-        return { type: 'short', kind: 'ip', prompt: `\`show ip nat translations\` on R1:\n\n${block(out)}\n\nWhat is the **${term}** address (IP only)?`, answer: [val], explain: 'Inside local = the host\'s real private IP. Inside global = what the Internet sees for it. Outside global = the real remote IP.', tags: ['nat'] };
-      return mcq(r, `\`show ip nat translations\` on R1:\n\n${block(out)}\n\nThe server ${outGlobal} sends its reply. What destination IP is on that packet when it arrives at R1's outside interface?`, inGlobal, [inLocal, outGlobal, '255.255.255.255'], `Return traffic is addressed to the inside global ${inGlobal}${pat ? `:${gp}` : ''}; R1 translates it back to ${inLocal}${pat ? `:${lp}` : ''}.`, ['nat']);
+        return { type: 'short', kind: 'ip', prompt: `\`show ip nat translations\` on R1:\n\n${block(out)}\n\nWhat is the **${term}** address (IP only)?`, answer: [val], explain: `${term} = ${val}. Inside/outside says WHOSE address it is (our host or the remote one); local/global says WHERE you see it (inside our network or out on the Internet). Inside local ${inLocal} = our host as seen inside; inside global ${inGlobal} = our host as the Internet sees it; outside global ${outGlobal} = the remote host's real address.`, shape: 'explain', concept: 'nat-terms', tags: ['nat'] };
+      return noted(mcq(r, `\`show ip nat translations\` on R1:\n\n${block(out)}\n\nThe server ${outGlobal} sends its reply. What destination IP is on that packet when it arrives at R1's outside interface?`, inGlobal, [inLocal, outGlobal, '255.255.255.255'], `Return traffic is addressed to the inside global ${inGlobal}${pat ? `:${gp}` : ''}; R1 translates it back to ${inLocal}${pat ? `:${lp}` : ''}.`, ['nat']), (o) => (o === inLocal ? `${inLocal} is the inside local (private) address. The server never saw it: R1 replaced it on the way out, and private addresses are not routed on the Internet.` : o === outGlobal ? `${outGlobal} is the server itself: the SOURCE of the reply, not its destination.` : 'The reply is unicast to the address the server saw as the source.'), { shape: 'predict', concept: 'nat-terms' });
     },
   },
   'nat-config': {
@@ -203,8 +230,10 @@ ${proto} ${(inGlobal + ':' + gp).padEnd(22)}${(inLocal + ':' + lp).padEnd(22)}${
         { cfg: 'ip nat pool PUB 203.0.113.10 203.0.113.14 netmask 255.255.255.248\nip nat inside source list 1 pool PUB', right: 'Dynamic NAT: up to 5 hosts at a time, one public address each', wrong: ['PAT: all hosts allowed by ACL 1 share the g0/1 address, told apart by port', 'Static NAT: one host gets one fixed public address', 'Unlimited hosts share the pool using ports'] },
       ]);
       if (r.next() < 0.35)
-        return mcq(r, `R1 has \`${sc.cfg.split('\n').pop()}\` but \`show ip nat translations\` stays empty while users browse. Pings to the Internet from R1 itself work. What is the most likely missing piece?`, '`ip nat inside` / `ip nat outside` on the interfaces', ['A default route on the PCs', '`ip routing`', '`service nat enable`'], 'NAT only happens on traffic going from an `ip nat inside` interface to an `ip nat outside` interface. Also check that ACL 1 matches the inside hosts.', ['nat']);
-      return mcq(r, `What does this R1 config do?\n\n${block(sc.cfg)}`, sc.right, sc.wrong, 'Static = fixed 1:1. Dynamic = 1:1 from a pool, first come first served. Overload (PAT) = many:1 using ports.', ['nat']);
+        return noted(mcq(r, `R1 has \`${sc.cfg.split('\n').pop()}\` but \`show ip nat translations\` stays empty while users browse. Pings to the Internet from R1 itself work. What is the most likely missing piece?`, '`ip nat inside` / `ip nat outside` on the interfaces', ['A default route on the PCs', '`ip routing`', '`service nat enable`'], 'NAT only happens on traffic going from an `ip nat inside` interface to an `ip nat outside` interface. An empty table means no packet ever matched that path. Also check that ACL 1 matches the inside hosts.', ['nat']), (o) => (/default route/.test(o) ? 'PCs use a default gateway, not routes; and a PC problem would not leave R1\'s NAT table empty while users browse.' : /ip routing/.test(o) ? 'Routers route by default (ip routing is on), and R1 already reaches the Internet.' : 'There is no such command. NAT starts as soon as inside/outside interfaces and a rule exist.'), { shape: 'diagnose', concept: 'nat-config' });
+      const kindOf = (o: string) => (o.startsWith('PAT') || /Unlimited/.test(o) ? 'overload' : o.startsWith('Static') ? 'static' : o.startsWith('Dynamic') ? 'pool' : 'other');
+      const tell: Record<string, string> = { overload: 'PAT needs the keyword overload: many hosts share one address by port.', static: 'Static NAT is `ip nat inside source static <local> <global>`: no ACL, no pool.', pool: 'Dynamic NAT uses `pool <name>` without overload: one public address per host.', other: '' };
+      return noted(mcq(r, `What does this R1 config do?\n\n${block(sc.cfg)}`, sc.right, sc.wrong, 'Static = fixed 1:1. Dynamic = 1:1 from a pool, first come first served. Overload (PAT) = many:1 using ports.', ['nat']), (o) => (o.startsWith('Nothing') ? 'Dynamic rules (an ACL plus a pool or interface) translate on their own as soon as matching traffic flows; no static entry is needed.' : o.startsWith('It translates outside') ? '`ip nat inside source` rewrites the inside host\'s source address on the way out and reverses it for the replies.' : `${tell[kindOf(o)]} Compare that with the config.`), { shape: 'explain', concept: 'nat-config' });
     },
   },
   // ch08-fhrp
@@ -223,20 +252,20 @@ ${proto} ${(inGlobal + ':' + gp).padEnd(22)}${(inLocal + ':' + lp).padEnd(22)}${
       const best = p1 !== p2 ? (p1 > p2 ? 'R1' : 'R2') : ip1 > ip2 ? 'R1' : 'R2';
       const role = proto === 'VRRP' ? 'master' : 'active';
       if (q === 1)
-        return mcq(r, `${proto} on VLAN 10. R1: ${ip1}, priority ${p1}. R2: ${ip2}, priority ${p2}. Both boot at the same time. Which router becomes ${role}?`, best, [best === 'R1' ? 'R2' : 'R1', 'Both (they load-balance)', 'Neither until preempt is configured'], `Highest priority wins${p1 === p2 ? '; on a tie, the highest interface IP wins' : ''}.`, ['fhrp']);
+        return noted(mcq(r, `${proto} on VLAN 10. R1: ${ip1}, priority ${p1}. R2: ${ip2}, priority ${p2}. Both boot at the same time. Which router becomes ${role}?`, best, [best === 'R1' ? 'R2' : 'R1', 'Both (they load-balance)', 'Neither until preempt is configured'], `Highest priority wins${p1 === p2 ? '; on a tie, the highest interface IP wins' : ''}. Only one router answers for the virtual IP at a time; the other listens for hellos and takes over if they stop.`, ['fhrp']), (o) => (o.startsWith('Both') ? `One ${proto} group has exactly one ${role} router. Load sharing needs a second group with the other router ${role} in it.` : o.startsWith('Neither') ? 'Preempt only matters when a better router comes up LATER. At start-up an election always picks one.' : p1 === p2 ? `Priorities tie at ${p1}, so the higher interface IP wins: ${best === 'R1' ? ip1 : ip2}.` : `Its priority is lower (${o === 'R1' ? p1 : p2} vs ${o === 'R1' ? p2 : p1}). Higher priority wins.`), { shape: 'predict', concept: 'fhrp-active' });
       const preempt = r.next() < 0.5 || proto === 'VRRP';
       const hiP = Math.max(p1, p2) === Math.min(p1, p2) ? p1 + 10 : Math.max(p1, p2), loP = Math.min(p1, p2);
       const hi = r.pick(['R1', 'R2']);
       const lo = hi === 'R1' ? 'R2' : 'R1';
       const right = preempt ? `${hi} takes over again` : `${lo} stays ${role}`;
-      return mcq(
+      return noted(mcq(
         r,
         `${proto}: ${hi} (priority ${hiP}) is ${role}, ${lo} (priority ${loP}) is backup. ${hi} reloads, ${lo} takes over, then ${hi} comes back.${proto === 'VRRP' ? ' Preemption is left at its default.' : preempt ? ` ${hi} has \`standby 1 preempt\`.` : ' Nobody has preempt configured.'} What happens?`,
         right,
         [`${hi} takes over again`, `${lo} stays ${role}`, 'Both become active (split brain)', 'The virtual IP goes down until an admin intervenes'],
         proto === 'VRRP' ? 'VRRP preempts by default, so the higher priority router takes back the master role.' : preempt ? 'With preempt, the higher priority router takes the active role back.' : 'HSRP does not preempt by default: the current active keeps the role.',
         ['fhrp'],
-      );
+      ), (o) => (o.includes('takes over again') ? (proto === 'VRRP' ? '' : `HSRP does not preempt unless configured; ${hi} comes back as standby.`) : o.includes('stays') ? (proto === 'VRRP' ? 'VRRP preempts by default.' : `${hi} has preempt, so its higher priority takes the role back.`) : o.includes('split brain') ? 'Both routers still see each other\'s hellos, so one stays standby. Split brain only happens when hellos are lost.' : 'The backup took over within the hold time; the virtual IP never needed an admin.'), { shape: 'predict', concept: 'fhrp-active' });
     },
   },
   // ch08-legacy (v1.1)

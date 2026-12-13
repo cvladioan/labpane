@@ -8,7 +8,7 @@ import { generators2 } from './generators2.js';
 import { labGenerators } from './generators-lab.js';
 import { tsGenerators } from './generators-ts.js';
 import { GEN_LEVEL } from './levels.js';
-import { enrich } from './enrich.js';
+import { enrich, noted } from './enrich.js';
 
 type Gen = (r: Rng) => Omit<PracticeItem, 'id'>;
 
@@ -77,7 +77,7 @@ export const generators: Record<string, { title: string; gen: Gen }> = {
       const target = r.pick(chosen);
       const ip = intToIp(ipToInt(target) + r.int(1, size - 2));
       const right = `${target}/${p}`;
-      return mcq(r, `Which subnet contains **${ip}**?`, right, chosen.filter((s) => s !== target).map((s) => `${s}/${p}`), `Block size for /${p} is ${size}; ${ip} falls in ${target} - ${broadcastOf(target, p)}.`);
+      return noted(mcq(r, `Which subnet contains **${ip}**?`, right, chosen.filter((s) => s !== target).map((s) => `${s}/${p}`), `Block size for /${p} is ${size}; ${ip} falls in ${target} - ${broadcastOf(target, p)}.`), (o) => `${o} runs ${o.split('/')[0]} - ${broadcastOf(o.split('/')[0], p)}; ${ip} is outside it. Count in blocks of ${size}.`, { concept: 'which-subnet' });
     },
   },
   'local-or-remote': {
@@ -153,13 +153,20 @@ export const generators: Record<string, { title: string; gen: Gen }> = {
       }
       const rows = table.map((e) => `| ${e.vlan} | ${e.mac} | ${e.port} |`).join('\n') || '| | (empty) | |';
       const vlanRows = ports.map((p) => `${p}: VLAN ${vlanOf[p]}`).join(', ');
-      return {
-        type: 'short', kind: 'list',
-        prompt: `Access ports: ${vlanRows}.\n\nMAC table:\n\n| VLAN | MAC | Port |\n|---|---|---|\n${rows}\n\nA frame arrives on **${inPort}** with destination MAC **${dst}**. Out which port(s) does the switch send it? (comma-separated, or "none")`,
+      const src = macs[ports.indexOf(inPort)];
+      const step1 = {
+        type: 'short' as const, kind: 'list' as const,
+        prompt: `A frame arrives on **${inPort}** from **${src}** to destination MAC **${dst}**. Out which port(s) does the switch send it? (comma-separated, or "none")`,
         answer: out.length ? [out.join(',')] : ['none'],
-        explain: dst === 'ffff.ffff.ffff' ? `Broadcast: flooded to every other port in VLAN ${v}.` : out.length === 1 && table.some((e) => e.mac === dst) ? `Known unicast in VLAN ${v}: forwarded only to ${out[0]}.` : `Unknown unicast: flooded to every other port in VLAN ${v}${out.length ? '' : ' (there are none)'}.`,
-        tags: ['switching'],
+        explain: dst === 'ffff.ffff.ffff' ? `Broadcast: flooded to every other port in VLAN ${v}, never back out ${inPort} and never into another VLAN.` : out.length === 1 && table.some((e) => e.mac === dst) ? `Known unicast: ${dst} is in the table on ${out[0]} in VLAN ${v}, so the frame goes only there.` : `Unknown unicast: ${dst} is not in the table for VLAN ${v}, so it is flooded to every other port in VLAN ${v}${out.length ? '' : ' (there are none)'}. Entries in other VLANs do not count.`,
       };
+      const base = { prompt: `Access ports: ${vlanRows}.\n\nMAC table:\n\n| VLAN | MAC | Port |\n|---|---|---|\n${rows}`, shape: 'predict' as const, concept: 'mac-forward', tags: ['switching'] };
+      const learned = table.some((e) => e.mac === src);
+      const step2 = noted(
+        mcq(r, 'What does the switch do with the **source** MAC of that frame?', learned ? `Refreshes the entry ${src} on ${inPort}, VLAN ${v}` : `Adds ${src} on ${inPort}, VLAN ${v}`, [learned ? `Adds ${src} on ${inPort}, VLAN ${v}` : `Refreshes the entry ${src} on ${inPort}, VLAN ${v}`, `Adds ${dst === 'ffff.ffff.ffff' ? 'ffff.ffff.ffff' : dst} on ${inPort}`, 'Nothing: switches learn from destination MACs only'], `Switches learn from the SOURCE MAC of every frame, on the port and VLAN it arrived on. ${learned ? 'It was already there, so the aging timer restarts.' : 'It was not in the table yet, so it is added.'} A reply to ${src} will now go only out ${inPort}.`),
+        (o) => (/destination/.test(o) ? 'Learning uses the source MAC; the destination is only used to look up where to send.' : !o.includes(src) ? 'A frame teaches the switch only where its SENDER is. The destination MAC is learned when that host sends a frame of its own.' : learned ? `${src} is already in the table on ${inPort}, so it is refreshed, not added.` : `${src} is not in the table yet, so there is nothing to refresh.`),
+      );
+      return { ...step1, ...base, parts: [step1, step2] };
     },
   },
   'trunk-pass': {
@@ -204,7 +211,7 @@ export const generators: Record<string, { title: string; gen: Gen }> = {
       const second = matching[1];
       if (match.p > 0 && second) {
         return {
-          ...base, ...first,
+          ...first, ...base,
           parts: [
             first,
             { type: 'short', kind: 'ip', prompt: `The ${match.code} route ${match.net}/${match.p} is removed (its link went down). Where does R1 now send the packet for **${dst}**?`, answer: [second.nh], explain: `Without ${match.net}/${match.p}, the longest remaining match is ${second.net}/${second.p}${second.p === 0 ? ' (the default route)' : ''}: next hop ${second.nh}. The table is searched again for every packet.` },
@@ -232,15 +239,22 @@ export const generators: Record<string, { title: string; gen: Gen }> = {
     title: 'Which ACL line matches this packet?',
     gen: (r) => {
       const net = `10.${r.int(1, 50)}.${r.int(0, 255)}`;
-      const lines = [
-        { text: `deny tcp ${net}.0 0.0.0.255 host 192.168.30.50 eq 22`, m: (p: any) => p.proto === 'tcp' && p.src.startsWith(net + '.') && p.dst === '192.168.30.50' && p.port === 22, act: 'deny' },
-        { text: `permit tcp ${net}.0 0.0.0.127 any eq 443`, m: (p: any) => p.proto === 'tcp' && p.src.startsWith(net + '.') && Number(p.src.split('.')[3]) < 128 && p.port === 443, act: 'permit' },
-        { text: `permit udp any host 192.168.30.53 eq 53`, m: (p: any) => p.proto === 'udp' && p.dst === '192.168.30.53' && p.port === 53, act: 'permit' },
-        { text: `deny ip host ${net}.66 any`, m: (p: any) => p.src === `${net}.66`, act: 'deny' },
-        { text: `permit icmp any any echo`, m: (p: any) => p.proto === 'icmp', act: 'permit' },
+      type Pk = { proto: string; src: string; dst: string; port: number };
+      const inNet = (ip: string) => ip.startsWith(net + '.');
+      const lines: { text: string; act: string; proto: string; src: (ip: string) => boolean; srcT: string; dst: (ip: string) => boolean; dstT: string; port?: number }[] = [
+        { text: `deny tcp ${net}.0 0.0.0.255 host 192.168.30.50 eq 22`, act: 'deny', proto: 'tcp', src: inNet, srcT: `${net}.0/24`, dst: (d) => d === '192.168.30.50', dstT: 'host 192.168.30.50', port: 22 },
+        { text: `permit tcp ${net}.0 0.0.0.127 any eq 443`, act: 'permit', proto: 'tcp', src: (ip) => inNet(ip) && Number(ip.split('.')[3]) < 128, srcT: `${net}.0 - ${net}.127 (wildcard 0.0.0.127)`, dst: () => true, dstT: 'any', port: 443 },
+        { text: `permit udp any host 192.168.30.53 eq 53`, act: 'permit', proto: 'udp', src: () => true, srcT: 'any', dst: (d) => d === '192.168.30.53', dstT: 'host 192.168.30.53', port: 53 },
+        { text: `deny ip host ${net}.66 any`, act: 'deny', proto: 'ip', src: (ip) => ip === `${net}.66`, srcT: `host ${net}.66`, dst: () => true, dstT: 'any' },
+        { text: `permit icmp any any echo`, act: 'permit', proto: 'icmp', src: () => true, srcT: 'any', dst: () => true, dstT: 'any' },
       ];
+      const miss = (l: (typeof lines)[0], p: Pk) =>
+        l.proto !== 'ip' && l.proto !== p.proto ? `it matches only ${l.proto.toUpperCase()}, and this packet is ${p.proto.toUpperCase()}`
+          : !l.src(p.src) ? `its source is ${l.srcT}, and ${p.src} is outside that`
+          : !l.dst(p.dst) ? `its destination is ${l.dstT}, not ${p.dst}`
+          : l.port !== undefined && l.port !== p.port ? `it matches port ${l.port}, and this packet goes to port ${p.port}` : '';
       const order = r.shuffle(lines);
-      const pk = r.pick([
+      const pk: Pk = r.pick([
         { proto: 'tcp', src: `${net}.${r.int(1, 126)}`, dst: '192.168.30.50', port: 22 },
         { proto: 'tcp', src: `${net}.${r.int(1, 200)}`, dst: '203.0.113.80', port: 443 },
         { proto: 'udp', src: `${net}.${r.int(1, 254)}`, dst: '192.168.30.53', port: 53 },
@@ -248,15 +262,22 @@ export const generators: Record<string, { title: string; gen: Gen }> = {
         { proto: 'icmp', src: `${net}.66`, dst: '192.168.30.50', port: 0 },
         { proto: 'tcp', src: `${net}.${r.int(130, 250)}`, dst: '192.168.30.50', port: 80 },
       ]);
-      const idx = order.findIndex((l) => l.m(pk));
+      const idx = order.findIndex((l) => !miss(l, pk));
       const opts = order.map((l, i) => `Line ${(i + 1) * 10}: ${l.act}`).concat('No line matches: implicit deny');
-      const right = idx >= 0 ? opts[idx] : opts[opts.length - 1];
+      const answer = idx >= 0 ? idx : opts.length - 1;
+      const notes = opts.map((_, i) => {
+        if (i === answer) return '';
+        if (i === order.length) return `Line ${(idx + 1) * 10} matches first, so the implicit deny at the end is never reached.`;
+        const why = miss(order[i], pk);
+        if (!why) return `Line ${(i + 1) * 10} also matches, but line ${(idx + 1) * 10} is checked first. The first match decides; later lines are never read.`;
+        return `Line ${(i + 1) * 10} does not match: ${why}.`;
+      });
       const desc = pk.proto === 'icmp' ? `ICMP echo from ${pk.src} to ${pk.dst}` : `${pk.proto.toUpperCase()} from ${pk.src} to ${pk.dst} port ${pk.port}`;
       return {
         type: 'mcq',
         prompt: `Extended ACL:\n\n\`\`\`\n${order.map((l, i) => `${(i + 1) * 10} ${l.text}`).join('\n')}\n\`\`\`\n\nPacket: **${desc}**. Which line decides it?`,
-        options: opts, answer: opts.indexOf(right),
-        explain: idx >= 0 ? `Lines are checked top-down; line ${(idx + 1) * 10} is the first match, so the packet is ${order[idx].act === 'deny' ? 'dropped' : 'permitted'}.` : 'No line matches, so the invisible "deny any" at the end drops it.',
+        options: opts, answer, notes, shape: 'predict', concept: 'acl-match',
+        explain: idx >= 0 ? `Lines are checked top-down and the first match decides. ${order.slice(0, idx).map((l, i) => `Line ${(i + 1) * 10} misses (${miss(l, pk)}).`).join(' ')} Line ${(idx + 1) * 10} matches, so the packet is ${order[idx].act === 'deny' ? 'dropped' : 'permitted'}.` : `No line matches (${order.map((l, i) => `${(i + 1) * 10}: ${miss(l, pk)}`).join('; ')}), so the invisible "deny any" at the end drops it.`,
         tags: ['acl'],
       };
     },
@@ -269,7 +290,8 @@ export const generators: Record<string, { title: string; gen: Gen }> = {
       const size = 2 ** (32 - p);
       const inside = r.next() < 0.5;
       const ip = intToIp(ipToInt(net) + (inside ? r.int(0, size - 1) : size + r.int(0, 50)));
-      return mcq(r, `Does **${ip}** match \`${net} ${wildcardOf(p)}\`?`, inside ? 'Yes' : 'No', [inside ? 'No' : 'Yes', 'Only if the ACL is extended'], `${net} ${wildcardOf(p)} = ${net}/${p}, i.e. ${net} - ${broadcastOf(net, p)}.`);
+      const rng_ = `${net} - ${broadcastOf(net, p)}`;
+      return noted(mcq(r, `Does **${ip}** match \`${net} ${wildcardOf(p)}\`?`, inside ? 'Yes' : 'No', [inside ? 'No' : 'Yes', 'Only if the ACL is extended'], `${net} ${wildcardOf(p)} = ${net}/${p}, i.e. ${rng_}. Wildcard 0 bits must match, 1 bits are ignored.`), (o) => (o.startsWith('Only') ? 'Wildcards work the same in standard and extended ACLs (and in OSPF network statements).' : `The wildcard covers ${rng_}. ${ip} is ${inside ? 'inside' : 'outside'} that range.`), { concept: 'wildcard-match' });
     },
   },
   'ipv6-compress': {
@@ -308,7 +330,9 @@ export const generators: Record<string, { title: string; gen: Gen }> = {
         ['Unspecified', () => '::'],
       ] as const;
       const [t, f] = r.pick(types);
-      return mcq(r, `What type of IPv6 address is **${f()}**?`, t, ['Global unicast', 'Link-local', 'Unique local', 'Multicast', 'Loopback'].filter((x) => x !== t), 'Global unicast 2000::/3, link-local fe80::/10, unique local fc00::/7 (fd.. in practice), multicast ff00::/8, loopback ::1, unspecified ::.');
+      const pre: Record<string, string> = { 'Global unicast': '2 or 3 (2000::/3)', 'Link-local': 'fe80 (fe80::/10)', 'Unique local': 'fc or fd (fc00::/7)', Multicast: 'ff (ff00::/8)', Loopback: 'exactly ::1', Unspecified: 'exactly :: (all zeros)' };
+      const addr = f();
+      return noted(mcq(r, `What type of IPv6 address is **${addr}**?`, t, ['Global unicast', 'Link-local', 'Unique local', 'Multicast', 'Loopback'].filter((x) => x !== t), `${addr} is ${t.toLowerCase()}: it starts with ${pre[t]}. Read the first hex digits: 2/3 global unicast, fe80 link-local, fc/fd unique local, ff multicast; ::1 loopback, :: unspecified.`), (o) => `${o} addresses are ${pre[o]}. Look at how ${addr} starts.`, { concept: 'ipv6-type' });
     },
   },
   'stp-root': {
@@ -316,8 +340,21 @@ export const generators: Record<string, { title: string; gen: Gen }> = {
     gen: (r) => {
       const vlan = r.pick([1, 10, 20]);
       const sw = ['SW1', 'SW2', 'SW3', 'SW4'].map((n) => ({ n, prio: r.pick([32768, 32768, 32768, 28672, 24576, 4096]) + vlan, mac: macOf(r) }));
-      const root = [...sw].sort((a, b) => a.prio - b.prio || a.mac.localeCompare(b.mac))[0];
-      return mcq(r, `VLAN ${vlan} bridge IDs:\n\n${sw.map((s) => `- ${s.n}: priority ${s.prio}, MAC ${s.mac}`).join('\n')}\n\nWhich switch becomes root bridge?`, root.n, sw.filter((s) => s !== root).map((s) => s.n), 'Lowest bridge ID wins: lowest priority first, then lowest MAC address as the tie-breaker.');
+      const best = (xs: typeof sw) => [...xs].sort((a, b) => a.prio - b.prio || a.mac.localeCompare(b.mac))[0];
+      const root = best(sw);
+      const why = (s: (typeof sw)[0], w: (typeof sw)[0]) => (s.prio === w.prio ? `Same priority as ${w.n} (${s.prio}), so the MAC decides: ${s.mac} is higher than ${w.mac}.` : `Priority ${s.prio} is higher than ${w.n}'s ${w.prio}. Priority is compared before the MAC.`);
+      const list = (xs: typeof sw) => xs.map((s) => `- ${s.n}: priority ${s.prio}, MAC ${s.mac}`).join('\n');
+      const explain = `Lowest bridge ID wins: lowest priority first, then lowest MAC as the tie-breaker. ${root.n} has priority ${root.prio}${sw.some((s) => s !== root && s.prio === root.prio) ? ` and the lowest MAC among those tied (${root.mac})` : ', the lowest'}. The priority shown includes the VLAN number (extended system ID: base + ${vlan}).`;
+      const step1 = noted(mcq(r, 'Which switch becomes root bridge?', root.n, sw.filter((s) => s !== root).map((s) => s.n), explain), (o) => why(sw.find((s) => s.n === o)!, root));
+      // What if: the admin lowers the priority of the switch that would lose by the most.
+      const target = [...sw].filter((s) => s !== root).sort((a, b) => b.prio - a.prio || b.mac.localeCompare(a.mac))[0];
+      const after = sw.map((s) => (s === target ? { ...s, prio: 4096 + vlan } : s));
+      const root2 = best(after);
+      const step2 = noted(
+        mcq(r, `The admin now runs \`spanning-tree vlan ${vlan} priority 4096\` on **${target.n}**. Which switch is root now?`, root2.n, sw.filter((s) => s.n !== root2.n).map((s) => s.n), `${target.n} now has priority ${4096 + vlan}. ${root2 === after.find((s) => s.n === target.n) ? `${after.some((s) => s.n !== target.n && s.prio === 4096 + vlan) ? 'That ties for the lowest priority and its MAC is lower' : 'That is the lowest'}, so ${target.n} becomes root. The election reruns as soon as a better BPDU appears.` : `${root2.n} still has a lower bridge ID (${root2.prio}, ${root2.mac}), so it stays root.`}`),
+        (o) => why(after.find((s) => s.n === o)!, root2),
+      );
+      return { ...step1, prompt: `VLAN ${vlan} bridge IDs:\n\n${list(sw)}`, shape: 'predict', concept: 'stp-root', tags: ['stp'], parts: [step1, step2] };
     },
   },
   'stp-cost': {
@@ -359,7 +396,23 @@ export const generators: Record<string, { title: string; gen: Gen }> = {
       const elig = rs.filter((x) => x.prio > 0).sort((a, b) => b.prio - a.prio || ipToInt(b.rid) - ipToInt(a.rid));
       const askBdr = r.next() < 0.4 && elig.length > 1;
       const right = elig.length ? (askBdr ? elig[1].n : elig[0].n) : 'None';
-      return mcq(r, `Four routers come up at the same time on one Ethernet segment:\n\n${rs.map((x) => `- ${x.n}: priority ${x.prio}, router ID ${x.rid}`).join('\n')}\n\nWhich router becomes the **${askBdr ? 'BDR' : 'DR'}**?`, right, rs.map((x) => x.n).filter((x) => x !== right), 'Highest priority wins, then highest router ID. Priority 0 never becomes DR or BDR. (Elections are not pre-emptive: this assumes they start together.)');
+      const win = rs.find((x) => x.n === right);
+      const note = (o: string) => {
+        const x = rs.find((y) => y.n === o);
+        if (!x) return 'At least one router has a priority above 0, so an election happens.';
+        if (x.prio === 0) return `${x.n} has priority 0: it never becomes DR or BDR.`;
+        if (askBdr && x === elig[0]) return `${x.n} has the best priority/router ID, so it becomes the DR, not the BDR. The BDR is the runner-up.`;
+        if (!win) return '';
+        return x.prio === win.prio ? `Same priority as ${win.n} (${x.prio}), so the router ID decides: ${x.rid} is lower than ${win.rid}.` : `Priority ${x.prio} is lower than ${win.n}'s ${win.prio}. Priority is compared before the router ID.`;
+      };
+      const it = noted(mcq(r, `Four routers come up at the same time on one Ethernet segment:\n\n${rs.map((x) => `- ${x.n}: priority ${x.prio}, router ID ${x.rid}`).join('\n')}\n\nWhich router becomes the **${askBdr ? 'BDR' : 'DR'}**?`, right, rs.map((x) => x.n).filter((x) => x !== right), `Highest priority wins, then highest router ID. Priority 0 never becomes DR or BDR. ${elig.length ? `Order here: ${elig.map((x) => `${x.n} (${x.prio}, ${x.rid})`).join(' > ')}.` : 'Every router has priority 0, so there is no DR and the routers stay in 2-WAY.'} (Elections are not pre-emptive: this assumes they start together.)`), note, { shape: 'predict', concept: 'ospf-dr', tags: ['ospf'] });
+      if (!elig.length || r.next() < 0.5) return it;
+      // What if: the DR goes down. The BDR is promoted; it is not a fresh election.
+      const dr = elig[0], bdr = elig[1];
+      if (!bdr) return it;
+      const step2 = noted(mcq(r, `Later, **${dr.n}** (the DR) loses power. Which router is DR now?`, bdr.n, rs.map((x) => x.n).filter((x) => x !== bdr.n), `The BDR (${bdr.n}) takes over as DR at once; that is what the BDR is for. A new BDR is then elected among the rest. Nothing pre-empts: even a higher priority router joining later waits.`), (o) => (o === dr.n ? `${dr.n} is down, so it cannot be DR.` : rs.find((y) => y.n === o)?.prio === 0 ? `${o} has priority 0: never DR or BDR.` : `${o} is not the BDR. The BDR is promoted, there is no new DR election.`));
+      const top = it.prompt.split('\n\nWhich router')[0];
+      return { ...it, prompt: top, parts: [{ ...it, prompt: `Which router becomes the **${askBdr ? 'BDR' : 'DR'}**?` }, step2] };
     },
   },
   'ospf-cost': {

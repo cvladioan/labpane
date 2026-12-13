@@ -62,7 +62,8 @@ export interface Course {
 /** A multi-step item ("parts" on one exhibit) becomes one item per step: <id>.1, <id>.2 ... served in order. */
 export function expandParts(it: PracticeItem): PracticeItem[] {
   if (!it.parts?.length) return [it];
-  const { parts, ...base } = it;
+  // Answer fields belong to each step; only the shared context is inherited.
+  const { parts, options: _o, notes: _n, answer: _a, kind: _k, explain: _e, ...base } = it;
   const of = parts.length;
   return parts.map((p, k) => ({
     ...base,
