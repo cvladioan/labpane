@@ -229,9 +229,56 @@ function apiRoute(st: SimState, ctrl: Device, api: ApiState, req: Req, now: numb
   return [404, { error: `No such resource ${p}` }];
 }
 
+/** Replace $NAME, ${NAME} and %NAME% with the PC's variables, except inside single quotes (as a shell does). */
+export function expandVars(line: string, vars: Record<string, string> = {}): string {
+  let out = '';
+  let q = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === "'") q = !q;
+    if (!q) {
+      const m = /^\$\{([A-Za-z_]\w*)\}|^\$([A-Za-z_]\w*)|^%([A-Za-z_]\w*)%/.exec(line.slice(i));
+      if (m) {
+        const name = (m[1] ?? m[2] ?? m[3]).toUpperCase();
+        if (name in vars) {
+          out += vars[name];
+          i += m[0].length - 1;
+          continue;
+        }
+      }
+    }
+    out += ch;
+  }
+  return out;
+}
+
+/** `set NAME=value`, `export NAME=value`, `NAME=value`, `set` (list) and `echo $NAME` on a PC. Undefined when the line is something else. */
+export function varLine(pc: Device, line: string): string | undefined {
+  const vars = ((pc.host ??= {}).vars ??= {});
+  const t = line.trim();
+  if (/^(set|env|printenv)$/i.test(t)) {
+    const ks = Object.keys(vars).sort();
+    return ks.length ? ks.map((k) => `${k}=${vars[k]}`).join('\n') + '\n' : 'No variables yet. Save one with: set NAME=value\n';
+  }
+  const m = /^(?:(?:set|export)\s+)?([A-Za-z_]\w*)=(.*)$/i.exec(t);
+  if (m) {
+    let v = m[2].trim();
+    if (/^(["']).*\1$/.test(v)) v = v.slice(1, -1);
+    vars[m[1].toUpperCase()] = v;
+    return '';
+  }
+  const e = /^echo\s+(.*)$/i.exec(t);
+  if (e) return expandVars(e[1], vars).replace(/^(["'])(.*)\1$/, '$2') + '\n';
+  return undefined;
+}
+
 /** curl from a PC: plain web fetches stay with the caller; requests to a controller API are answered here. */
 export function curl(st: SimState, pc: Device, line: string, now: number, exec: ExecCfg): string | undefined {
   let w: string[];
+  const vars = ((pc.host ??= {}).vars ??= {});
+  const unset = /\$\{?([A-Za-z_]\w*)/.exec(line.replace(/'[^']*'/g, ''));
+  if (unset && !(unset[1].toUpperCase() in vars)) return `curl: $${unset[1]} is not set on this PC. Save it first, for example: set ${unset[1].toUpperCase()}=<value>  (type set to list what is saved)\n`;
+  line = expandVars(line, vars);
   try {
     w = shellWords(line).slice(1);
   } catch {
@@ -283,7 +330,24 @@ export function curl(st: SimState, pc: Device, line: string, now: number, exec: 
   st0.log.push(`${new Date(now).toISOString().slice(11, 19)}  ${pc.name}  ${req.method} ${req.path}${m[5] ? '?' + m[5] : ''}  ${code}${sent}`);
   if (st0.log.length > 200) st0.log.shift();
   const text = JSON.stringify(res, null, 2);
-  return (include ? `HTTP/1.1 ${code} ${STATUS[code] ?? ''}\nContent-Type: application/json\nContent-Length: ${text.length}\n\n` : '') + text + '\n';
+  // Save what the next call needs, as a script would, so nothing has to be copied by hand.
+  const saved: string[] = [];
+  const rj = res as { Token?: string; response?: unknown };
+  if (code === 200 && typeof rj.Token === 'string') {
+    vars.TOKEN = rj.Token;
+    saved.push('$TOKEN');
+  }
+  const list = Array.isArray(rj.response) ? rj.response : rj.response && typeof rj.response === 'object' && 'hostname' in rj.response ? [rj.response] : [];
+  for (const x of list as { id?: string; hostname?: string }[]) {
+    if (code !== 200 || !x?.id || !x.hostname) continue;
+    const k = `${x.hostname.toUpperCase().replace(/\W/g, '_')}_ID`;
+    vars[k] = x.id;
+    saved.push('$' + k);
+  }
+  const note = saved.length
+    ? `\n(Saved on this PC as ${saved.join(', ')}. Use ${saved[0] === '$TOKEN' ? '-H "X-Auth-Token: $TOKEN"' : `${saved[0]} in a URL, e.g. /api/v1/network-device/${saved[0]}/vlan`}. Type set to list them.)\n`
+    : '';
+  return (include ? `HTTP/1.1 ${code} ${STATUS[code] ?? ''}\nContent-Type: application/json\nContent-Length: ${text.length}\n\n` : '') + text + '\n' + note;
 }
 
 export function apiConsole(d: Device, line: string): string {

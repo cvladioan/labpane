@@ -125,6 +125,16 @@ function save(id: string, st: SimState) {
   db.prepare("INSERT INTO sim_labs (id, state, updated_at) VALUES (?, ?, datetime('now')) ON CONFLICT(id) DO UPDATE SET state = excluded.state, updated_at = excluded.updated_at").run(id, JSON.stringify(st));
 }
 
+/** What the device is, in words for the lab's device buttons. */
+function nodeLabel(d: SimLabDef['devices'][string]) {
+  if (d.role === 'api') return 'controller';
+  if (d.role === 'wlc') return 'wireless controller';
+  if (d.role === 'ap') return 'access point';
+  if (d.kind === 'l3switch') return 'L3 switch';
+  if (d.kind === 'host') return d.services?.length ? 'server' : 'PC';
+  return d.kind;
+}
+
 export function simMeta(def: SimLabDef) {
   return {
     id: def.id,
@@ -132,7 +142,7 @@ export function simMeta(def: SimLabDef) {
     title: def.title,
     description: def.description,
     cli: def.cli ?? 'Labpane IOS simulator: Cisco-style CLI (abbreviations, ?, Tab). PCs take ipconfig, ping, tracert and arp -a.',
-    nodes: Object.fromEntries(Object.entries(def.devices).map(([n, d]) => [n, { kind: d.kind === 'l3switch' ? ('switch' as const) : d.kind, shell: ['ios'] }])),
+    nodes: Object.fromEntries(Object.entries(def.devices).map(([n, d]) => [n, { kind: d.kind === 'l3switch' ? ('switch' as const) : d.kind, label: nodeLabel(d), shell: ['ios'] }])),
     topology: def.topology,
     sim: true,
   };

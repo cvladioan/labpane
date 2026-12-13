@@ -20,6 +20,7 @@ export interface PracticeItem {
   rubric?: string; // free: what a good answer contains (tutor grades)
   lab?: string; // lab: lab template id
   checks?: LabCheck[]; // lab: auto-checks
+  start?: string; // lab: the device whose console opens first (default: guessed from the prompt)
   hints?: string[];
   tags?: string[];
   level?: number; // 1 recall, 2 apply, 3 read/build, 4 troubleshoot (default: guessed)

@@ -16,6 +16,7 @@ function NodeTerminal({ lab, node, visible, epoch }: { lab: string; node: string
   visibleRef.current = visible;
   const [state, setState] = useState<'connecting' | 'open' | 'closed'>('connecting');
   const [gen, setGen] = useState(0);
+  const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     const term = new Terminal({
@@ -59,6 +60,23 @@ function NodeTerminal({ lab, node, visible, epoch }: { lab: string; node: string
     };
     ws.onclose = () => setState('closed');
     const sub = term.onData((d) => ws.readyState === ws.OPEN && ws.send(new TextEncoder().encode(d)));
+    // Copy on select (as in PuTTY): select a token or an id with the mouse and it is on the clipboard. Right-click pastes.
+    let copyTimer = 0;
+    const sel = term.onSelectionChange(() => {
+      const t = term.getSelection();
+      if (!t.trim() || !navigator.clipboard) return;
+      navigator.clipboard.writeText(t).then(() => {
+        setCopied(true);
+        clearTimeout(copyTimer);
+        copyTimer = window.setTimeout(() => setCopied(false), 1500);
+      }, () => {});
+    });
+    const onContext = (e: MouseEvent) => {
+      if (!navigator.clipboard?.readText) return;
+      e.preventDefault();
+      navigator.clipboard.readText().then((t) => t && term.paste(t), () => {});
+    };
+    el.current!.addEventListener('contextmenu', onContext);
     const resize = term.onResize(({ cols, rows }) => ws.readyState === ws.OPEN && ws.send(JSON.stringify({ resize: [cols, rows] })));
     const ro = new ResizeObserver(() => {
       try {
@@ -70,6 +88,9 @@ function NodeTerminal({ lab, node, visible, epoch }: { lab: string; node: string
       window.removeEventListener('labpane:display', onDisplay);
       ro.disconnect();
       sub.dispose();
+      sel.dispose();
+      clearTimeout(copyTimer);
+      el.current?.removeEventListener('contextmenu', onContext);
       resize.dispose();
       ws.close();
       term.dispose();
@@ -89,6 +110,11 @@ function NodeTerminal({ lab, node, visible, epoch }: { lab: string; node: string
   return (
     <div className="term-wrap" style={{ display: visible ? 'flex' : 'none' }} role="group" aria-label={`${node} console`}>
       <div className="term" ref={el} />
+      {copied && (
+        <div className="term-copied" role="status">
+          Copied. Right-click to paste.
+        </div>
+      )}
       {state === 'closed' && (
         <button className="term-reconnect" onClick={() => setGen((g) => g + 1)}>
           Reconnect
@@ -317,7 +343,7 @@ export function LabView({ sessionId, pane, onNode, onMap, onTab }: { sessionId: 
           <button key={n} className={`lab-node ${n === active ? 'on' : ''}`} onClick={() => onNode(n)}>
             <span className={`dot ${current.nodes[n] === 'running' ? 'up' : 'down'}`} />
             {n}
-            <span className="lab-node-kind">{current.meta.nodes[n].kind}</span>
+            <span className="lab-node-kind">{current.meta.nodes[n].label ?? current.meta.nodes[n].kind}</span>
           </button>
         ))}
       </div>

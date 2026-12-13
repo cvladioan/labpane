@@ -3,11 +3,14 @@ import remarkGfm from 'remark-gfm';
 import type { PaneState } from '../types';
 import { DISCUSS_PROMPT, StepBar, markRead } from './StepBar';
 import { BOARD_PROMPT } from './BoardView';
+import { ReadAloud } from './ReadAloud';
+import { useRef } from 'react';
 
 /** The module's short lesson. Read first, then practise. */
 export function ReadView(props: { pane: PaneState; busy: boolean; onAsk: (text: string) => void; onTab: (t: PaneState['activeTab']) => void }) {
   const { pane, busy, onAsk, onTab } = props;
   const p = pane.practice;
+  const body = useRef<HTMLDivElement>(null);
   if (!p?.reading) return <div className="empty">This module has no reading yet. Ask the tutor to teach it.</div>;
   return (
     <div
@@ -25,8 +28,9 @@ export function ReadView(props: { pane: PaneState; busy: boolean; onAsk: (text: 
       <div className="reading-head">
         <span className="reading-kicker">Read first · about 3 minutes</span>
         <h2>{p.moduleTitle}</h2>
+        <ReadAloud target={body} resetKey={p.module} />
       </div>
-      <div className="md reading-body">
+      <div className="md reading-body" ref={body}>
         <ReactMarkdown remarkPlugins={[remarkGfm]}>{p.reading}</ReactMarkdown>
       </div>
       <div className="reading-actions">

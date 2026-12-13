@@ -5,7 +5,7 @@ import {
   type Device, type Iface, type SimState, type Acl, type PortSecurity, type NatConfig,
   newDevice,
 } from './model.js';
-import { apConsole, apiConsole, curl, wlcLine, WLC_PROMPT } from './apps.js';
+import { apConsole, apiConsole, curl, varLine, wlcLine, WLC_PROMPT } from './apps.js';
 import {
   baseMac, carries, l3Ifaces, lineStatus, linkUp, logChanges, opMode, peerOf, ping, probe, protoUp, routingTable,
   snapshot, timestamp, vlanExists, type RouteEntry, l2Ports, physUp, logicalOf, bundleState, members, poOf, channelProto,
@@ -4044,6 +4044,8 @@ function hostHelp() {
     '  curl <ip>                        fetch a web page (TCP port 80)',
     '  curl -X <METHOD> -H "Name: value" -d \'{json}\' -u user:pass https://<ip>/<path>',
     '                                   call a REST API (the controller in the automation labs)',
+    '  set NAME=value                   save a value; $NAME (or %NAME%) in curl uses it. set alone lists them',
+    '                                   (the API token and device ids are saved for you as $TOKEN, $SW1_ID ...)',
     '  macaddress <xxxx.xxxx.xxxx>      change this PC\'s MAC address (lab tool)',
     '  ssh <user>@<ip>                  test an SSH login (TCP port 22)',
     '  snmpget <ip> <community> [object]   read sysName, sysLocation, sysContact or sysUpTime',
@@ -4076,6 +4078,10 @@ function hostLine(st: SimState, d: Device, line: string, now: number): string {
     if (r !== undefined) return r;
   }
   if (cmd === 'help' || cmd === '?') return hostHelp();
+  if (!h.api && /^(set|export|env|printenv|echo)\b|^[A-Za-z_]\w*=/i.test(line.trim())) {
+    const r = varLine(d, line);
+    if (r !== undefined) return r;
+  }
   if (cmd === 'curl') {
     const r = curl(st, d, line, now, (dev, lines) => {
       const s = newSession(dev, 'config');

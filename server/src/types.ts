@@ -162,6 +162,7 @@ export interface PracticeItemView {
   hints?: string[];
   lab?: string;
   checks?: { node: string; label: string }[];
+  start?: string; // lab: device whose console opens first
   level?: number;
   byTutor?: boolean;
 }

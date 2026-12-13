@@ -203,6 +203,7 @@ export interface Device {
   host?: {
     ip?: string; mask?: string; gw?: string; dns?: string; dhcp?: boolean; services?: number[]; syslog?: string[]; ip6?: string; len6?: number; gw6?: string; auto6?: boolean; slaac6?: boolean;
     api?: import('./apps.js').ApiState; // a network controller with a REST API
+    vars?: Record<string, string>; // shell variables on a PC ($TOKEN, $SW1_ID), filled by `set` and by API replies
     wlc?: import('./apps.js').WlcState; // a wireless LAN controller (its console is the WLC CLI)
     ap?: { wlc: string }; // an access point and the controller address it joins
   };

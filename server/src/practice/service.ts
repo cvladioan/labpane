@@ -8,6 +8,8 @@ import type { PaneState, PracticeItemView, PracticeResult } from '../types.js';
 import type { PracticeItem } from './types.js';
 import { builtinTopologies } from '../topologies.js';
 import type { ModuleDef } from './course.js';
+import { simDefs } from '../sim/labs.js';
+import { taskNode } from './labnode.js';
 
 /** Lab templates and the built-in map that mirrors each one. */
 const LAB_TOPOLOGY: Record<string, string> = { 'ccna-routing': 'ccna-routing-triangle' };
@@ -33,9 +35,19 @@ export function moduleOf(sessionId: string) {
   return { session: s, ...found };
 }
 
+/** The device whose console a lab task opens on. */
+export function labStartNode(it: PracticeItem, lab?: string) {
+  if (it.type !== 'lab') return undefined;
+  const def = lab ? simDefs().get(lab) : undefined;
+  const nodes = def ? Object.keys(def.devices) : [...new Set((it.checks ?? []).map((c) => c.node))];
+  const hosts = def ? Object.entries(def.devices).filter(([, d]) => d.kind === 'host' && !d.role).map(([n]) => n) : [];
+  return taskNode(it.prompt, it.checks, nodes, it.start, hosts);
+}
+
 export const viewOf = (it: PracticeItem, moduleLab?: string): PracticeItemView => ({
   ...publicItem(it),
   lab: it.type === 'lab' ? it.lab ?? moduleLab : undefined,
+  start: labStartNode(it, it.type === 'lab' ? it.lab ?? moduleLab : undefined),
   byTutor: it.id.includes('/tutor-') || undefined,
 });
 
@@ -74,7 +86,10 @@ export function practiceNext(sessionId: string, seed = Date.now(), skipCurrent =
 export function showItem(sessionId: string, it: PracticeItem) {
   const { module: m } = moduleOf(sessionId);
   const pane = store.getPane(sessionId);
-  pane.practice = { module: m.id, moduleTitle: m.title, item: viewOf(it, m.lab), topology: topologyFor(m, it) };
+  const view = viewOf(it, m.lab);
+  pane.practice = { module: m.id, moduleTitle: m.title, item: view, topology: topologyFor(m, it) };
+  // A task in the lab that is already open: switch its console to the task's device.
+  if (view.type === 'lab' && view.start && pane.lab && pane.lab.id === view.lab) pane.lab.node = view.start;
   refreshStats(sessionId, pane);
   pane.activeTab = 'practice';
   return { pane: save(sessionId, pane), item: it };

@@ -11,6 +11,68 @@ export interface SearchHit {
   where: 'title' | 'objective' | 'reading' | 'card';
 }
 
+// Words people search for that the course says differently. Each key also matches its alternatives.
+const SYNONYMS: Record<string, string[]> = {
+  subnetting: ['subnet', 'binary', 'mask', 'prefix', 'vlsm', 'cidr'],
+  subnet: ['subnet', 'mask', 'prefix', 'vlsm'],
+  cidr: ['prefix', 'mask', 'vlsm'],
+  netmask: ['mask', 'prefix'],
+  wifi: ['wlan', 'wireless', 'ssid', 'wi-fi'],
+  'wi-fi': ['wlan', 'wireless', 'ssid'],
+  wireless: ['wlan', 'wlc', 'ssid', 'rf'],
+  wlc: ['wireless', 'controller'],
+  spanning: ['stp', 'rstp', 'root bridge'],
+  stp: ['spanning', 'rstp', 'root bridge'],
+  portchannel: ['etherchannel', 'lacp', 'pagp'],
+  'port-channel': ['etherchannel', 'lacp', 'pagp'],
+  lag: ['etherchannel', 'lacp'],
+  lacp: ['etherchannel'],
+  ipv6: ['ipv6', 'slaac', 'eui-64'],
+  v6: ['ipv6'],
+  firewall: ['acl', 'access control', 'access-list'],
+  acl: ['access control', 'access-list', 'acl'],
+  'access-list': ['acl', 'access control'],
+  hsrp: ['fhrp', 'first hop', 'vrrp'],
+  vrrp: ['fhrp', 'first hop', 'hsrp'],
+  gateway: ['gateway', 'fhrp', 'default route'],
+  ospf: ['ospf', 'link state'],
+  routing: ['route', 'routing'],
+  pat: ['nat', 'overload'],
+  overload: ['nat', 'pat'],
+  ssh: ['ssh', 'device access', 'vty'],
+  telnet: ['vty', 'device access'],
+  password: ['password', 'secret', 'aaa'],
+  radius: ['aaa', 'radius', '802.1x'],
+  tacacs: ['aaa', 'tacacs'],
+  rest: ['api', 'rest'],
+  api: ['api', 'rest', 'controller'],
+  automation: ['api', 'controller', 'ansible', 'json', 'sdn'],
+  ansible: ['ansible', 'config management', 'automation'],
+  python: ['api', 'json', 'automation'],
+  sdn: ['controller', 'sdn'],
+  dnac: ['catalyst center', 'controller'],
+  mac: ['mac', 'switching'],
+  trunk: ['trunk', '802.1q'],
+  dot1q: ['802.1q', 'trunk'],
+  intervlan: ['inter-vlan', 'roas', 'svi'],
+  'router-on-a-stick': ['roas', 'inter-vlan'],
+  ai: ['ai', 'agentic', 'llm'],
+  llm: ['ai', 'agentic', 'prompt'],
+  vm: ['hypervisor', 'virtual', 'container'],
+  docker: ['container'],
+  ping: ['ping', 'icmp', 'traceroute'],
+  traceroute: ['tracert', 'traceroute'],
+  tracert: ['traceroute'],
+  qos: ['qos', 'quality of service'],
+  ntp: ['ntp', 'time'],
+  logs: ['syslog', 'logging'],
+  logging: ['syslog', 'logging'],
+  ports: ['port', 'tcp', 'udp'],
+  layer2: ['layer 2', 'l2', 'switching'],
+  vpn: ['vpn', 'ipsec'],
+  ipsec: ['vpn', 'ipsec'],
+};
+
 const norm = (s: string) =>
   s
     .toLowerCase()
@@ -46,7 +108,8 @@ export function searchCourse(track: string, query: string, limit = 12): SearchHi
   for (const card of allCards(track)) cards.set(card.module, [...(cards.get(card.module) ?? []), card]);
   // Each word matches at the start of a word, loosely stemmed: "subnetting" finds "subnet", "dr" doesn't find "address".
   const stem = (w: string) => (w.length > 5 ? w.replace(/(ting|ing|ed|es|s)$/, '') : w);
-  const res = words.map((w) => new RegExp(`(^|[^a-z0-9])${stem(w).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+  const esc = (w: string) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const res = words.map((w) => new RegExp(`(^|[^a-z0-9])(${[stem(w), ...(SYNONYMS[w] ?? [])].map(esc).join('|')})`));
   const all = (t: string) => res.every((r) => r.test(t));
   const scored: (SearchHit & { score: number })[] = [];
   for (const ch of c.chapters) {

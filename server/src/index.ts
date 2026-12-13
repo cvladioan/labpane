@@ -462,7 +462,9 @@ app.post<{ Params: { id: string }; Body: { lab: string; reset?: boolean } }>('/a
   }
   const pane = store.getPane(id);
   const same = pane.lab?.id === info.id;
-  pane.lab = { id: info.id, title: info.meta.title, node: same ? pane.lab!.node : Object.keys(info.meta.nodes)[0], task: same ? pane.lab!.task : undefined, deployedAt: isUp && !req.body.reset && same ? pane.lab!.deployedAt ?? Date.now() : Date.now() };
+  const taskItem = pane.practice?.item?.type === 'lab' && pane.practice.item.lab === info.id ? pane.practice.item : undefined;
+  const startNode = taskItem?.start && info.meta.nodes[taskItem.start] ? taskItem.start : undefined;
+  pane.lab = { id: info.id, title: info.meta.title, node: startNode ?? (same ? pane.lab!.node : Object.keys(info.meta.nodes)[0]), task: same ? pane.lab!.task : undefined, deployedAt: isUp && !req.body.reset && same ? pane.lab!.deployedAt ?? Date.now() : Date.now() };
   if (info.meta.topology) pane.topology = info.meta.topology;
   pane.trace = undefined;
   pane.activeTab = 'lab';

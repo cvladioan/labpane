@@ -839,3 +839,19 @@ test('everyday commands: voice VLAN, show history, accepted lines kept in runnin
   assert.match(run(st, 'R1', ['show login']).out, /If more than 3 login failures occur in 30 seconds/);
   assert.match(run(st, 'R1', ['show users', 'show flash', 'show privilege']).out, /con 0[\s\S]*bytes total[\s\S]*privilege level is 15/);
 });
+
+test('PC variables: the API token and device ids are saved for the next curl; set, echo and unset names', () => {
+  const st = buildLab(simDefs().get('api-lab')!);
+  const pc = (l: string) => run(st, 'PC1', [l]).out;
+  assert.match(pc('curl -k -H "X-Auth-Token: $TOKEN" https://10.10.10.50/api/v1/network-device'), /\$TOKEN is not set on this PC/);
+  assert.match(pc('curl -k -X POST -u devnet:Labpane1 https://10.10.10.50/api/v1/auth/token'), /Saved on this PC as \$TOKEN/);
+  const inv = pc('curl -k -H "X-Auth-Token: $TOKEN" https://10.10.10.50/api/v1/network-device');
+  assert.match(inv, /"count": \d/);
+  assert.match(inv, /\$SW1_ID/);
+  assert.match(pc('curl -k -H "X-Auth-Token: %TOKEN%" https://10.10.10.50/api/v1/network-device/${SW2_ID}/vlan'), /"vlanId"/);
+  assert.equal(pc('set SITE=Bucharest'), '');
+  assert.match(pc('echo $SITE'), /^Bucharest/);
+  assert.match(pc('set'), /SITE=Bucharest[\s\S]*TOKEN=/);
+  // single quotes keep $ literally (JSON bodies)
+  assert.match(pc(`echo '$SITE'`), /\$SITE/);
+});

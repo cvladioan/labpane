@@ -13,7 +13,7 @@ export interface LabMeta {
   title: string;
   description: string;
   cli?: string;
-  nodes: Record<string, { kind: 'router' | 'switch' | 'host'; shell: string[] }>;
+  nodes: Record<string, { kind: 'router' | 'switch' | 'host'; label?: string; shell: string[] }>;
   topology?: Topology;
   sim?: boolean; // runs in Labpane's own IOS simulator (no helper needed)
 }
