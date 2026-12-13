@@ -373,10 +373,9 @@ export const generators: Record<string, { title: string; gen: Gen }> = {
       const target = [...sw].filter((s) => s !== root).sort((a, b) => b.prio - a.prio || b.mac.localeCompare(a.mac))[0];
       const after = sw.map((s) => (s === target ? { ...s, prio: 4096 + vlan } : s));
       const root2 = best(after);
-      const step2 = noted(
-        mcq(r, `The admin now runs \`spanning-tree vlan ${vlan} priority 4096\` on **${target.n}**. Which switch is root now?`, root2.n, sw.filter((s) => s.n !== root2.n).map((s) => s.n), `${target.n} now has priority ${4096 + vlan}. ${root2 === after.find((s) => s.n === target.n) ? `${after.some((s) => s.n !== target.n && s.prio === 4096 + vlan) ? 'That ties for the lowest priority and its MAC is lower' : 'That is the lowest'}, so ${target.n} becomes root. The election reruns as soon as a better BPDU appears.` : `${root2.n} still has a lower bridge ID (${root2.prio}, ${root2.mac}), so it stays root.`}`),
-        (o) => why(after.find((s) => s.n === o)!, root2),
-      );
+      const step2 = {
+        type: 'short' as const, kind: 'text' as const, prompt: `The admin now runs \`spanning-tree vlan ${vlan} priority 4096\` on **${target.n}**. Which switch is root now? (name)`, answer: [root2.n], explain: `${target.n} now has priority ${4096 + vlan}. ${root2 === after.find((s) => s.n === target.n) ? `${after.some((s) => s.n !== target.n && s.prio === 4096 + vlan) ? 'That ties for the lowest priority and its MAC is lower' : 'That is the lowest'}, so ${target.n} becomes root. The election reruns as soon as a better BPDU appears.` : `${root2.n} still has a lower bridge ID (${root2.prio}, ${root2.mac}), so it stays root.`}`,
+      };
       return { ...step1, prompt: `VLAN ${vlan} bridge IDs:\n\n${list(sw)}`, shape: 'predict', concept: 'stp-root', tags: ['stp'], parts: [step1, step2] };
     },
   },

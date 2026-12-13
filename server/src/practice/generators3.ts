@@ -97,6 +97,55 @@ export const generators3: Record<string, { title: string; gen: (r: Rng) => Item 
       return { ...(state as Item), prompt: facts, parts: [state, next], level: 3, shape: 'predict', concept: 'svi-state', tags: ['intervlan'] };
     },
   },
+  // ch05-election: full election on a triangle (root, root ports, the blocked port)
+  'stp-roles': {
+    title: 'Run the STP election on a triangle',
+    gen: (r) => {
+      const COST: Record<string, number> = { '10 Gbps': 2, '1 Gbps': 4, '100 Mbps': 19 };
+      type Sw = { n: string; prio: number; mac: string };
+      let sw: Sw[], speed: Record<string, string>, rc: Record<string, number>, root: Sw, ok = false;
+      const key = (a: string, b: string) => [a, b].sort().join('-');
+      const bid = (s: Sw) => s.prio * 2 ** 48 + parseInt(s.mac.replace(/\./g, ''), 16);
+      do {
+        sw = ['SW1', 'SW2', 'SW3'].map((n) => ({ n, prio: r.pick([32768, 32768, 28672, 24576]) + 10, mac: Array.from({ length: 3 }, () => r.int(0, 0xffff).toString(16).padStart(4, '0')).join('.') }));
+        speed = { 'SW1-SW2': r.pick(Object.keys(COST)), 'SW1-SW3': r.pick(Object.keys(COST)), 'SW2-SW3': r.pick(Object.keys(COST)) };
+        root = [...sw].sort((a, b) => bid(a) - bid(b))[0];
+        const c = (a: string, b: string) => COST[speed[key(a, b)]];
+        const [a, b] = sw.filter((s) => s !== root).map((s) => s.n);
+        rc = { [root.n]: 0, [a]: Math.min(c(root.n, a), c(root.n, b) + c(a, b)), [b]: Math.min(c(root.n, b), c(root.n, a) + c(a, b)) };
+        // keep it tie-free so one clear answer exists
+        ok = c(root.n, a) !== c(root.n, b) + c(a, b) && c(root.n, b) !== c(root.n, a) + c(a, b) && rc[a] !== rc[b];
+      } while (!ok);
+      const port = (s: string, to: string) => `${s} Gi0/${['SW1', 'SW2', 'SW3'].filter((x) => x !== s).indexOf(to) + 1}`;
+      const c = (a: string, b: string) => COST[speed[key(a, b)]];
+      const others = sw.filter((s) => s !== root).map((s) => s.n);
+      const rootPort: Record<string, string> = {};
+      for (const s of others) { const o = others.find((x) => x !== s)!; rootPort[s] = c(root.n, s) === rc[s] ? root.n : o; }
+      const [a, b] = others;
+      const far = rc[a] > rc[b] ? a : b; // the switch further from the root
+      const near = far === a ? b : a;
+      // On the A-B link, the switch with the lower root cost has the designated port; the far switch blocks there unless that port is its root port.
+      // If the far switch reaches root through the near switch, its direct link to root loses (the root side is always designated).
+      const blocked = rootPort[far] === near ? port(far, root.n) : port(far, near);
+      const roleOf = (p: string) => {
+        const s = p.split(' ')[0];
+        const to = ['SW1', 'SW2', 'SW3'].filter((x) => x !== s)[Number(p.slice(-1)) - 1];
+        if (s === root.n) return 'designated (every root bridge port is designated)';
+        if (rootPort[s] === to) return `${s}'s root port (its best path, cost ${rc[s]})`;
+        if (p === blocked) return 'blocked';
+        return 'designated on its link (lower root cost than the switch across)';
+      };
+      const nonRootPorts = others.flatMap((s) => ['SW1', 'SW2', 'SW3'].filter((x) => x !== s).map((to) => port(s, to)));
+      const list = sw.map((s) => `- ${s.n}: priority ${s.prio}, MAC ${s.mac}`).join('\n');
+      const links = Object.entries(speed).map(([k, v]) => { const [x, y] = k.split('-'); return `- ${port(x, y)} to ${port(y, x)}: ${v}`; }).join('\n');
+      const opts = r.shuffle(nonRootPorts);
+      return chain(`VLAN 10 bridge IDs:\n\n${list}\n\nLinks (short-mode costs: 10G = 2, 1G = 4, 100M = 19):\n\n${links}`, [
+        short('Which switch is the root bridge?', 'text', [root.n], `Lowest bridge ID wins: priority first, then MAC. ${root.n} (${root.prio}, ${root.mac}) is lowest.`),
+        short(`What is ${far}'s root path cost?`, 'number', [String(rc[far])], `${far} can go direct (${c(root.n, far)}) or through ${near} (${c(root.n, near)} + ${c(near, far)} = ${c(root.n, near) + c(near, far)}). It takes the lower: ${rc[far]}, so its root port is ${port(far, rootPort[far])}.`),
+        { type: 'mcq', prompt: 'Which port blocks?', options: opts, answer: opts.indexOf(blocked), notes: opts.map((o) => (o === blocked ? '' : `${o} is ${roleOf(o)}.`)), explain: `Every port on the root is designated; each other switch keeps one root port; on the remaining link the switch with the higher root cost (${far}, ${rc[far]} vs ${rc[near]}) loses: ${blocked} blocks.` },
+      ], { level: 3, shape: 'predict', concept: 'stp-roles', tags: ['stp'] });
+    },
+  },
   // ch01-arp: ARP with simple /24 networks (no subnetting yet)
   'arp-process': {
     title: 'ARP step by step',

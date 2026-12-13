@@ -19,7 +19,7 @@ export const GEN_LEVEL: Record<string, number> = {
   'stp-guard': 2, 'nat-config': 2, 'fhrp-active': 2, 'port-security': 2, 'dhcp-snoop-dai': 2, 'wlan-security': 2, 'ai-ops': 2,
   'mac-forward': 3, 'longest-match': 3, 'acl-match': 3, 'interface-errors': 3, 'etherchannel-summary': 3, 'cdp-lldp-read': 3,
   'nat-terms': 3, 'json-read': 3,
-  'packet-walk': 3, 'arp-process': 2, 'and-network': 3, 'svi-state': 3, 'vlsm-plan': 3, 'mac-learn': 3, 'capture-read': 3, 'traceroute-read': 3, 'dhcp-walk': 3, 'ipsec-packet': 3, 'agent-workflow': 3, 'prompt-quality': 3,
+  'packet-walk': 3, 'arp-process': 2, 'and-network': 3, 'stp-roles': 3, 'svi-state': 3, 'vlsm-plan': 3, 'mac-learn': 3, 'capture-read': 3, 'traceroute-read': 3, 'dhcp-walk': 3, 'ipsec-packet': 3, 'agent-workflow': 3, 'prompt-quality': 3,
   'dns-fault': 4, 'ospfv3-fault': 4, 'wlan-auth-fault': 4,
 };
 
