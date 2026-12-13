@@ -811,7 +811,8 @@ modules:
   - {type: ts-ospf-neighbor, cap: 14}
   - {type: lab-ospf-advertise, cap: 8}
   - {type: lab-ospf-passive, cap: 8}
-  - {type: ospf-cost, cap: 10}
+  - {type: ospf-cost, cap: 20}
+  - {type: ospf-rid, cap: 10}
   items:
   - id: xt1
     type: multi
@@ -1135,6 +1136,93 @@ modules:
       What is the OSPF cost from R1 to 192.168.3.0/24? (number)'
     answer: ['3']
     explain: In [110/3], 110 is the administrative distance of OSPF and 3 is the metric (the total cost). O*E2 marks an external default route, such as one from default-information originate.
+  - id: u1
+    type: short
+    level: 3
+    shape: build
+    read: Enable OSPF – two ways
+    prompt: 'R2: G0/0 10.0.12.2/30, G0/1 10.0.23.2/30, G0/2 192.168.2.1/24 (users). All in area 0, process 1, RID 2.2.2.2.'
+    parts:
+    - type: short
+      prompt: Start the process
+      answer: [router ospf 1]
+      explain: The process ID is local to the router; it need not match neighbours.
+    - type: short
+      prompt: Set the router ID
+      answer: [router-id 2.2.2.2]
+      explain: A fixed RID makes outputs readable and never changes with interfaces.
+    - type: short
+      prompt: One network statement that puts only G0/0 in area 0
+      answer: [network 10.0.12.2 0.0.0.0 area 0, network 10.0.12.0 0.0.0.3 area 0]
+      explain: A 0.0.0.0 wildcard on the interface address matches exactly that interface.
+    - type: short
+      prompt: Interface command on G0/2 (instead of a network statement)
+      answer: [ip ospf 1 area 0]
+      explain: Interface mode enables OSPF directly on that interface.
+    - type: short
+      prompt: Stop hellos toward the users on G0/2 (router mode)
+      answer: [passive-interface g0/2, passive-interface gigabitethernet0/2, passive-interface gi0/2]
+      explain: Passive still advertises the LAN but sends no hellos where there are no routers.
+  - id: u2
+    type: short
+    level: 3
+    shape: predict
+    read: Enable OSPF – two ways
+    prompt: For each network statement, which of R1's interfaces join OSPF? R1 has G0/0 10.1.1.1, G0/1 10.1.2.1, G0/2 10.2.0.1, Lo0 1.1.1.1.
+    parts:
+    - type: short
+      kind: list
+      prompt: network 10.1.0.0 0.0.255.255 area 0 (list interfaces)
+      answer: ['g0/0,g0/1']
+      explain: '10.1.0.0 0.0.255.255 matches 10.1.x.x: G0/0 and G0/1, not 10.2.0.1.'
+    - type: short
+      kind: list
+      prompt: network 10.0.0.0 0.255.255.255 area 0
+      answer: ['g0/0,g0/1,g0/2']
+      explain: 'Every 10.x.x.x interface matches: G0/0, G0/1 and G0/2.'
+    - type: short
+      kind: list
+      prompt: network 0.0.0.0 255.255.255.255 area 0
+      answer: ['g0/0,g0/1,g0/2,lo0']
+      explain: 'All-ones wildcard matches every address: all interfaces including Lo0.'
+  - id: u3
+    type: short
+    level: 4
+    shape: diagnose
+    read: Default route into OSPF
+    prompt: R1 is the edge router with `ip route 0.0.0.0 0.0.0.0 203.0.113.1`. R2 and R3 run OSPF with R1 but have no default route.
+    parts:
+    - type: short
+      prompt: Type the router ospf command on R1 that advertises its default.
+      answer: [default-information originate]
+      explain: default-information originate advertises 0.0.0.0/0 into OSPF when R1 has one in its table.
+    - type: short
+      prompt: How does it show on R2? (code)
+      answer: [o*e2, oe2, o e2, o*e2 0.0.0.0/0]
+      explain: 'As O*E2: an external type 2 default route.'
+    - type: short
+      prompt: If R1 loses its static default, does R2 keep the OSPF default? (yes or no)
+      answer: ['no']
+      explain: Without "always", R1 only originates the default while it has one itself.
+  - id: u4
+    type: short
+    level: 4
+    shape: diagnose
+    read: Passive interfaces
+    prompt: "```\nR3# show ip protocols | section Passive\n  Passive Interface(s):\n    GigabitEthernet0/0\n    GigabitEthernet0/1\n```\nR3 G0/1 links to R2 (10.0.23.0/30); G0/0 is the user LAN. No neighbour forms with R2."
+    parts:
+    - type: short
+      prompt: Which passive interface is wrong? (e.g. g0/0)
+      answer: [g0/1, gi0/1, gigabitethernet0/1]
+      explain: G0/1 faces a router. Passive stops hellos, so no adjacency can form there.
+    - type: short
+      prompt: Type the router ospf command that fixes it.
+      answer: [no passive-interface g0/1, no passive-interface gigabitethernet0/1, no passive-interface gi0/1]
+      explain: Removing passive on G0/1 lets hellos flow to R2 again.
+    - type: short
+      prompt: While G0/1 was passive, was 10.0.23.0/30 still advertised by R3? (yes or no)
+      answer: ['yes']
+      explain: Passive interfaces are still advertised; they just send no hellos.
 - id: ch07-troubleshoot
   title: Troubleshooting OSPF
   topology: ccna-routing-triangle
