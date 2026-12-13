@@ -341,7 +341,15 @@ ${fault === 'no-overload' ? `ip nat pool PUB 198.51.100.1 198.51.100.${n} netmas
         direction: 'It is applied outbound on the LAN interface, so the hosts\' outgoing traffic is not filtered',
         wildcard: `The first line uses ${host} with wildcard 0.0.0.255, which matches the whole subnet`,
       }[fault];
-      return mcq(r, `Goal: ${goal}\n\n${block(`ip access-list extended WEB\n ${lines.join('\n ')}`)}\nApplied ${where}. Why does it not meet the goal?`, right, [`The deny for the whole subnet comes first, so ${host} never reaches its permit`, 'The implicit deny at the end blocks everyone else', 'It is applied outbound on the LAN interface, so the hosts\' outgoing traffic is not filtered', `The first line uses ${host} with wildcard 0.0.0.255, which matches the whole subnet`, 'Extended ACLs must be placed close to the destination'], `${right}. ACLs are read top-down, first match wins, with an implicit deny any at the end; direction is from the router's point of view.`, ['acl']);
+      const ports = [`eq ${svc[0]}`, `eq ${svc[1]}`];
+      const fix = {
+        order: { prompt: `Write the line, with sequence number 5, that lets ${host} through before the deny.`, answer: ports.map((q) => `5 permit tcp host ${host} any ${q}`) },
+        implicit: { prompt: 'Which line, added at the end, lets everyone else through?', answer: ['permit ip any any'] },
+        direction: { prompt: 'Which interface command on G0/0 applies WEB in the right direction?', answer: ['ip access-group web in'] },
+        wildcard: { prompt: 'Write the corrected first line (one host only).', answer: ports.flatMap((q) => [`permit tcp host ${host} any ${q}`, `permit tcp ${host} 0.0.0.0 any ${q}`]) },
+      }[fault];
+      const q = mcq(r, `Goal: ${goal}\n\n${block(`ip access-list extended WEB\n ${lines.join('\n ')}`)}\nApplied ${where}. Why does it not meet the goal?`, right, [`The deny for the whole subnet comes first, so ${host} never reaches its permit`, 'The implicit deny at the end blocks everyone else', 'It is applied outbound on the LAN interface, so the hosts\' outgoing traffic is not filtered', `The first line uses ${host} with wildcard 0.0.0.255, which matches the whole subnet`, 'Extended ACLs must be placed close to the destination'], `${right}. ACLs are read top-down, first match wins, with an implicit deny any at the end; direction is from the router's point of view.`, ['acl']);
+      return { ...q, fixCmd: fix } as typeof q;
     },
   },
   'ts-ipv6': {

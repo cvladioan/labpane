@@ -296,10 +296,11 @@ export const generators: Record<string, { title: string; gen: Gen }> = {
         return `Line ${(i + 1) * 10} does not match: ${why}.`;
       });
       const desc = pk.proto === 'icmp' ? `ICMP echo from ${pk.src} to ${pk.dst}` : `${pk.proto.toUpperCase()} from ${pk.src} to ${pk.dst} port ${pk.port}`;
+      void opts; void answer; void notes;
       return {
-        type: 'mcq',
-        prompt: `Extended ACL:\n\n\`\`\`\n${order.map((l, i) => `${(i + 1) * 10} ${l.text}`).join('\n')}\n\`\`\`\n\nPacket: **${desc}**. Which line decides it?`,
-        options: opts, answer, notes, shape: 'predict', concept: 'acl-match',
+        type: 'short', kind: 'text',
+        prompt: `Extended ACL:\n\n\`\`\`\n${order.map((l, i) => `${(i + 1) * 10} ${l.text}`).join('\n')}\n\`\`\`\n\nPacket: **${desc}**. Which line decides it? (its sequence number, or "implicit" for the implicit deny)`,
+        answer: idx >= 0 ? [String((idx + 1) * 10)] : ['implicit', 'implicit deny', 'none'], shape: 'predict', concept: 'acl-match',
         explain: idx >= 0 ? `Lines are checked top-down and the first match decides. ${order.slice(0, idx).map((l, i) => `Line ${(i + 1) * 10} misses (${miss(l, pk)}).`).join(' ')} Line ${(idx + 1) * 10} matches, so the packet is ${order[idx].act === 'deny' ? 'dropped' : 'permitted'}.` : `No line matches (${order.map((l, i) => `${(i + 1) * 10}: ${miss(l, pk)}`).join('; ')}), so the invisible "deny any" at the end drops it.`,
         tags: ['acl'],
       };
@@ -314,7 +315,9 @@ export const generators: Record<string, { title: string; gen: Gen }> = {
       const inside = r.next() < 0.5;
       const ip = intToIp(ipToInt(net) + (inside ? r.int(0, size - 1) : size + r.int(0, 50)));
       const rng_ = `${net} - ${broadcastOf(net, p)}`;
-      return noted(mcq(r, `Does **${ip}** match \`${net} ${wildcardOf(p)}\`?`, inside ? 'Yes' : 'No', [inside ? 'No' : 'Yes', 'Only if the ACL is extended'], `${net} ${wildcardOf(p)} = ${net}/${p}, i.e. ${rng_}. Wildcard 0 bits must match, 1 bits are ignored.`), (o) => (o.startsWith('Only') ? 'Wildcards work the same in standard and extended ACLs (and in OSPF network statements).' : `The wildcard covers ${rng_}. ${ip} is ${inside ? 'inside' : 'outside'} that range.`), { concept: 'wildcard-match' });
+      if (r.next() < 0.5)
+        return { type: 'short', kind: 'ip', prompt: `What is the highest address matched by \`${net} ${wildcardOf(p)}\`?`, answer: [broadcastOf(net, p)], explain: `${net} ${wildcardOf(p)} = ${net}/${p}, i.e. ${rng_}. The 1 bits of the wildcard are "don't care", so they can all be 1: that gives the last address.`, shape: 'explain', concept: 'wildcard-match', tags: ['acl'] };
+      return { type: 'short', kind: 'text', prompt: `Does **${ip}** match \`${net} ${wildcardOf(p)}\`? (yes or no)`, answer: [inside ? 'yes' : 'no'], explain: `${net} ${wildcardOf(p)} = ${net}/${p}, i.e. ${rng_}. Wildcard 0 bits must match, 1 bits are ignored, so ${ip} is ${inside ? 'inside' : 'outside'} that range.`, shape: 'predict', concept: 'wildcard-match', tags: ['acl'] };
     },
   },
   'ipv6-compress': {
