@@ -128,7 +128,7 @@ export const generators: Record<string, { title: string; gen: Gen }> = {
       const target = r.pick(chosen);
       const ip = intToIp(ipToInt(target) + r.int(1, size - 2));
       const right = `${target}/${p}`;
-      return noted(mcq(r, `Which subnet contains **${ip}**?`, right, chosen.filter((s) => s !== target).map((s) => `${s}/${p}`), `Block size for /${p} is ${size}; ${ip} falls in ${target} - ${broadcastOf(target, p)}.`), (o) => `${o} runs ${o.split('/')[0]} - ${broadcastOf(o.split('/')[0], p)}; ${ip} is outside it. Count in blocks of ${size}.`, { concept: 'which-subnet' });
+      return { type: 'short', kind: 'prefix', prompt: `Type the subnet (network/prefix) that contains **${ip}/${p}**.`, answer: [right], explain: `Block size for /${p} is ${size}; ${ip} falls in ${target} - ${broadcastOf(target, p)}, so its subnet is ${right}.`, concept: 'which-subnet' };
     },
   },
   'local-or-remote': {
@@ -163,7 +163,7 @@ export const generators: Record<string, { title: string; gen: Gen }> = {
         ...q,
         prompt: `PC has **${ip}/${p}**, default gateway **${gw}**, empty ARP cache. It pings **${dst}**.`,
         shape: 'predict', concept: 'local-or-remote',
-        parts: [rangeQ, { ...q, prompt: 'What does it ARP for first?' }],
+        parts: [rangeQ, { type: 'short', kind: 'ip', prompt: 'Which IP address does it ARP for first?', answer: [local ? dst : gw], explain: q.explain }],
       };
     },
   },
@@ -205,7 +205,7 @@ export const generators: Record<string, { title: string; gen: Gen }> = {
       return {
         ...q,
         prompt: `SW1 Gi0/1 is a trunk: \`switchport trunk allowed vlan ${allowed.join(',')}\`, \`switchport trunk native vlan ${native}\`. PC on an access port in **VLAN ${vlan}** sends a broadcast.`,
-        parts: [q, step2],
+        parts: [{ type: 'short', kind: 'text', prompt: 'What happens to the broadcast on Gi0/1? (type dropped, untagged or tagged)', answer: [right === DROP ? 'dropped' : right === UNTAG ? 'untagged' : 'tagged'], explain: q.explain }, step2],
         shape: 'predict', concept: 'trunk-pass',
       };
     },
@@ -372,7 +372,8 @@ export const generators: Record<string, { title: string; gen: Gen }> = {
       const why = (s: (typeof sw)[0], w: (typeof sw)[0]) => (s.prio === w.prio ? `Same priority as ${w.n} (${s.prio}), so the MAC decides: ${s.mac} is higher than ${w.mac}.` : `Priority ${s.prio} is higher than ${w.n}'s ${w.prio}. Priority is compared before the MAC.`);
       const list = (xs: typeof sw) => xs.map((s) => `- ${s.n}: priority ${s.prio}, MAC ${s.mac}`).join('\n');
       const explain = `Lowest bridge ID wins: lowest priority first, then lowest MAC as the tie-breaker. ${root.n} has priority ${root.prio}${sw.some((s) => s !== root && s.prio === root.prio) ? ` and the lowest MAC among those tied (${root.mac})` : ', the lowest'}. The priority shown includes the VLAN number (extended system ID: base + ${vlan}).`;
-      const step1 = noted(mcq(r, 'Which switch becomes root bridge?', root.n, sw.filter((s) => s !== root).map((s) => s.n), explain), (o) => why(sw.find((s) => s.n === o)!, root));
+      const step1 = { type: 'short' as const, kind: 'text' as const, prompt: 'Which switch becomes root bridge? (name, e.g. SW1)', answer: [root.n], explain };
+      void why;
       // What if: the admin lowers the priority of the switch that would lose by the most.
       const target = [...sw].filter((s) => s !== root).sort((a, b) => b.prio - a.prio || b.mac.localeCompare(a.mac))[0];
       const after = sw.map((s) => (s === target ? { ...s, prio: 4096 + vlan } : s));
@@ -431,21 +432,22 @@ export const generators: Record<string, { title: string; gen: Gen }> = {
         if (!win) return '';
         return x.prio === win.prio ? `Same priority as ${win.n} (${x.prio}), so the router ID decides: ${x.rid} is lower than ${win.rid}.` : `Priority ${x.prio} is lower than ${win.n}'s ${win.prio}. Priority is compared before the router ID.`;
       };
+      const typed = <T extends Partial<PracticeItem>>(q: T): T => { const { options, notes: _n, answer, ...rest } = q; return { ...rest, type: 'short', kind: 'text', answer: [String(options![answer as number]).toLowerCase() === 'none' ? 'none' : options![answer as number]] } as unknown as T; };
       const it = noted(mcq(r, `Four routers come up at the same time on one Ethernet segment:\n\n${rs.map((x) => `- ${x.n}: priority ${x.prio}, router ID ${x.rid}`).join('\n')}\n\nWhich router becomes the **${askBdr ? 'BDR' : 'DR'}**?`, right, rs.map((x) => x.n).filter((x) => x !== right), `Highest priority wins, then highest router ID. Priority 0 never becomes DR or BDR. ${elig.length ? `Order here: ${elig.map((x) => `${x.n} (${x.prio}, ${x.rid})`).join(' > ')}.` : 'Every router has priority 0, so there is no DR and the routers stay in 2-WAY.'} (Elections are not pre-emptive: this assumes they start together.)`), note, { shape: 'predict', concept: 'ospf-dr', tags: ['ospf'] });
-      if (!elig.length || r.next() < 0.5) return it;
+      if (!elig.length || r.next() < 0.5) return typed({ ...it, prompt: it.prompt.replace(/\?$/, '? (type the router name, or none)') });
       // What if: the DR goes down. The BDR is promoted; it is not a fresh election.
       const dr = elig[0], bdr = elig[1];
-      if (!bdr) return it;
+      if (!bdr) return typed({ ...it, prompt: it.prompt.replace(/\?$/, '? (type the router name, or none)') });
       const step2 = noted(mcq(r, `Later, **${dr.n}** (the DR) loses power. Which router is DR now?`, bdr.n, rs.map((x) => x.n).filter((x) => x !== bdr.n), `The BDR (${bdr.n}) takes over as DR at once; that is what the BDR is for. A new BDR is then elected among the rest. Nothing pre-empts: even a higher priority router joining later waits.`), (o) => (o === dr.n ? `${dr.n} is down, so it cannot be DR.` : rs.find((y) => y.n === o)?.prio === 0 ? `${o} has priority 0: never DR or BDR.` : `${o} is not the BDR. The BDR is promoted, there is no new DR election.`));
       const top = it.prompt.split('\n\nWhich router')[0];
-      return { ...it, prompt: top, parts: [{ ...it, prompt: `Which router becomes the **${askBdr ? 'BDR' : 'DR'}**?` }, step2] };
+      return { ...it, prompt: top, parts: [typed({ ...it, prompt: `Which router becomes the **${askBdr ? 'BDR' : 'DR'}**? (type the name)` }), typed({ ...step2, prompt: step2.prompt + ' (type the name)' })] };
     },
   },
   'ospf-cost': {
     title: 'OSPF interface cost',
     gen: (r) => {
-      const ref = r.pick([100, 100, 1000, 10000]);
-      const bw = r.pick([10, 100, 1000, 10000]);
+      const ref = r.pick([100, 100, 1000, 10000, 40000, 100000]);
+      const bw = r.pick([10, 100, 1000, 2500, 10000, 25000, 40000, 100000]);
       const cost = Math.max(1, Math.floor(ref / bw));
       const name = (m: number) => (m >= 1000 ? `${m / 1000} Gbps` : `${m} Mbps`);
       return { type: 'short', kind: 'number', prompt: `Reference bandwidth ${name(ref)}${ref === 100 ? ' (default)' : ''}. What OSPF cost does a **${name(bw)}** interface get?`, answer: [String(cost)], explain: `cost = reference / interface bandwidth = ${ref}/${bw}${cost === 1 && ref / bw < 1 ? ', rounded up to the minimum of 1' : ''} = ${cost}.` };
