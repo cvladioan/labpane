@@ -235,6 +235,129 @@ modules:
       answer: [30 permit tcp any any established]
       explain: Replies come back from the Internet to the users and hit the implicit deny. established matches TCP packets with ACK or RST set, which are replies to sessions started inside.
     explain: 'An inbound ACL on a WAN link sees everything arriving: routing protocol packets and the replies to your own users, not only new connections to the server.'
+  - id: u1
+    type: short
+    level: 3
+    shape: predict
+    read: Predicting a result
+    prompt: "```\nip access-list extended WEB-IN\n 10 permit tcp 10.1.10.0 0.0.0.255 host 10.9.9.80 eq 443\n 20 deny   tcp any host 10.9.9.80 eq 22\n 30 permit icmp any any echo\n 40 permit udp any any eq 53\n```\nApplied inbound on R1 G0/0 (the 10.1.10.0/24 LAN side)."
+    parts:
+    - type: short
+      prompt: 10.1.10.5 opens https://10.9.9.80. Which line matches? (sequence number, or implicit)
+      answer: ['10']
+      explain: 'TCP from 10.1.10.0/24 to 10.9.9.80 port 443 matches line 10: permitted.'
+    - type: short
+      prompt: 10.1.10.5 opens http://10.9.9.80 (TCP 80). Which line matches?
+      answer: [implicit, implicit deny]
+      explain: No line permits TCP 80, so the packet falls to the implicit deny any at the end.
+    - type: short
+      prompt: 10.1.10.5 pings 10.9.9.80. Which line matches?
+      answer: ['30']
+      explain: An ICMP echo request matches line 30 and is permitted.
+    - type: short
+      prompt: 10.1.10.5 does a DNS lookup to 8.8.8.8 over UDP. Which line?
+      answer: ['40']
+      explain: Lines 10-30 do not match UDP; UDP to port 53 matches line 40 and is permitted.
+  - id: u2
+    type: short
+    level: 4
+    shape: diagnose
+    read: How it is processed
+    prompt: "```\naccess-list 15 permit any\naccess-list 15 deny 192.168.50.0 0.0.0.255\ninterface g0/1\n ip access-group 15 out\n```\nThe goal: block the guest subnet 192.168.50.0/24 from the server LAN on G0/1."
+    parts:
+    - type: short
+      prompt: Is guest traffic blocked? (yes or no)
+      answer: ['no']
+      explain: Line 1 "permit any" matches every packet first; the deny is never reached.
+    - type: short
+      prompt: What must be true of the order? (deny must come ...)
+      answer: [first, before, before the permit, earlier, above]
+      explain: 'ACLs are read top-down and stop at the first match: specific denies go before broad permits.'
+    - type: short
+      prompt: 'With numbered ACLs, how do you fix the order most simply? (one word: ... and re-create)'
+      answer: [delete, remove, no access-list 15]
+      explain: Remove the ACL (no access-list 15) and enter the lines again in the right order, or use a named ACL with sequence numbers.
+  - id: u3
+    type: short
+    level: 3
+    shape: build
+    read: Standard vs extended
+    prompt: Write an extended named ACL SSH-ADMIN that lets only 10.1.99.0/24 SSH to 10.0.0.1 and blocks other SSH to it, while allowing all other traffic.
+    parts:
+    - type: short
+      prompt: Create the ACL (global command)
+      answer: [ip access-list extended SSH-ADMIN, ip access-list extended ssh-admin]
+      explain: Named extended ACLs allow sequence numbers and easy edits.
+    - type: short
+      prompt: 'Line 1: permit admins'
+      answer: [permit tcp 10.1.99.0 0.0.0.255 host 10.0.0.1 eq 22]
+      explain: Source admin subnet, destination the router address, TCP port 22.
+    - type: short
+      prompt: 'Line 2: deny other SSH to 10.0.0.1'
+      answer: [deny tcp any host 10.0.0.1 eq 22]
+      explain: Every other source to port 22 is denied.
+    - type: short
+      prompt: 'Line 3: allow everything else'
+      answer: [permit ip any any]
+      explain: Without it, the implicit deny would block all other traffic too.
+  - id: u4
+    type: short
+    level: 3
+    shape: predict
+    read: Wildcards
+    prompt: For each ACL entry, type the range of addresses it matches as first - last (e.g. 10.0.0.0 - 10.0.0.255).
+    parts:
+    - type: short
+      prompt: 172.16.32.0 0.0.15.255
+      answer: [172.16.32.0 - 172.16.47.255, 172.16.32.0-172.16.47.255]
+      explain: 'Wildcard 15 in the third octet = block of 16: 32 to 47.'
+    - type: short
+      prompt: 10.10.10.64 0.0.0.31
+      answer: [10.10.10.64 - 10.10.10.95, 10.10.10.64-10.10.10.95]
+      explain: 'Wildcard 0.0.0.31 ignores the last 5 bits: a block of 32 from .64 to .95.'
+    - type: short
+      prompt: 192.168.1.8 0.0.0.7
+      answer: [192.168.1.8 - 192.168.1.15, 192.168.1.8-192.168.1.15]
+      explain: 'Wildcard 0.0.0.7 ignores the last 3 bits: a block of 8 from .8 to .15.'
+  - id: u5
+    type: short
+    level: 4
+    shape: diagnose
+    read: Also on the exam
+    prompt: "```\nR1# show access-lists\nStandard IP access list 30\n    10 permit 10.1.10.0, wildcard bits 0.0.0.255 (0 matches)\nR1# show ip interface g0/0 | include access list\n  Outgoing access list is not set\n  Inbound  access list is 3\n```\nThe goal is to filter with ACL 30 on G0/0 inbound."
+    parts:
+    - type: short
+      prompt: Which ACL number is applied inbound?
+      kind: number
+      answer: ['3']
+      explain: 'G0/0 shows "Inbound access list is 3": someone typed 3 instead of 30.'
+    - type: short
+      prompt: 'If ACL 3 does not exist, what happens to traffic? (one word: it is ...)'
+      answer: [permitted, allowed, permit, passes]
+      explain: An access-group pointing to a missing ACL permits everything on IOS. That is why ACL 30 shows 0 matches.
+    - type: short
+      prompt: Type the interface command that applies ACL 30 inbound.
+      answer: [ip access-group 30 in]
+      explain: 'Replace the wrong number: ip access-group 30 in (and remove ip access-group 3 in).'
+  - id: u6
+    type: short
+    level: 3
+    shape: choose
+    read: Standard vs extended
+    prompt: For each need, type standard or extended.
+    parts:
+    - type: short
+      prompt: Block one PC from reaching anything, filtered close to the destination
+      answer: [standard]
+      explain: A standard ACL matches source only; place it near the destination so it does not block other paths.
+    - type: short
+      prompt: Block only HTTP from one subnet to one server
+      answer: [extended]
+      explain: Matching protocol, destination and port needs an extended ACL.
+    - type: short
+      prompt: Limit which hosts may SNMP-poll the router (snmp-server community ... RO n)
+      answer: [standard]
+      explain: SNMP community ACLs and VTY access-class use standard ACLs matching the source.
 - id: ch09-l2sec
   title: Layer 2 security
   topology: ccna-l2-security
