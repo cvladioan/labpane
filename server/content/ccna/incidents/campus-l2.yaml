@@ -1,0 +1,213 @@
+incidents:
+- id: etherchannel-mode-mismatch
+  module: ch04-etherchannel
+  title: Second floor is offline after the "standardisation"
+  level: medium
+  minutes: 20
+  lab: campus
+  start: SW2
+  ticket: |
+    **From:** Helpdesk
+    **Subject:** P1: whole second floor (SW2) has no network
+
+    Since this morning nobody on the second floor can reach the server, the intranet or the other floor. PC4 (Engineering, 192.168.20.22) times out on everything beyond its own switch, and PC3 (Sales, uses DHCP) never gets an address after a reboot. The first floor (SW1) is fine. The change log says that last night someone "standardised the inter-switch links on SW2 to match the other site". The fibre guys checked and both Fa0/23 and Fa0/24 show link lights on both switches.
+  config:
+    SW2:
+    - interface range fa0/23-24
+    - no channel-group 1
+    - channel-group 1 mode on
+  run:
+  - [PC3, ipconfig /renew]
+  checks:
+  - {node: PC4, command: ping 10.2.2.10, expect: 'Received = [1-4]', label: PC4 reaches the server}
+  - {node: PC3, command: ipconfig /renew, expect: 'IPv4 Address[ .]*: 192\.168\.10\.', label: PC3 gets a SALES address by DHCP}
+  - {node: SW2, command: show etherchannel summary, expect: 'Po1\(SU\)\s+LACP\s+Fa0/23\(P\)\s+Fa0/24\(P\)', label: The Po1 bundle is formed by LACP on SW2 with both links}
+  - {node: SW1, command: show etherchannel summary, expect: 'Po1\(SU\)\s+LACP\s+Fa0/23\(P\)\s+Fa0/24\(P\)', label: The Po1 bundle is formed by LACP on SW1 with both links}
+  hints:
+  - Link lights only prove layer 1. The two switches are joined by an EtherChannel; check whether the bundle really came up and what each end thinks it is doing.
+  - '`show etherchannel summary` on SW1 and on SW2: compare the Protocol column and the flags next to the member ports.'
+  - SW1 negotiates with LACP (`channel-group 1 mode active`) but SW2 uses static `mode on`, which never sends LACPDUs. Make both ends use LACP. On SW2, do `no channel-group 1` and then `channel-group 1 mode active` (or passive) under `interface range fa0/23-24`; make sure the ports are up afterwards.
+  cause: SW2's members were changed to `channel-group 1 mode on` while SW1 still runs LACP (`mode active`). A static "on" end sends no LACPDUs and ignores them, and an LACP end that hears no LACPDUs will not bundle. Only combinations on/on, active/active or active/passive form a bundle, so the two floors are not joined by a working trunk, and every VLAN (10, 20 and 99) is cut between SW1 and SW2.
+  find: >-
+    Both ends of the link are up, so look above layer 1. `show etherchannel summary` on SW1 and SW2: the Protocol column differs (LACP on SW1, `-` for static on SW2) and SW1's members are not bundled (I, stand-alone, instead of P). On real switches the static side can also be err-disabled by EtherChannel misconfiguration guard (`%PM-4-ERR_DISABLE: channel-misconfig`). `show running-config interface fa0/23` shows `channel-group 1 mode on`. `show interfaces trunk` on SW2 shows no usable trunk. A walk of a ping from PC4 to the server shows the frame stopping at SW2 because no port carries it to SW1.
+  solution:
+    SW2: [configure terminal, interface range fa0/23-24, no channel-group 1, channel-group 1 mode active, end]
+    PC3: [ipconfig /renew]
+  walk: {from: PC4, to: 10.2.2.10}
+
+- id: eng-subif-wrong-tag
+  module: ch04-intervlan
+  title: Engineering cannot get out of its own subnet
+  level: medium
+  minutes: 15
+  lab: campus
+  start: R1
+  ticket: |
+    **From:** Tom (Engineering lead)
+    **Subject:** ENG can talk to each other but nothing else
+
+    Since last night's router work, PC2 (192.168.20.21) and PC4 (192.168.20.22) can ping each other, but neither can ping the default gateway 192.168.20.1, the server or the Sales PCs. Sales (PC1, PC3) is completely fine, even to the server. Both of my PCs have fixed addresses and I have not changed anything on them.
+  config:
+    R1:
+    - interface g0/0.20
+    - encapsulation dot1Q 30
+  checks:
+  - {node: PC2, command: ping 192.168.20.1, expect: 'Received = [1-4]', label: PC2 reaches its gateway 192.168.20.1}
+  - {node: PC4, command: ping 10.2.2.10, expect: 'Received = [1-4]', label: PC4 reaches the server}
+  - {node: PC1, command: ping 10.2.2.10, expect: 'Received = [1-4]', label: Sales (PC1) still works}
+  - {node: R1, command: show interfaces g0/0.20, expect: 'Vlan ID\s+20\b', label: The ENG subinterface still belongs to VLAN 20}
+  hints:
+  - ENG hosts talk to each other (layer 2 is fine) but cannot reach their gateway, while SALES uses the same router link and works. Look at how the router attaches its ENG interface to the wire.
+  - '`show interfaces g0/0.20` (or `show running-config interface g0/0.20`) on R1: compare the dot1Q VLAN ID with the VLAN the ENG PCs are really in (`show vlan brief` on a switch).'
+  - The ENG subinterface G0/0.20 on R1 has `encapsulation dot1Q 30`, but ENG is VLAN 20. Change it back to `encapsulation dot1Q 20`.
+  cause: The ENG subinterface G0/0.20 on R1 was given `encapsulation dot1Q 30` instead of 20. The router only accepts frames tagged 30 on that subinterface and tags its replies 30, but the ENG hosts live in VLAN 20, so the ARP for 192.168.20.1 is never answered and the router never sees ENG traffic. Inside VLAN 20 the switches still forward normally, which is why PC2 and PC4 can reach each other.
+  find: Start at the gateway. `show ip interface brief` on R1 shows G0/0.20 up/up with the right address, so the fault is not obvious there; `show interfaces g0/0.20` or `show running-config interface g0/0.20` shows the dot1Q ID (30), which does not match the VLAN of the ENG ports (`show vlan brief` on the switches). A walk of a ping from PC2 to 192.168.20.1 shows the ARP request arriving at R1 tagged VLAN 20 on the trunk with no subinterface to accept it.
+  solution:
+    R1: [configure terminal, interface g0/0.20, encapsulation dot1Q 20, end]
+  walk: {from: PC2, to: 192.168.20.1}
+
+- id: bpduguard-on-uplinks
+  module: ch05-edge
+  title: SW2 users dropped off right after the hardening change
+  level: medium
+  minutes: 15
+  lab: campus
+  start: SW2
+  ticket: |
+    **From:** Priya (Service desk)
+    **Subject:** P1: second floor offline since the security hardening window
+
+    All users on the second floor (SW2) lost the network at about 02:10 during the "edge hardening" change window. PC4 cannot reach the server or anything off its switch, PC3 has no address. First-floor users are fine. The change owner says they only "added the BPDU protection to the ports that needed it" and went home. The cables and patch panel look normal.
+  config:
+    SW2:
+    - interface range fa0/23-24
+    - spanning-tree bpduguard enable
+  run:
+  - [PC3, ipconfig /renew]
+  checks:
+  - {node: PC4, command: ping 10.2.2.10, expect: 'Received = [1-4]', label: PC4 reaches the server}
+  - {node: PC3, command: ipconfig /renew, expect: 'IPv4 Address[ .]*: 192\.168\.10\.', label: PC3 gets a SALES address by DHCP}
+  - {node: SW2, command: show interfaces status, expect: 'Fa0/2[34]\s+err-disabled', absent: true, label: The uplinks Fa0/23-24 on SW2 are no longer err-disabled}
+  - {node: SW2, command: show running-config interface fa0/23, expect: bpduguard enable, absent: true, label: BPDU guard is not configured on the uplink}
+  - {node: SW2, command: show etherchannel summary, expect: 'Po1\(SU\)\s+LACP\s+Fa0/23\(P\)\s+Fa0/24\(P\)', label: The Po1 bundle is up with both members}
+  hints:
+  - Link lights are off on both Fa0/23 and Fa0/24 on SW2, and all users behind it are cut off. Check the state of the ports, not only their configuration.
+  - '`show interfaces status` on SW2 and `show etherchannel summary`: what state are the uplink members in? Then look at the log messages (`show logging`) and `show running-config interface fa0/23` for the feature that put them there.'
+  - BPDU guard on Fa0/23-24 saw SW1's BPDUs and err-disabled both uplinks. Under `interface range fa0/23-24` remove it with `no spanning-tree bpduguard enable`, then recover the ports with `shutdown` followed by `no shutdown`.
+  cause: BPDU guard was enabled on SW2's uplink members Fa0/23 and Fa0/24. BPDU guard is meant for edge (PortFast) ports where no switch should ever appear; the first BPDU from SW1 on a guarded port puts it in err-disabled state. Both members went down, so Po1 and the whole trunk to SW1 and the router were lost. Removing the configuration alone does not bring the ports back, because err-disabled ports stay down until they are bounced (or until `errdisable recovery` is configured and the timer expires).
+  find: >-
+    `show interfaces status` on SW2 shows Fa0/23 and Fa0/24 as err-disabled, and `show etherchannel summary` shows Po1 down with the members in D. `show logging` has the `%SPANTREE-2-BLOCK_BPDUGUARD` and `%PM-4-ERR_DISABLE` messages and `show running-config interface fa0/23` shows `spanning-tree bpduguard enable`. A walk of a ping from PC4 to the server shows SW2 having no port that reaches SW1.
+  solution:
+    SW2: [configure terminal, interface range fa0/23-24, no spanning-tree bpduguard enable, shutdown, no shutdown, end]
+    PC3: [ipconfig /renew]
+  walk: {from: PC4, to: 10.2.2.10}
+
+- id: portsec-wrong-mac
+  module: ch09-l2sec
+  title: Engineering PC4 lost its network port after the desk move
+  level: medium
+  minutes: 15
+  lab: campus
+  start: SW2
+  ticket: |
+    **From:** Kevin (Engineering)
+    **Subject:** PC4 has no link at all
+
+    After the desk reshuffle yesterday evening my PC4 (192.168.20.22) has no network. The link light on my side is out. I tried a different patch cable and it made no difference. PC2 (my neighbour, other switch) is fine. Facilities say the old laptop that sat here was taken away with its dock. Security told me "the port is locked down to the right device, so it should work".
+  config:
+    SW2:
+    - interface fa0/2
+    - switchport port-security
+    - switchport port-security mac-address 0000.1111.2222
+    - switchport port-security violation shutdown
+  baseCheck: false
+  run:
+  - [PC4, ping 192.168.20.1]
+  checks:
+  - {node: PC4, command: ping 192.168.20.1, expect: 'Received = [1-4]', label: PC4 reaches its gateway}
+  - {node: PC4, command: ping 10.2.2.10, expect: 'Received = [1-4]', label: PC4 reaches the server}
+  - {node: SW2, command: show port-security interface fa0/2, expect: 'Port Security\s+: Enabled', label: Port security is still enabled on Fa0/2}
+  - {node: SW2, command: show port-security interface fa0/2, expect: 'Maximum MAC Addresses\s+: 1\b', label: Fa0/2 is still limited to one MAC address}
+  - {node: SW2, command: show interfaces status, expect: 'Fa0/2\s+err-disabled', absent: true, label: Fa0/2 is not err-disabled}
+  hints:
+  - A dead link light on the PC side with the cable swapped points at the switch port. Check the port's state on SW2, not just its VLAN.
+  - '`show interfaces status` and `show port-security interface fa0/2` on SW2: the port status, the violation mode, and the "Last Source Address" the switch saw.'
+  - Port security on Fa0/2 is locked to MAC 0000.1111.2222 (the old laptop). Remove that address with `no switchport port-security mac-address 0000.1111.2222`, add PC4's real MAC (the Last Source Address, 0050.0630.1c01) with `switchport port-security mac-address <mac>` (or `... sticky`), then recover the port with `shutdown` and `no shutdown`. Do not turn port security off.
+  cause: Fa0/2 on SW2 has port security with a static secure MAC (0000.1111.2222) left over from the previous device and violation mode shutdown, with a maximum of 1 address. When PC4 sent its first frame, its MAC did not match, the port took a violation and went into err-disabled state (secure-shutdown). The port stays down until it is bounced, even after the configuration is corrected.
+  find: >-
+    `show interfaces status` shows Fa0/2 err-disabled; `show port-security interface fa0/2` shows Port Status Secure-shutdown, Violation Mode Shutdown, a violation count and a "Last Source Address:Vlan" that differs from the configured secure MAC (`show running-config interface fa0/2` shows the static address). `show logging` carries the `%PORT_SECURITY-2-PSECURE_VIOLATION` message. Compare with the MAC in `ipconfig /all` on PC4.
+  solution:
+    SW2: [configure terminal, interface fa0/2, no switchport port-security mac-address 0000.1111.2222, switchport port-security mac-address 0050.0630.1c01, shutdown, no shutdown, end]
+    PC4: [ping 192.168.20.1]
+
+- id: dhcp-snooping-untrusted-uplink
+  module: ch09-l2sec
+  title: New Sales hires on the second floor get no address
+  level: hard
+  minutes: 20
+  lab: campus
+  start: SW2
+  ticket: |
+    **From:** Anna (Desktop support)
+    **Subject:** PC3 shows 169.254.x.x since the security change
+
+    After the DHCP snooping rollout on the second-floor switch last night, PC3 (Sales, uses DHCP) boots with a 169.254 address, and it is the same for every Sales machine we try there. `ipconfig /renew` just times out. Engineering PC4 has a fixed address and keeps working. Sales on the first floor still gets an address normally. The DHCP server (the router) has plenty of free leases and has not changed.
+  config:
+    SW2:
+    - ip dhcp snooping
+    - no ip dhcp snooping information option
+    - ip dhcp snooping vlan 10
+  baseCheck: false
+  run:
+  - [PC3, ipconfig /renew]
+  checks:
+  - {node: PC3, command: ipconfig /renew, expect: 'IPv4 Address[ .]*: 192\.168\.10\.', label: PC3 gets a SALES address by DHCP}
+  - {node: PC3, command: ping 10.2.2.10, expect: 'Received = [1-4]', label: PC3 reaches the server}
+  - {node: SW2, command: show ip dhcp snooping, expect: 'Switch DHCP snooping is enabled', label: DHCP snooping is still enabled on SW2}
+  - {node: SW2, command: show ip dhcp snooping, expect: 'operational on following VLANs:\s*\n10\b', label: DHCP snooping is still active for VLAN 10}
+  - {node: SW2, command: show ip dhcp snooping, expect: 'FastEthernet0/[12]\s+yes', absent: true, label: The user ports are not trusted}
+  hints:
+  - Only Sales on the switch with the new feature has the problem, and the DHCP server is fine. Think about which frames the new feature is allowed to drop, and where the server's answer comes in.
+  - '`show ip dhcp snooping` on SW2: which interfaces are listed as trusted? The OFFER and ACK from the router arrive over the link to SW1.'
+  - Snooping drops DHCP server messages (OFFER/ACK) arriving on untrusted ports, and the uplink is untrusted. Under `interface port-channel 1` on SW2, add `ip dhcp snooping trust`, then `ipconfig /renew` on PC3. Keep snooping enabled.
+  cause: DHCP snooping was enabled for VLAN 10 on SW2, but the uplink Po1 toward the DHCP server (R1) was never configured with `ip dhcp snooping trust`. By default every port is untrusted, and an untrusted port may only send client messages; the DHCPOFFER and DHCPACK coming from R1 over Po1 are dropped. PC3 never completes DORA and falls back to 169.254.x.x. Option 82 insertion was already switched off on SW2, otherwise the IOS DHCP server on R1 would additionally drop the requests (option 82 present with giaddr 0) unless it were told to trust them.
+  find: >-
+    `show ip dhcp snooping` on SW2 shows snooping on for VLAN 10 and an empty trusted-interface table, and `show ip dhcp snooping binding` stays empty. On real hardware `show ip dhcp snooping statistics` counts the dropped server messages. The uplink toward the DHCP server (Po1) must be trusted; user ports must not be.
+  solution:
+    SW2: [configure terminal, interface port-channel 1, ip dhcp snooping trust, end]
+    PC3: [ipconfig /renew]
+
+- id: sw2-no-default-gateway
+  module: ch01-switching
+  title: Cannot telnet to SW2 from my desk
+  level: medium
+  minutes: 15
+  lab: campus
+  start: SW2
+  ticket: |
+    **From:** Dave (Network admin)
+    **Subject:** Cannot manage SW2 remotely
+
+    From my PC1 (192.168.10.11) I can telnet to SW1 at 192.168.99.11 without trouble, but SW2 at 192.168.99.12 just gives "Could not open connection", and a ping to it times out as well. I have been told the switch itself is healthy: from its console it can ping SW1 and the router at 192.168.99.1, and the users behind it are fine. The VTY password on SW2 is `cisco`. Someone cleaned up SW2's global config last week.
+  config:
+    SW2:
+    - no ip default-gateway
+    - line vty 0 4
+    - password cisco
+    - login
+  baseCheck: false
+  checks:
+  - {node: PC1, command: ping 192.168.99.12, expect: 'Received = [1-4]', label: PC1 can ping SW2's management address}
+  - {node: PC1, command: telnet 192.168.99.12, expect: 'Connected: TCP 23', label: PC1 can telnet to SW2}
+  - {node: SW2, command: ping 192.168.99.1, expect: 'Success rate is 100 percent', label: SW2 still reaches its own VLAN 99 gateway}
+  - {node: SW2, command: show ip interface brief, expect: 'Vlan99\s+192\.168\.99\.12\s+YES manual up\s+up', label: The management SVI on SW2 is unchanged}
+  - {node: SW2, command: show running-config | include login, expect: login, label: SW2 still requires a VTY login}
+  hints:
+  - Same subnet works (SW2 can ping SW1 and the router), but PC1 sits in a different subnet. Think about how SW2 would answer a packet from another network.
+  - '`show ip default-gateway` or `show running-config | include default-gateway` on SW2. A layer 2 switch with only an SVI has no routing table to send replies off its own subnet.'
+  - SW2 lost its `ip default-gateway`. In global configuration mode add `ip default-gateway 192.168.99.1` (the router subinterface in VLAN 99), as SW1 has.
+  cause: SW2's `ip default-gateway 192.168.99.1` was removed. SW2 is a layer 2 switch (no `ip routing`) and uses the default gateway as its only way off its own management subnet. PC1's telnet SYN (and ping) reach SW2 via R1, but SW2 cannot send the reply to 192.168.10.11, which is off 192.168.99.0/24, so the connection never completes. Anything in VLAN 99 itself, such as R1 and SW1, still works.
+  find: Note that traffic within 192.168.99.0/24 works and only off-subnet management fails. `show ip default-gateway` on SW2 shows no gateway, while SW1 has 192.168.99.1. A walk of a ping from PC1 to 192.168.99.12 shows the request arriving at SW2 and the echo reply having no path back (use the "Walk a packet" tool).
+  solution:
+    SW2: [configure terminal, ip default-gateway 192.168.99.1, end]
+  walk: {from: PC1, to: 192.168.99.12}

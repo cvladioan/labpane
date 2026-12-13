@@ -1,0 +1,62 @@
+incidents:
+- id: vlan-moved-port
+  module: ch04-access
+  title: Sales PC dead after a desk move
+  level: easy
+  minutes: 10
+  lab: campus
+  start: PC1
+  ticket: |
+    **From:** Maria (Sales)
+    **Subject:** Nothing works on my new desk
+
+    Hi, I moved to the desk by the window this morning. My PC (PC1) can't open the intranet (www.corp.local) and I can't even reach the other sales PCs. My colleague in Engineering at the next desk is fine. The PC has its usual fixed address 192.168.10.11.
+  config:
+    SW1:
+    - interface fa0/1
+    - switchport access vlan 20
+  checks:
+  - {node: PC1, command: ping 192.168.10.1, expect: 'Received = [1-4]', label: PC1 reaches its gateway 192.168.10.1}
+  - {node: PC1, command: 'curl http://www.corp.local', expect: It works, label: PC1 opens the intranet}
+  - {node: PC2, command: ping 192.168.20.1, expect: 'Received = [1-4]', label: Engineering (PC2) still works}
+  hints:
+  - Same switch, same cable type, Engineering works and Sales does not. Compare what VLAN each desk's port is in.
+  - '`show vlan brief` on SW1: which VLAN is Fa0/1 in, and which subnet does that VLAN use?'
+  - Fa0/1 was put in VLAN 20 (ENG), but PC1 is configured for SALES (192.168.10.0/24). Put Fa0/1 back in VLAN 10.
+  cause: SW1 Fa0/1 was moved to VLAN 20 (ENG) while PC1 keeps its SALES address 192.168.10.11. In VLAN 20 its ARP for the gateway 192.168.10.1 reaches only the ENG subinterface, which is in another subnet, so nothing answers.
+  find: Start at the user's port. `show interfaces fa0/1 switchport` or `show vlan brief` shows the access VLAN at once. A walk of a ping from PC1 to 192.168.10.1 shows SW1 placing the frame in VLAN 20 and no one answering the ARP.
+  solution:
+    SW1: [configure terminal, interface fa0/1, switchport access vlan 10, end]
+  walk: {from: PC1, to: 192.168.10.1}
+- id: trunk-pruned
+  module: ch04-trunks
+  title: Sales on the second floor lost the network
+  level: medium
+  minutes: 15
+  lab: campus
+  start: PC3
+  ticket: |
+    **From:** Helpdesk
+    **Subject:** P2: SALES users on SW2 have no network
+
+    Several Sales users on the second floor (SW2) report "no internet". PC3 shows an address starting with 169.254 after a reboot. Engineering users on the same floor (PC4) are working normally. Nothing was changed, according to the change log, except "trunk cleanup on SW1/SW2 last night".
+  config:
+    SW2:
+    - interface port-channel 1
+    - switchport trunk allowed vlan 20,99
+  run:
+  - [PC3, ipconfig /renew]
+  checks:
+  - {node: PC3, command: ipconfig /renew, expect: 'IPv4 Address[ .]*: 192\.168\.10\.', label: PC3 gets a SALES address by DHCP}
+  - {node: PC3, command: ping 10.2.2.10, expect: 'Received = [1-4]', label: PC3 reaches the server}
+  - {node: PC4, command: ping 10.2.2.10, expect: 'Received = [1-4]', label: Engineering (PC4) still works}
+  - {node: SW2, command: show interfaces trunk, expect: 'Po1\s+1-4094', absent: true, label: The trunk was not simply opened to every VLAN}
+  hints:
+  - One VLAN is broken on one switch, the other VLAN on the same switch works. What carries VLANs between the switches?
+  - '`show interfaces trunk` on SW2 (and on SW1): compare the allowed VLAN lists on Po1.'
+  - SW2's Po1 allows only VLANs 20 and 99. Add VLAN 10 back with `switchport trunk allowed vlan add 10` under interface port-channel 1.
+  cause: The "trunk cleanup" left VLAN 10 out of the allowed list on SW2's Po1. SALES frames from PC3 never cross to SW1 and R1, so DHCP fails (169.254 address) and nothing is reachable. VLAN 20 is still allowed, which is why Engineering works.
+  find: When one VLAN fails across a link and another works, look at the trunk. `show interfaces trunk` on both ends shows the allowed and forwarding VLANs. The trunk is up and VLAN 20 crosses it, so the link itself is fine; only VLAN 10 is missing from SW2's allowed list (SW1 still allows it, which is why checking one end only can mislead you). `show mac address-table vlan 10` on SW1 never learns PC3's MAC.
+  solution:
+    SW2: [configure terminal, interface port-channel 1, switchport trunk allowed vlan add 10, end]
+    PC3: [ipconfig /renew]

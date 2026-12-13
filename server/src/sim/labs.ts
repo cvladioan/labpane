@@ -3,6 +3,7 @@
 import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
+import { parse as parseYaml } from 'yaml';
 import { db } from '../db.js';
 import type { Topology } from '../types.js';
 import { newDevice, parseIfName, findIface, type SimState, type DeviceKind } from './model.js';
@@ -26,6 +27,64 @@ export interface SimLabDef {
   links: [string, string, string, string][]; // devA, ifA, devB, ifB (short names are fine)
   run?: [string, string][]; // [device, exec command] run after the configs, e.g. a PC pinging to leave a port err-disabled
   topology?: Topology;
+  incident?: string; // a lab built for an incident: hidden from lab lists until it runs
+}
+
+/** An incident (SadServers-style): a ticket, a working lab with a fault added, checks that the symptom is gone. */
+export interface IncidentDef {
+  id: string;
+  module: string;
+  title: string;
+  level: 'easy' | 'medium' | 'hard';
+  minutes: number;
+  lab: string; // the base lab
+  ticket: string; // what the user reports: the symptom only
+  start?: string; // device whose console opens first
+  config?: Record<string, string[]>; // extra config lines per device (global config mode), after the base lab's
+  hosts?: Record<string, { ip?: string; mask?: string; gw?: string; dns?: string; dhcp?: boolean; services?: number[] }>;
+  run?: [string, string][];
+  checks: { node: string; command: string; expect: string; absent?: boolean; label: string }[];
+  hints: string[];
+  cause: string; // the root cause, for the post-mortem
+  find: string; // how a good engineer finds it
+  solution: Record<string, string[]>; // lines that fix it, per device, typed from privileged mode (tests run them)
+  walk?: { from: string; to: string; kind?: 'ping' | 'tcp' | 'dns'; port?: number };
+  // false when the guard checks only make sense once the fault's config exists (tests skip the base-lab pass)
+  baseCheck?: boolean;
+}
+
+let incidents: Map<string, IncidentDef> | undefined;
+export function incidentDefs(): Map<string, IncidentDef> {
+  if (incidents) return incidents;
+  simDefs();
+  return incidents!;
+}
+
+function loadIncidents(base: Map<string, SimLabDef>) {
+  incidents = new Map();
+  const dir = path.join(contentDir(), 'ccna', 'incidents');
+  if (!existsSync(dir)) return;
+  for (const f of readdirSync(dir).filter((x) => x.endsWith('.yaml')).sort()) {
+    const doc = parseYaml(readFileSync(path.join(dir, f), 'utf8')) as { module?: string; incidents?: IncidentDef[] } | null;
+    for (const inc of doc?.incidents ?? []) {
+      inc.module ??= doc!.module!;
+      const lab = base.get(inc.lab);
+      if (!lab) throw new Error(`incident ${inc.id} (${f}): no lab ${inc.lab}`);
+      if (incidents.has(inc.id)) throw new Error(`incident ${inc.id} (${f}): duplicate id`);
+      incidents.set(inc.id, inc);
+      const devices = structuredClone(lab.devices);
+      for (const [n, lines] of Object.entries(inc.config ?? {})) {
+        if (!devices[n]) throw new Error(`incident ${inc.id}: no device ${n} in ${inc.lab}`);
+        devices[n].config = [...(devices[n].config ?? []), ...lines];
+      }
+      for (const [n, h] of Object.entries(inc.hosts ?? {})) {
+        if (!devices[n]) throw new Error(`incident ${inc.id}: no device ${n} in ${inc.lab}`);
+        Object.assign(devices[n], h);
+      }
+      const id = `inc-${inc.id}`;
+      base.set(id, { ...lab, id, title: `Incident: ${inc.title}`, description: inc.ticket, devices, run: [...(lab.run ?? []), ...(inc.run ?? [])], incident: inc.id, topology: lab.topology && { ...lab.topology, id: `lab-${id}` } });
+    }
+  }
 }
 
 db.exec(`CREATE TABLE IF NOT EXISTS sim_labs (id TEXT PRIMARY KEY, state TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT (datetime('now')))`);
@@ -42,6 +101,7 @@ export function simDefs(): Map<string, SimLabDef> {
       defs.set(d.id, d);
     }
   }
+  loadIncidents(defs);
   return defs;
 }
 export const isSimLab = (id: string) => simDefs().has(id);
@@ -154,7 +214,7 @@ export function simMeta(def: SimLabDef) {
 }
 
 export function simList() {
-  return [...simDefs().values()].map((def) => {
+  return [...simDefs().values()].filter((def) => !def.incident || load(def.id)).map((def) => {
     const st = load(def.id);
     return { id: def.id, meta: simMeta(def), nodes: st ? Object.fromEntries(Object.keys(st.devices).map((n) => [n, 'running'])) : {} };
   });
@@ -171,6 +231,17 @@ export function simDeploy(id: string): { ok: boolean; nodes?: Record<string, str
   } catch (e: any) {
     return { ok: false, error: String(e?.message ?? e) };
   }
+}
+
+/** Run lines on a device from privileged mode, as a learner would type them (tests and give-up demos). */
+export function simType(id: string, node: string, lines: string[]) {
+  const st = load(id);
+  if (!st) return { error: 'The lab is not running.' };
+  const s = newSession(node, 'priv');
+  const out: string[] = [];
+  for (const l of lines) out.push(execLine(st, s, l).out);
+  save(id, st);
+  return { out: out.join('\n') };
 }
 
 export function simDestroy(id: string): { ok: boolean; output?: string; error?: string } {

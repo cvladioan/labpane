@@ -1,0 +1,192 @@
+incidents:
+- id: wan-default-typo
+  module: ch06-static
+  title: Nobody at either site can reach the internet
+  level: easy
+  minutes: 10
+  lab: wan
+  start: HQ
+  ticket: |
+    **From:** Helpdesk
+    **Subject:** P1: no internet at HQ or at the branch
+
+    Since the ISP circuit was re-patched last night nobody can open anything outside the company: PC1 at HQ cannot browse to www.example.com and PC3 at the branch cannot either. Internal traffic is fine: PC1 can still reach the branch PC3 and the other way round. The ISP says the circuit is up and they see our router on their side.
+  config:
+    HQ:
+    - no ip route 0.0.0.0 0.0.0.0 203.0.113.2
+    - ip route 0.0.0.0 0.0.0.0 203.0.113.20
+  checks:
+  - {node: PC1, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: HQ users (PC1) reach the internet}
+  - {node: PC3, command: curl http://www.example.com, expect: It works, label: Branch users (PC3) open www.example.com}
+  - {node: PC1, command: ping 192.168.2.10, expect: 'Received = [1-4]', label: HQ and the branch still reach each other}
+  - {node: HQ, command: show ip route static, expect: '0\.0\.0\.0/0.*203\.0\.113\.2', label: HQ still uses a static default route to the ISP}
+  - {node: BR, command: show ip route, expect: 'O\*E2\s+0\.0\.0\.0/0', label: The branch still learns its default route from HQ through OSPF}
+  hints:
+  - Compare what works with what does not. Internal traffic is fine, only traffic leaving the company fails. Which router knows the way out, and what does it do with a packet for 8.8.8.8?
+  - '`show ip route` on HQ: is there a gateway of last resort? Compare `show running-config | include ip route` with the address of the ISP side of the link (`show ip interface brief` on HQ, and the ISP router).'
+  - The static default route on HQ points to 203.0.113.20, which is not on the HQ-ISP subnet 203.0.113.0/30, so it cannot be installed. Replace it with `no ip route 0.0.0.0 0.0.0.0 203.0.113.20` and `ip route 0.0.0.0 0.0.0.0 203.0.113.2`.
+  cause: The static default route on HQ was re-entered with a mistyped next hop, 203.0.113.20 instead of 203.0.113.2. That address is not inside any connected subnet of HQ (G0/1 is 203.0.113.0/30), so the router cannot resolve the next hop and the route is not installed in the routing table. HQ has no gateway of last resort, and because `default-information originate` only advertises a default that is in the table, BR loses its OSPF default as well.
+  find: On HQ `show ip route` shows no "Gateway of last resort is ... to network 0.0.0.0" and no S* line, although `show running-config | include ip route` still lists the static default. A next hop that is not reachable through a connected route is never installed. `show ip interface brief` shows G0/1 is 203.0.113.1/30, so the ISP side must be 203.0.113.2. On BR the O*E2 default is missing too. The "Walk a packet" tool from PC1 to 8.8.8.8 stops at HQ with no route.
+  solution:
+    HQ: [configure terminal, no ip route 0.0.0.0 0.0.0.0 203.0.113.20, ip route 0.0.0.0 0.0.0.0 203.0.113.2, end]
+  walk: {from: PC1, to: 8.8.8.8}
+- id: wan-stale-static
+  module: ch06-path
+  title: The website is down, but other things on the internet work
+  level: medium
+  minutes: 20
+  lab: wan
+  start: HQ
+  ticket: |
+    **From:** Priya (Finance)
+    **Subject:** Our supplier portal and www.example.com time out
+
+    Since the migration weekend I cannot open www.example.com (8.8.8.8) from PC1, it just hangs. People at the branch have the same problem from PC3. The ISP's own router answers a ping (203.0.113.2), so the line is fine. The ISP tested from their side and the server itself is up and answers them.
+  config:
+    HQ:
+    - ip route 8.8.8.0 255.255.255.0 10.0.12.2
+  checks:
+  - {node: PC1, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: HQ users (PC1) reach 8.8.8.8}
+  - {node: PC3, command: curl http://www.example.com, expect: It works, label: Branch users (PC3) open www.example.com}
+  - {node: PC1, command: ping 203.0.113.2, expect: 'Received = [1-4]', label: HQ still reaches the ISP router}
+  - {node: HQ, command: show ip route static, expect: '8\.8\.8\.0', absent: true, label: The stale route to 8.8.8.0/24 is gone}
+  - {node: HQ, command: show ip route static, expect: '0\.0\.0\.0/0.*203\.0\.113\.2', label: The default route to the ISP is untouched}
+  hints:
+  - A ping to the ISP router works, a ping to the server does not, so the path to 8.8.8.8 is the problem. Trace it from a PC and read every hop.
+  - '`tracert 8.8.8.8` from PC1 shows the packet bouncing between two addresses until it gives up. Which two routers are they, and what does each one think the next hop is? Compare `show ip route 8.8.8.8` on both.'
+  - HQ has a static route for 8.8.8.0/24 pointing at BR (10.0.12.2). Longest prefix match prefers it over the default route. Remove it with `no ip route 8.8.8.0 255.255.255.0 10.0.12.2`.
+  cause: A leftover static route on HQ, `ip route 8.8.8.0 255.255.255.0 10.0.12.2`, points the 8.8.8.0/24 network at BR. Routing uses the longest prefix match, so this /24 wins over the 0.0.0.0/0 default and HQ sends the packets to BR. BR only has the OSPF default route back to HQ, so it returns them, and the packet ping-pongs between HQ and BR until the TTL expires. Everything that matches only the default route (for example the ISP router 203.0.113.2) still works.
+  find: Start with `tracert 8.8.8.8` from PC1. The hops alternate between HQ and BR (10.0.12.2, then HQ again, then BR) and so on to the end of the hop limit, never reaching the ISP. `show ip route 8.8.8.8` on HQ names the static route via 10.0.12.2 as the best match (not the S* default) and on BR the O*E2 default points back to 10.0.12.1. The "Walk a packet" tool shows the same loop. `show ip route static` or `show running-config | include ip route` on HQ finds the culprit.
+  solution:
+    HQ: [configure terminal, no ip route 8.8.8.0 255.255.255.0 10.0.12.2, end]
+  walk: {from: PC1, to: 8.8.8.8}
+- id: wan-ospf-wildcard
+  module: ch07-config
+  title: The branch is cut off from HQ and the internet
+  level: medium
+  minutes: 15
+  lab: wan
+  start: BR
+  ticket: |
+    **From:** Tom (Branch office)
+    **Subject:** Branch network is isolated since the router was swapped
+
+    A technician replaced the branch router's configuration from a template over the weekend. Since then the PCs at the branch (PC3) work only with each other and the router itself: no HQ file shares, no internet. The WAN link between the sites shows a green link light on both ends. Nobody has touched HQ.
+  config:
+    BR:
+    - router ospf 1
+    - no network 10.0.12.0 0.0.0.3 area 0
+    - network 10.0.12.0 0.0.0.0 area 0
+  checks:
+  - {node: PC3, command: ping 192.168.1.10, expect: 'Received = [1-4]', label: Branch PC3 reaches HQ (PC1)}
+  - {node: PC3, command: curl http://www.example.com, expect: It works, label: Branch PC3 opens www.example.com}
+  - {node: BR, command: show ip ospf neighbor, expect: FULL, label: BR has a full OSPF adjacency with HQ}
+  - {node: BR, command: show ip route, expect: '^S', absent: true, label: The branch has no static routes, OSPF carries the routes}
+  - {node: BR, command: show ip route, expect: 'O\*E2\s+0\.0\.0\.0/0', label: The branch learns its default route from HQ through OSPF}
+  hints:
+  - The link is up, so layer 1 and 2 are fine. Do the two routers form an OSPF relationship over it?
+  - '`show ip ospf neighbor` on BR is empty. `show ip ospf interface brief` lists the interfaces that really run OSPF. Is the WAN interface among them? Compare with the `network` statements under `show ip protocols`.'
+  - The `network 10.0.12.0 0.0.0.0 area 0` statement on BR only matches an interface whose address is exactly 10.0.12.0. BR's G0/1 is 10.0.12.2. Use `no network 10.0.12.0 0.0.0.0 area 0` and `network 10.0.12.0 0.0.0.3 area 0` under router ospf 1.
+  cause: The network statement for the WAN link on BR has the wildcard mask 0.0.0.0, so it matches only an interface with exactly the address 10.0.12.0. BR's G0/1 (10.0.12.2) matches no network statement, so OSPF does not run on it, no hellos are sent and no adjacency forms with HQ. BR keeps only its connected LAN and learns neither HQ's LAN nor the default route.
+  find: '`show ip route` on BR shows only connected routes. `show ip ospf neighbor` is empty and `show ip ospf interface brief` lists only Gi0/0, the LAN. `show ip protocols` shows the network statement with the 0.0.0.0 wildcard, which matches no interface address on the WAN link. A walk of a ping from PC3 to 192.168.1.10 shows BR dropping the packet for lack of a route.'
+  solution:
+    BR: [configure terminal, router ospf 1, no network 10.0.12.0 0.0.0.0 area 0, network 10.0.12.0 0.0.0.3 area 0, end]
+  walk: {from: PC3, to: 192.168.1.10}
+- id: wan-ospf-dead-mismatch
+  module: ch07-troubleshoot
+  title: The branch lost HQ after a "tuning" change
+  level: hard
+  minutes: 25
+  lab: wan
+  start: BR
+  ticket: |
+    **From:** Helpdesk
+    **Subject:** Branch cut off, link looks fine
+
+    The branch (PC3) has no access to HQ or the internet since the network team "tuned the WAN link for faster failover" yesterday. The link is up/up on both routers and each router can ping the other's WAN address. The branch LAN itself is fine. The team does not remember exactly what they touched.
+  config:
+    HQ:
+    - interface g0/2
+    - ip ospf dead-interval 20
+  checks:
+  - {node: PC3, command: ping 192.168.1.10, expect: 'Received = [1-4]', label: Branch PC3 reaches HQ (PC1)}
+  - {node: PC3, command: curl http://www.example.com, expect: It works, label: Branch PC3 opens www.example.com}
+  - {node: BR, command: show ip ospf neighbor, expect: FULL, label: BR has a full OSPF adjacency with HQ}
+  - {node: HQ, command: show ip protocols, expect: 'Passive Interface\(s\):\s+GigabitEthernet0/0', label: The HQ LAN interface is still passive}
+  - {node: BR, command: show ip protocols, expect: 'Passive Interface\(s\):\s+GigabitEthernet0/0', label: The branch LAN interface is still passive}
+  - {node: BR, command: show ip route, expect: '^S', absent: true, label: The branch has no static routes, OSPF carries the routes}
+  hints:
+  - The link is physically fine and layer 3 pings work, but the routing protocol is not up. Which parameters must two OSPF neighbours agree on?
+  - '`show ip ospf neighbor` is empty on both routers. Compare `show ip ospf interface g0/2` on HQ with `show ip ospf interface g0/1` on BR: look at the "Timer intervals configured" line.'
+  - HQ G0/2 has Dead 20 while BR uses Dead 40 (hello 10 on both). Under `interface g0/2` on HQ use `no ip ospf dead-interval` to go back to the default of four times the hello interval.
+  cause: Someone set `ip ospf dead-interval 20` on HQ's G0/2. The hello interval is still 10 s on both sides, but OSPF requires the hello and dead intervals to match. BR advertises dead 40 in its hellos, HQ expects 20, so the hellos are discarded in both directions and no adjacency forms. BR therefore loses HQ's LAN and the default route.
+  find: '`show ip ospf neighbor` is empty on both sides although the interfaces are up and ping works. `show ip ospf interface g0/2` on HQ shows "Hello 10, Dead 20", while the same command on BR shows "Hello 10, Dead 40". Mismatched hello or dead intervals prevent a neighbour from ever reaching INIT/2-WAY. `debug ip ospf hello` on real IOS would print "mismatched hello parameters". Area, subnet mask and passive-interface are the other classic causes, and all are fine here.'
+  solution:
+    HQ: [configure terminal, interface g0/2, no ip ospf dead-interval, end]
+  walk: {from: PC3, to: 192.168.1.10}
+- id: wan-duplicate-rid
+  module: ch07-rid-dr
+  title: Branch router cloned from HQ, now no routes
+  level: hard
+  minutes: 25
+  lab: wan
+  start: BR
+  ticket: |
+    **From:** Tom (Branch office)
+    **Subject:** New branch router, nothing beyond the branch LAN
+
+    We brought up a spare router for the branch by copying HQ's configuration file and changing the interface addresses, the hostname and the OSPF network statements. The WAN link is up and the routers ping each other, but the branch PC3 cannot reach HQ or the internet. HQ users are fine and see no problem on their side.
+  config:
+    BR:
+    - no router ospf 1
+    - router ospf 1
+    - router-id 1.1.1.1
+    - network 192.168.2.0 0.0.0.255 area 0
+    - network 10.0.12.0 0.0.0.3 area 0
+    - passive-interface g0/0
+  checks:
+  - {node: PC3, command: ping 192.168.1.10, expect: 'Received = [1-4]', label: Branch PC3 reaches HQ (PC1)}
+  - {node: PC3, command: curl http://www.example.com, expect: It works, label: Branch PC3 opens www.example.com}
+  - {node: BR, command: show ip ospf neighbor, expect: FULL, label: BR has a full OSPF adjacency with HQ}
+  - {node: BR, command: show ip route, expect: '^S', absent: true, label: The branch has no static routes, OSPF carries the routes}
+  - {node: BR, command: show ip route, expect: 'O\*E2\s+0\.0\.0\.0/0', label: The branch learns its default route from HQ through OSPF}
+  hints:
+  - Two routers that speak OSPF identify each other by a 32-bit number. What would happen if both used the same one? Watch the console messages on BR.
+  - '`show ip ospf` or `show ip protocols` on BR and HQ: compare the Router ID. The console on BR shows a %OSPF-4-DUP_RTRID_NBR warning.'
+  - BR has router-id 1.1.1.1, the same as HQ. Set `router-id 2.2.2.2` under router ospf 1 on BR and then run `clear ip ospf process` (answer yes), because a changed router ID only takes effect after the process restarts.
+  cause: The config copied from HQ includes `router-id 1.1.1.1`, so BR and HQ both use the same OSPF router ID. A router ignores hellos that carry its own router ID, so HQ and BR never become neighbours (IOS logs %OSPF-4-DUP_RTRID_NBR). Even after the router-id command is corrected, IOS keeps using the old ID until the OSPF process is restarted.
+  find: '`show ip ospf neighbor` is empty on BR although the interfaces are up. `show ip protocols` or `show ip ospf` shows Router ID 1.1.1.1 on both routers, and the console shows the %OSPF-4-DUP_RTRID_NBR message. Fix the ID on BR (the new device), and a plain `router-id 2.2.2.2` is not enough: IOS prints "Reload or use clear ip ospf process command, for this to take effect", so run `clear ip ospf process` and confirm.'
+  solution:
+    BR: [configure terminal, router ospf 1, router-id 2.2.2.2, end, clear ip ospf process, 'yes']
+  walk: {from: PC3, to: 192.168.1.10}
+- id: wan-no-default-originate
+  module: ch07-concepts
+  title: HQ is online, the branch is not
+  level: easy
+  minutes: 10
+  lab: wan
+  start: HQ
+  ticket: |
+    **From:** Helpdesk
+    **Subject:** Internet works at HQ but not at the branch
+
+    After yesterday's OSPF "cleanup" on the HQ router, PC1 and PC2 at HQ browse the internet normally. At the branch PC3 can still reach the HQ servers and PC1, but anything on the internet (www.example.com) times out. The branch router has no ISP connection of its own.
+  config:
+    HQ:
+    - router ospf 1
+    - no default-information originate
+  checks:
+  - {node: PC1, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: HQ users (PC1) still reach the internet}
+  - {node: PC3, command: curl http://www.example.com, expect: It works, label: Branch PC3 opens www.example.com}
+  - {node: PC3, command: ping 192.168.1.10, expect: 'Received = [1-4]', label: Branch PC3 still reaches HQ}
+  - {node: BR, command: show ip route, expect: '^S', absent: true, label: The branch has no static default route, it must come from OSPF}
+  - {node: BR, command: show ip route, expect: 'O\*E2\s+0\.0\.0\.0/0', label: The branch learns its default route from HQ through OSPF}
+  hints:
+  - HQ works and BR does not, but BR reaches HQ's LAN. So OSPF is up. What does BR know about networks outside the company?
+  - '`show ip route` on BR: is there a gateway of last resort? Who is supposed to provide it, and where is that configured?'
+  - HQ has a static default route to the ISP but no longer announces it. Under `router ospf 1` on HQ enter `default-information originate`.
+  cause: '`default-information originate` was removed from HQ''s OSPF process. HQ still has its static default route to the ISP, so its own users reach the internet, but it no longer injects 0.0.0.0/0 into OSPF as an external (E2) route. BR has no default route of its own and no route to 8.8.8.8, so internet traffic from the branch is dropped.'
+  find: '`show ip route` on BR has no "Gateway of last resort" and no O*E2 0.0.0.0/0 line, although the 192.168.1.0/24 route is there, so the adjacency is fine. On HQ `show ip route` shows the S* default and `show running-config | section ospf` shows no default-information originate. A walk from PC3 to 8.8.8.8 stops at BR with no route.'
+  solution:
+    HQ: [configure terminal, router ospf 1, default-information originate, end]
+  walk: {from: PC3, to: 8.8.8.8}

@@ -235,8 +235,34 @@ export interface Board {
   steps: BoardStep[];
 }
 
+/** A running incident (SadServers-style ticket on a broken lab). */
+export interface IncidentPane {
+  id: string;
+  module: string;
+  title: string;
+  level: 'easy' | 'medium' | 'hard';
+  minutes: number;
+  ticket: string;
+  lab: string; // the incident's lab id (inc-<id>)
+  runId: number;
+  startedAt: number;
+  hints: string[]; // the hints opened so far
+  hintsTotal: number;
+  lastCheck?: { at: number; checks: { label: string; ok: boolean }[] };
+  result?: {
+    solved: boolean;
+    seconds: number;
+    stars: number; // 3 = in time without hints, 2 = in time or one hint, 1 = solved, 0 = gave up
+    cause: string;
+    find: string;
+    solution: Record<string, string[]>;
+    walk?: { from: string; to: string; kind?: 'ping' | 'tcp' | 'dns'; port?: number };
+  };
+}
+
 export interface PaneState {
-  activeTab: 'read' | 'board' | 'topology' | 'diagrams' | 'progress' | 'lab' | 'practice' | 'build';
+  activeTab: 'read' | 'board' | 'topology' | 'diagrams' | 'progress' | 'lab' | 'practice' | 'build' | 'incidents';
+  incident?: IncidentPane;
   board?: Board;
   lab?: LabPane;
   practice?: PracticePane;

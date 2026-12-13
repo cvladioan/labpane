@@ -1,0 +1,209 @@
+incidents:
+- id: dhcp-wrong-gateway
+  module: ch08-dhcp-dns
+  title: Sales PC has an address but nothing outside its own network
+  level: easy
+  minutes: 10
+  lab: campus
+  start: PC3
+  ticket: |
+    **From:** Tom (Sales, second floor)
+    **Subject:** Connected but no internet, no intranet
+
+    Since this morning my PC (PC3) shows "connected" with a normal-looking 192.168.10.x address, and I can still open the shared folder on Maria's PC (PC1) next to me. But the intranet (www.corp.local) will not load and I cannot reach anything else. Rebooting did not help. A colleague on the Engineering side of the floor (PC4) says he is fine. The DHCP scope for Sales was "cleaned up" by a contractor last night, if that matters.
+  config:
+    R1:
+    - ip dhcp pool SALES
+    - default-router 192.168.10.254
+  run:
+  - [PC3, ipconfig /renew]
+  checks:
+  - {node: PC3, command: ipconfig, expect: 'Default Gateway[ .]*: 192\.168\.10\.1\s*$', label: PC3 learns the real SALES gateway 192.168.10.1 by DHCP}
+  - {node: PC3, command: ping 10.2.2.10, expect: 'Received = [1-4]', label: PC3 reaches the server}
+  - {node: PC3, command: 'curl http://www.corp.local', expect: It works, label: PC3 opens the intranet}
+  - {node: PC4, command: ping 10.2.2.10, expect: 'Received = [1-4]', label: Engineering (PC4) still works}
+  - {node: R1, command: show running-config, expect: 'ip dhcp pool SALES[\s\S]*?default-router 192\.168\.10\.1\s*$[\s\S]*?ip dhcp pool ENG', label: The SALES pool itself was corrected, not a static address on the PC}
+  hints:
+  - The PC has an address, so DHCP worked and Layer 2 is fine, and it still talks to a neighbour in the same subnet. What does a PC need in addition to address and mask to leave its own subnet?
+  - 'On PC3 run `ipconfig /all` and look at the default gateway. Then ask: is any device actually using that address? Compare it with the router interface of VLAN 10 (`show ip interface brief` on R1).'
+  - 'PC3 was told to use 192.168.10.254, which nobody owns, so its ARP for the gateway is never answered. On R1 set `default-router 192.168.10.1` in `ip dhcp pool SALES`, then `ipconfig /renew` on PC3.'
+  cause: The SALES DHCP pool on R1 hands out default-router 192.168.10.254 instead of the router's own address 192.168.10.1. PC3 gets a valid address, mask and DNS server, so it still talks to hosts in its own subnet, but every packet for another subnet is sent to a gateway that does not exist; its ARP request for 192.168.10.254 gets no reply.
+  find: '`ipconfig /all` on PC3 shows the gateway 192.168.10.254, and `arp -a` has no entry for it. `show ip dhcp pool SALES` or `show running-config` on R1 shows the default-router option that the pool hands out, while `show ip interface brief` shows the real gateway 192.168.10.1. A walk of a ping from PC3 to 10.2.2.10 shows PC3 ARPing for .254 and nobody answering. Note that fixing the pool does not change PC3 until it renews its lease.'
+  solution:
+    R1: [configure terminal, ip dhcp pool SALES, default-router 192.168.10.1, end]
+    PC3: [ipconfig /renew]
+  walk: {from: PC3, to: 10.2.2.10}
+- id: wrong-mask-pc2
+  module: ch02-troubleshoot
+  title: One Engineering PC cannot reach Sales, the others can
+  level: medium
+  minutes: 15
+  lab: campus
+  start: PC2
+  ticket: |
+    **From:** Helpdesk
+    **Subject:** P3: Engineering PC2 cannot reach Sales PCs or the switches
+
+    Dave in Engineering (PC2, fixed address 192.168.20.21) had his docking station replaced and re-typed his network settings by hand. Since then he can open the intranet (www.corp.local) and the file server fine, but he cannot ping Maria's PC (192.168.10.11) or the switch management addresses (192.168.99.x), and the Sales people say they cannot reach his PC either. PC4 next to him (also Engineering) can reach everything.
+
+    Note: the gateway of the ENG VLAN is hardened and answers no ARP on behalf of other subnets (proxy ARP is off).
+  hosts:
+    PC2: {mask: 255.255.0.0}
+  config:
+    R1:
+    - interface g0/0.20
+    - no ip proxy-arp
+  checks:
+  - {node: PC2, command: ipconfig, expect: 'Subnet Mask[ .]*: 255\.255\.255\.0\s*$', label: PC2 has the correct /24 mask for the ENG VLAN}
+  - {node: PC2, command: ping 192.168.10.11, expect: 'Received = [1-4]', label: PC2 reaches the SALES PC1}
+  - {node: PC3, command: ping 192.168.20.21, expect: 'Received = [1-4]', label: A SALES PC reaches PC2}
+  - {node: PC2, command: ping 10.2.2.10, expect: 'Received = [1-4]', label: PC2 still reaches the server}
+  - {node: PC2, command: ipconfig, expect: 'Default Gateway[ .]*: 192\.168\.20\.1\s*$', label: PC2 keeps the gateway 192.168.20.1}
+  hints:
+  - The server works but two other networks do not. Which destinations does PC2 treat as "on my own wire", and which does it send to the gateway?
+  - 'Look at `ipconfig` on PC2 and compare the address and mask with PC4 (192.168.20.22). Which addresses fall inside PC2''s own subnet according to its mask?'
+  - 'The mask on PC2 is 255.255.0.0, so it believes all of 192.168.0.0/16 (SALES, MGMT, the router''s .10.1) is local and ARPs for them directly in VLAN 20, where nobody has those addresses. Set 255.255.255.0: `ipconfig 192.168.20.21 255.255.255.0 192.168.20.1`.'
+  cause: PC2 was typed with the mask 255.255.0.0 instead of 255.255.255.0. For every destination in 192.168.0.0/16 (SALES 192.168.10.0/24, MGMT 192.168.99.0/24, R1's own 192.168.10.1) PC2 decides "same subnet", does not use its gateway and sends an ARP request into VLAN 20. Nobody there owns those addresses and R1 does not proxy-ARP, so the ARP fails. The server 10.2.2.10 and the internet-side networks are outside the /16, so they go via the gateway and work. Pings from SALES to PC2 fail too. The request reaches PC2 through R1, but PC2 treats the SALES source as local and ARPs for it directly instead of sending the reply to its gateway.
+  find: '`ipconfig` on PC2 shows 255.255.0.0 where PC4 shows 255.255.255.0. `arp -a` shows incomplete or missing entries for 192.168.10.x instead of the gateway MAC, and a walk of a ping from PC2 to 192.168.10.11 shows PC2 ARPing for the destination directly instead of the gateway. The rule to remember: it works for 10.2.2.10 because that address is off-subnet even with the wrong mask; it fails for the addresses the wrong mask swallows. Without the hardening (proxy ARP on R1 by default) the symptom would be masked.'
+  solution:
+    PC2: [ipconfig 192.168.20.21 255.255.255.0 192.168.20.1]
+  walk: {from: PC2, to: 192.168.10.11}
+- id: acl-wrong-interface
+  module: ch09-acl
+  title: Engineering lost the server after the security change
+  level: medium
+  minutes: 20
+  lab: campus
+  start: R1
+  ticket: |
+    **From:** Priya (Engineering lead)
+    **Subject:** ENG cannot reach anything since yesterday's change window
+
+    Security asked for Engineering (192.168.20.0/24) to be kept out of the Sales network (192.168.10.0/24). The network team added an access list on R1 yesterday evening. Now our engineers can no longer open the intranet or the build server at 10.2.2.10, and even pinging our default gateway 192.168.20.1 fails. Sales is working normally. The requirement to block ENG from Sales still stands, we just need the server back.
+  baseCheck: false
+  config:
+    R1:
+    - access-list 10 deny 192.168.20.0 0.0.0.255
+    - access-list 10 permit any
+    - interface g0/0.20
+    - ip access-group 10 in
+  checks:
+  - {node: PC2, command: ping 10.2.2.10, expect: 'Received = [1-4]', label: ENG (PC2) reaches the server again}
+  - {node: PC4, command: 'curl http://www.corp.local', expect: It works, label: ENG (PC4) opens the intranet}
+  - {node: PC2, command: ping 192.168.10.11, expect: 'Received = 0', label: ENG still cannot reach SALES}
+  - {node: PC1, command: ping 10.2.2.10, expect: 'Received = [1-4]', label: SALES still reaches the server}
+  - {node: R1, command: show ip interface g0/0.10, expect: 'Outgoing access list is (?!not set)\S', label: The filter is still applied, on the SALES side}
+  - {node: R1, command: show ip interface g0/0.20, expect: 'Inbound  access list is not set', label: The ENG interface is no longer filtered inbound}
+  hints:
+  - The ACL does what it says, it is the place where it was applied that hurts. Which traffic does the ACL see where it is attached, and which traffic should it see?
+  - '`show ip interface g0/0.20` and `show access-lists` on R1: on which interface and in which direction is ACL 10 applied, and how many packets does the deny line match? Remember the rule of thumb: a standard ACL filters on the source only, so place it as close to the destination as possible.'
+  - 'ACL 10 is applied inbound on g0/0.20, where it drops everything coming from ENG, to every destination. Remove it there (`no ip access-group 10 in`) and apply it outbound toward SALES: `interface g0/0.10`, `ip access-group 10 out`.'
+  cause: Standard ACL 10 (deny 192.168.20.0/24, permit any) is applied inbound on the ENG gateway subinterface g0/0.20. A standard ACL can only match the source, so on that interface it drops every packet from ENG, including those for the server and for R1 itself. It should be placed as close to the destination as possible, outbound on the SALES subinterface g0/0.10, where only ENG traffic going into SALES is dropped.
+  find: '`show ip interface g0/0.20` shows the inbound ACL, and `show access-lists` shows the match counter of the deny line growing with every ping from PC2. A walk of a ping from PC2 to 10.2.2.10 stops at R1 with the ACL as the reason. Reading the ACL tells you it cannot tell destinations apart (standard ACL, source only), so the filter has to sit on the interface toward the protected network.'
+  solution:
+    R1: [configure terminal, interface g0/0.20, no ip access-group 10 in, interface g0/0.10, ip access-group 10 out, end]
+  walk: {from: PC2, to: 10.2.2.10}
+- id: hsrp-vip-mismatch
+  module: ch08-fhrp
+  title: Gateway gone while R1 is in maintenance
+  level: medium
+  minutes: 20
+  lab: hsrp-lab
+  start: R2
+  ticket: |
+    **From:** NOC
+    **Subject:** P2: users on the 192.168.1.0/24 LAN lost their default gateway
+
+    R1 was taken out of service for planned maintenance at 22:00 and its LAN port was shut down on purpose; it has to stay down until the engineer is finished. We were told R2 would carry the traffic through the redundant gateway 192.168.1.254. Instead PC1 and PC2 cannot reach the server 10.9.9.9 and their ARP cache has no entry for 192.168.1.254. R2 itself is up and its uplink to CORE is fine.
+  baseCheck: false
+  config:
+    R1:
+    - interface g0/0
+    - standby 1 ip 192.168.1.254
+    - standby 1 priority 110
+    - standby 1 preempt
+    - shutdown
+    R2:
+    - interface g0/0
+    - standby 2 ip 192.168.1.253
+  checks:
+  - {node: PC1, command: ping 10.9.9.9, expect: 'Received = [1-4]', label: PC1 reaches the server through the redundant gateway}
+  - {node: PC2, command: ping 10.9.9.9, expect: 'Received = [1-4]', label: PC2 reaches the server}
+  - {node: R2, command: show standby brief, expect: 'Gi0/0\s+1\s+\d+\s+Active\s+local\s+\S+\s+192\.168\.1\.254', label: R2 is the active router of group 1 for 192.168.1.254}
+  - {node: R1, command: show ip interface brief, expect: 'GigabitEthernet0/0\s+192\.168\.1\.1\s+YES manual administratively down', label: R1's LAN port is still shut (maintenance continues)}
+  hints:
+  - A virtual gateway only works if the routers agree on the group. Is R2 actually answering for the address the PCs use?
+  - '`show standby brief` on R2 (and on R1 if you like): compare the group number and the Virtual IP with what the PCs have configured as their gateway.'
+  - 'R2 is in HSRP group 2 with virtual IP 192.168.1.253, so it never answers ARP for 192.168.1.254. On R2 interface g0/0: `no standby 2 ip`, `standby 1 ip 192.168.1.254`. Do not touch R1.'
+  cause: R2 was configured with the wrong group and the wrong virtual IP, `standby 2 ip 192.168.1.253`, while R1 has group 1 with 192.168.1.254 (the address the PCs use as gateway). With R1 shut the two never form a group anyway, but R2 happily becomes Active in its own group 2 for .253, so nothing owns 192.168.1.254 and the PCs' ARP requests for their gateway go unanswered.
+  find: '`show standby brief` on R2 shows Grp 2, Active local and Virtual IP 192.168.1.253, whereas the PCs are configured for .254 and R1 (`show running-config interface g0/0`, `show standby brief`) is in Grp 1 with .254. `arp -a` on a PC has no entry for 192.168.1.254. A walk of a ping from PC1 to 10.9.9.9 shows the ARP request for the gateway reaching R2 and being ignored.'
+  solution:
+    R2: [configure terminal, interface g0/0, no standby 2 ip, standby 1 ip 192.168.1.254, end]
+  walk: {from: PC1, to: 10.9.9.9}
+- id: nat-inside-outside-swapped
+  module: ch08-nat
+  title: HQ users have no internet but the branch does
+  level: medium
+  minutes: 15
+  lab: wan
+  start: HQ
+  ticket: |
+    **From:** Helpdesk
+    **Subject:** P2: headquarters has no internet, branch office is fine
+
+    All HQ users (PC1, PC2) lost internet access after a cabling and port clean-up on the HQ router last night. They can still ping their gateway 192.168.1.1 and the branch PC3 (192.168.2.10), but pinging 8.8.8.8 and opening www.example.com fails. The branch office users behind BR report that their internet works as usual. The ISP says the line is up and sees traffic arriving from us.
+  config:
+    HQ:
+    - interface g0/0
+    - no ip nat inside
+    - ip nat outside
+  checks:
+  - {node: PC1, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: HQ users (PC1) reach the internet}
+  - {node: PC2, command: 'curl http://www.example.com', expect: It works, label: HQ users (PC2) open www.example.com}
+  - {node: PC3, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: The branch (PC3) still reaches the internet}
+  - {node: HQ, command: show ip nat statistics, expect: 'Outside interfaces:\s+GigabitEthernet0/1\s+Inside interfaces:\s+GigabitEthernet0/0', label: Only G0/1 (to the ISP) is the outside interface}
+  hints:
+  - The ISP sees our traffic but does not answer. What must the ISP see as the source address of packets coming from private LANs?
+  - '`show ip nat statistics` and `show ip nat translations` on HQ: which interfaces are listed as inside and outside, and are there translations for 192.168.1.x?'
+  - 'G0/0 (the HQ LAN) is marked `ip nat outside` and has no translations. Under interface g0/0 put `no ip nat outside` and `ip nat inside`.'
+  cause: The HQ LAN interface g0/0 carries `ip nat outside` instead of `ip nat inside`. Traffic from PC1 and PC2 enters an outside interface and leaves another outside interface (g0/1), so NAT never translates it; packets reach the ISP with a private source address 192.168.1.x, which the ISP cannot route back. BR traffic enters g0/2 (inside) and leaves g0/1 (outside), so it is still translated, which is why the branch works.
+  find: '`show ip nat statistics` lists G0/0 and G0/1 as outside and only G0/2 as inside, and `show ip nat translations` shows entries only for 192.168.2.10, never for 192.168.1.x. A walk of a ping from PC1 to 8.8.8.8 shows HQ routing the packet out G0/1 without translating its source address, and the reply dying at the ISP, which has no route for 192.168.1.10. NAT needs one inside and one outside interface on the path of a packet.'
+  solution:
+    HQ: [configure terminal, interface g0/0, no ip nat outside, ip nat inside, end]
+  walk: {from: PC1, to: 8.8.8.8}
+- id: acl-blocks-dns-replies
+  module: ch09-acl
+  title: Websites work by IP address but not by name
+  level: hard
+  minutes: 25
+  lab: wan
+  start: HQ
+  ticket: |
+    **From:** Anna (HQ office)
+    **Subject:** Internet is half broken since the firewall hardening
+
+    After the security team locked down the internet-facing router (HQ) this weekend, browsing is strange. If I type http://8.8.8.8 into the browser the test page opens and ping 8.8.8.8 works. But www.example.com says the server cannot be found, and so do all other site names, for everybody at HQ and the branch. Our DNS server setting is unchanged. Security wants the new inbound filter on the internet link to stay, so please do not just remove it.
+  baseCheck: false
+  config:
+    HQ:
+    - ip access-list extended FROM-INTERNET
+    - permit tcp any any established
+    - permit icmp any any
+    - exit
+    - interface g0/1
+    - ip access-group FROM-INTERNET in
+  checks:
+  - {node: PC1, command: nslookup www.example.com, expect: 'Address:\s+8\.8\.8\.8\s*\n+Name:\s+www\.example\.com', label: PC1 resolves www.example.com}
+  - {node: PC1, command: 'curl http://www.example.com', expect: It works, label: PC1 opens www.example.com by name}
+  - {node: PC3, command: 'curl http://www.example.com', expect: It works, label: The branch (PC3) opens www.example.com by name}
+  - {node: HQ, command: show ip interface g0/1, expect: 'Inbound  access list is FROM-INTERNET', label: The inbound filter is still applied to the internet link}
+  - {node: HQ, command: show access-lists, expect: 'permit (ip|udp|tcp) any any\s*(\(\d+ matches?\))?\s*$', absent: true, label: The filter was not simply opened to everything}
+  hints:
+  - Names fail but addresses work, so the data path is fine. What protocol and transport does a name lookup use, and which direction does its answer travel in?
+  - '`show access-lists` on HQ: look at which lines match and what is missing. The DNS request goes out and the server answers back in through the filter you applied on g0/1.'
+  - 'The inbound ACL only permits TCP established and ICMP, so the UDP reply from the DNS server (source port 53) is dropped. Add to FROM-INTERNET: `permit udp host 8.8.8.8 eq domain any` (replies from the DNS server only), keeping the interface binding.'
+  cause: The inbound ACL FROM-INTERNET on HQ's G0/1 permits only TCP established and ICMP. DNS queries from the LANs go out as UDP to port 53; the replies come back inbound as UDP with source port 53, which neither line matches, so the implicit deny drops them. TCP traffic (curl to 8.8.8.8) works because the replies of a connection have the ACK bit set, and ICMP is permitted as a whole.
+  find: '`ping 8.8.8.8` and `curl http://8.8.8.8` work, `nslookup www.example.com` times out. `show ip interface g0/1` shows the inbound ACL, and `show access-lists` shows ACL FROM-INTERNET with TCP established and ICMP only, and the implicit deny hides the dropped UDP/53 replies. Because the ACL is evaluated before NAT on the way in, the reply to match is from 8.8.8.8 port 53 to the public address; a walk of a DNS lookup from PC1 shows the UDP reply stopping at G0/1 with the ACL as the reason.'
+  solution:
+    HQ: [configure terminal, ip access-list extended FROM-INTERNET, permit udp host 8.8.8.8 eq domain any, end]
+  walk: {from: PC1, to: www.example.com, kind: dns}

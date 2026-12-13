@@ -1,5 +1,6 @@
 import Fastify from 'fastify';
-import { devFiles, devHttp, devSave, devSsh, simDefs, simWalk, wlcApply, wlcView } from './sim/labs.js';
+import { IncidentError, checkIncident, giveUp, incidentSummary, listIncidents, nextHint, startIncident } from './practice/incidents.js';
+import { devFiles, devHttp, devSave, devSsh, incidentDefs, simDefs, simWalk, wlcApply, wlcView } from './sim/labs.js';
 import websocket from '@fastify/websocket';
 import fastifyStatic from '@fastify/static';
 import { existsSync } from 'node:fs';
@@ -335,6 +336,46 @@ app.post<{ Params: { id: string }; Body: { hop: number; guesses: Record<string, 
   },
 );
 
+const incidentStart = (id: string) => incidentDefs().get(id)?.start;
+
+// Incidents (SadServers-style): list per module, start (builds the broken lab), check, hint, give up, close.
+app.get<{ Params: { module: string } }>('/api/course/modules/:module/incidents', async (req) => ({ incidents: listIncidents(req.params.module) }));
+app.get('/api/incidents/summary', async () => incidentSummary());
+app.post<{ Params: { id: string; action: string }; Body: { incident?: string } }>('/api/sessions/:id/incidents/:action', async (req, reply) => {
+  const { id, action } = req.params;
+  if (!store.getSession(id)) return reply.code(404).send({ error: 'Not found' });
+  const pane = store.getPane(id);
+  try {
+    if (action === 'start') {
+      if (typeof req.body?.incident !== 'string') return reply.code(400).send({ error: 'incident is required' });
+      const inc = startIncident(req.body.incident);
+      const info = await getLab(inc.lab);
+      const d = simDefs().get(inc.lab)!;
+      const start = incidentStart(inc.id) ?? Object.keys(d.devices)[0];
+      pane.incident = inc;
+      pane.lab = { id: inc.lab, title: info?.meta.title ?? d.title, node: start, deployedAt: Date.now() };
+      if (d.topology) pane.topology = d.topology;
+      pane.trace = undefined;
+      pane.activeTab = 'lab';
+    } else {
+      if (!pane.incident) return reply.code(400).send({ error: 'No incident is running.' });
+      if (action === 'check') pane.incident = await checkIncident(pane.incident);
+      else if (action === 'hint') pane.incident = nextHint(pane.incident);
+      else if (action === 'giveup') pane.incident = giveUp(pane.incident);
+      else if (action === 'close') {
+        pane.incident = undefined;
+        pane.activeTab = 'incidents';
+      } else return reply.code(404).send({ error: 'Unknown action' });
+    }
+  } catch (e) {
+    if (e instanceof IncidentError) return reply.code(e.status).send({ error: e.message });
+    throw e;
+  }
+  store.savePane(id, pane);
+  broadcast(id)({ type: 'pane', pane: publicPane(pane) });
+  return { ok: true, incident: pane.incident ?? null };
+});
+
 // Packet walk: send one packet through the running simulator lab and show every step on the lab's map.
 app.post<{ Params: { id: string }; Body: { from?: string; to?: string; kind?: string; port?: number; clear?: boolean; predict?: boolean } }>(
   '/api/sessions/:id/lab/walk',
@@ -372,7 +413,7 @@ app.post<{ Params: { id: string } }>('/api/sessions/:id/stop', async (req) => {
 app.post<{ Params: { id: string }; Body: Partial<Pick<PaneState, 'activeTab' | 'activeDiagram' | 'hop' | 'view'>> & { labNode?: string; dismissQuestion?: boolean; dismissPlan?: boolean } }>('/api/sessions/:id/pane', async (req, reply) => {
   if (!store.getSession(req.params.id)) return reply.code(404).send({ error: 'Not found' });
   const b = req.body ?? {};
-  const tabs = ['read', 'board', 'topology', 'diagrams', 'progress', 'lab', 'practice', 'build'];
+  const tabs = ['read', 'board', 'topology', 'diagrams', 'progress', 'lab', 'practice', 'build', 'incidents'];
   const views = ['physical', 'l2', 'l3', 'ospf'];
   if (b.activeTab !== undefined && !tabs.includes(b.activeTab)) return reply.code(400).send({ error: 'bad tab' });
   if (b.view !== undefined && !views.includes(b.view)) return reply.code(400).send({ error: 'bad view' });
