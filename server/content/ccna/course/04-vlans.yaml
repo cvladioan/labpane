@@ -1372,10 +1372,10 @@ modules:
   lesson: 4
   objectives: [Configure LACP and static EtherChannels and know which mode pairs work, List what must match for members to bundle, Use CDP and LLDP to discover neighbours]
   generators:
-  - {type: etherchannel-modes, cap: 10}
-  - {type: etherchannel-summary, cap: 10}
-  - {type: ts-etherchannel, cap: 10}
-  - {type: cdp-lldp-read, cap: 8}
+  - {type: etherchannel-modes, cap: 15}
+  - {type: etherchannel-summary, cap: 15}
+  - {type: ts-etherchannel, cap: 14}
+  - {type: cdp-lldp-read, cap: 12}
   target: 100
   items:
   - id: xt1
@@ -1687,3 +1687,119 @@ modules:
       notes: ['', CDP reports what the neighbour itself advertises; it is reliable., CDP is the tool that just found the error., 'The columns are fixed: Local is yours, Port ID is the neighbour''s.']
       explain: A wrong cable or diagram means the far port may have the wrong VLAN or trunk config. CDP is how you catch it.
     explain: CDP/LLDP are the quickest way to verify cabling against documentation before you blame the configuration.
+  - id: u1
+    type: short
+    level: 3
+    shape: explain
+    read: Config
+    prompt: "```\nSW1# show etherchannel summary\nFlags:  D - down        P - bundled in port-channel\n        I - stand-alone s - suspended\n        S - Layer2      U - in use\nGroup  Port-channel  Protocol    Ports\n------+-------------+-----------+---------------------------\n1      Po1(SU)         LACP      Gi0/1(P)    Gi0/2(P)    Gi0/3(s)\n2      Po2(SD)         PAgP      Gi0/5(I)    Gi0/6(I)\n```"
+    parts:
+    - type: short
+      kind: number
+      prompt: How many links carry traffic in Po1?
+      answer: ['2']
+      explain: Gi0/1 and Gi0/2 are (P) bundled. Gi0/3 is (s) suspended.
+    - type: short
+      prompt: 'What usually suspends a member like Gi0/3? (one word: its settings do not ...)'
+      answer: [match]
+      explain: Suspended means its config (speed, duplex, VLANs, trunk mode) does not match the other members.
+    - type: short
+      prompt: Po2 is SD with members (I). Did PAgP negotiate with the other side? (yes or no)
+      answer: ['no']
+      explain: 'Stand-alone (I) means no partner answered: the far side may be auto/auto, LACP, or not configured.'
+    - type: short
+      prompt: Is Po1 layer 2 or layer 3? (as the flags show)
+      answer: [layer 2, l2, '2', layer2]
+      explain: S = Layer2. A layer 3 bundle would show R.
+  - id: u2
+    type: short
+    level: 4
+    shape: diagnose
+    read: Negotiation modes
+    prompt: For each pair of modes, will the bundle form? (yes or no)
+    parts:
+    - type: short
+      prompt: active + passive
+      answer: ['yes']
+      explain: 'LACP forms: the active side sends LACPDUs and the passive side answers them.'
+    - type: short
+      prompt: passive + passive
+      answer: ['no']
+      explain: 'Both sides only answer and never start, so no LACPDU is ever sent: no bundle.'
+    - type: short
+      prompt: desirable + auto
+      answer: ['yes']
+      explain: 'PAgP forms: the desirable side starts negotiation and the auto side answers.'
+    - type: short
+      prompt: active + desirable
+      answer: ['no']
+      explain: LACP and PAgP do not talk to each other.
+    - type: short
+      prompt: on + active
+      answer: ['no']
+      explain: on sends no negotiation; active waits for LACP replies that never come.
+  - id: u3
+    type: short
+    level: 3
+    shape: build
+    read: Config
+    prompt: Bundle SW1 Gi0/1-2 into an LACP trunk Po1 (SW1 starts negotiation). One command each.
+    parts:
+    - type: short
+      prompt: Select both ports
+      answer: [interface range gi0/1-2, interface range gi0/1 - 2, interface range gigabitethernet0/1-2, interface range gigabitethernet0/1 - 2]
+      explain: interface range applies the same config to both members.
+    - type: short
+      prompt: Join group 1 with LACP, actively
+      answer: [channel-group 1 mode active]
+      explain: active starts LACP; the other side can be active or passive.
+    - type: short
+      prompt: Enter the logical interface
+      answer: [interface port-channel 1, interface po1, interface port-channel1]
+      explain: Trunk settings go on the port-channel so all members inherit them.
+    - type: short
+      prompt: Make it a trunk
+      answer: [switchport mode trunk]
+      explain: Configured on Po1, it is applied to every member.
+  - id: u4
+    type: short
+    level: 4
+    shape: diagnose
+    read: Load balancing
+    prompt: "One backup server (10.1.1.50) sends all its traffic to one storage box (10.2.2.60) over a 4 x 1 Gbps EtherChannel. It never goes above 1 Gbps.\n\n```\nSW1# show etherchannel load-balance\nEtherChannel Load-Balancing Configuration:\n        src-mac\n```"
+    parts:
+    - type: short
+      prompt: Why does it use only one link? (the hash input is always the ...)
+      answer: [same, the same, same mac, same source mac]
+      explain: src-mac hashes one source MAC to one link. One server = one MAC = one link.
+    - type: short
+      prompt: Type the global command that also uses ports in the hash.
+      answer: [port-channel load-balance src-dst-port, port-channel load-balance src-dst-mixed-ip-port]
+      explain: Hashing on L4 ports spreads different TCP sessions over different links (if the platform supports it).
+    - type: short
+      prompt: Can a single TCP flow ever exceed 1 Gbps on this bundle? (yes or no)
+      answer: ['no']
+      explain: Each flow is hashed to one member link to keep packets in order, so one flow is capped at one link's speed.
+  - id: u5
+    type: short
+    level: 3
+    shape: compare
+    read: CDP and LLDP
+    prompt: For each fact, type CDP or LLDP.
+    parts:
+    - type: short
+      prompt: IEEE 802.1AB open standard
+      answer: [lldp]
+      explain: LLDP is IEEE 802.1AB, the vendor-neutral standard; CDP is Cisco-only.
+    - type: short
+      prompt: On by default on Cisco devices
+      answer: [cdp]
+      explain: CDP runs by default; LLDP must be turned on with lldp run.
+    - type: short
+      prompt: Default advertisement interval 60 s, holdtime 180 s
+      answer: [cdp]
+      explain: CDP timers are 60/180; LLDP uses 30/120.
+    - type: short
+      prompt: Turned on per interface with "transmit" and "receive"
+      answer: [lldp]
+      explain: lldp transmit / lldp receive control LLDP per interface.
