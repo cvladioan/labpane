@@ -1928,7 +1928,7 @@ modules:
   lesson: 2
   objectives: [Decide whether a destination is local or remote from IP and mask, Know who the host ARPs for in each case and what the ARP request/reply look like, Read an ARP cache]
   generators:
-  - {type: arp-process, cap: 15}
+  - {type: arp-process, cap: 20}
   items:
   - id: xt1
     type: multi
@@ -2240,6 +2240,103 @@ modules:
     prompt: PC1 (192.168.1.10/24, gateway 192.168.1.1, empty ARP cache) sends a packet to 172.16.0.10. Put the steps in order.
     steps: [PC1 sees 172.16.0.10 is outside 192.168.1.0/24, PC1 decides to send it to the gateway 192.168.1.1, PC1 broadcasts an ARP request for 192.168.1.1, R1 replies with its MAC, 'PC1 sends the frame to R1''s MAC, with destination IP 172.16.0.10']
     explain: The mask decides local or remote first; only then does PC1 know whose MAC it needs. The IP destination never changes, only the frame is addressed to the gateway.
+  - id: u1
+    type: short
+    level: 3
+    shape: predict
+    read: Local or remote?
+    prompt: 'PC1: 192.168.5.20/24, gateway 192.168.5.1, empty ARP cache. For each destination, which IP does PC1 ARP for?'
+    parts:
+    - type: short
+      kind: ip
+      prompt: PC1 pings 192.168.5.77
+      answer: [192.168.5.77]
+      explain: Same /24 (192.168.5.x), so PC1 ARPs for the host itself.
+    - type: short
+      kind: ip
+      prompt: PC1 pings 192.168.6.77
+      answer: [192.168.5.1]
+      explain: 192.168.6.x is another subnet, so PC1 ARPs for its gateway.
+    - type: short
+      kind: ip
+      prompt: PC1 pings 8.8.8.8 right after, with the gateway already in its cache
+      answer: [none, nothing, no arp]
+      explain: It already has the gateway's MAC, so no ARP is needed. Every remote destination uses the same gateway MAC.
+  - id: u2
+    type: short
+    level: 3
+    shape: explain
+    read: What ARP looks like
+    prompt: 'A capture shows an ARP request: sender 10.1.1.10 / 0050.0000.0010, target 10.1.1.1 / 0000.0000.0000, Ethernet destination ffff.ffff.ffff.'
+    parts:
+    - type: short
+      prompt: 'Why is the target MAC all zeros? (one word: it is ...)'
+      answer: [unknown, not known, the unknown]
+      explain: The sender does not know the target MAC yet; that is what the request asks for.
+    - type: short
+      prompt: Who sends the reply? (IP)
+      kind: ip
+      answer: [10.1.1.1]
+      explain: Only the device that owns 10.1.1.1 answers.
+    - type: short
+      prompt: Is the reply broadcast or unicast?
+      answer: [unicast]
+      explain: The owner already learned the sender's MAC from the request, so it replies straight to 0050.0000.0010.
+  - id: u3
+    type: short
+    level: 4
+    shape: diagnose
+    read: Reading `show ip arp`
+    prompt: '```
+
+      R1# show ip arp
+
+      Protocol  Address          Age (min)  Hardware Addr   Type   Interface
+
+      Internet  10.1.1.1                -   00aa.0000.0001  ARPA   GigabitEthernet0/0
+
+      Internet  10.1.1.50               0   Incomplete      ARPA
+
+      Internet  10.1.1.60               2   0050.7966.6860  ARPA   GigabitEthernet0/0
+
+      ```
+
+      Users report the server 10.1.1.50 is down.'
+    parts:
+    - type: short
+      prompt: Did R1 get an ARP reply from 10.1.1.50? (yes or no)
+      answer: ['no']
+      explain: Incomplete means the request went out but no reply came back.
+    - type: mcq
+      prompt: What is the most likely cause?
+      options: [The server is off or not connected to this LAN, R1's interface is shut down, R1 has no route to 10.1.1.0, The server is in a different subnet with a wrong gateway]
+      answer: 0
+      notes: ['', 'R1 learned 10.1.1.60 a moment ago on G0/0, so the interface works.', 10.1.1.0 is R1's own connected network., 'Even with a wrong gateway, the server would still answer ARP for its own IP.']
+      explain: R1 can ARP on G0/0 (10.1.1.60 answered). No answer from .50 = the server is down, unplugged, or not in this VLAN.
+    - type: short
+      prompt: Which entry is R1's own interface? (IP)
+      kind: ip
+      answer: [10.1.1.1]
+      explain: 'Age "-" with R1''s own MAC: its own address never ages.'
+  - id: u4
+    type: short
+    level: 4
+    shape: diagnose
+    read: Also on the exam
+    prompt: After a router swap (same IP 10.5.5.1, new hardware), PCs that were on during the swap cannot reach the Internet for a long time. Freshly booted PCs work.
+    parts:
+    - type: short
+      prompt: 'What do the old PCs still have in their ARP cache for 10.5.5.1? (one word: the ... MAC)'
+      answer: [old, the old mac, old mac, previous, stale]
+      explain: They cached the old router's MAC, which no longer exists on the LAN.
+    - type: short
+      prompt: What can the new router send to update every cache at once? (two words)
+      answer: [gratuitous arp, garp]
+      explain: A gratuitous ARP announces "10.5.5.1 is at my MAC" to all hosts, so they update their caches at once.
+    - type: short
+      prompt: Which Windows command clears a PC's ARP cache by hand?
+      answer: [arp -d, arp -d *, netsh interface ip delete arpcache]
+      explain: arp -d * (as administrator) clears the cache; the next packet triggers a fresh ARP.
 - id: ch01-tcpudp
   title: TCP, UDP and port numbers
   topology: ccna-reference
