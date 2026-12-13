@@ -568,8 +568,9 @@ modules:
   lesson: 3
   objectives: [Configure trunks and allowed VLAN lists, Explain tagging and the native VLAN, 'Diagnose trunk mismatches (mode, native, allowed list)']
   generators:
-  - {type: trunk-pass, cap: 24}
-  - {type: ts-vlan-trunk, cap: 10}
+  - {type: trunk-pass, cap: 30}
+  - {type: ts-vlan-trunk, cap: 14}
+  - {type: mac-forward, cap: 10}
   items:
   - id: xt1
     type: match
@@ -823,6 +824,148 @@ modules:
       answer: [switchport mode trunk]
       explain: Make SW2 a trunk too (and match native VLAN and allowed list). Then VLAN 10 and 20 frames cross tagged.
     explain: 'Mode mismatches cause odd half-working links: check `show interfaces trunk` on both ends, not just one.'
+  - id: u1
+    type: short
+    level: 3
+    shape: explain
+    read: show interfaces trunk
+    prompt: '```
+
+      SW1# show interfaces trunk
+
+      Port        Mode         Encapsulation  Status        Native vlan
+
+      Gi0/1       on           802.1q         trunking      99
+
+      Gi0/2       desirable    802.1q         trunking      1
+
+      Port        Vlans allowed on trunk
+
+      Gi0/1       10,20,30,99
+
+      Gi0/2       1-4094
+
+      Port        Vlans allowed and active in management domain
+
+      Gi0/1       10,20,99
+
+      Gi0/2       1,10,20,99
+
+      Port        Vlans in spanning tree forwarding state and not pruned
+
+      Gi0/1       10,20,99
+
+      Gi0/2       1,10
+
+      ```'
+    parts:
+    - type: short
+      prompt: VLAN 30 is allowed on Gi0/1 but not active. Why? It does not ... on SW1 (one word)
+      answer: [exist]
+      explain: Allowed-and-active lists only VLANs that exist in SW1's VLAN database. VLAN 30 was never created.
+    - type: short
+      prompt: Which port was configured with switchport mode trunk? (e.g. gi0/1)
+      answer: [gi0/1, gigabitethernet0/1, g0/1]
+      explain: Mode "on" = static trunk (switchport mode trunk). Gi0/2 is negotiating with DTP (desirable).
+    - type: short
+      prompt: VLAN 20 is active on Gi0/2 but not in the last list. Name one reason. (one word)
+      answer: [blocking, stp, blocked, pruned, pruning]
+      explain: The last list shows VLANs forwarding and not pruned. VLAN 20 is blocked by STP on Gi0/2 (or pruned by VTP).
+    - type: short
+      prompt: Do the native VLANs on Gi0/1 and Gi0/2 need to match each other? (yes or no)
+      answer: ['no']
+      explain: They are different links. The native VLAN must match on both ends of the same link, not between links.
+  - id: u2
+    type: short
+    level: 4
+    shape: diagnose
+    read: The native VLAN
+    prompt: '```
+
+      %CDP-4-NATIVE_VLAN_MISMATCH: Native VLAN mismatch discovered on GigabitEthernet0/1 (99), with SW2 GigabitEthernet0/1 (1).
+
+      ```'
+    parts:
+    - type: short
+      kind: number
+      prompt: Which native VLAN does SW1 use on Gi0/1?
+      answer: ['99']
+      explain: 'The first number in brackets is the local side: SW1 uses 99, SW2 uses 1.'
+    - type: short
+      prompt: Untagged frames SW1 sends in VLAN 99 land in which VLAN on SW2?
+      kind: number
+      answer: ['1']
+      explain: 'SW2 puts untagged frames in its own native VLAN, 1: traffic leaks between VLANs 99 and 1.'
+    - type: short
+      prompt: Type the interface command on SW2 Gi0/1 that fixes it.
+      answer: [switchport trunk native vlan 99]
+      explain: Both ends must use the same native VLAN.
+  - id: u3
+    type: short
+    level: 3
+    shape: predict
+    read: DTP modes
+    prompt: For each pair of DTP modes, does the link become a trunk? (yes or no)
+    parts:
+    - type: short
+      prompt: dynamic auto + dynamic auto
+      answer: ['no']
+      explain: 'Both sides wait for the other to ask: the link stays access.'
+    - type: short
+      prompt: dynamic desirable + dynamic auto
+      answer: ['yes']
+      explain: 'Desirable actively asks, auto agrees: trunk.'
+    - type: short
+      prompt: trunk + dynamic auto
+      answer: ['yes']
+      explain: 'Mode trunk sends DTP; auto agrees: trunk.'
+    - type: short
+      prompt: trunk + access
+      answer: ['no']
+      explain: 'The access side never trunks: a mismatched link that should be fixed.'
+  - id: u4
+    type: short
+    level: 3
+    shape: build
+    read: Config
+    prompt: Make SW1 Gi0/24 a secure static trunk. One command each.
+    parts:
+    - type: short
+      prompt: Static trunk mode
+      answer: [switchport mode trunk]
+      explain: switchport mode trunk makes the port a trunk all the time, whatever the other side says.
+    - type: short
+      prompt: Turn off DTP
+      answer: [switchport nonegotiate]
+      explain: nonegotiate stops sending DTP frames, so no one can negotiate a trunk with this port.
+    - type: short
+      prompt: Native VLAN 999 (unused)
+      answer: [switchport trunk native vlan 999]
+      explain: An unused native VLAN limits double-tagging attacks.
+    - type: short
+      prompt: Carry only VLANs 10, 20 and 30
+      answer: [switchport trunk allowed vlan 10, 20, 30]
+      explain: Pruning the allowed list stops unneeded VLANs (and their broadcasts) crossing the link.
+  - id: u5
+    type: short
+    level: 4
+    shape: diagnose
+    read: Double tagging (VLAN hopping)
+    prompt: 'An attacker on an access port in VLAN 1 sends a frame with two 802.1Q tags: outer 1, inner 20. The trunk''s native VLAN is 1.'
+    parts:
+    - type: short
+      prompt: Which tag does the first switch remove? (outer or inner)
+      answer: [outer]
+      explain: The frame arrived in VLAN 1, the native VLAN, so the switch strips the outer tag before sending it untagged on the trunk.
+    - type: short
+      kind: number
+      prompt: Which VLAN does the next switch put it in?
+      answer: ['20']
+      explain: The next switch sees the remaining tag, 20, and delivers the frame into VLAN 20.
+    - type: short
+      prompt: Can the victim reply to the attacker this way? (yes or no)
+      answer: ['no']
+      explain: 'Double tagging is one-way: replies go back in VLAN 20 normally and never reach the attacker in VLAN 1.'
 - id: ch04-intervlan
   title: Inter-VLAN routing (ROAS and SVIs)
   topology: ccna-reference
