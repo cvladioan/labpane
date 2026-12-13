@@ -302,13 +302,47 @@
       explain: "ip nat inside. Direction matters: translation happens inside to outside. Swapped, the LAN traffic never matches."
   id: bank6
   source: ts-nat
+- type: mcq
+  prompt: PCs in VLAN 100 use 10.100.0.1 (R1's real IP) as gateway; when R1 fails they lose access although R2 takes over HSRP.
+  options: &a13
+    - "The virtual IPs differ: both routers must use the same virtual IP"
+    - Preempt is not configured on R1
+    - The HSRP versions differ, so they do not see each other
+    - Hosts must use the virtual IP as their default gateway, not a router's real IP
+  answer: 3
+  explain: "Only the virtual IP moves to the new Active router. A real address dies with its router. The evidence: PCs pointing at a router's real address."
+  tags:
+    - fhrp
+  level: 4
+  notes: &a14
+    - If it were this, you would see different standby ... ip addresses. Look again at the evidence.
+    - If it were this, you would see the higher-priority router staying Standby after it returns. Look again at the evidence.
+    - If it were this, you would see standby version 2 on one router only. Look again at the evidence.
+    - ""
+  shape: diagnose
+  concept: ts-fhrp
+  parts:
+    - type: mcq
+      prompt: What is the most likely cause?
+      options: *a13
+      answer: 3
+      notes: *a14
+      explain: "Only the virtual IP moves to the new Active router. A real address dies with its router. The evidence: PCs pointing at a router's real address."
+    - type: short
+      kind: text
+      prompt: The virtual IP is 10.100.0.254. Which DHCP pool command gives the PCs the right gateway?
+      answer:
+        - default-router 10.100.0.254
+      explain: default-router 10.100.0.254. Only the virtual IP moves to the new Active router. A real address dies with its router.
+  id: bank7
+  source: ts-fhrp
 - type: match
   prompt: |-
     PC1 **192.168.57.80** (MAC 1b8f.ce27.9f26), gateway R1 G0/0 **192.168.57.1** (MAC 9ed0.e1c8.064c).
     R1 G0/1 **10.0.12.1** (MAC e182.2ea0.4375) links to R2 G0/1 **10.0.12.2** (MAC 0d88.18e5.5399).
     R2 G0/0 **192.168.157.1** (MAC 8858.2356.6cdf) is the gateway for SRV **192.168.157.87** (MAC 7d76.b9f1.0eae).
     All ARP caches are already full. PC1 sends a ping to SRV with TTL 128.
-  pairs: &a13
+  pairs: &a15
     - - Source MAC
       - 1b8f.ce27.9f26
     - - Destination MAC
@@ -321,7 +355,7 @@
   parts:
     - type: match
       prompt: On the link **PC1 to R1**, what is in each header field?
-      pairs: *a13
+      pairs: *a15
       explain: "IP addresses stay 192.168.57.80 -> 192.168.157.87 end to end. MACs only describe the current link: here 1b8f.ce27.9f26 (the sender on this link) to 9ed0.e1c8.064c (the receiver on this link). Each router strips the old frame and builds a new one."
     - type: multi
       prompt: What does each router change before it forwards the packet? (Choose two.)
@@ -352,7 +386,7 @@
   concept: packet-walk
   tags:
     - routing
-  id: bank7
+  id: bank8
   source: packet-walk
 - type: short
   kind: ip
@@ -362,7 +396,7 @@
   explain: "/26 = mask 255.255.255.192, block size 64 addresses. Subnet 172.28.219.0/26: hosts 172.28.219.1 - 172.28.219.62, broadcast 172.28.219.63, 62 usable hosts."
   tags:
     - subnetting
-  id: bank8
+  id: bank9
   level: 2
   source: subnet-facts
 - type: short
@@ -377,7 +411,7 @@
     S   10.114.147.48/28 via 10.0.15.2
     S*  0.0.0.0/0 via 198.51.100.1
     ```
-  answer: &a14
+  answer: &a16
     - 10.0.12.2
   explain: "Matching routes: 10.114.0.0/16, 0.0.0.0/0. The longest prefix, 10.114.0.0/16, wins: next hop 10.0.12.2. AD and metric only break ties between routes to the SAME prefix."
   shape: predict
@@ -388,7 +422,7 @@
     - type: short
       kind: ip
       prompt: A packet arrives for **10.114.0.156**. What next-hop address does R1 use?
-      answer: *a14
+      answer: *a16
       explain: "Matching routes: 10.114.0.0/16, 0.0.0.0/0. The longest prefix, 10.114.0.0/16, wins: next hop 10.0.12.2. AD and metric only break ties between routes to the SAME prefix."
     - type: short
       kind: ip
@@ -396,7 +430,7 @@
       answer:
         - 198.51.100.1
       explain: "Without 10.114.0.0/16, the longest remaining match is 0.0.0.0/0 (the default route): next hop 198.51.100.1. The table is searched again for every packet."
-  id: bank9
+  id: bank10
   level: 3
   source: longest-match
 - type: short
@@ -422,9 +456,22 @@
   explain: 'No line matches (10: it matches only UDP, and this packet is TCP; 20: its source is 10.29.147.0 - 10.29.147.127 (wildcard 0.0.0.127), and 10.29.147.132 is outside that; 30: it matches port 22, and this packet goes to port 80; 40: it matches only ICMP, and this packet is TCP; 50: its source is host 10.29.147.66, and 10.29.147.132 is outside that), so the invisible "deny any" at the end drops it.'
   tags:
     - acl
-  id: bank10
+  id: bank11
   level: 3
   source: acl-match
+- type: short
+  kind: text
+  prompt: Does **10.147.201.217** match `10.147.201.192 0.0.0.31`? (yes or no)
+  answer:
+    - yes
+  explain: 10.147.201.192 0.0.0.31 = 10.147.201.192/27, i.e. 10.147.201.192 - 10.147.201.223. Wildcard 0 bits must match, 1 bits are ignored, so 10.147.201.217 is inside that range.
+  shape: predict
+  concept: wildcard-match
+  tags:
+    - acl
+  id: bank12
+  level: 2
+  source: wildcard-match
 - type: mcq
   prompt: |-
     PC1 (192.168.10.10) cannot ping SRV (192.168.30.50). R1 G0/1 10.0.12.1/30 connects to R2 G0/1 10.0.12.2/30.
@@ -450,7 +497,7 @@
     G0/0       192.168.30.1  up                    up
     G0/1       10.0.12.2     up                    up
     ```
-  options: &a15
+  options: &a17
     - R1 has no route to 192.168.30.0/24
     - R2 has no route back to 192.168.10.0/24
     - R2 G0/0 (the server LAN) is shut down
@@ -460,7 +507,7 @@
   tags:
     - routing
   level: 4
-  notes: &a16
+  notes: &a18
     - ""
     - If it were this, you would see the forward route present on R1, but no route to the source subnet on R2. Look again at the evidence.
     - If it were this, you would see administratively down on the LAN interface, and no C route for its subnet. Look again at the evidence.
@@ -470,9 +517,9 @@
   parts:
     - type: mcq
       prompt: What is the cause?
-      options: *a15
+      options: *a17
       answer: 0
-      notes: *a16
+      notes: *a18
       explain: "Without a matching route (and no default), R1 drops the packet and sends ICMP unreachable: ping shows U. The evidence: no S or O entry for 192.168.30.0/24 on R1 and no ip route line."
     - type: short
       kind: text
@@ -480,7 +527,7 @@
       answer:
         - ip route 192.168.30.0 255.255.255.0 10.0.12.2
       explain: "ip route 192.168.30.0 255.255.255.0 10.0.12.2. Without a matching route (and no default), R1 drops the packet and sends ICMP unreachable: ping shows U."
-  id: bank11
+  id: bank13
   source: ts-routing
 - type: mcq
   prompt: |-
@@ -506,7 +553,7 @@
     R1# show ip ospf neighbor
     (no output)
     ```
-  options: &a17
+  options: &a19
     - The two interfaces are in different subnets
     - Both routers have the same router ID
     - R2's interface is passive, so it sends no hellos
@@ -516,7 +563,7 @@
   tags:
     - ospf
   level: 4
-  notes: &a18
+  notes: &a20
     - ""
     - If it were this, you would see the same Router ID on both sides (and DUP_RTRID logs). Look again at the evidence.
     - If it were this, you would see "No Hellos (Passive interface)" on one side. Look again at the evidence.
@@ -526,9 +573,9 @@
   parts:
     - type: mcq
       prompt: Why is there no FULL adjacency?
-      options: *a17
+      options: *a19
       answer: 0
-      notes: *a18
+      notes: *a20
       explain: "On broadcast links OSPF checks the subnet and mask in the hello; different subnets never become neighbours. The evidence: Internet Address values in different subnets."
     - type: short
       kind: text
@@ -536,7 +583,7 @@
       answer:
         - ip address 10.0.12.2 255.255.255.252
       explain: ip address 10.0.12.2 255.255.255.252. On broadcast links OSPF checks the subnet and mask in the hello; different subnets never become neighbours.
-  id: bank12
+  id: bank14
   source: ts-ospf-neighbor
 - type: mcq
   prompt: |-
@@ -558,7 +605,7 @@
     Port   Vlans allowed on trunk
     Gi0/1  1,10,99
     ```
-  options: &a19
+  options: &a21
     - VLAN 20 is not allowed on the trunk Gi0/1
     - VLAN 20 does not exist on SW1, so its ports are inactive
     - Gi0/1 is not trunking (dynamic auto, and the other side did not ask for a trunk)
@@ -569,7 +616,7 @@
     - vlans
     - trunks
   level: 4
-  notes: &a20
+  notes: &a22
     - ""
     - If it were this, you would see the VLAN missing from show vlan brief, and its ports gone from the list. Look again at the evidence.
     - If it were this, you would see no trunk in show interfaces trunk; administrative mode dynamic auto, operational mode access. Look again at the evidence.
@@ -579,9 +626,9 @@
   parts:
     - type: mcq
       prompt: What is the fault?
-      options: *a19
+      options: *a21
       answer: 0
-      notes: *a20
+      notes: *a22
       explain: 'A trunk only carries VLANs in its allowed list. Frames of any other VLAN are dropped at the trunk. The evidence: the VLAN missing from "Vlans allowed on trunk".'
     - type: short
       kind: text
@@ -589,7 +636,7 @@
       answer:
         - switchport trunk allowed vlan add 20
       explain: switchport trunk allowed vlan add 20. A trunk only carries VLANs in its allowed list. Frames of any other VLAN are dropped at the trunk.
-  id: bank13
+  id: bank15
   source: ts-vlan-trunk
 - type: mcq
   prompt: |-
@@ -601,7 +648,7 @@
      permit tcp host 10.1.4.85 any eq www
      permit ip any any
     ```
-  options: &a21
+  options: &a23
     - The deny for the whole subnet comes first, so 10.1.4.85 never reaches its permit
     - The implicit deny at the end blocks everyone else
     - The first line uses 10.1.4.85 with wildcard 0.0.0.255, which matches the whole subnet
@@ -611,7 +658,7 @@
   tags:
     - acl
   level: 4
-  notes: &a22
+  notes: &a24
     - ""
     - If it were this, you would see no permit ip any any at the end. Look again at the evidence.
     - If it were this, you would see a host address paired with a /24 wildcard. Look again at the evidence.
@@ -621,9 +668,9 @@
   parts:
     - type: mcq
       prompt: Applied in on G0/0 (the LAN interface where the hosts are). Why does it not meet the goal?
-      options: *a21
+      options: *a23
       answer: 0
-      notes: *a22
+      notes: *a24
       explain: "ACLs are read top down and stop at the first match. The broad deny matches first, so the permit below never runs. The evidence: a broad deny above a specific permit."
     - type: short
       kind: text
@@ -632,7 +679,7 @@
         - 5 permit tcp host 10.1.4.85 any eq www
         - 5 permit tcp host 10.1.4.85 any eq 80
       explain: 5 permit tcp host 10.1.4.85 any eq www. ACLs are read top down and stop at the first match. The broad deny matches first, so the permit below never runs.
-  id: bank14
+  id: bank16
   source: ts-acl
 - type: mcq
   prompt: |-
@@ -648,7 +695,7 @@
      ip address 10.0.12.1 255.255.255.252
      ip helper-address 10.9.9.9
     ```
-  options: &a23
+  options: &a25
     - ip helper-address is on G0/1; it must be on G0/0.20, the interface facing the clients
     - The pool network (192.168.21.0) does not match the interface subnet
     - SW1's uplink to R1 is untrusted, so DHCP snooping drops the OFFERs
@@ -658,7 +705,7 @@
   tags:
     - dhcp
   level: 4
-  notes: &a24
+  notes: &a26
     - ""
     - If it were this, you would see a pool network that differs from the interface subnet. Look again at the evidence.
     - If it were this, you would see snooping enabled and the uplink toward the server untrusted. Look again at the evidence.
@@ -668,9 +715,9 @@
   parts:
     - type: mcq
       prompt: What is wrong?
-      options: *a23
+      options: *a25
       answer: 0
-      notes: *a24
+      notes: *a26
       explain: "The helper acts on broadcasts that ARRIVE on its interface. The clients' broadcasts arrive on G0/0.20. The evidence: a helper on the uplink, none on the client subinterface."
     - type: short
       kind: text
@@ -678,7 +725,7 @@
       answer:
         - ip helper-address 10.9.9.9
       explain: ip helper-address 10.9.9.9. The helper acts on broadcasts that ARRIVE on its interface. The clients' broadcasts arrive on G0/0.20.
-  id: bank15
+  id: bank17
   source: ts-dhcp
 - type: mcq
   prompt: |-
@@ -694,7 +741,7 @@
     access-list 1 permit 192.168.44.0 0.0.0.255
     ip nat inside source list 1 interface G0/1 overload
     ```
-  options: &a25
+  options: &a27
     - ACL 1 does not match the inside hosts' subnet
     - There is no default route
     - overload is missing, so each host needs its own pool address
@@ -704,7 +751,7 @@
   tags:
     - nat
   level: 4
-  notes: &a26
+  notes: &a28
     - ""
     - If it were this, you would see translations present but no route toward the ISP. Look again at the evidence.
     - "If it were this, you would see a small pool without overload: only as many hosts as pool addresses at once. Look again at the evidence."
@@ -714,9 +761,9 @@
   parts:
     - type: mcq
       prompt: What is the fault?
-      options: *a25
+      options: *a27
       answer: 0
-      notes: *a26
+      notes: *a28
       explain: "Only sources permitted by the NAT ACL are translated; others go out untranslated and get no reply. The evidence: access-list 1 permitting a different subnet than the LAN."
     - type: short
       kind: text
@@ -724,15 +771,57 @@
       answer:
         - access-list 1 permit 192.168.43.0 0.0.0.255
       explain: access-list 1 permit 192.168.43.0 0.0.0.255. Only sources permitted by the NAT ACL are translated; others go out untranslated and get no reply.
-  id: bank16
+  id: bank18
   source: ts-nat
+- type: mcq
+  prompt: Both R1 and R2 show themselves as Active for HSRP group 38 on VLAN 20.
+  options: &a29
+    - They cannot hear each other's hellos (VLAN/link between them broken, or ACL blocking 224.0.0.2 / 224.0.0.102)
+    - Hosts must use the virtual IP as their default gateway, not a router's real IP
+    - Preempt is not configured on R1
+    - The group numbers do not match
+  answer: 0
+  explain: "Each router becomes Active when it hears no better router. Two Actives means the hellos are not getting through. The evidence: both routers Active for the same group."
+  tags:
+    - fhrp
+  level: 4
+  notes: &a30
+    - ""
+    - If it were this, you would see PCs pointing at a router's real address. Look again at the evidence.
+    - If it were this, you would see the higher-priority router staying Standby after it returns. Look again at the evidence.
+    - If it were this, you would see different group numbers in the standby commands. Look again at the evidence.
+  shape: diagnose
+  concept: ts-fhrp
+  parts:
+    - type: mcq
+      prompt: What is the most likely cause?
+      options: *a29
+      answer: 0
+      notes: *a30
+      explain: "Each router becomes Active when it hears no better router. Two Actives means the hellos are not getting through. The evidence: both routers Active for the same group."
+    - type: mcq
+      prompt: What fixes it?
+      options:
+        - standby <group> preempt on R1
+        - Use the same group number on both routers
+        - Repair the link/VLAN between them or allow the HSRP multicast
+        - Set the hosts' gateway (DHCP default-router) to the virtual IP
+      answer: 2
+      notes:
+        - "That fixes a different fault: the higher-priority router staying Standby after it returns."
+        - "That fixes a different fault: different group numbers in the standby commands."
+        - ""
+        - "That fixes a different fault: PCs pointing at a router's real address."
+      explain: Repair the link/VLAN between them or allow the HSRP multicast. Each router becomes Active when it hears no better router. Two Actives means the hellos are not getting through.
+  id: bank19
+  source: ts-fhrp
 - type: match
   prompt: |-
     PC1 **192.168.38.38** (MAC 65f6.dbb3.ca47), gateway R1 G0/0 **192.168.38.1** (MAC a81c.ed07.c02b).
     R1 G0/1 **10.0.12.1** (MAC a700.dd89.cb3a) links to R2 G0/1 **10.0.12.2** (MAC 21db.fff4.f2da).
     R2 G0/0 **192.168.184.1** (MAC b2a8.b13b.391a) is the gateway for SRV **192.168.184.18** (MAC a448.894f.0e39).
     All ARP caches are already full. PC1 sends a ping to SRV with TTL 64.
-  pairs: &a27
+  pairs: &a31
     - - Source MAC
       - 65f6.dbb3.ca47
     - - Destination MAC
@@ -745,7 +834,7 @@
   parts:
     - type: match
       prompt: On the link **PC1 to R1**, what is in each header field?
-      pairs: *a27
+      pairs: *a31
       explain: "IP addresses stay 192.168.38.38 -> 192.168.184.18 end to end. MACs only describe the current link: here 65f6.dbb3.ca47 (the sender on this link) to a81c.ed07.c02b (the receiver on this link). Each router strips the old frame and builds a new one."
     - type: multi
       prompt: What does each router change before it forwards the packet? (Choose two.)
@@ -776,7 +865,7 @@
   concept: packet-walk
   tags:
     - routing
-  id: bank17
+  id: bank20
   source: packet-walk
 - type: short
   kind: number
@@ -786,7 +875,7 @@
   explain: "/24 = mask 255.255.255.0, block size 256 addresses. Subnet 192.168.79.0/24: hosts 192.168.79.1 - 192.168.79.254, broadcast 192.168.79.255, 254 usable hosts."
   tags:
     - subnetting
-  id: bank18
+  id: bank21
   level: 2
   source: subnet-facts
 - type: short
@@ -801,7 +890,7 @@
     S   10.77.215.16/28 via 10.0.15.2
     S*  0.0.0.0/0 via 198.51.100.1
     ```
-  answer: &a28
+  answer: &a32
     - 10.0.13.2
   explain: "Matching routes: 10.77.215.0/24, 10.77.0.0/16, 0.0.0.0/0. The longest prefix, 10.77.215.0/24, wins: next hop 10.0.13.2. AD and metric only break ties between routes to the SAME prefix."
   shape: predict
@@ -812,7 +901,7 @@
     - type: short
       kind: ip
       prompt: A packet arrives for **10.77.215.198**. What next-hop address does R1 use?
-      answer: *a28
+      answer: *a32
       explain: "Matching routes: 10.77.215.0/24, 10.77.0.0/16, 0.0.0.0/0. The longest prefix, 10.77.215.0/24, wins: next hop 10.0.13.2. AD and metric only break ties between routes to the SAME prefix."
     - type: short
       kind: ip
@@ -820,7 +909,7 @@
       answer:
         - 10.0.12.2
       explain: "Without 10.77.215.0/24, the longest remaining match is 10.77.0.0/16: next hop 10.0.12.2. The table is searched again for every packet."
-  id: bank19
+  id: bank22
   level: 3
   source: longest-match
 - type: short
@@ -844,9 +933,74 @@
   explain: Lines are checked top-down and the first match decides.  Line 10 matches, so the packet is dropped.
   tags:
     - acl
-  id: bank20
+  id: bank23
   level: 3
   source: acl-match
+- type: short
+  kind: text
+  prompt: Does **10.215.79.54** match `10.215.79.0 0.0.0.63`? (yes or no)
+  answer:
+    - yes
+  explain: 10.215.79.0 0.0.0.63 = 10.215.79.0/26, i.e. 10.215.79.0 - 10.215.79.63. Wildcard 0 bits must match, 1 bits are ignored, so 10.215.79.54 is inside that range.
+  shape: predict
+  concept: wildcard-match
+  tags:
+    - acl
+  id: bank24
+  level: 2
+  source: wildcard-match
+- type: match
+  prompt: |-
+    PC1 **192.168.78.66** (MAC 7800.83d5.ff3c), gateway R1 G0/0 **192.168.78.1** (MAC 444d.329a.6ea6).
+    R1 G0/1 **10.0.12.1** (MAC d348.ff69.6c85) links to R2 G0/1 **10.0.12.2** (MAC b848.528c.5991).
+    R2 G0/0 **192.168.140.1** (MAC 294f.c162.4de5) is the gateway for SRV **192.168.140.24** (MAC fb69.ffb2.4a36).
+    All ARP caches are already full. PC1 sends a ping to SRV with TTL 64.
+  pairs: &a33
+    - - Source MAC
+      - d348.ff69.6c85
+    - - Destination MAC
+      - b848.528c.5991
+    - - Source IP
+      - 192.168.78.66
+    - - Destination IP
+      - 192.168.140.24
+  explain: "IP addresses stay 192.168.78.66 -> 192.168.140.24 end to end. MACs only describe the current link: here d348.ff69.6c85 (the sender on this link) to b848.528c.5991 (the receiver on this link). Each router strips the old frame and builds a new one."
+  parts:
+    - type: match
+      prompt: On the link **R1 to R2**, what is in each header field?
+      pairs: *a33
+      explain: "IP addresses stay 192.168.78.66 -> 192.168.140.24 end to end. MACs only describe the current link: here d348.ff69.6c85 (the sender on this link) to b848.528c.5991 (the receiver on this link). Each router strips the old frame and builds a new one."
+    - type: multi
+      prompt: What does each router change before it forwards the packet? (Choose two.)
+      options:
+        - "Nothing: routers forward the frame unchanged"
+        - It lowers the TTL by 1
+        - It replaces the source IP with its own
+        - It writes a new source and destination MAC
+        - It sets the destination IP to the next hop
+      notes:
+        - "The frame always changes: a router ends one layer 2 link and starts another."
+        - ""
+        - That is NAT, and there is none here. Routing alone never touches the IP addresses.
+        - ""
+        - The next hop is only used to find the next MAC (by ARP). The destination IP stays the server.
+      answer:
+        - 1
+        - 3
+      explain: A router decrements TTL (and fixes the checksum) and re-frames the packet for the next link. Source and destination IP stay the same unless NAT is configured.
+    - type: short
+      kind: number
+      prompt: What TTL does the packet have when SRV receives it?
+      answer:
+        - "62"
+      explain: "Two routers, each subtracts 1: 64 - 2 = 62. The switches in between do not touch TTL."
+  level: 3
+  shape: predict
+  concept: packet-walk
+  tags:
+    - routing
+  id: bank25
+  source: packet-walk
 - type: short
   kind: number
   prompt: Host **172.26.41.120/28**. What is the number of usable host addresses?
@@ -855,7 +1009,7 @@
   explain: "/28 = mask 255.255.255.240, block size 16 addresses. Subnet 172.26.41.112/28: hosts 172.26.41.113 - 172.26.41.126, broadcast 172.26.41.127, 14 usable hosts."
   tags:
     - subnetting
-  id: bank21
+  id: bank26
   level: 2
   source: subnet-facts
 - type: short
@@ -870,7 +1024,7 @@
     S   10.157.103.16/28 via 10.0.15.2
     S*  0.0.0.0/0 via 198.51.100.1
     ```
-  answer: &a29
+  answer: &a34
     - 10.0.14.2
   explain: "Matching routes: 10.157.103.64/26, 10.157.103.0/24, 10.157.0.0/16, 0.0.0.0/0. The longest prefix, 10.157.103.64/26, wins: next hop 10.0.14.2. AD and metric only break ties between routes to the SAME prefix."
   shape: predict
@@ -881,7 +1035,7 @@
     - type: short
       kind: ip
       prompt: A packet arrives for **10.157.103.126**. What next-hop address does R1 use?
-      answer: *a29
+      answer: *a34
       explain: "Matching routes: 10.157.103.64/26, 10.157.103.0/24, 10.157.0.0/16, 0.0.0.0/0. The longest prefix, 10.157.103.64/26, wins: next hop 10.0.14.2. AD and metric only break ties between routes to the SAME prefix."
     - type: short
       kind: ip
@@ -889,7 +1043,7 @@
       answer:
         - 10.0.13.2
       explain: "Without 10.157.103.64/26, the longest remaining match is 10.157.103.0/24: next hop 10.0.13.2. The table is searched again for every packet."
-  id: bank22
+  id: bank27
   level: 3
   source: longest-match
 - type: short
@@ -913,9 +1067,74 @@
   explain: Lines are checked top-down and the first match decides.  Line 10 matches, so the packet is permitted.
   tags:
     - acl
-  id: bank23
+  id: bank28
   level: 3
   source: acl-match
+- type: short
+  kind: text
+  prompt: Does **10.103.160.40** match `10.103.160.32 0.0.0.15`? (yes or no)
+  answer:
+    - yes
+  explain: 10.103.160.32 0.0.0.15 = 10.103.160.32/28, i.e. 10.103.160.32 - 10.103.160.47. Wildcard 0 bits must match, 1 bits are ignored, so 10.103.160.40 is inside that range.
+  shape: predict
+  concept: wildcard-match
+  tags:
+    - acl
+  id: bank29
+  level: 2
+  source: wildcard-match
+- type: match
+  prompt: |-
+    PC1 **192.168.3.32** (MAC 3868.9934.87a6), gateway R1 G0/0 **192.168.3.1** (MAC 57d7.0181.5cfe).
+    R1 G0/1 **10.0.12.1** (MAC ba55.7807.e31c) links to R2 G0/1 **10.0.12.2** (MAC d2fa.e994.500c).
+    R2 G0/0 **192.168.173.1** (MAC 3d8d.6b4b.9572) is the gateway for SRV **192.168.173.79** (MAC 3c58.0129.2e06).
+    All ARP caches are already full. PC1 sends a ping to SRV with TTL 128.
+  pairs: &a35
+    - - Source MAC
+      - 3868.9934.87a6
+    - - Destination MAC
+      - 57d7.0181.5cfe
+    - - Source IP
+      - 192.168.3.32
+    - - Destination IP
+      - 192.168.173.79
+  explain: "IP addresses stay 192.168.3.32 -> 192.168.173.79 end to end. MACs only describe the current link: here 3868.9934.87a6 (the sender on this link) to 57d7.0181.5cfe (the receiver on this link). Each router strips the old frame and builds a new one."
+  parts:
+    - type: match
+      prompt: On the link **PC1 to R1**, what is in each header field?
+      pairs: *a35
+      explain: "IP addresses stay 192.168.3.32 -> 192.168.173.79 end to end. MACs only describe the current link: here 3868.9934.87a6 (the sender on this link) to 57d7.0181.5cfe (the receiver on this link). Each router strips the old frame and builds a new one."
+    - type: multi
+      prompt: What does each router change before it forwards the packet? (Choose two.)
+      options:
+        - It writes a new source and destination MAC
+        - It lowers the TTL by 1
+        - It sets the destination IP to the next hop
+        - It replaces the source IP with its own
+        - "Nothing: routers forward the frame unchanged"
+      notes:
+        - ""
+        - ""
+        - The next hop is only used to find the next MAC (by ARP). The destination IP stays the server.
+        - That is NAT, and there is none here. Routing alone never touches the IP addresses.
+        - "The frame always changes: a router ends one layer 2 link and starts another."
+      answer:
+        - 0
+        - 1
+      explain: A router decrements TTL (and fixes the checksum) and re-frames the packet for the next link. Source and destination IP stay the same unless NAT is configured.
+    - type: short
+      kind: number
+      prompt: What TTL does the packet have when SRV receives it?
+      answer:
+        - "126"
+      explain: "Two routers, each subtracts 1: 128 - 2 = 126. The switches in between do not touch TTL."
+  level: 3
+  shape: predict
+  concept: packet-walk
+  tags:
+    - routing
+  id: bank30
+  source: packet-walk
 - type: short
   kind: ip
   prompt: Host **192.168.56.105/16**. What is the first usable host address?
@@ -924,52 +1143,6 @@
   explain: "/16 = mask 255.255.0.0, block size 65536 addresses. Subnet 192.168.0.0/16: hosts 192.168.0.1 - 192.168.255.254, broadcast 192.168.255.255, 65534 usable hosts."
   tags:
     - subnetting
-  id: bank24
-  level: 2
-  source: subnet-facts
-- type: short
-  kind: text
-  prompt: |-
-    Extended ACL:
-
-    ```
-    10 permit udp any host 192.168.30.53 eq 53
-    20 permit icmp any any echo
-    30 deny tcp 10.2.188.0 0.0.0.255 host 192.168.30.50 eq 22
-    40 deny ip host 10.2.188.66 any
-    50 permit tcp 10.2.188.0 0.0.0.127 any eq 443
-    ```
-
-    Packet: **ICMP echo from 10.2.188.66 to 192.168.30.50**. Which line decides it? (its sequence number, or "implicit" for the implicit deny)
-  answer:
-    - "20"
-  shape: predict
-  concept: acl-match
-  explain: Lines are checked top-down and the first match decides. Line 10 misses (it matches only UDP, and this packet is ICMP). Line 20 matches, so the packet is permitted.
-  tags:
-    - acl
-  id: bank25
-  level: 3
-  source: acl-match
-- type: short
-  kind: number
-  prompt: Host **10.182.64.6/23**. What is the number of usable host addresses?
-  answer:
-    - "510"
-  explain: "/23 = mask 255.255.254.0, block size 512 addresses. Subnet 10.182.64.0/23: hosts 10.182.64.1 - 10.182.65.254, broadcast 10.182.65.255, 510 usable hosts."
-  tags:
-    - subnetting
-  id: bank26
-  level: 2
-  source: subnet-facts
-- type: short
-  kind: ip
-  prompt: Host **172.16.22.190/16**. What is the first usable host address?
-  answer:
-    - 172.16.0.1
-  explain: "/16 = mask 255.255.0.0, block size 65536 addresses. Subnet 172.16.0.0/16: hosts 172.16.0.1 - 172.16.255.254, broadcast 172.16.255.255, 65534 usable hosts."
-  tags:
-    - subnetting
-  id: bank27
+  id: bank31
   level: 2
   source: subnet-facts

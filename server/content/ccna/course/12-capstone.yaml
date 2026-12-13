@@ -16,10 +16,12 @@ modules:
   - {type: ts-acl, cap: 4}
   - {type: ts-dhcp, cap: 4}
   - {type: ts-nat, cap: 4}
-  - {type: packet-walk, cap: 6}
-  - {type: subnet-facts, cap: 6}
-  - {type: longest-match, cap: 6}
-  - {type: acl-match, cap: 4}
+  - {type: ts-fhrp, cap: 4}
+  - {type: packet-walk, cap: 12}
+  - {type: subnet-facts, cap: 10}
+  - {type: longest-match, cap: 10}
+  - {type: acl-match, cap: 8}
+  - {type: wildcard-match, cap: 6}
   target: 100
   items:
   - {id: m1, type: free, level: 3, prompt: 'Describe your method for any ''host A can''t reach host B'' problem, layer by layer.', rubric: 'Physical/link up, correct VLAN/access/trunk, IP/mask/gateway on both hosts, ARP, routing table on each router both directions, ACL/NAT, then application (DNS, ports). Use ping/traceroute to bisect.'}
@@ -223,6 +225,103 @@ modules:
     - {node: PC20, command: curl 10.2.2.10, expect: It works!, label: PC20 cannot open it, absent: true}
     - {node: PC20, command: ping 10.2.2.10, expect: Reply from 10\.2\.2\.10, label: PC20 can still ping SRV}
     explain: An ACL is read top-down and the first match decides. Named ACLs let you delete and insert single entries by sequence number instead of retyping the whole list.
+  - id: u1
+    type: short
+    level: 4
+    shape: diagnose
+    read: Exam technique
+    prompt: 'PC5 in VLAN 30 (192.168.30.25/24, gateway .1) gets no DHCP address. DSW1 has SVI 30 with `ip helper-address 10.9.9.10`. The access switch:
+
+
+      ```
+
+      ASW2# show interfaces trunk | begin allowed and active
+
+      Port        Vlans allowed and active in management domain
+
+      Gi0/1       1,10,20
+
+      ```'
+    parts:
+    - type: short
+      kind: number
+      prompt: Which VLAN is missing on the uplink?
+      answer: ['30']
+      explain: VLAN 30 is not allowed and active on Gi0/1, so PC5's DHCP Discover never reaches DSW1.
+    - type: short
+      prompt: The allowed list on Gi0/1 includes 30. What else keeps VLAN 30 out of "allowed and active"? (VLAN 30 does not ... on ASW2)
+      answer: [exist, exists]
+      explain: A VLAN is active on a trunk only if it exists in the switch's VLAN database. Create it with vlan 30 on ASW2.
+    - type: short
+      prompt: 'After the fix PC5 gets 169.254.x.x still. Which DHCP server-side setting should you check? (one word: the ...)'
+      answer: [pool, scope, the pool, dhcp pool]
+      explain: The server needs a pool/scope for 192.168.30.0/24; the relay sets giaddr 192.168.30.1 so the server picks that pool.
+  - id: u2
+    type: short
+    level: 4
+    shape: diagnose
+    read: Exam technique
+    prompt: 'Branch R1: PAT on G0/1, HSRP active for VLAN 10. R2: standby, also PAT on its own uplink. R1''s uplink fails. Users lose the Internet even though R2 is fine.'
+    parts:
+    - type: short
+      prompt: Does HSRP move to R2 by itself? (yes or no)
+      answer: ['no']
+      explain: R1's LAN side still sends hellos, so it stays active with a dead uplink.
+    - type: short
+      prompt: Which HSRP feature fixes it? (one word)
+      answer: [tracking, track, object tracking]
+      explain: Track the uplink so R1's priority drops below R2's when it fails.
+    - type: short
+      prompt: And what must R2 have so it takes over? (one word)
+      answer: [preempt, preemption]
+      explain: Without preempt, R2 stays standby even with the higher priority.
+  - id: u3
+    type: short
+    level: 4
+    shape: predict
+    read: Quick refresh before you start
+    prompt: PC1 192.168.10.10/24 on VLAN 10 -> SW1 -> trunk -> R1 (ROAS, G0/0.10) -> R1 G0/1 (PAT, 203.0.113.2) -> Internet server 198.51.100.80:443.
+    parts:
+    - type: short
+      kind: number
+      prompt: VLAN tag on the trunk from SW1 to R1?
+      answer: ['10']
+      explain: PC1 is on a VLAN 10 access port, so SW1 tags its frames 10 on the trunk.
+    - type: short
+      kind: ip
+      prompt: Source IP after R1 G0/1?
+      answer: [203.0.113.2]
+      explain: PAT translates the inside local 192.168.10.10 to the outside interface address.
+    - type: short
+      kind: ip
+      prompt: Destination IP of the reply arriving at R1 G0/1?
+      answer: [203.0.113.2]
+      explain: 'The server replies to the address it saw: the inside global 203.0.113.2.'
+    - type: short
+      kind: ip
+      prompt: Destination IP after R1 translates the reply back?
+      answer: [192.168.10.10]
+      explain: R1 looks up the port in its NAT table and rewrites the destination to PC1.
+  - id: u4
+    type: short
+    level: 4
+    shape: diagnose
+    read: Exam technique
+    prompt: "An ACL was applied inbound on R1 G0/0 (users' LAN, R1 is also the DHCP relay). Users with an address still browse, but PCs that reboot get no DHCP address. The ACL:\n\n```\nip access-list extended USERS-IN\n permit tcp 192.168.10.0 0.0.0.255 any eq 443\n permit tcp 192.168.10.0 0.0.0.255 any eq 80\n permit udp 192.168.10.0 0.0.0.255 any eq 53\n```"
+    parts:
+    - type: short
+      prompt: What source IP does a DHCP Discover have? (address)
+      kind: ip
+      answer: [0.0.0.0]
+      explain: A client with no address sends Discover from 0.0.0.0 to 255.255.255.255.
+    - type: short
+      prompt: Which ACL line matches it? (sequence or implicit)
+      answer: [implicit, implicit deny]
+      explain: Source 0.0.0.0 and UDP 67 match no line, so the implicit deny drops it before the helper can relay it.
+    - type: short
+      prompt: Type the ACL line to add (any source, to UDP 67).
+      answer: [permit udp any any eq 67, permit udp any any eq bootps, permit udp host 0.0.0.0 any eq 67, permit udp host 0.0.0.0 host 255.255.255.255 eq 67]
+      explain: Permit DHCP client traffic to UDP 67 (bootps) so the router can relay it.
 - id: ch12-labs
   title: Break-fix labs
   topology: ccna-routing-triangle
@@ -231,14 +330,15 @@ modules:
   lab: ccna-routing
   objectives: [Fix routing problems end to end under time pressure]
   generators:
-  - {type: lab-static-loopback, cap: 5}
-  - {type: lab-floating-static, cap: 5}
-  - {type: lab-ospf-advertise, cap: 5}
-  - {type: lab-ospf-cost, cap: 5}
-  - {type: lab-ospf-passive, cap: 5}
-  - {type: ts-routing, cap: 6}
-  - {type: ts-ospf-neighbor, cap: 6}
-  - {type: packet-walk, cap: 6}
+  - {type: lab-static-loopback, cap: 6}
+  - {type: lab-floating-static, cap: 6}
+  - {type: lab-ospf-advertise, cap: 6}
+  - {type: lab-ospf-cost, cap: 6}
+  - {type: lab-ospf-passive, cap: 4}
+  - {type: ts-routing, cap: 8}
+  - {type: ts-ospf-neighbor, cap: 8}
+  - {type: packet-walk, cap: 10}
+  - {type: longest-match, cap: 6}
   target: 100
   items:
   - id: b1
@@ -372,3 +472,101 @@ modules:
     answer: [R1]
     explain: The reply comes from R1 itself, which means R1 looked up 192.168.30.0/24, found nothing and sent ICMP unreachable.
   - {id: m24, type: free, level: 4, prompt: 'Lab: describe how you would test an OSPF passive-interface misconfiguration without looking at the config.', rubric: show ip ospf interface eth1 shows "No Hellos (Passive interface)"; show ip ospf neighbor missing neighbour on that link; debug ip ospf hello shows none sent.}
+  - id: u1
+    type: short
+    level: 4
+    shape: diagnose
+    read: Typical faults
+    prompt: 'In the routing lab, PC1 (192.168.10.10) cannot reach SRV1 (192.168.30.50). On R1:
+
+
+      ```
+
+      R1# show ip route 192.168.30.50
+
+      % Network not in table
+
+      R1# show ip ospf neighbor
+
+      Neighbor ID     Pri   State      Dead Time   Address      Interface
+
+      2.2.2.2           1   FULL/DR    00:00:34    10.0.12.2    eth1
+
+      ```'
+    parts:
+    - type: short
+      prompt: Which neighbour is missing from R1's list? (R2 or R3)
+      answer: [r3]
+      explain: Only R2 (2.2.2.2) is FULL. R3, on eth2 (10.0.13.0/30), is not a neighbour.
+    - type: short
+      prompt: Even without R3 as neighbour, R1 could learn 192.168.30.0/24 through R2. Why might it not? (R2 is not ... with R3 either)
+      answer: [neighbours, neighbors, adjacent, full]
+      explain: If R2 and R3 are not neighbours either, R3's LAN is never flooded into the area. Check both R3 links.
+    - type: short
+      prompt: Which command on R3 checks first whether OSPF runs on its links?
+      answer: [show ip ospf interface brief, show ip ospf interface]
+      explain: show ip ospf interface brief lists which interfaces run OSPF, their area, state and neighbour count.
+  - id: u2
+    type: short
+    level: 4
+    shape: build
+    read: A method that always works
+    prompt: Prove in the lab that a floating static on R1 (192.168.30.0/24 via R2, AD 200) takes over when OSPF loses the route via R3.
+    parts:
+    - type: short
+      prompt: Before the test, which code does show ip route show for 192.168.30.0/24 on R1? (one letter)
+      answer: [o]
+      explain: 'OSPF (AD 110) wins over the floating static (AD 200): the route is O.'
+    - type: short
+      prompt: Which interface on R1 do you shut to break the R3 path? (lab name)
+      answer: [eth2]
+      explain: eth2 is R1's direct link to R3 (10.0.13.0/30).
+    - type: short
+      prompt: Afterwards, which code should the route have? (one letter)
+      answer: [s]
+      explain: 'If OSPF also loses it via R2, the floating static is installed: S with [200/0].'
+    - type: short
+      prompt: Which command proves the traffic path, not just the table?
+      answer: [traceroute 192.168.30.50, tracert 192.168.30.50, traceroute]
+      explain: 'traceroute from PC1 shows the hops actually used: via R2 now.'
+  - id: u3
+    type: short
+    level: 4
+    shape: diagnose
+    read: Typical faults
+    prompt: 'After a learner''s change, PC1 can ping R1 (192.168.10.1) but nothing beyond. R1 still has all OSPF routes. On PC1: default gateway 192.168.10.254.'
+    parts:
+    - type: short
+      prompt: Is the fault on R1 or on PC1?
+      answer: [pc1]
+      explain: R1 has its routes and answers PC1. PC1 sends remote traffic to .254, which does not exist.
+    - type: short
+      kind: ip
+      prompt: What should PC1's gateway be?
+      answer: [192.168.10.1]
+      explain: The gateway must be R1's address on PC1's LAN.
+  - id: u4
+    type: short
+    level: 4
+    shape: diagnose
+    read: Typical faults
+    prompt: '`ip ospf cost 100` was put on R1 eth2 (to R3). All other links cost 10 (eth1 to R2, R2 to R3).'
+    parts:
+    - type: short
+      kind: number
+      prompt: R1 cost to R3's LAN via eth2 directly? (add 10 for R3's LAN)
+      answer: ['110']
+      explain: 100 (eth2) + 10 (R3's LAN interface) = 110.
+    - type: short
+      kind: number
+      prompt: Cost via R2?
+      answer: ['30']
+      explain: 10 (R1 eth1) + 10 (R2 to R3) + 10 (R3 LAN) = 30.
+    - type: short
+      prompt: Which path does PC1's traffic take? (direct or via R2)
+      answer: [via r2, r2]
+      explain: 'Lowest total cost wins: 30 via R2 beats 110 direct.'
+    - type: short
+      prompt: Does the return traffic from SRV1 also go via R2? (yes or no, R3's costs unchanged)
+      answer: ['no']
+      explain: 'Costs are outgoing only. R3''s eth2 still costs 10, so R3 sends replies directly to R1: asymmetric routing.'
