@@ -1,6 +1,6 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useDismiss } from '../useDismiss';
-import { loadDisplay, saveDisplay, SIZES, type DisplayPrefs, type ThemePref } from '../display';
+import { englishVoices, loadDisplay, saveDisplay, SIZES, type DisplayPrefs, type ThemePref } from '../display';
 
 const THEMES: { id: ThemePref; label: string }[] = [
   { id: 'dark', label: 'Dark' },
@@ -13,6 +13,14 @@ export function DisplaySettingsButton() {
   const [open, setOpen] = useState(false);
   const [p, setP] = useState<DisplayPrefs>(loadDisplay);
   const box = useRef<HTMLDivElement>(null);
+  const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
+  useEffect(() => {
+    if (!open || !('speechSynthesis' in window)) return;
+    const load = () => setVoices(englishVoices());
+    load();
+    window.speechSynthesis.addEventListener?.('voiceschanged', load);
+    return () => window.speechSynthesis.removeEventListener?.('voiceschanged', load);
+  }, [open]);
   useDismiss(
     open,
     useCallback(() => setOpen(false), []),
@@ -64,6 +72,24 @@ export function DisplaySettingsButton() {
             <span className="ts-label">Screen reader mode</span>
             <span className="ts-note">Lab consoles are read out line by line, and maps open as a text list of devices and links</span>
           </label>
+          <label className={`ts-opt ${p.copySelect ? 'on' : ''}`}>
+            <input type="checkbox" checked={p.copySelect} onChange={(e) => change({ copySelect: e.target.checked })} />
+            <span className="ts-label">Copy on select in lab consoles</span>
+            <span className="ts-note">Selecting text copies it and right-click pastes, as in PuTTY. Off: use Ctrl+Shift+C and Ctrl+Shift+V</span>
+          </label>
+          {voices.length > 0 && (
+            <label className="ts-voice">
+              <span className="ts-label">Read-aloud voice</span>
+              <select value={p.voice} onChange={(e) => change({ voice: e.target.value })}>
+                <option value="">Best available ({voices[0].name})</option>
+                {voices.map((v) => (
+                  <option key={v.name} value={v.name}>
+                    {v.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <div className="ts-foot">Saved in this browser. Ctrl + and Ctrl − still zoom too.</div>
         </div>
       )}

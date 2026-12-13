@@ -6,6 +6,7 @@ import {
   newDevice,
 } from './model.js';
 import { apConsole, apiConsole, curl, varLine, wlcLine, WLC_PROMPT } from './apps.js';
+import { devLine, devPrompt } from './ansible.js';
 import {
   baseMac, carries, l3Ifaces, lineStatus, linkUp, logChanges, opMode, peerOf, ping, probe, protoUp, routingTable,
   snapshot, timestamp, vlanExists, type RouteEntry, l2Ports, physUp, logicalOf, bundleState, members, poOf, channelProto,
@@ -152,6 +153,7 @@ export const prompt = (st: SimState, s: Session) => {
   if (s.confirm === 'clear-ospf' || s.confirm === 'clear-ospf6') return 'Reset ALL OSPF processes? [no]: ';
   if (s.confirm) return '';
   if (d.host?.wlc) return WLC_PROMPT;
+  if (d.host?.dev) return devPrompt(d, d.host.dev);
   return d.kind === 'host' ? `${d.name}>` : promptOf(d, s.mode);
 };
 
@@ -2023,6 +2025,19 @@ CMDS.push(
 );
 
 /** What an SSH attempt looks like (the simulator stops at the login: it checks reachability, keys, transport and the user). */
+/** An automation login over SSH (Ansible network_cli, netmiko): reachability, login local, user and password. */
+export function sshLogin(st: SimState, from: Device, ip: string, user: string, pass: string, now = Date.now()): { ok: true; target: Device } | { ok: false; kind: 'unreachable' | 'auth'; msg: string } {
+  const r = tcpConnect(st, from, ip, 22, now);
+  if (r !== 'open')
+    return { ok: false, kind: 'unreachable', msg: r === 'refused' ? `ssh connect failed: Connection refused (${ip} port 22: is SSH enabled, with transport input ssh on the vty lines?)` : r === 'unreachable' ? `ssh connect failed: No route to host ${ip}` : `ssh connect failed: Connection timed out connecting to ${ip}:22` };
+  const target = Object.values(st.devices).find((x) => x.ifaces.some((f) => f.ip === ip))!;
+  const local = target.lines.vty.some((l) => l === 'login local') || (target.extra.includes('aaa new-model') && target.extra.some((x) => /^aaa authentication login default .*local/.test(x)));
+  const u = target.extra.find((x) => x.startsWith(`username ${user} `));
+  const pw = u?.trim().split(/\s+/).at(-1);
+  if (!local || !u || pw !== pass) return { ok: false, kind: 'auth', msg: `Authentication failed for ${user}@${ip}${!local ? ' (the vty lines do not use login local)' : ''}` };
+  return { ok: true, target };
+}
+
 function sshTo(st: SimState, d: Device, user: string, ip: string, now: number, style: 'ios' | 'host'): string[] {
   const r = tcpConnect(st, d, ip, 22, now);
   if (r !== 'open') {
@@ -4072,6 +4087,7 @@ function hostLine(st: SimState, d: Device, line: string, now: number): string {
   const f = d.ifaces[0];
   const out: string[] = [];
   if (h.wlc) return wlcLine(st, d, line, now);
+  if (h.dev) return devLine(st, d, line, now);
   if (h.api && ['apilog', 'help', '?'].includes(cmd)) return apiConsole(d, line);
   if (h.ap) {
     const r = apConsole(st, d, line, now);

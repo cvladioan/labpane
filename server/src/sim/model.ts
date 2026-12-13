@@ -206,6 +206,7 @@ export interface Device {
     vars?: Record<string, string>; // shell variables on a PC ($TOKEN, $SW1_ID), filled by `set` and by API replies
     wlc?: import('./apps.js').WlcState; // a wireless LAN controller (its console is the WLC CLI)
     ap?: { wlc: string }; // an access point and the controller address it joins
+    dev?: import('./ansible.js').DevState; // an automation host: files, Ansible, Python (run in the browser)
   };
   arp: ArpEntry[];
   mac: MacEntry[];

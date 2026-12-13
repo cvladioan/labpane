@@ -605,6 +605,17 @@ const SOLUTIONS: Record<string, [string, string[]][]> = {
   'ch10-security/wl5': [['WLC', ['config radius auth add 1 10.0.99.50 1812 ascii R4dius!', 'config wlan create 2 CORP Corp', 'config wlan radius_server auth add 2 1', 'config wlan enable 2']]],
   'ch10-security/wl6': [['WLC', ['config wlan disable 1', 'config wlan security wpa wpa2 disable 1', 'config wlan security wpa wpa3 enable 1', 'config wlan security wpa akm psk disable 1', 'config wlan security wpa akm sae enable 1', 'config wlan enable 1']]],
   'ch10-security/wl7': [['SW1', ['conf t', 'int fa0/2', 'sw access vlan 99', 'end']]],
+  'ch11-data/an1': [['DEV', ['ansible-inventory --graph', 'ansible switches -m ping']]],
+  'ch11-data/an2': [['SW2', ['conf t', 'line vty 0 4', 'transport input ssh', 'end']], ['DEV', ['ansible switches -m ping']]],
+  'ch11-data/an3': [['DEV', ["@file vlans.yml\n---\n- name: VLANs on the access switches\n  hosts: switches\n  gather_facts: false\n  tasks:\n    - name: Add the VLANs\n      cisco.ios.ios_vlans:\n        config:\n          - vlan_id: 50\n            name: USERS\n          - vlan_id: 60\n            name: CAMERAS\n        state: merged\n", 'ansible-playbook vlans.yml']]],
+  'ch11-data/an4': [['DEV', ['ansible-playbook vlans.yml --check']]],
+  'ch11-data/an5': [['DEV', ["@file uplinks.yml\n- name: Describe uplinks\n  hosts: switches\n  gather_facts: false\n  tasks:\n    - name: Uplink description\n      cisco.ios.ios_config:\n        parents: interface GigabitEthernet0/1\n        lines:\n          - description Managed by Ansible\n        save_when: modified\n", 'ansible-playbook uplinks.yml']]],
+  'ch11-data/an6': [['DEV', ["@file facts.yml\n- name: Facts\n  hosts: switches\n  gather_facts: false\n  tasks:\n    - cisco.ios.ios_facts:\n    - ansible.builtin.debug:\n        msg: \"{{ inventory_hostname }} runs {{ ansible_net_version }} serial {{ ansible_net_serialnum }}\"\n", 'ansible-playbook facts.yml']]],
+  // Python runs in the browser; these model answers make the same requests with curl from DEV.
+  'ch11-data/py1': [['DEV', ['curl -k -X POST -u devnet:Labpane1 https://10.10.10.50/api/v1/auth/token', 'curl -k -H "X-Auth-Token: %TOKEN%" https://10.10.10.50/api/v1/network-device']]],
+  'ch11-data/py2': [['DEV', ['curl -k -H "X-Auth-Token: %TOKEN%" https://10.10.10.50/api/v1/network-device?hostname=SW1', `curl -k -X POST -H "X-Auth-Token: %TOKEN%" -H "Content-Type: application/json" -d '{"vlanId": 70, "name": "PRINTERS"}' https://10.10.10.50/api/v1/network-device/%SW1_ID%/vlan`]]],
+  'ch11-data/py3': [['SW1', ['conf t', 'interface fa0/10', 'description PRINTER', 'switchport mode access', 'switchport access vlan 70', 'end', 'write memory']]],
+  'ch10-security/wl8': [['WLC', ['config interface create guest 30', 'config interface address dynamic-interface guest 10.0.30.5 255.255.255.0 10.0.30.1', 'config wlan create 3 GUEST Guest-WiFi', 'config wlan interface 3 guest', 'config wlan broadcast-ssid disable 3', 'config wlan security wpa akm 802.1x disable 3', 'config wlan security wpa akm psk enable 3', 'config wlan security wpa akm psk set-key ascii Welcome2Lab 3', 'config wlan enable 3']]],
   'ch04-access/sim1': [['SW1', ['conf t', 'vlan 10', 'name SALES', 'vlan 20', 'name HR', 'end']]],
   'ch04-access/sim2': [['SW1', ['conf t', 'int range fa0/1 - 2', 'sw mode access', 'sw access vlan 10', 'int range fa0/3 - 4', 'sw mode access', 'sw access vlan 20', 'end']]],
   'ch04-access/sim3': [],
@@ -795,7 +806,14 @@ test('simulator lab items: checks fail before and pass after the model answer', 
             .replace('$TOKEN', () => Object.values(st.devices).find((x) => x.host?.api)?.host?.api?.tokens.at(-1) ?? 'none')
             .replace(/\$ID:(\w+)/, (_, n) => deviceId(st.devices[n]))
             .replace(/\$SERIAL:(\w+)/, (_, n) => serialOf(st.devices[n]));
-        for (const [dev, lines] of sol) run(st, dev, lines.map(fill));
+        for (const [dev, lines] of sol) {
+          // '@file name\n...' writes a file on an automation host (what the Files view does)
+          for (const l of lines.filter((x) => x.startsWith('@file '))) {
+            const [head, ...body] = l.split('\n');
+            st.devices[dev].host!.dev!.files[head.slice(6)] = body.join('\n');
+          }
+          run(st, dev, lines.filter((x) => !x.startsWith('@file ')).map(fill));
+        }
         for (const r of results()) assert.ok(r.ok, `${it.id}: "${r.label}" failed after the model answer:\n${r.out}`);
       }
     }
@@ -854,4 +872,37 @@ test('PC variables: the API token and device ids are saved for the next curl; se
   assert.match(pc('set'), /SITE=Bucharest[\s\S]*TOKEN=/);
   // single quotes keep $ literally (JSON bodies)
   assert.match(pc(`echo '$SITE'`), /\$SITE/);
+});
+
+test('automation host endpoints: files, Python requests and netmiko reach the lab; WLC GUI applies CLI lines', async () => {
+  const L = await import('./sim/labs.js');
+  assert.ok(L.simDeploy('automation-lab').ok);
+  const f = L.devSave('automation-lab', 'DEV', 'x.py', 'print(1)') as { files: { name: string }[] };
+  assert.ok(f.files.some((x) => x.name === 'x.py'));
+  assert.match(String((L.devSave('automation-lab', 'DEV', '../etc', 'x') as { error: string }).error), /File names/);
+  const tok = L.devHttp('automation-lab', 'DEV', { method: 'POST', url: 'https://10.10.10.50/api/v1/auth/token', user: 'devnet:Labpane1' }) as { status: number; body: string };
+  assert.equal(tok.status, 200);
+  const token = JSON.parse(tok.body).Token;
+  const inv = L.devHttp('automation-lab', 'DEV', { method: 'GET', url: 'https://10.10.10.50/api/v1/network-device', headers: { 'X-Auth-Token': token } }) as { status: number; body: string };
+  assert.ok(JSON.parse(inv.body).count >= 2);
+  assert.match(String((L.devHttp('automation-lab', 'DEV', { method: 'GET', url: 'http://10.10.10.50/api/v1/network-device' }) as { error: string }).error), /refused/);
+  const bad = L.devSsh('automation-lab', 'DEV', { host: '10.10.10.2', username: 'admin', password: 'wrong', commands: [] }) as { error: string };
+  assert.match(bad.error, /Authentication/);
+  const ok = L.devSsh('automation-lab', 'DEV', { host: '10.10.10.2', username: 'admin', password: 'Labpane1', commands: ['vlan 80', 'name TEST'], config: true }) as { output: string };
+  assert.ok('output' in ok);
+  const sh = L.devSsh('automation-lab', 'DEV', { host: '10.10.10.2', username: 'admin', password: 'Labpane1', commands: ['show vlan brief'] }) as { output: string };
+  assert.match(sh.output, /^80\s+TEST/m);
+  assert.match(String((L.devSsh('automation-lab', 'DEV', { host: '10.10.10.3', username: 'admin', password: 'Labpane1', commands: [] }) as { error: string }).error), /Timeout|refused/i);
+
+  assert.ok(L.simDeploy('wlc-lab').ok);
+  const r1 = L.wlcApply('wlc-lab', 'WLC', ['config wlan create 3 GUEST Guest-WiFi', 'config wlan security wpa akm 802.1x disable 3', 'config wlan security wpa akm psk enable 3', 'config wlan enable 3']) as { error?: string; view: any };
+  assert.match(String(r1.error), /PSK but no key/);
+  const r2 = L.wlcApply('wlc-lab', 'WLC', ['config wlan security wpa akm psk set-key ascii Welcome2Lab 3', 'config wlan enable 3', 'save config']) as { error?: string; message?: string; view: any };
+  assert.equal(r2.error, undefined);
+  assert.equal(r2.message, 'Configuration saved.');
+  const w3 = r2.view.wlans.find((w: any) => w.id === 3);
+  assert.ok(w3.enabled && w3.psk && !w3.dot1x && w3.hasKey && w3.pskKey === '********');
+  assert.equal(r2.view.unsaved, false);
+  L.simDestroy('automation-lab');
+  L.simDestroy('wlc-lab');
 });

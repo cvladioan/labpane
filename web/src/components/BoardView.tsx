@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Board, BoardColor, BoardShape, PaneState } from '../types';
+import { pickVoice } from '../display';
 
 export const BOARD_PROMPT =
   "Walk me through this module's reading on the whiteboard, step by step. Then check I got the main idea with one question.";
@@ -57,6 +58,8 @@ export function BoardView(props: { pane: PaneState; busy: boolean; onAsk: (text:
     if (voice && synth) {
       const u = new SpeechSynthesisUtterance(say);
       u.rate = 1.02;
+      const v = pickVoice();
+      if (v) u.voice = v;
       if (playing) u.onend = () => (timer.current = window.setTimeout(next, 700));
       synth.speak(u);
     } else if (playing) {

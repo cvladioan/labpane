@@ -1,4 +1,5 @@
 import Fastify from 'fastify';
+import { devFiles, devHttp, devSave, devSsh, wlcApply, wlcView } from './sim/labs.js';
 import websocket from '@fastify/websocket';
 import fastifyStatic from '@fastify/static';
 import { existsSync } from 'node:fs';
@@ -482,6 +483,38 @@ app.post<{ Params: { id: string } }>('/api/sessions/:id/lab/destroy', async (req
   store.savePane(req.params.id, pane);
   broadcast(req.params.id)({ type: 'pane', pane: publicPane(pane) });
   return { ok: true };
+});
+
+// Wireless controller web GUI (simulator labs): read the controller, apply changes as its CLI lines.
+app.get<{ Params: { lab: string; node: string } }>('/api/labs/:lab/nodes/:node/wlc', async (req, reply) => {
+  const r = wlcView(req.params.lab, req.params.node);
+  return 'error' in r ? reply.code(404).send(r) : r;
+});
+app.post<{ Params: { lab: string; node: string }; Body: { lines?: string[] } }>('/api/labs/:lab/nodes/:node/wlc', async (req, reply) => {
+  if (!Array.isArray(req.body?.lines)) return reply.code(400).send({ error: 'lines is required' });
+  const r = wlcApply(req.params.lab, req.params.node, req.body.lines);
+  return 'view' in r ? r : reply.code(404).send(r);
+});
+
+// Automation host (simulator labs): its files, and the lab network for Python's requests and netmiko.
+type NodeP = { Params: { lab: string; node: string } };
+const sendOr = (reply: any, r: any) => ('error' in r && r.error && !('status' in r) ? reply.code(400).send(r) : r);
+app.get<NodeP>('/api/labs/:lab/nodes/:node/files', async (req, reply) => sendOr(reply, devFiles(req.params.lab, req.params.node)));
+app.put<NodeP & { Body: { name?: string; content?: string | null } }>('/api/labs/:lab/nodes/:node/files', async (req, reply) => {
+  const { name, content } = req.body ?? {};
+  if (typeof name !== 'string' || (content !== null && typeof content !== 'string')) return reply.code(400).send({ error: 'name and content are required' });
+  return sendOr(reply, devSave(req.params.lab, req.params.node, name, content));
+});
+app.post<NodeP & { Body: { method?: string; url?: string; headers?: Record<string, string>; body?: string; user?: string } }>('/api/labs/:lab/nodes/:node/py/http', async (req, reply) => {
+  const b = req.body ?? {};
+  if (typeof b.url !== 'string') return reply.code(400).send({ error: 'url is required' });
+  return sendOr(reply, devHttp(req.params.lab, req.params.node, { method: String(b.method ?? 'GET'), url: b.url, headers: b.headers ?? {}, body: typeof b.body === 'string' ? b.body : undefined, user: typeof b.user === 'string' ? b.user : undefined }));
+});
+app.post<NodeP & { Body: { host?: string; username?: string; password?: string; commands?: string[]; config?: boolean } }>('/api/labs/:lab/nodes/:node/py/ssh', async (req, reply) => {
+  const b = req.body ?? {};
+  if (typeof b.host !== 'string' || !Array.isArray(b.commands)) return reply.code(400).send({ error: 'host and commands are required' });
+  const r = devSsh(req.params.lab, req.params.node, { host: b.host, username: String(b.username ?? ''), password: String(b.password ?? ''), commands: b.commands, config: !!b.config });
+  return 'output' in r ? r : { error: r.error }; // a login failure is the script's exception, not an HTTP error
 });
 
 // Browser terminal <-> node shell. Text frames are keystrokes; JSON {"resize":[cols,rows]} resizes.

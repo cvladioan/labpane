@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { pickVoice } from '../display';
 
 const RATE_KEY = 'labpane.readRate';
 
@@ -53,6 +54,11 @@ export function ReadAloud({ target, resetKey }: { target: React.RefObject<HTMLEl
       el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       const u = new SpeechSynthesisUtterance(spoken(el));
       u.rate = rate;
+      const v = pickVoice();
+      if (v) {
+        u.voice = v;
+        u.lang = v.lang;
+      }
       u.onend = () => say(i + 1);
       u.onerror = () => id === run.current && setState('idle');
       synth.speak(u);

@@ -8,8 +8,9 @@ import type { Topology } from '../types.js';
 import { newDevice, parseIfName, findIface, type SimState, type DeviceKind } from './model.js';
 import { ospfUpdate } from './ospf.js';
 import { drainLogs } from './net.js';
-import { execLine, newSession, prompt, help, complete, type Session } from './cli.js';
-import { newWlc } from './apps.js';
+import { execLine, newSession, prompt, help, complete, sshLogin, type Session } from './cli.js';
+import { apsOf, httpRequest, newWlc, wlcLine } from './apps.js';
+import { newDevState } from './ansible.js';
 
 export interface SimLabDef {
   id: string;
@@ -19,7 +20,7 @@ export interface SimLabDef {
   cli?: string;
   devices: Record<string, { kind: DeviceKind; model?: string; config?: string[]; ip?: string; mask?: string; gw?: string; dhcp?: boolean; services?: number[]; mac?: string; ip6?: string; gw6?: string; auto6?: boolean;
     // appliances on a host: 'api' controller (user/pass), 'wlc' wireless controller (mgmtVlan), 'ap' access point (wlc = controller address)
-    role?: 'api' | 'wlc' | 'ap'; user?: string; pass?: string; mgmtVlan?: number; wlc?: string }>;
+    role?: 'api' | 'wlc' | 'ap' | 'dev'; user?: string; pass?: string; mgmtVlan?: number; wlc?: string }>;
   links: [string, string, string, string][]; // devA, ifA, devB, ifB (short names are fine)
   run?: [string, string][]; // [device, exec command] run after the configs, e.g. a PC pinging to leave a port err-disabled
   topology?: Topology;
@@ -64,6 +65,7 @@ export function buildLab(def: SimLabDef, now = Date.now()): SimState {
         dev.host.wlc.ifaces.management = { vlan: d.mgmtVlan ?? 0, ip: d.ip, mask: d.mask, gw: d.gw };
       }
       if (d.role === 'ap') dev.host.ap = { wlc: d.wlc ?? '' };
+      if (d.role === 'dev') dev.host.dev = newDevState();
     }
     st.devices[name] = dev;
   }
@@ -81,7 +83,7 @@ export function buildLab(def: SimLabDef, now = Date.now()): SimState {
     const s = newSession(name, 'config');
     for (const line of d.config) {
       const r = execLine(st, s, line, now);
-      if (/% |Command rejected/.test(r.out)) throw new Error(`lab ${def.id}: ${name}: "${line}" -> ${r.out.trim()}`);
+      if (/% |Command rejected/.test(r.out.replace(/^% Generating .*$/m, ""))) throw new Error(`lab ${def.id}: ${name}: "${line}" -> ${r.out.trim()}`);
     }
   }
   // Routers in a lab file come up together: forget the election their one-by-one configuration produced
@@ -130,6 +132,7 @@ function nodeLabel(d: SimLabDef['devices'][string]) {
   if (d.role === 'api') return 'controller';
   if (d.role === 'wlc') return 'wireless controller';
   if (d.role === 'ap') return 'access point';
+  if (d.role === 'dev') return 'automation host';
   if (d.kind === 'l3switch') return 'L3 switch';
   if (d.kind === 'host') return d.services?.length ? 'server' : 'PC';
   return d.kind;
@@ -355,4 +358,122 @@ export function simShell(id: string, node: string, on: { data: (b: Buffer) => vo
       bus.off(`reset:${id}`, onReset);
     },
   };
+}
+
+// ---------- wireless controller web GUI ----------
+
+/** What the WLC's web GUI shows. Changes from the GUI run as the same CLI lines, so grading sees one model. */
+export function wlcView(id: string, node: string) {
+  const st = load(id);
+  if (!st) return { error: 'The lab is not running.' };
+  const d = st.devices[node];
+  const w = d?.host?.wlc;
+  if (!d || !w) return { error: `${node} is not a wireless controller.` };
+  const now = Date.now();
+  return {
+    name: d.name,
+    ip: d.host?.ip ?? '',
+    mask: d.host?.mask ?? '',
+    gw: d.host?.gw ?? '',
+    mgmtVlan: w.ifaces.management?.vlan,
+    version: '8.10.185.0',
+    ifaces: Object.entries(w.ifaces)
+      .filter(([n]) => n !== 'management')
+      .map(([name, f]) => ({ name, ...f })),
+    wlans: Object.entries(w.wlans)
+      .sort((a, b) => +a[0] - +b[0])
+      .map(([wid, x]) => ({ id: Number(wid), ...x, pskKey: x.pskKey ? '********' : undefined, hasKey: !!x.pskKey })),
+    radius: Object.entries(w.radius)
+      .sort((a, b) => +a[0] - +b[0])
+      .map(([idx, r]) => ({ index: Number(idx), ip: r.ip, port: r.port })),
+    aps: apsOf(st, d, now).map(({ ap, joined }) => ({ name: ap.name, ip: ap.host?.ip ?? '', mac: ap.ifaces[0].mac, joined })),
+    unsaved: w.saved !== JSON.stringify({ ...w, saved: undefined }),
+  };
+}
+
+/** Apply GUI changes as WLC CLI lines; stops at the first line the controller refuses. */
+export function wlcApply(id: string, node: string, lines: string[]) {
+  const st = load(id);
+  if (!st) return { error: 'The lab is not running.' };
+  const d = st.devices[node];
+  if (!d?.host?.wlc) return { error: `${node} is not a wireless controller.` };
+  const ran: string[] = [];
+  let error: string | undefined;
+  let message: string | undefined;
+  for (const l of lines.slice(0, 40)) {
+    const out = wlcLine(st, d, String(l).slice(0, 300), Date.now()).trim();
+    ran.push(l);
+    if (/^Configuration Saved/.test(out)) message = 'Configuration saved.';
+    else if (out) {
+      error = out.replace(/^Request failed:\s*/, '');
+      break;
+    }
+  }
+  save(id, st);
+  return { ran, error, message, view: wlcView(id, node) };
+}
+
+// ---------- automation host: files, and Python's requests / netmiko (Python itself runs in the browser) ----------
+
+function devOf(id: string, node: string) {
+  const st = load(id);
+  if (!st) return { error: 'The lab is not running.' } as const;
+  const d = st.devices[node];
+  if (!d?.host?.dev) return { error: `${node} is not an automation host.` } as const;
+  return { st, d, ds: d.host.dev } as const;
+}
+
+export function devFiles(id: string, node: string) {
+  const r = devOf(id, node);
+  if ('error' in r) return r;
+  return { files: Object.entries(r.ds.files).sort(([a], [b]) => a.localeCompare(b)).map(([name, content]) => ({ name, content })) };
+}
+
+export function devSave(id: string, node: string, name: string, content: string | null) {
+  const r = devOf(id, node);
+  if ('error' in r) return r;
+  if (!/^[\w][\w.-]{0,39}$/.test(name)) return { error: 'File names use letters, digits, dot, dash and underscore (up to 40).' };
+  if (content === null) delete r.ds.files[name];
+  else {
+    if (content.length > 64_000) return { error: 'That file is too big for this lab (64 KB).' };
+    if (!(name in r.ds.files) && Object.keys(r.ds.files).length >= 60) return { error: 'Too many files: delete some first.' };
+    r.ds.files[name] = content;
+  }
+  save(id, r.st);
+  return devFiles(id, node);
+}
+
+const cfgExec = (st: SimState) => (dev: string, lines: string[]) => {
+  const s = newSession(dev, 'config');
+  for (const l of [...lines, 'end']) execLine(st, s, l);
+  return '';
+};
+
+export function devHttp(id: string, node: string, req: { method: string; url: string; headers?: Record<string, string>; body?: string; user?: string }) {
+  const r = devOf(id, node);
+  if ('error' in r) return r;
+  const out = httpRequest(r.st, r.d, req, Date.now(), cfgExec(r.st));
+  save(id, r.st);
+  return out;
+}
+
+/** netmiko-style: log in over SSH, then run show commands or a config set. */
+export function devSsh(id: string, node: string, req: { host: string; username: string; password: string; commands: string[]; config?: boolean }) {
+  const r = devOf(id, node);
+  if ('error' in r) return r;
+  const now = Date.now();
+  const login = sshLogin(r.st, r.d, String(req.host), String(req.username), String(req.password), now);
+  if (!login.ok) return { error: login.kind === 'auth' ? `netmiko.exceptions.NetmikoAuthenticationException: ${login.msg}` : `netmiko.exceptions.NetmikoTimeoutException: TCP connection to device failed. ${login.msg}` };
+  const t = login.target;
+  const cmds = (req.commands ?? []).map(String).slice(0, 200);
+  let output = '';
+  if (req.config) {
+    const s = newSession(t.name, 'priv');
+    for (const l of ['configure terminal', ...cmds, 'end']) {
+      const o = execLine(r.st, s, l, now).out;
+      output += `${prompt(r.st, s).replace(/#$/, '')}#${l}\n${o}`;
+    }
+  } else for (const c of cmds) output += execLine(r.st, newSession(t.name, 'priv'), c, now).out;
+  save(id, r.st);
+  return { output, prompt: `${t.hostname}#` };
 }

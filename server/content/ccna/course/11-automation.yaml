@@ -478,6 +478,168 @@ modules:
       label: VLAN 30 is gone from SW1
       absent: true
     explain: DELETE names the resource in the URL and sends no body. 200 (or 204 No Content) means it worked; 404 means there was nothing at that URL.
+  - id: an1
+    type: lab
+    lab: automation-lab
+    start: DEV
+    level: 1
+    prompt: 'Automation lab (Ansible): DEV manages the switches with Ansible. Look at the inventory (`cat inventory.ini`, `ansible-inventory --graph`), then test that Ansible can log in to every switch: `ansible switches -m ping`.'
+    hints:
+    - 'The inventory lists the hosts (SW1, SW2), the group they are in (switches) and how to connect: network_cli over SSH, the OS (cisco.ios.ios), user and password.'
+    - 'A network "ping" module is not ICMP: it logs in over SSH and answers pong.'
+    checks:
+    - node: DEV
+      command: ansiblelog
+      expect: 'ansible \S+ -m ping: SW1 SUCCESS'
+      label: Ansible logged in to SW1
+    explain: 'Ansible is agentless: it needs only SSH to the device and an inventory that says how to reach it. For network devices the connection is network_cli and the module runs on the control node, sending CLI over SSH.'
+  - id: an2
+    type: lab
+    lab: automation-lab
+    start: DEV
+    level: 3
+    prompt: 'Troubleshoot: `ansible switches -m ping` answers pong from SW1 but SW2 is UNREACHABLE. Read the error, find what SW2 is missing for SSH, fix it on SW2, and run the ping again until both answer.'
+    hints:
+    - '"Connection refused" on port 22 means the switch answered but nothing listens for SSH there. Compare `show running-config` on SW1 and SW2: look at line vty 0 4.'
+    - 'On SW2: `line vty 0 4`, `transport input ssh` (it allows only telnet now). Then on DEV: `ansible switches -m ping`.'
+    checks:
+    - node: SW2
+      command: show running-config
+      expect: '^line vty 0 4\n(?: .*\n)* transport input (ssh|all|ssh telnet|telnet ssh)$'
+      label: SW2 vty lines accept SSH
+    - node: DEV
+      command: ansiblelog
+      expect: 'ansible \S+ -m ping: SW2 SUCCESS'
+      label: Ansible logged in to SW2
+    explain: 'Automation fails in the same places as people do: reachability, SSH enabled (hostname, domain, RSA key, ip ssh version 2), vty lines that accept SSH, and local or AAA users. UNREACHABLE is a connection problem; FAILED is a problem inside the task.'
+  - id: an3
+    type: lab
+    lab: automation-lab
+    start: DEV
+    level: 2
+    prompt: 'Write a playbook **vlans.yml** (Files view on DEV, + New file) that uses the module `cisco.ios.ios_vlans` with `state: merged` to add VLAN 50 named USERS and VLAN 60 named CAMERAS on every switch in the group switches. Run it with `ansible-playbook vlans.yml`.'
+    hints:
+    - 'Start from show_version.yml: a play has name, hosts: switches, gather_facts: false and a list of tasks.'
+    - 'The task: `cisco.ios.ios_vlans:` with `config:` as a list of `- vlan_id: 50` / `  name: USERS` entries (and 60 CAMERAS), and `state: merged`. Indent with spaces.'
+    checks:
+    - node: SW1
+      command: show vlan brief
+      expect: ^50\s+USERS\s
+      label: VLAN 50 USERS is on SW1
+    - node: SW2
+      command: show vlan brief
+      expect: ^60\s+CAMERAS\s
+      label: VLAN 60 CAMERAS is on SW2
+    - node: DEV
+      command: ansiblelog
+      expect: 'ansible-playbook vlans\.yml: SW2 ok=\d+ changed=[1-9]'
+      label: vlans.yml ran and changed SW2
+    explain: Resource modules like ios_vlans describe the end state as data (the VLAN list), not commands. merged adds what is missing and leaves other VLANs alone; replaced and overridden are stronger.
+  - id: an4
+    type: lab
+    lab: automation-lab
+    start: DEV
+    level: 2
+    prompt: 'Idempotency: run vlans.yml again in check mode (`ansible-playbook vlans.yml --check`). Every switch should report ok with changed=0, because the VLANs are already there.'
+    hints:
+    - '--check (or -C) is a dry run: Ansible reports what it would change and changes nothing.'
+    checks:
+    - node: DEV
+      command: ansiblelog
+      expect: 'ansible-playbook vlans\.yml --check: SW1 ok=\d+ changed=0 unreachable=0 failed=0'
+      label: A check run on SW1 found nothing to change
+    explain: 'Idempotent means running the same playbook again changes nothing once the device is in the desired state. That is what makes configuration management safe to run on a schedule: it reports and fixes drift instead of repeating changes.'
+  - id: an5
+    type: lab
+    lab: automation-lab
+    start: DEV
+    level: 3
+    prompt: 'Write **uplinks.yml**: with `cisco.ios.ios_config`, set the description "Managed by Ansible" on interface GigabitEthernet0/1 of every switch, and save the configuration when something changed (`save_when: modified`). Run it.'
+    hints:
+    - 'ios_config takes `parents: interface GigabitEthernet0/1` and `lines:` with the commands that go under it.'
+    - 'Add `save_when: modified` so the switch writes the running-config to startup-config only when the task changed something.'
+    checks:
+    - node: SW1
+      command: show startup-config
+      expect: ^interface GigabitEthernet0/1\n description Managed by Ansible$
+      label: SW1 saved the description
+    - node: SW2
+      command: show startup-config
+      expect: ^interface GigabitEthernet0/1\n description Managed by Ansible$
+      label: SW2 saved the description
+    explain: ios_config compares your lines with the running-config and sends only the missing ones. parents gives the section. Without save_when the change stays in the running-config and a reload loses it.
+  - id: an6
+    type: lab
+    lab: automation-lab
+    start: DEV
+    level: 2
+    prompt: Write **facts.yml** that gathers facts with `cisco.ios.ios_facts` and then prints, with `ansible.builtin.debug`, a message like "SW1 runs 15.2(7)E serial FOC..." for each switch, using the variables inventory_hostname, ansible_net_version and ansible_net_serialnum. Run it.
+    hints:
+    - 'Two tasks: `- cisco.ios.ios_facts:` (no arguments needed), then `- ansible.builtin.debug:` with `msg: "{{ inventory_hostname }} runs {{ ansible_net_version }} serial {{ ansible_net_serialnum }}"`.'
+    - Quote a value that starts with {{ in YAML.
+    checks:
+    - node: DEV
+      command: cat facts.yml
+      expect: ios_facts
+      label: facts.yml gathers facts
+    - node: DEV
+      command: ansiblelog
+      expect: 'ansible-playbook facts\.yml: SW2 ok=2 changed=0 unreachable=0 failed=0'
+      label: facts.yml ran on SW2 without errors
+    explain: Facts are what Ansible learns about a device (hostname, model, version, serial). Jinja2 templates {{ like_this }} put variables into tasks. That is how one playbook serves many devices.
+  - id: py1
+    type: lab
+    lab: automation-lab
+    start: DEV
+    level: 1
+    prompt: 'Automation lab (Python): on DEV, switch to **Files**, open api_inventory.py and press **Run**. It asks the controller CTRL for a token with requests, then lists its devices. Read the script and its output.'
+    hints:
+    - Python runs in your browser here; the script's requests calls still go from DEV to the controller, so they appear in CTRL's apilog.
+    - requests.post(..., auth=(user, password)) is HTTP Basic auth; r.json() turns the JSON body into Python dicts and lists.
+    checks:
+    - node: CTRL
+      command: apilog
+      expect: DEV  GET /api/v1/network-device\S*  200
+      label: DEV read the inventory from the controller
+    explain: 'requests is the usual Python library for REST APIs: requests.get/post/put/delete, headers as a dict, json= to send JSON, and .json() to read the reply.'
+  - id: py2
+    type: lab
+    lab: automation-lab
+    start: DEV
+    level: 2
+    prompt: 'Write **vlan_api.py** with requests: get a token from https://10.10.10.50/api/v1/auth/token (devnet / Labpane1), find SW1''s id with GET /api/v1/network-device?hostname=SW1, then POST {"vlanId": 70, "name": "PRINTERS"} to /api/v1/network-device/<id>/vlan. Print the status code. Run it.'
+    hints:
+    - 'Reuse the start of api_inventory.py for the token. `requests.get(url, headers=h, params={"hostname": "SW1"}, verify=False).json()["response"][0]["id"]`.'
+    - '`requests.post(f"{BASE}/network-device/{sw1}/vlan", headers=h, json={"vlanId": 70, "name": "PRINTERS"}, verify=False)`: json= also sets Content-Type: application/json. Expect 201 Created.'
+    checks:
+    - node: CTRL
+      command: apilog
+      expect: DEV  POST /api/v1/network-device/\S+/vlan  201
+      label: The controller created a VLAN for DEV
+    - node: SW1
+      command: show vlan brief
+      expect: ^70\s+PRINTERS\s
+      label: VLAN 70 PRINTERS is on SW1
+    explain: A script that talks to a controller's northbound API changes the network through the controller, which then pushes the change to the devices (southbound). 201 means a new resource was created.
+  - id: py3
+    type: lab
+    lab: automation-lab
+    start: DEV
+    level: 3
+    prompt: 'Write **netmiko_sw1.py** with netmiko: connect to SW1 (device_type "cisco_ios", host 10.10.10.2, user admin, password Labpane1), use send_config_set to make Fa0/10 an access port in VLAN 70 with the description PRINTER, save the config, and print `show interfaces status`. Run it.'
+    hints:
+    - '`from netmiko import ConnectHandler`, then `conn = ConnectHandler(device_type="cisco_ios", host="10.10.10.2", username="admin", password="Labpane1")`.'
+    - '`conn.send_config_set(["interface fa0/10", "description PRINTER", "switchport mode access", "switchport access vlan 70"])`, `conn.save_config()`, `print(conn.send_command("show interfaces status"))`, `conn.disconnect()`.'
+    checks:
+    - node: SW1
+      command: show running-config interface fa0/10
+      expect: ^ description PRINTER$
+      label: Fa0/10 is described as PRINTER
+    - node: SW1
+      command: show running-config interface fa0/10
+      expect: ^ switchport access vlan 70$
+      label: Fa0/10 is in VLAN 70
+    explain: 'netmiko drives the CLI over SSH from Python: the same commands you would type, sent by a script. It works with any device that has SSH, but you parse text output yourself, unlike a REST API that returns JSON.'
 - id: ch11-ai
   title: Agentic AI and prompting for network ops
   topology: ccna-controller

@@ -6,6 +6,8 @@ import '@xterm/xterm/css/xterm.css';
 import { api, type LabInfo, type LabTask } from '../api';
 import type { PaneState } from '../types';
 import { LabTaskStrip } from './PracticeView';
+import { WlcGui } from './WlcGui';
+import { DevFiles } from './DevFiles';
 
 /** One live terminal bound to a lab node's shell over a websocket. Stays mounted while hidden. */
 function NodeTerminal({ lab, node, visible, epoch }: { lab: string; node: string; visible: boolean; epoch: number }) {
@@ -59,12 +61,24 @@ function NodeTerminal({ lab, node, visible, epoch }: { lab: string; node: string
       term.write(new Uint8Array(m.data));
     };
     ws.onclose = () => setState('closed');
+    term.attachCustomKeyEventHandler((e) => {
+      if (e.type !== 'keydown' || !e.ctrlKey || !e.shiftKey) return true;
+      if (e.code === 'KeyC' && term.hasSelection()) {
+        navigator.clipboard?.writeText(term.getSelection()).catch(() => {});
+        return false;
+      }
+      if (e.code === 'KeyV') {
+        navigator.clipboard?.readText().then((t) => t && term.paste(t), () => {});
+        return false;
+      }
+      return true;
+    });
     const sub = term.onData((d) => ws.readyState === ws.OPEN && ws.send(new TextEncoder().encode(d)));
     // Copy on select (as in PuTTY): select a token or an id with the mouse and it is on the clipboard. Right-click pastes.
     let copyTimer = 0;
     const sel = term.onSelectionChange(() => {
       const t = term.getSelection();
-      if (!t.trim() || !navigator.clipboard) return;
+      if (!t.trim() || !navigator.clipboard || !loadDisplay().copySelect) return;
       navigator.clipboard.writeText(t).then(() => {
         setCopied(true);
         clearTimeout(copyTimer);
@@ -72,7 +86,7 @@ function NodeTerminal({ lab, node, visible, epoch }: { lab: string; node: string
       }, () => {});
     });
     const onContext = (e: MouseEvent) => {
-      if (!navigator.clipboard?.readText) return;
+      if (!navigator.clipboard?.readText || !loadDisplay().copySelect) return;
       e.preventDefault();
       navigator.clipboard.readText().then((t) => t && term.paste(t), () => {});
     };
@@ -134,6 +148,7 @@ export function LabView({ sessionId, pane, onNode, onMap, onTab }: { sessionId: 
   const [showAll, setShowAll] = useState(false);
   const [picker, setPicker] = useState(false); // the task list while a lab runs
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
+  const [gui, setGui] = useState(false); // WLC: web GUI instead of the CLI console
   const module = pane.practice?.module;
   const lastResult = pane.practice?.result?.correct;
   useEffect(() => {
@@ -284,6 +299,9 @@ export function LabView({ sessionId, pane, onNode, onMap, onTab }: { sessionId: 
   const nextTask = undone.find((t) => t.lab === current.id) ?? undone[0];
   const nodes = Object.keys(current.meta.nodes);
   const active = pane.lab.node && nodes.includes(pane.lab.node) ? pane.lab.node : nodes[0];
+  const isWlc = current.meta.nodes[active]?.label === 'wireless controller';
+  const isDev = current.meta.nodes[active]?.label === 'automation host';
+  const alt = (isWlc || isDev) && gui; // the GUI or the file editor instead of the console
   return (
     <div className="lab">
       <div className="lab-head">
@@ -346,9 +364,25 @@ export function LabView({ sessionId, pane, onNode, onMap, onTab }: { sessionId: 
             <span className="lab-node-kind">{current.meta.nodes[n].label ?? current.meta.nodes[n].kind}</span>
           </button>
         ))}
+        {(isWlc || isDev) && running && (
+          <div className="wlc-switch" role="group" aria-label={`${active} view`}>
+            <button className={gui ? 'on' : ''} aria-pressed={gui} onClick={() => setGui(true)}>
+              {isWlc ? 'Web GUI' : 'Files'}
+            </button>
+            <button className={!gui ? 'on' : ''} aria-pressed={!gui} onClick={() => setGui(false)}>
+              {isWlc ? 'CLI' : 'Console'}
+            </button>
+          </div>
+        )}
       </div>
       {running ? (
-        nodes.map((n) => <NodeTerminal key={n} lab={current.id} node={n} visible={n === active} epoch={epoch} />)
+        <>
+          {isWlc && gui && <WlcGui lab={current.id} node={active} />}
+          {isDev && gui && <DevFiles key={`${current.id}:${active}:${epoch}`} lab={current.id} node={active} />}
+          {nodes.map((n) => (
+            <NodeTerminal key={n} lab={current.id} node={n} visible={n === active && !alt} epoch={epoch} />
+          ))}
+        </>
       ) : (
         <div className="lab-empty">
           <p>The lab is stopped. Start it to get terminals.</p>

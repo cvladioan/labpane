@@ -166,6 +166,12 @@ export const api = {
   stop: (id: string) => fetch(`/api/sessions/${id}/stop`, { method: 'POST' }).then(j),
   labs: () => fetch('/api/labs').then(j<{ available: boolean; labs: LabInfo[]; error?: string }>),
   labDeploy: (id: string, lab: string, reset = false) => fetch(`/api/sessions/${id}/lab/deploy`, { method: 'POST', ...json({ lab, reset }) }).then(j),
+  wlc: (lab: string, node: string) => fetch(`/api/labs/${encodeURIComponent(lab)}/nodes/${encodeURIComponent(node)}/wlc`).then(j<WlcView>),
+  wlcApply: (lab: string, node: string, lines: string[]) =>
+    fetch(`/api/labs/${encodeURIComponent(lab)}/nodes/${encodeURIComponent(node)}/wlc`, { method: 'POST', ...json({ lines }) }).then(j<{ ran: string[]; error?: string; message?: string; view: WlcView }>),
+  devFiles: (lab: string, node: string) => fetch(`/api/labs/${encodeURIComponent(lab)}/nodes/${encodeURIComponent(node)}/files`).then(j<{ files: { name: string; content: string }[] }>),
+  devSave: (lab: string, node: string, name: string, content: string | null) =>
+    fetch(`/api/labs/${encodeURIComponent(lab)}/nodes/${encodeURIComponent(node)}/files`, { method: 'PUT', ...json({ name, content }) }).then(j<{ files: { name: string; content: string }[] }>),
   labDestroy: (id: string) => fetch(`/api/sessions/${id}/lab/destroy`, { method: 'POST', ...json({}) }).then(j),
   setPane: (id: string, patch: Partial<Pick<PaneState, 'activeTab' | 'activeDiagram' | 'hop' | 'view'>> & { labNode?: string; dismissQuestion?: boolean; dismissPlan?: boolean }) =>
     fetch(`/api/sessions/${id}/pane`, { method: 'POST', ...json(patch) }).then(j),
@@ -249,3 +255,12 @@ export const speedApi = {
   result: (kind: string, seed: number, answers: string[], seconds: number) =>
     fetch(`/api/speed/${encodeURIComponent(kind)}/result`, { method: 'POST', ...json({ seed, answers, seconds }) }).then(j<SpeedResult>),
 };
+
+export interface WlcWlan { id: number; profile: string; ssid: string; iface: string; enabled: boolean; broadcast: boolean; wpa: boolean; wpa2: boolean; wpa3: boolean; psk: boolean; dot1x: boolean; sae: boolean; radius: number[]; hasKey: boolean }
+export interface WlcView {
+  name: string; ip: string; mask: string; gw: string; mgmtVlan?: number; version: string; unsaved: boolean;
+  ifaces: { name: string; vlan: number; ip?: string; mask?: string; gw?: string }[];
+  wlans: WlcWlan[];
+  radius: { index: number; ip: string; port: number }[];
+  aps: { name: string; ip: string; mac: string; joined: boolean }[];
+}

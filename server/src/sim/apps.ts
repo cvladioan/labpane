@@ -686,3 +686,42 @@ export function apConsole(st: SimState, d: Device, line: string, now: number): s
   return undefined;
 }
 
+
+/** An HTTP request from a host, for Python's requests in the automation lab: same controller, same log as curl. */
+export function httpRequest(
+  st: SimState,
+  pc: Device,
+  r: { method: string; url: string; headers?: Record<string, string>; body?: string; user?: string },
+  now: number,
+  exec: ExecCfg,
+): { status: number; body: string; error?: string } {
+  const m = /^(https?):\/\/([^/:?]+)(?::(\d+))?(\/[^?]*)?(?:\?(.*))?$/.exec(r.url);
+  if (!m) return { status: 0, body: '', error: `requests.exceptions.InvalidURL: Invalid URL '${r.url}': No scheme supplied. Perhaps you meant https://${r.url}?` };
+  if (!isIp(m[2])) return { status: 0, body: '', error: `requests.exceptions.ConnectionError: Failed to resolve '${m[2]}' (use the IP address in this lab)` };
+  const api = Object.values(st.devices).find((x) => x.host?.api && x.host.ip === m[2]);
+  const port = Number(m[3] ?? (m[1] === 'https' ? 443 : 80));
+  const c = tcpConnect(st, pc, m[2], port, now);
+  if (c !== 'open')
+    return {
+      status: 0,
+      body: '',
+      error:
+        c === 'refused'
+          ? `requests.exceptions.ConnectionError: HTTPConnectionPool(host='${m[2]}', port=${port}): [Errno 111] Connection refused${api && m[1] === 'http' ? ' (the controller answers on https only)' : ''}`
+          : `requests.exceptions.ConnectTimeout: HTTPSConnectionPool(host='${m[2]}', port=${port}): Max retries exceeded (connect timeout)`,
+    };
+  if (!api) return { status: 0, body: '', error: `requests.exceptions.ConnectionError: ('Connection aborted.', RemoteDisconnected('Remote end closed connection without response'))` };
+  const headers = Object.fromEntries(Object.entries(r.headers ?? {}).map(([k, v]) => [k.toLowerCase(), String(v)]));
+  const req: Req = { method: (r.method || 'GET').toUpperCase(), path: m[4] ?? '/', query: new URLSearchParams(m[5] ?? ''), headers, body: r.body, user: r.user };
+  const st0 = api.host!.api!;
+  const [code, res] = apiRoute(st, api, st0, req, now, exec);
+  let sent = '';
+  try {
+    if (r.body !== undefined) sent = '  ' + JSON.stringify(JSON.parse(r.body));
+  } catch {
+    sent = '  (invalid JSON)';
+  }
+  st0.log.push(`${new Date(now).toISOString().slice(11, 19)}  ${pc.name}  ${req.method} ${req.path}${m[5] ? '?' + m[5] : ''}  ${code}${sent}`);
+  if (st0.log.length > 200) st0.log.shift();
+  return { status: code, body: JSON.stringify(res) };
+}
