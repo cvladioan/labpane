@@ -133,14 +133,14 @@ export const generators2: Record<string, { title: string; gen: Gen }> = {
         right = `Forms, using ${proto(a)}`;
         why = `At least one side (${a === 'active' || a === 'desirable' ? a : b}) actively negotiates ${proto(a)}.`;
       }
-      return mcq(
-        r,
-        `SW1: \`channel-group 1 mode ${a}\` on Gi0/1-2. SW2: \`channel-group 1 mode ${b}\` on its two links. All other settings match. Result?`,
-        right,
-        ['Forms, using LACP', 'Forms, using PAgP', 'Does not form (both sides only wait)', 'Does not form (on only works with on)', 'Does not form (LACP and PAgP do not talk to each other)', 'Forms, with no negotiation protocol'],
-        why,
-        ['etherchannel'],
-      );
+      const typed = right.startsWith('Forms, using') ? proto(a) : right.startsWith('Forms, with no') ? 'on' : 'none';
+      return {
+        type: 'short', kind: 'text',
+        prompt: `SW1: \`channel-group 1 mode ${a}\` on Gi0/1-2. SW2: \`channel-group 1 mode ${b}\` on its two links. All other settings match. Does a channel form, and how? Type **LACP**, **PAgP**, **on** (forms with no protocol) or **none** (no channel).`,
+        answer: [typed],
+        explain: `${right}. ${why} LACP pairs: active with active or passive. PAgP pairs: desirable with desirable or auto. on only with on.`,
+        tags: ['etherchannel'], shape: 'predict', concept: 'etherchannel-modes',
+      };
     },
   },
   'etherchannel-summary': {
@@ -165,7 +165,10 @@ Group  Port-channel  Protocol    Ports
       const f = flags[badPort].slice(-2, -1);
       const meaning: Record<string, string> = { s: 'Suspended: its settings do not match the bundle (speed, duplex, VLANs, trunk mode)', I: 'Stand-alone: it gets no LACP/PAgP from the other side, so it works as a normal port', D: 'Down: the physical link is down' };
       const why: Record<string, string> = { s: 'That would show (s): the port negotiated but its settings differ from the other members.', I: 'That would show (I): no LACP/PAgP partner answered, so the port runs alone.', D: 'That would show (D): the link itself is down (cable, shutdown, far end off).' };
-      return noted(mcq(r, `${block(out)}\n\nWhat does the flag on **${ports[badPort]}** tell you?`, meaning[f], Object.values(meaning).concat('Bundled and forwarding'), `The flag is (${f}). P = bundled, s = suspended (settings mismatch: check speed, duplex, allowed VLANs and trunk mode against the other members), I = stand-alone (no negotiation partner: check the mode on the far end), D = down (check the cable and shutdown).`, ['etherchannel']), (o) => (o.startsWith('Bundled') ? 'Bundled ports show (P). This one shows a different letter.' : why[Object.entries(meaning).find(([, v]) => v === o)![0]]), { shape: 'explain', concept: 'etherchannel-summary' });
+      const n = flags.filter((x) => x.endsWith('(P)')).length;
+      const flagQ = noted(mcq(r, `What does the flag on **${ports[badPort]}** tell you?`, meaning[f], Object.values(meaning).concat('Bundled and forwarding'), `The flag is (${f}). P = bundled, s = suspended (settings mismatch: check speed, duplex, allowed VLANs and trunk mode against the other members), I = stand-alone (no negotiation partner: check the mode on the far end), D = down (check the cable and shutdown).`, ['etherchannel']), (o) => (o.startsWith('Bundled') ? 'Bundled ports show (P). This one shows a different letter.' : why[Object.entries(meaning).find(([, v]) => v === o)![0]]), { shape: 'explain', concept: 'etherchannel-summary' });
+      const count = { type: 'short' as const, kind: 'number' as const, prompt: 'How many physical links are carrying traffic in Po1?', answer: [String(n)], explain: `Only (P) members carry traffic: ${n}. Po1 stays up (SU) while at least one member is bundled, so a half-broken bundle can go unnoticed.` };
+      return { ...flagQ, prompt: block(out), parts: [flagQ, count] };
     },
   },
   'cdp-lldp-read': {
@@ -183,8 +186,8 @@ Group  Port-channel  Protocol    Ports
       const cmd = lldp ? 'show lldp neighbors' : 'show cdp neighbors';
       const ex = { shape: 'explain' as const, concept: 'cdp-lldp-read' };
       const L = local.replace('Gig ', 'Gi'), R = remote.replace('Gig ', 'Gi');
-      if (q === 0) return noted(mcq(r, `On SW1, \`${cmd}\`:\n\n${block(out)}\n\nWhich interface on **the neighbor** connects to SW1?`, R, [L, 'Gi0/1 on SW1', 'It cannot be told from this output'], `"Local Intf" is SW1's own port; "Port ID" is the neighbor's port, learned from the neighbor's own advertisement.`, ['cdp']), (o) => (o === L ? `${L} is under "Local Intf": that is SW1's port, not the neighbor's.` : /cannot/.test(o) ? 'It can: the Port ID column is the neighbor telling you which of its ports sent the advertisement.' : 'The question asks about the neighbor\'s port, which is in the Port ID column.'), ex);
-      if (q === 1) return noted(mcq(r, `On SW1, \`${cmd}\`:\n\n${block(out)}\n\nWhich SW1 interface leads to ${dev}?`, L, [R, 'Gi0/0', 'Vlan1'], `"Local Intf" is the port on the device where you ran the command.`, ['cdp']), (o) => (o === R ? `${R} is the Port ID: ${dev}'s own port, not SW1's.` : o === 'Vlan1' ? 'CDP/LLDP run per physical link, so neighbors are listed on physical ports, never on SVIs.' : 'That port is not in the output. Read the Local Intf column.'), ex);
+      if (q === 0) return { type: 'short', kind: 'text', prompt: `On SW1, \`${cmd}\`:\n\n${block(out)}\n\nWhich interface on **${dev}** connects to SW1?`, answer: [R, remote], explain: `"Port ID" is the neighbor's own port (${R}), learned from its advertisement. "Local Intf" (${L}) is SW1's port, a common mix-up.`, tags: ['cdp'], ...ex };
+      if (q === 1) return { type: 'short', kind: 'text', prompt: `On SW1, \`${cmd}\`:\n\n${block(out)}\n\nWhich SW1 interface leads to ${dev}?`, answer: [L, local], explain: `"Local Intf" is the port on the device where you ran the command: ${L}. The Port ID (${R}) is ${dev}'s own port.`, tags: ['cdp'], ...ex };
       return noted(mcq(r, `You need neighbor discovery with a **${r.pick(['non-Cisco IP phone', 'Juniper switch', 'Linux server running lldpd', 'multi-vendor network'])}**. What do you enable?`, 'LLDP (`lldp run`), the open IEEE 802.1AB standard', ['CDP (`cdp run`), it works with every vendor', 'Nothing: CDP is on by default and sees all devices', 'SNMP'], 'CDP is Cisco-proprietary (on by default); LLDP is the standard (off by default on IOS).', ['lldp']), (o) => (/CDP/.test(o) && !/Nothing/.test(o) ? 'CDP is Cisco-proprietary: other vendors do not send or read it.' : /Nothing/.test(o) ? 'CDP is on by default, but only Cisco devices speak it, so this neighbor stays invisible.' : 'SNMP reads data from a device you already know; it does not discover directly connected neighbors.'), { shape: 'justify', concept: 'cdp-lldp-read' });
     },
   },

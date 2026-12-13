@@ -410,7 +410,16 @@ Vl${grp * 10}       ${grp}    ${myP} ${r.next() < 0.5 ? 'P' : ' '} ${active ? 'A
         { a: 'duplex full\nswitchport mode trunk', b: 'duplex half\nswitchport mode trunk', right: 'The member ports have different duplex settings' },
       ]);
       const all = ['The allowed VLAN lists differ between the member ports', 'The member ports have different speeds', 'One member is an access port and the other a trunk', 'The native VLAN differs between the member ports', 'The member ports are in different access VLANs', 'The member ports have different duplex settings', 'EtherChannel supports only one active link'];
-      return mcq(r, `SW1 Po${po} has ${p1} and ${p2} (channel-group ${po} mode active on both). \`show etherchannel summary\` shows ${p1}(P) and ${p2}(s).\n\n${block(`interface ${p1}\n ${c.a.split('\n').join('\n ')}\ninterface ${p2}\n ${c.b.split('\n').join('\n ')}`)}\nWhy is ${p2} suspended?`, c.right, all, `${c.right}. Members must match speed, duplex, mode (access/trunk), access VLAN or allowed/native VLANs.`, ['etherchannel']);
+      const fixes: Record<string, string> = {
+        'The allowed VLAN lists differ between the member ports': `switchport trunk allowed vlan ${v.slice(0, 2).join(',')}`,
+        'The member ports have different speeds': 'speed 1000',
+        'One member is an access port and the other a trunk': 'switchport mode trunk',
+        'The native VLAN differs between the member ports': `switchport trunk native vlan ${nat}`,
+        'The member ports are in different access VLANs': `switchport access vlan ${v[0]}`,
+        'The member ports have different duplex settings': 'duplex full',
+      };
+      const q = mcq(r, `SW1 Po${po} has ${p1} and ${p2} (channel-group ${po} mode active on both). \`show etherchannel summary\` shows ${p1}(P) and ${p2}(s).\n\n${block(`interface ${p1}\n ${c.a.split('\n').join('\n ')}\ninterface ${p2}\n ${c.b.split('\n').join('\n ')}`)}\nWhy is ${p2} suspended?`, c.right, all, `${c.right}. Members must match speed, duplex, mode (access/trunk), access VLAN or allowed/native VLANs.`, ['etherchannel']);
+      return { ...q, fixCmd: { prompt: `${p1} is bundled correctly. Which interface command on ${p2} makes it match ${p1}?`, answer: [fixes[c.right]] } } as typeof q;
     },
   },
   'ts-fhrp': {
