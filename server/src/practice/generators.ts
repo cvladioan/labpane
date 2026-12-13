@@ -358,7 +358,8 @@ export const generators: Record<string, { title: string; gen: Gen }> = {
       const [t, f] = r.pick(types);
       const pre: Record<string, string> = { 'Global unicast': '2 or 3 (2000::/3)', 'Link-local': 'fe80 (fe80::/10)', 'Unique local': 'fc or fd (fc00::/7)', Multicast: 'ff (ff00::/8)', Loopback: 'exactly ::1', Unspecified: 'exactly :: (all zeros)' };
       const addr = f();
-      return noted(mcq(r, `What type of IPv6 address is **${addr}**?`, t, ['Global unicast', 'Link-local', 'Unique local', 'Multicast', 'Loopback'].filter((x) => x !== t), `${addr} is ${t.toLowerCase()}: it starts with ${pre[t]}. Read the first hex digits: 2/3 global unicast, fe80 link-local, fc/fd unique local, ff multicast; ::1 loopback, :: unspecified.`), (o) => `${o} addresses are ${pre[o]}. Look at how ${addr} starts.`, { concept: 'ipv6-type' });
+      const accept: Record<string, string[]> = { 'Global unicast': ['global unicast', 'global', 'gua', 'global unicast address'], 'Link-local': ['link-local', 'link local', 'lla'], 'Unique local': ['unique local', 'unique-local', 'ula'], Multicast: ['multicast'], Loopback: ['loopback'], Unspecified: ['unspecified'] };
+      return { type: 'short', kind: 'text', prompt: `Type the IPv6 address type of **${addr}** (global unicast, link-local, unique local, multicast, loopback or unspecified).`, answer: accept[t], explain: `${addr} is ${t.toLowerCase()}: it starts with ${pre[t]}. Read the first hex digits: 2/3 global unicast, fe80 link-local, fc/fd unique local, ff multicast; ::1 loopback, :: unspecified.`, concept: 'ipv6-type' };
     },
   },
   'stp-root': {

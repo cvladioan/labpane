@@ -311,8 +311,8 @@ modules:
   lesson: 8
   objectives: ['Recognise global unicast, unique local, link-local, multicast, loopback and unspecified addresses', Know the well-known multicast groups used by NDP and routing protocols, Enable and verify IPv6 on an IOS interface]
   generators:
-  - {type: ipv6-type, cap: 4}
-  - {type: ipv6-compress, cap: 6}
+  - {type: ipv6-type, cap: 15}
+  - {type: ipv6-compress, cap: 8}
   items:
   - id: xt1
     type: match
@@ -544,6 +544,286 @@ modules:
     prompt: PC1 (2001:db8::10) pings 2001:db8::20 on the same /64 with an empty neighbor cache. Put the steps in order.
     steps: ['PC1 sees 2001:db8::20 is in its own /64 (on-link)', 'PC1 works out the target''s solicited-node group, ff02::1:ff00:20', PC1 sends a neighbor solicitation to that group, PC2 answers with a unicast neighbor advertisement carrying its MAC, PC1 caches the MAC and sends the echo request]
     explain: 'NDP replaces ARP: the NS goes to a multicast group that (almost) only the target listens to, and the NA comes back unicast.'
+  - id: u1
+    type: short
+    level: 3
+    shape: explain
+    read: On IOS
+    prompt: "```\nR1# show ipv6 interface g0/0\nGigabitEthernet0/0 is up, line protocol is up\n  IPv6 is enabled, link-local address is FE80::1\n  Global unicast address(es):\n    2001:DB8:10:1::1, subnet is 2001:DB8:10:1::/64\n    FD00:10:1::1, subnet is FD00:10:1::/64\n  Joined group address(es):\n    FF02::1\n    FF02::2\n    FF02::1:FF00:1\n```"
+    parts:
+    - type: short
+      kind: number
+      prompt: How many unicast addresses does G0/0 have (count link-local too)?
+      answer: ['3']
+      explain: FE80::1 (link-local), 2001:DB8:10:1::1 (global) and FD00:10:1::1 (unique local; IOS lists it under "global" but it is ULA).
+    - type: short
+      prompt: The router has joined FF02::2. What does that tell you is configured? (the global command)
+      answer: [ipv6 unicast-routing]
+      explain: Only routers join all-routers FF02::2, and IOS does that once ipv6 unicast-routing is on.
+    - type: short
+      prompt: Why is there only ONE solicited-node group for three addresses? (what do they share?)
+      answer: [last 24 bits, the last 24 bits, same last 24 bits, 'they all end in ::1', 'they end in 00:0001']
+      explain: All three end in ::1, so their last 24 bits (00:0001) match and they share FF02::1:FF00:1.
+  - id: u2
+    type: short
+    level: 2
+    shape: recall
+    read: The types
+    prompt: For each address, type its type.
+    parts:
+    - type: short
+      prompt: 2600:1f18:4a3::25
+      answer: [global unicast, global, gua]
+      explain: 'It starts with 2, inside 2000::/3: global unicast, routable on the Internet.'
+    - type: short
+      prompt: fd12:3456:789a::10
+      answer: [unique local, unique-local, ula]
+      explain: 'fd... is in fc00::/7: unique local, like private IPv4.'
+    - type: short
+      prompt: fe80::a8bb:ccff:fe00:100
+      answer: [link-local, link local]
+      explain: fe80 is link-local; the ff:fe in the middle hints it was built with EUI-64.
+    - type: short
+      prompt: ff02::1:ff00:100
+      answer: [multicast, solicited-node multicast]
+      explain: 'Starts with ff: multicast. ff02::1:ff is the solicited-node prefix.'
+  - id: u3
+    type: short
+    level: 3
+    shape: predict
+    read: Multicast groups to know
+    prompt: PC1 has 2001:db8:5::a1b2:c3d4 and fe80::21a:2bff:fe3c:4d5e.
+    parts:
+    - type: short
+      kind: ipv6
+      prompt: Solicited-node group for the global address?
+      answer: ['ff02::1:ffb2:c3d4']
+      explain: Last 24 bits of ...a1b2:c3d4 are b2:c3d4, so ff02::1:ffb2:c3d4.
+    - type: short
+      kind: ipv6
+      prompt: Solicited-node group for the link-local address?
+      answer: ['ff02::1:ff3c:4d5e']
+      explain: Last 24 bits of ...fe3c:4d5e are 3c:4d5e, so ff02::1:ff3c:4d5e.
+    - type: short
+      kind: number
+      prompt: How many solicited-node groups does PC1 join in total?
+      answer: ['2']
+      explain: One per distinct last-24-bits value. The two addresses end differently, so two groups.
+  - id: u4
+    type: short
+    level: 3
+    shape: predict
+    read: Multicast groups to know
+    prompt: A router sends an OSPFv3 hello on a LAN. Type the destination address it uses.
+    answer: ['ff02::5']
+    explain: OSPFv3 hellos go to ff02::5 (all OSPF routers). Updates to the DR/BDR go to ff02::6. Both have link-local scope.
+  - id: u5
+    type: short
+    level: 4
+    shape: diagnose
+    read: Link-local in use
+    prompt: 'On R1:
+
+
+      ```
+
+      R1(config)# ipv6 route 2001:db8:50::/64 fe80::2
+
+      % Interface has to be specified for a link-local nexthop
+
+      ```
+
+
+      R2''s fe80::2 is on the link out R1 G0/2.'
+    parts:
+    - type: short
+      prompt: Type the corrected command.
+      answer: ['ipv6 route 2001:db8:50::/64 g0/2 fe80::2', 'ipv6 route 2001:db8:50::/64 gigabitethernet0/2 fe80::2', 'ipv6 route 2001:db8:50::/64 gi0/2 fe80::2']
+      explain: 'Every link has fe80:: addresses, so IOS needs the exit interface to know which link fe80::2 is on.'
+    - type: short
+      prompt: Would the original command work with R2's global address as next hop instead? (yes or no)
+      answer: ['yes']
+      explain: A global next hop is unique, so IOS can find the exit interface itself through a recursive lookup.
+  - id: u6
+    type: match
+    level: 2
+    shape: explain
+    read: The types
+    prompt: Match each IPv4 idea to its closest IPv6 equivalent.
+    pairs:
+    - [Public address (e.g. 8.8.8.8), Global unicast]
+    - [RFC 1918 private (10.0.0.0/8), Unique local]
+    - [169.254.x.x APIPA, Link-local]
+    - [255.255.255.255 broadcast, 'ff02::1 all-nodes multicast']
+    - [127.0.0.1, '::1']
+    explain: The IPv6 types map almost one to one, except broadcast, which IPv6 replaced with multicast. Link-local is used much more in IPv6 than APIPA is in IPv4.
+  - id: u7
+    type: short
+    level: 3
+    shape: predict
+    read: Link-local in use
+    prompt: R1 G0/0 and R2 G0/0 share a link. R1 has fe80::1, R2 has fe80::1 too. Both also have different global addresses.
+    parts:
+    - type: short
+      prompt: Is the duplicate link-local a problem on that link? (yes or no)
+      answer: ['yes']
+      explain: Link-local addresses must be unique on their link. DAD will detect the duplicate and mark it.
+    - type: short
+      prompt: If R1 used fe80::1 on G0/0 and also on G0/1 (another link), is that a problem? (yes or no)
+      answer: ['no']
+      explain: Uniqueness only matters per link. Using fe80::1 on every interface of one router is common and makes routes easy to read.
+  - id: u8
+    type: multi
+    level: 3
+    shape: choose
+    read: The types
+    prompt: Which two addresses can a router forward between subnets? (Choose two.)
+    options: ['2001:db8:a::1', 'fd00:1:2::5', 'fe80::1', '::1', 'ff02::2']
+    answer: [0, 1]
+    notes: ['', '', Link-local packets never leave their link., Loopback stays inside the host., ff02 multicast has link scope and is never routed.]
+    explain: 'Global unicast and unique local are routable (ULA only inside the organisation). Link-local, loopback and ff02:: multicast stay on the link or host.'
+  - id: u9
+    type: short
+    level: 2
+    shape: recall
+    read: Multicast groups to know
+    prompt: Type the multicast address for each listener group.
+    parts:
+    - type: short
+      kind: ipv6
+      prompt: All nodes on the link
+      answer: ['ff02::1']
+      explain: 'ff02::1 reaches every IPv6 node on the link: the nearest thing to a broadcast.'
+    - type: short
+      kind: ipv6
+      prompt: All routers on the link
+      answer: ['ff02::2']
+      explain: Hosts send router solicitations to ff02::2.
+    - type: short
+      kind: ipv6
+      prompt: All DHCPv6 servers and relays
+      answer: ['ff02::1:2']
+      explain: A DHCPv6 client sends its Solicit to ff02::1:2.
+  - id: u10
+    type: short
+    level: 3
+    shape: explain
+    read: Multicast groups to know
+    prompt: 'A capture shows this packet: source fe80::a, destination ff02::2, ICMPv6 type 133 (Router Solicitation).'
+    parts:
+    - type: short
+      prompt: 'Who sent it: a host or a router?'
+      answer: [host, a host]
+      explain: Hosts send router solicitations to find routers; routers answer with router advertisements.
+    - type: short
+      kind: ipv6
+      prompt: To which address will a router usually answer with its Router Advertisement?
+      answer: ['ff02::1']
+      explain: RAs normally go to all-nodes ff02::1 so every host on the link learns the prefix and gateway at once.
+    - type: short
+      prompt: Why can the host already send packets before it has a global address? (which address does it use?)
+      answer: [link-local, its link-local address, link local, fe80]
+      explain: Every IPv6 interface makes a link-local address first, so the host can talk on the link (RS, NDP) before it learns a global prefix.
+  - id: u11
+    type: short
+    level: 4
+    shape: diagnose
+    read: The types
+    prompt: A branch hosts have only fd00:20:1::/64 addresses. They reach internal servers but no Internet sites. The router has a default route to the ISP and IPv6 works on the router itself.
+    parts:
+    - type: mcq
+      prompt: Why can the hosts not reach the Internet?
+      options: [ULA addresses are not routed on the Internet, The router needs ipv6 enable, The hosts need a second link-local, 'ff02::2 is blocked']
+      answer: 0
+      notes: ['', The router already routes IPv6., One link-local is all a host needs., Router discovery works since internal traffic flows.]
+      explain: ISPs drop ULA (fc00::/7) sources. Hosts need a global address too (or NPTv6 at the edge).
+    - type: short
+      prompt: Which address type should the router also advertise to the hosts? (two words)
+      answer: [global unicast, global, global unicast address]
+      explain: Advertising a global /64 as well lets hosts keep the ULA for inside and use the global address for the Internet.
+  - id: u12
+    type: order
+    level: 3
+    shape: order
+    read: Link-local in use
+    prompt: An interface gets ipv6 enable. Put what happens in order.
+    steps: [The interface builds a link-local address, 'It joins ff02::1 and its solicited-node group', It runs DAD for the link-local address, The address becomes usable for NDP and routing protocols]
+    explain: Link-local first, then multicast groups (needed for DAD to hear a reply), then DAD; only after DAD succeeds is the address used.
+  - id: u13
+    type: short
+    level: 2
+    shape: recall
+    read: The types
+    prompt: Type the shortest form of each address.
+    parts:
+    - type: short
+      kind: ipv6
+      prompt: The unspecified address (all 128 bits zero)
+      answer: ['::']
+      explain: 'All zeros compress to ::. A host uses :: as its source while it has no address yet, for example during DAD.'
+    - type: short
+      kind: ipv6
+      prompt: The loopback address
+      answer: ['::1']
+      explain: '127 zero bits and a 1: ::1, the IPv6 version of 127.0.0.1.'
+    - type: short
+      kind: prefix
+      prompt: The IPv6 default route prefix
+      answer: ['::/0']
+      explain: ::/0 matches every destination, like 0.0.0.0/0 in IPv4.
+  - id: u14
+    type: short
+    level: 4
+    shape: teach
+    read: Also on the exam
+    prompt: 'Your colleague says: "fe80:: addresses are useless; we only need globals." Name one thing on a router that depends on link-local addresses.'
+    answer: [ospfv3, ospfv3 neighbors, next hop, next hops, ndp, router advertisements, ra, routing protocol next hops, eigrp for ipv6]
+    explain: Routers send RAs from their link-local address, hosts use it as their default gateway, and OSPFv3 forms neighbours and installs next hops using link-local addresses.
+  - id: u15
+    type: mcq
+    level: 3
+    shape: predict
+    read: Link-local in use
+    prompt: 'A Windows host shows "Default Gateway: fe80::1%12". What does %12 mean?'
+    options: [The interface (zone) index the link-local address is on, The 12th router on the link, A /12 prefix length, The router's priority]
+    answer: 0
+    notes: ['', There is only one gateway shown; the number is not a count., 'Prefix lengths use /, not %.', Router priority is not shown in the gateway line.]
+    explain: A link-local address is only meaningful together with its link, so the OS adds a zone index (%12) naming the interface. It is the same reason IOS wants an exit interface for fe80 next hops.
+  - id: u16
+    type: short
+    level: 4
+    shape: diagnose
+    read: On IOS
+    prompt: "```\nR1# show ipv6 interface brief\nGigabitEthernet0/0     [up/up]\n    FE80::1\n    2001:DB8:1:1::1\nGigabitEthernet0/1     [up/up]\n    unassigned\nGigabitEthernet0/2     [administratively down/down]\n    FE80::1\n    2001:DB8:1:3::1\n```"
+    parts:
+    - type: short
+      prompt: Which interface has no IPv6 at all? (e.g. g0/0)
+      answer: [g0/1, gi0/1, gigabitethernet0/1]
+      explain: '"unassigned" with no FE80 address means IPv6 is not enabled on G0/1: no ipv6 address and no ipv6 enable.'
+    - type: short
+      prompt: Type the single interface command that gives G0/1 only a link-local address.
+      answer: [ipv6 enable]
+      explain: ipv6 enable turns IPv6 on and creates the automatic link-local address, without a global one.
+    - type: short
+      prompt: G0/2 has addresses. Type the interface command that makes it usable.
+      answer: [no shutdown, no shut]
+      explain: administratively down = shutdown is configured. The addresses are there but unused until no shutdown.
+  - id: u17
+    type: short
+    level: 3
+    shape: predict
+    read: The types
+    prompt: A company gets 2001:db8:aa00::/48 from its ISP and also picks fd7c:91e2:4b10::/48 for internal use.
+    parts:
+    - type: short
+      kind: number
+      prompt: How many /64 subnets fit in each /48?
+      answer: ['65536']
+      explain: '64 - 48 = 16 subnet bits: 2^16 = 65,536 /64s.'
+    - type: short
+      prompt: 'Why should the ULA prefix be random (like fd7c:91e2:4b10) and not fd00::? (one word: what problem does it avoid after a merger?)'
+      answer: [overlap, overlapping, collision, conflicts, clashes]
+      explain: The 40-bit Global ID is meant to be random so two companies that later connect are very unlikely to use the same ULA prefix.
 - id: ch03-slaac
   title: SLAAC, EUI-64 and NDP
   topology: ccna-ipv6
