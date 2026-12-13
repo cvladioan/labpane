@@ -88,7 +88,9 @@ export function moduleProgress(track: string, moduleId: string, now = new Date()
   // One suggested next step.
   const cur = stats.levels.find((l) => l.level === stats.level);
   let next: { text: string; action: 'practice' | 'lab' | 'weak' | 'cards' | 'read' };
-  if (!rows.length) next = stats.level > 1 && cur ? { text: `Start practising at level ${cur.level}, ${cur.name.toLowerCase()}.`, action: 'practice' } : { text: 'Read the lesson, then start practising at level 1.', action: 'read' };
+  // The first level that has questions: modules with no recall items start at level 2.
+  const first = Math.min(...stats.levels.filter((l) => l.items > 0 || l.drills).map((l) => l.level), stats.level);
+  if (!rows.length) next = stats.level > first && cur ? { text: `Start practising at level ${cur.level}, ${cur.name.toLowerCase()}.`, action: 'practice' } : { text: `Read the lesson, then start practising at level ${cur?.level ?? 1}.`, action: 'read' };
   else if (weak.some((w) => !w.lastCorrect) && weak.length >= 3) next = { text: `Retry the ${weak.filter((w) => !w.lastCorrect).length} items you got wrong last time.`, action: 'weak' };
   else if (stats.learned && !stats.check.passed)
     next = now.toISOString().slice(0, 10) < stats.check.due

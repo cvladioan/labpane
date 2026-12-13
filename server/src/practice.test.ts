@@ -282,7 +282,7 @@ test('skipping ahead on the ladder serves the chosen level, and going back to 1 
 });
 
 test('stored generator families are spread out: no two questions of one family back to back while others are left', () => {
-  const m = loadCourse('ccna')!.chapters.flatMap((c) => c.modules).find((x) => x.id === 'ch04-access')!;
+  const m = loadCourse('ccna')!.chapters.flatMap((c) => c.modules).find((x) => x.id === 'ch04-etherchannel')!;
   const fams: string[] = [];
   for (let i = 0; i < 30; i++) {
     const it = engine.nextItem('ccna', m, 7000 + i * 13)!;
