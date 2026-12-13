@@ -973,8 +973,8 @@ modules:
   lesson: 8
   objectives: [Build an EUI-64 interface ID from a MAC address, 'Explain SLAAC, stateless and stateful DHCPv6 and the RA flags', Configure and verify IPv6 static routes]
   generators:
-  - {type: eui64, cap: 25}
-  - {type: ts-ipv6, cap: 4}
+  - {type: eui64, cap: 30}
+  - {type: ts-ipv6, cap: 8}
   items:
   - id: xt1
     type: multi
@@ -1223,3 +1223,75 @@ modules:
     prompt: A PC boots on an IPv6 LAN with SLAAC. Put the steps in order.
     steps: ['It creates its fe80:: link-local address and runs DAD on it', 'It sends a Router Solicitation to ff02::2', The router answers with an RA carrying the /64 prefix, The PC builds its global address (EUI-64 or random ID), 'It runs DAD on the global address, then starts using it']
     explain: Link-local first (needed to talk at all), then RS/RA for the prefix and gateway, then DAD before every new address is used.
+  - id: u1
+    type: short
+    level: 3
+    shape: predict
+    read: SLAAC and EUI-64
+    prompt: R1 sends RAs with prefix 2001:db8:acad:5::/64. A PC with MAC 3c22.fb10.7a01 uses EUI-64.
+    parts:
+    - type: short
+      prompt: 'Flip the 7th bit of the first byte: 3c becomes?'
+      answer: [3e]
+      explain: 3c = 0011 1100; flipping bit 7 (value 2) gives 0011 1110 = 3e.
+    - type: short
+      prompt: Write the 64-bit interface ID (4 hextets).
+      answer: ['3e22:fbff:fe10:7a01']
+      explain: 'Split the MAC 3c22fb | 107a01, insert fffe, flip the U/L bit: 3e22:fbff:fe10:7a01.'
+    - type: short
+      kind: ipv6
+      prompt: Full global address?
+      answer: ['2001:db8:acad:5:3e22:fbff:fe10:7a01']
+      explain: Prefix from the RA + EUI-64 interface ID.
+    - type: short
+      kind: ipv6
+      prompt: R1's link-local address is fe80::1 and its global is 2001:db8:acad:5::1. Which address does the PC use as its default gateway?
+      answer: ['fe80::1']
+      explain: Hosts use the source of the RA, the router's link-local address fe80::1, as their gateway, not its global address.
+  - id: u2
+    type: short
+    level: 4
+    shape: diagnose
+    read: 'RA flags: who gives what'
+    prompt: "Hosts in VLAN 30 get SLAAC addresses and a gateway, but no DNS server. A stateless DHCPv6 server with DNS options is configured on R1.\n\n```\ninterface g0/0.30\n ipv6 address 2001:db8:30::1/64\n ipv6 dhcp server DNS-ONLY\n```"
+    parts:
+    - type: short
+      prompt: Which RA flag must be set so hosts ask DHCPv6 for "other" info? (one letter)
+      answer: [o]
+      explain: O (other config) = get addresses by SLAAC but DNS and other options from stateless DHCPv6.
+    - type: short
+      prompt: Type the interface command that sets it.
+      answer: [ipv6 nd other-config-flag]
+      explain: ipv6 nd other-config-flag sets O=1 in R1's RAs.
+    - type: short
+      prompt: Which flag would instead tell hosts to get their address from DHCPv6? (one letter)
+      answer: [m]
+      explain: M (managed) = stateful DHCPv6 hands out addresses.
+  - id: u3
+    type: short
+    level: 4
+    shape: diagnose
+    read: Router config
+    prompt: "PCs on R1 G0/0 have only fe80:: addresses. R1 G0/0 has `ipv6 address 2001:db8:10::1/64` and is up/up.\n\n```\nR1# show ipv6 interface g0/0 | include group|ND\n  Joined group address(es):\n    FF02::1\n    FF02::1:FF00:1\n```"
+    parts:
+    - type: short
+      prompt: Which group is missing that a router should join? (address)
+      kind: ipv6
+      answer: ['ff02::2']
+      explain: Routers join all-routers FF02::2. It is missing, so R1 is not acting as an IPv6 router.
+    - type: short
+      prompt: Type the global command that fixes it.
+      answer: [ipv6 unicast-routing]
+      explain: Without ipv6 unicast-routing, R1 does not send RAs, so hosts cannot do SLAAC.
+  - id: u4
+    type: match
+    level: 3
+    shape: explain
+    read: NDP messages
+    prompt: Match each ICMPv6 type number to its NDP message.
+    pairs:
+    - ['133', Router Solicitation]
+    - ['134', Router Advertisement]
+    - ['135', Neighbor Solicitation]
+    - ['136', Neighbor Advertisement]
+    explain: RS/RA (133/134) find routers and prefixes; NS/NA (135/136) resolve MACs and run DAD.
