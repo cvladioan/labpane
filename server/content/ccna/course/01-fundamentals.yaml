@@ -1194,6 +1194,200 @@ modules:
     answer: [0, 1]
     notes: ['', '', An odd first byte (01) marks a group (multicast) address. Groups are only ever destinations., Broadcast is a destination only; a frame always comes from one NIC., '33-33 is IPv6 multicast, a group address: destination only.']
     explain: A source is always one interface, so it must be unicast (lowest bit of the first byte = 0). 0200... is locally administered (often a VM) but still unicast.
+  - id: u1
+    type: short
+    level: 3
+    shape: predict
+    read: Which MAC goes in the frame?
+    prompt: PC1 (10.1.1.10, MAC 0050.0000.0001) -> SW1 -> R1 G0/0 (10.1.1.1, MAC 00aa.0000.0001) | R1 G0/1 (10.2.2.1, MAC 00aa.0000.0002) -> SW2 -> SRV (10.2.2.20, MAC 0050.0000.0099). PC1 sends a packet to SRV.
+    parts:
+    - type: short
+      prompt: Destination MAC of the frame leaving PC1?
+      answer: [00aa.0000.0001]
+      explain: SRV is on another subnet, so PC1 addresses the frame to its gateway, R1 G0/0.
+    - type: short
+      kind: ip
+      prompt: Destination IP of that packet?
+      answer: [10.2.2.20]
+      explain: 'The IP destination is always the final host: SRV. Only the MACs change per link.'
+    - type: short
+      prompt: Source MAC of the frame leaving R1 G0/1?
+      answer: [00aa.0000.0002]
+      explain: R1 builds a new frame on each link, with its own outgoing interface MAC as source.
+    - type: short
+      prompt: Does SW1 change any MAC address in the frame? (yes or no)
+      answer: ['no']
+      explain: Switches forward frames unchanged; only routers rewrite the layer 2 header.
+  - id: u2
+    type: short
+    level: 2
+    shape: recall
+    read: MAC addresses
+    prompt: MAC address 3c:52:82:1a:9f:04.
+    parts:
+    - type: short
+      prompt: Write it in Cisco notation (lower case).
+      answer: [3c52.821a.9f04]
+      explain: Cisco groups the 12 hex digits in three blocks of four with dots.
+    - type: short
+      prompt: Which part is the OUI? (first 6 hex digits, no punctuation)
+      answer: [3c5282]
+      explain: The first 24 bits (6 hex digits) are the vendor's OUI; the rest is assigned by the vendor.
+    - type: short
+      prompt: Is it unicast or multicast? (look at the lowest bit of the first byte)
+      answer: [unicast]
+      explain: 0x3c = 0011 1100; the last bit (I/G) is 0, so it is a unicast address.
+  - id: u3
+    type: short
+    level: 3
+    shape: explain
+    read: The frame, in wire order
+    prompt: 'A capture shows a frame: destination ffff.ffff.ffff, source 0050.7966.6801, type 0x0806, length 60 bytes on the wire (without the FCS).'
+    parts:
+    - type: short
+      prompt: What protocol is inside? (EtherType 0x0806)
+      answer: [arp]
+      explain: 0x0806 = ARP. IPv4 is 0x0800 and IPv6 is 0x86DD.
+    - type: short
+      prompt: Who receives it on the LAN? (one word)
+      answer: [everyone, all, all hosts, everybody, every host]
+      explain: 'ffff.ffff.ffff is the broadcast address: every NIC in the broadcast domain takes it.'
+    - type: short
+      prompt: The ARP message is only 28 bytes. Why is the frame 60 bytes? (one word)
+      answer: [padding, padded, pad]
+      explain: Ethernet needs at least 46 bytes of payload (64 with header and FCS), so the sender pads the rest.
+  - id: u4
+    type: short
+    level: 4
+    shape: diagnose
+    read: Also on the exam
+    prompt: "```\nSW1# show interfaces gi0/3 | include runts|CRC|collision\n     0 runts, 0 giants, 0 throttles\n     1840 input errors, 1840 CRC, 0 frame, 0 overrun, 0 ignored\n     0 output errors, 0 collisions, 0 interface resets\n```\nThe port is full duplex, 1 Gbps."
+    parts:
+    - type: short
+      prompt: Which frame field failed the check on these 1840 frames? (acronym)
+      answer: [fcs]
+      explain: 'CRC errors mean the FCS at the end of the frame did not match: bits were damaged in transit.'
+    - type: short
+      prompt: What does the switch do with those frames? (one word)
+      answer: [drops, drop, discards, discard]
+      explain: A frame with a bad FCS is discarded; higher layers (TCP) must resend.
+    - type: short
+      prompt: With 0 collisions on full duplex, what is the most likely cause? (one word)
+      answer: [cable, cabling, the cable]
+      explain: 'CRC errors without collisions point to physical damage: cable, connector, or interference.'
+  - id: u5
+    type: short
+    level: 3
+    shape: predict
+    read: The idea
+    prompt: 'A building has 3 switches (no VLANs) connected to one router port each: R1 G0/0, G0/1 and G0/2. Each switch has 10 PCs.'
+    parts:
+    - type: short
+      kind: number
+      prompt: How many broadcast domains?
+      answer: ['3']
+      explain: Each router interface is its own broadcast domain; routers do not forward broadcasts.
+    - type: short
+      kind: number
+      prompt: How many collision domains on one switch with 10 PCs and one uplink to R1?
+      answer: ['11']
+      explain: 'Every switch port is its own collision domain: 10 PC ports + 1 uplink = 11.'
+    - type: short
+      prompt: A PC on switch 1 sends a broadcast. Does a PC on switch 2 receive it? (yes or no)
+      answer: ['no']
+      explain: The broadcast stops at R1, because switch 2 is behind a different router interface.
+  - id: u6
+    type: match
+    level: 3
+    shape: explain
+    read: The frame, in wire order
+    prompt: Match each field to the job it does.
+    pairs:
+    - [Preamble and SFD, Lets the receiver lock on and find the frame start]
+    - [Destination MAC, Who the frame is for on this link]
+    - [EtherType, Which protocol is in the payload]
+    - [FCS, Detects damaged bits]
+    explain: Preamble/SFD synchronise; MACs address the hop; EtherType names the payload; FCS (CRC) checks integrity.
+  - id: u7
+    type: short
+    level: 4
+    shape: diagnose
+    read: Which MAC goes in the frame?
+    prompt: 'A PC has a wrong gateway: 10.1.1.254 (nobody has it). The right one is 10.1.1.1. The PC pings 8.8.8.8.'
+    parts:
+    - type: short
+      kind: ip
+      prompt: Which IP does the PC ARP for?
+      answer: [10.1.1.254]
+      explain: 8.8.8.8 is remote, so the PC ARPs for its configured gateway, 10.1.1.254.
+    - type: short
+      prompt: Does any frame toward 8.8.8.8 leave the PC? (yes or no)
+      answer: ['no']
+      explain: Without a MAC for the gateway the PC cannot build the frame, so the ping never leaves; it times out.
+  - id: u8
+    type: short
+    level: 2
+    shape: recall
+    read: MAC addresses
+    prompt: Type the destination MAC for each kind of frame.
+    parts:
+    - type: short
+      prompt: Broadcast (Cisco notation)
+      answer: [ffff.ffff.ffff]
+      explain: All 48 bits set to 1 = broadcast to everyone on the LAN.
+    - type: short
+      prompt: IPv4 multicast frames start with which 6 hex digits? (Cisco notation, first block plus 2 digits, e.g. 0100.5e)
+      answer: [0100.5e, 01005e, '01:00:5e']
+      explain: IPv4 multicast maps to 01-00-5E plus the low 23 bits of the group address.
+    - type: short
+      prompt: IPv6 multicast frames start with which 4 hex digits? (Cisco notation, e.g. 3333)
+      answer: ['3333', '33:33', '3333.']
+      explain: IPv6 multicast maps to 33-33 plus the low 32 bits of the group address.
+  - id: u9
+    type: short
+    level: 3
+    shape: predict
+    read: The frame, in wire order
+    prompt: A PC sends a 1500-byte IP packet in an Ethernet II frame. Then the switch forwards it over an 802.1Q trunk.
+    parts:
+    - type: short
+      kind: number
+      prompt: Frame size from destination MAC through FCS, untagged?
+      answer: ['1518']
+      explain: 14-byte header (6+6+2) + 1500 payload + 4 FCS = 1518 bytes.
+    - type: short
+      kind: number
+      prompt: How many bytes does the 802.1Q tag add?
+      answer: ['4']
+      explain: 'The tag is 4 bytes: TPID 0x8100 (2) + PCP/DEI/VLAN ID (2).'
+    - type: short
+      kind: number
+      prompt: Frame size on the trunk?
+      answer: ['1522']
+      explain: 1518 + 4 = 1522 bytes, the maximum for a tagged standard frame.
+    - type: short
+      prompt: Does the switch recalculate the FCS when it adds the tag? (yes or no)
+      answer: ['yes']
+      explain: The frame content changed, so the FCS must be recalculated over the new frame.
+  - id: u10
+    type: short
+    level: 4
+    shape: diagnose
+    read: Also on the exam
+    prompt: Two servers use MTU 9000 (jumbo frames). The switch between them uses the default MTU 1500. Pings work; large file copies stall.
+    parts:
+    - type: short
+      prompt: What does the switch do with a 9000-byte frame? (one word)
+      answer: [drops, drop, discards, discard]
+      explain: A switch cannot fragment Ethernet frames. Frames larger than its MTU are dropped and counted as giants.
+    - type: short
+      prompt: Which counter rises on the switch port? (one word)
+      answer: [giants, giant]
+      explain: Giants are frames larger than the maximum the port accepts.
+    - type: short
+      prompt: Name one fix. (what must match end to end?)
+      answer: [mtu, the mtu, jumbo mtu on the switch, same mtu, set mtu to 1500, jumbo frames]
+      explain: Either enable jumbo frames on every switch on the path, or set the servers back to 1500. The MTU must match end to end.
 - id: ch01-switching
   title: Switching - learning, flooding, forwarding
   topology: ccna-reference

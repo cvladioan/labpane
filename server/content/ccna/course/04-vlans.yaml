@@ -831,8 +831,8 @@ modules:
   lesson: 4
   objectives: [Configure router-on-a-stick subinterfaces, Configure SVIs on a layer 3 switch, Trace a packet between VLANs and name what changes per hop]
   generators:
-  - {type: svi-state, cap: 10}
-  - {type: ts-vlan-trunk, cap: 6}
+  - {type: svi-state, cap: 14}
+  - {type: ts-vlan-trunk, cap: 10}
   items:
   - id: xt1
     type: multi
@@ -1081,6 +1081,146 @@ modules:
       Which command under G0/0.20 fixes it?'
     answer: [no shutdown]
     explain: A subinterface can be shut on its own while the physical port is up. `no shutdown` under G0/0.20 brings VLAN 20's gateway up. Check every subinterface line, not just the physical port.
+  - id: u1
+    type: short
+    level: 4
+    shape: diagnose
+    read: Router-on-a-stick (ROAS)
+    prompt: "```\nR1# show running-config | section interface GigabitEthernet0/0\ninterface GigabitEthernet0/0\n no ip address\ninterface GigabitEthernet0/0.10\n encapsulation dot1Q 10\n ip address 192.168.10.1 255.255.255.0\ninterface GigabitEthernet0/0.20\n encapsulation dot1Q 30\n ip address 192.168.20.1 255.255.255.0\n```\nVLAN 10 works. VLAN 20 hosts cannot ping 192.168.20.1. The physical interface is up."
+    parts:
+    - type: short
+      prompt: Which line is wrong? (type it as shown)
+      answer: [encapsulation dot1q 30]
+      explain: Subinterface .20 has the VLAN 20 address but listens for VLAN 30 tags. The subinterface number does not set the VLAN; encapsulation does.
+    - type: short
+      prompt: Type the corrected line.
+      answer: [encapsulation dot1q 20]
+      explain: encapsulation dot1Q 20 makes .20 accept and send VLAN 20 frames.
+    - type: short
+      prompt: Does the subinterface number (.20) have to match the VLAN? (yes or no)
+      answer: ['no']
+      explain: It is only a name. Matching numbers is good practice, but the encapsulation line is what counts.
+  - id: u2
+    type: short
+    level: 3
+    shape: predict
+    read: What changes per hop (PC1 VLAN 10 → PC2 VLAN 20 via ROAS)
+    prompt: ROAS. PC1 (VLAN 10, 192.168.10.5, MAC aaaa.0000.0005) pings SRV (VLAN 20, 192.168.20.9, MAC cccc.0000.0009). R1 G0/0 MAC is bbbb.0000.0001.
+    parts:
+    - type: short
+      prompt: 'Frame PC1 sends: destination MAC?'
+      answer: [bbbb.0000.0001]
+      explain: SRV is on another subnet, so PC1 sends to its gateway's MAC (R1 G0/0).
+    - type: short
+      kind: number
+      prompt: On the trunk toward R1, which VLAN tag does that frame carry?
+      answer: ['10']
+      explain: It came from a VLAN 10 access port, so the switch tags it 10 on the trunk.
+    - type: short
+      kind: number
+      prompt: R1 routes it back down the same trunk. Which VLAN tag now?
+      answer: ['20']
+      explain: R1 sends it out subinterface .20, tagged 20, toward SRV.
+    - type: short
+      prompt: Destination MAC on that return trip down the trunk?
+      answer: [cccc.0000.0009]
+      explain: 'R1 rewrites the frame: source = its own MAC, destination = SRV''s MAC. The IP addresses do not change.'
+  - id: u3
+    type: short
+    level: 4
+    shape: diagnose
+    read: SVIs on a layer 3 switch
+    prompt: '```
+
+      DSW1# show ip interface brief | include Vlan
+
+      Vlan10      10.1.10.1   YES manual up                    up
+
+      Vlan20      10.1.20.1   YES manual up                    down
+
+      Vlan30      10.1.30.1   YES manual administratively down down
+
+      ```'
+    parts:
+    - type: short
+      prompt: Which SVI needs no shutdown?
+      answer: [vlan30, vlan 30, interface vlan30]
+      explain: administratively down = shutdown configured on Vlan30.
+    - type: mcq
+      prompt: Why is Vlan20 up/down?
+      options: [VLAN 20 has no up access port or forwarding trunk on DSW1, ip routing is missing, The SVI has the wrong mask, VLAN 20 hosts use the wrong gateway]
+      answer: 0
+      notes: ['', ip routing does not change an SVI's line state., A wrong mask does not bring the line protocol down., Hosts' settings do not affect the SVI state.]
+      explain: An SVI is up/up only if its VLAN exists and at least one port in that VLAN is up and forwarding (an access port or STP-forwarding trunk).
+    - type: short
+      prompt: Vlan10 is up/up but PCs in VLAN 10 cannot reach VLAN 20 hosts even after Vlan20 is fixed. Which global command is probably missing?
+      answer: [ip routing]
+      explain: Without ip routing, a multilayer switch only uses its SVIs as host interfaces and does not route between them.
+  - id: u4
+    type: short
+    level: 3
+    shape: build
+    read: Routed ports
+    prompt: DSW1 Gi0/24 must be a routed link to R1 with 10.0.99.1/30. One command each.
+    parts:
+    - type: short
+      prompt: Make the port a routed (layer 3) port.
+      answer: [no switchport]
+      explain: 'no switchport turns a switch port into a routed port: no VLAN, no STP, just an IP interface.'
+    - type: short
+      prompt: Give it its address.
+      answer: [ip address 10.0.99.1 255.255.255.252]
+      explain: '/30 = 255.255.255.252: two usable addresses for a point-to-point link.'
+    - type: short
+      prompt: What does show interfaces gi0/24 switchport say on the Switchport line now? (one word)
+      answer: [disabled]
+      explain: '"Switchport: Disabled" confirms the port is routed.'
+  - id: u5
+    type: match
+    level: 3
+    shape: compare
+    read: The idea
+    prompt: Match each design to its trait.
+    pairs:
+    - [Router-on-a-stick, One trunk link carries all VLANs to and from the router]
+    - [SVI on a multilayer switch, Routing in switch hardware with no hairpin]
+    - [Routed port, A switch port with an IP and no VLAN]
+    - [Separate router interface per VLAN, Simple but needs one physical port per VLAN]
+    explain: ROAS is cheap but every routed packet crosses one link twice. SVIs route in hardware. Routed ports are for point-to-point links.
+  - id: u6
+    type: short
+    level: 4
+    shape: diagnose
+    read: Router-on-a-stick (ROAS)
+    prompt: 'ROAS: subinterfaces .10 and .20 are right. Nothing works. On SW1:
+
+
+      ```
+
+      SW1# show interfaces gi0/1 switchport
+
+      Administrative Mode: static access
+
+      Operational Mode: static access
+
+      Access Mode VLAN: 10
+
+      ```
+
+      Gi0/1 connects to R1 G0/0.'
+    parts:
+    - type: short
+      prompt: What must Gi0/1 be? (one word)
+      answer: [trunk, a trunk]
+      explain: ROAS needs a trunk so frames from every VLAN reach R1 tagged.
+    - type: short
+      prompt: Type the interface command that fixes it.
+      answer: [switchport mode trunk]
+      explain: switchport mode trunk (with dot1q encapsulation on older switches first).
+    - type: short
+      prompt: Before the fix, could VLAN 10 hosts reach R1's .10 subinterface? (yes or no)
+      answer: ['no']
+      explain: The access port sends VLAN 10 frames untagged; R1 expects dot1Q tag 10 on .10, so they do not match (unless .10 were native).
 - id: ch04-etherchannel
   title: EtherChannel, CDP and LLDP
   topology: ccna-etherchannel
