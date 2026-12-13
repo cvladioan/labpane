@@ -364,8 +364,8 @@ modules:
   lesson: 7
   objectives: [Predict the router ID, Predict DR/BDR election and know when it re-runs, Know network types (broadcast vs point-to-point)]
   generators:
-  - {type: ospf-rid, cap: 15}
-  - {type: ospf-dr, cap: 14}
+  - {type: ospf-rid, cap: 10}
+  - {type: ospf-dr, cap: 8}
   - {type: lab-ospf-rid, cap: 8}
   items:
   - id: xt1
@@ -374,169 +374,185 @@ modules:
     prompt: Which two must match for two OSPFv2 routers to become neighbors? (Choose two.)
     options: [Hello and dead timers, Area ID on the link, Router ID, Interface priority, Process ID]
     answer: [0, 1]
-    explain: Timers, area, subnet/mask, authentication and stub flags must match. RIDs must differ; process IDs are local.
-  - id: d1
-    type: mcq
-    prompt: How is the OSPF router ID chosen?
-    options: ['router-id command, else highest loopback, else highest active interface', 'Lowest active interface IP, else lowest loopback IP', Highest interface MAC address on the router, 'Highest physical interface IP, ignoring loopbacks']
-    answer: 0
-    explain: It is chosen when the process starts; change it and then clear ip ospf process.
-    level: 1
+    notes: ['', '', Router IDs must be DIFFERENT; two routers with the same RID will not work properly., 'Priority only affects the DR election, and can differ.', The process ID is local to each router; router ospf 1 and router ospf 7 can be neighbours.]
+    explain: Hello and dead timers, area, subnet and mask, authentication and stub flags must match. Router IDs must be unique, and the process ID and priority are local.
   - id: d2
     type: mcq
+    level: 3
+    shape: predict
+    read: DR and BDR
     prompt: A new router with priority 255 joins a segment that already has a DR. What happens?
     options: ['Nothing until the DR fails: OSPF does not pre-empt', It becomes DR immediately because 255 is highest, It becomes BDR immediately and waits for the DR, The election restarts and all adjacencies reset]
     answer: 0
-    explain: DR/BDR elections are non-preemptive.
-    level: 3
-  - id: d3
-    type: mcq
-    prompt: What does priority 0 on an interface mean?
-    options: [The router never becomes DR or BDR there, The router always wins the DR election, OSPF is disabled on that interface, The router always becomes the BDR]
-    answer: 0
-    explain: It still forms adjacencies (to DR/BDR) as DROTHER.
-    level: 2
+    notes: ['', 'Priority only matters during an election, and elections are not pre-emptive.', It would only become BDR if the BDR role were empty or at the next election., Adding a router never restarts the election; that would break every adjacency on the LAN.]
+    explain: DR and BDR elections are not pre-emptive. The new router becomes a DROTHER and only wins if the DR and BDR both go away or someone runs clear ip ospf process.
   - id: d4
     type: mcq
+    level: 2
+    shape: choose
+    read: Network types
     prompt: Why use 'ip ospf network point-to-point' on a router-to-router Ethernet link?
     options: [No DR/BDR election and faster adjacency, A lower OSPF cost on the Ethernet link, Hellos are no longer sent on the link, It is required for links in area 0]
     answer: 0
-    explain: With two routers there is nothing to gain from a DR.
-    level: 2
+    notes: ['', 'Cost depends on bandwidth, not on the network type.', Hellos are still sent on point-to-point networks; they keep the neighbour alive., Area 0 works on any network type.]
+    explain: A link between two routers has nothing to gain from a DR. Point-to-point skips the election and the wait timer, so the adjacency comes up sooner and no type 2 LSA is made.
   - id: d5
-    type: mcq
-    prompt: Two DROTHERs on a segment stay in which state with each other?
-    options: [2-WAY, FULL, EXSTART, INIT]
-    answer: 0
-    explain: DROTHERs only go FULL with the DR and BDR.
+    type: short
+    kind: text
     level: 2
+    shape: predict
+    read: Neighbour states
+    prompt: R3 and R4 are both DROTHERs on the same Ethernet segment. Which state do they reach with each other? (FULL, 2WAY or EXSTART)
+    answer: [2way, 2-way, two-way]
+    explain: DROTHERs only synchronise their LSDBs with the DR and BDR. With each other they stop at 2-WAY on purpose, which keeps the number of adjacencies small.
   - id: m2
     type: short
     kind: number
     level: 2
+    read: DR and BDR
     prompt: What is the default OSPF interface priority?
     answer: ['1']
-    explain: Priority 0 means the router never becomes DR/BDR; max 255.
-  - id: m3
-    type: mcq
-    level: 2
-    prompt: How is the DR elected?
-    options: ['Highest interface priority, then highest router ID', 'Lowest router ID, then lowest priority', 'Lowest interface priority, then highest router ID', The router with the most neighbours]
-    answer: 0
-    explain: 'And it is not pre-emptive: a better router joining later does not take over.'
+    explain: Every OSPF interface starts with priority 1, so on a default LAN the highest router ID decides the DR. Range 0 to 255; 0 means never DR or BDR.
   - id: m5
-    type: mcq
+    type: short
+    kind: text
     level: 3
-    prompt: On which network type is there no DR/BDR election?
-    options: [Point-to-point, Broadcast (Ethernet), NBMA, Every type elects one]
-    answer: 0
-    explain: ip ospf network point-to-point on a /30 Ethernet link removes the election and speeds up adjacency.
+    shape: predict
+    read: Network types
+    prompt: R1 and R2 share a /30 Ethernet link and both run `ip ospf network point-to-point` on it. What does `show ip ospf neighbor` show as R2's state on R1? (for example FULL/DR)
+    answer: [full/ -, full/-, full]
+    explain: 'On a point-to-point network there is no DR or BDR, so the role column shows a dash: FULL/ -. The routers skip the election and wait time, so the adjacency comes up faster.'
   - {id: m6, type: free, level: 4, prompt: 'You want R1 to always be DR on a LAN with four routers. What do you configure, and how do you make it take effect now?', rubric: ip ospf priority high (e.g. 255) on R1 LAN interface and/or 0 on routers that must never be DR; then clear ip ospf process (or bounce the interface) because election is non-preemptive.}
   - id: m7
     type: short
     kind: text
     level: 1
+    read: 'Router ID: how it is chosen'
     prompt: Router config command to set the OSPF router ID to 1.1.1.1?
     answer: [router-id 1.1.1.1]
-    explain: Under router ospf 1.
+    explain: router-id 1.1.1.1 under router ospf 1 sets the RID by hand, which beats any loopback or interface IP. It only takes effect when the process restarts.
   - id: m8
     type: short
     kind: text
     level: 1
+    read: 'Router ID: how it is chosen'
     prompt: Command to restart OSPF so a new router ID takes effect?
     answer: [clear ip ospf process]
-    explain: Drops adjacencies briefly.
+    explain: clear ip ospf process (answer yes) restarts OSPF, so it picks up a new router ID. Every adjacency on the router drops and rebuilds for a moment.
   - id: m9
     type: short
     kind: text
     level: 2
+    read: DR and BDR
     prompt: Interface command so the router never becomes DR on G0/0?
     answer: [ip ospf priority 0]
-    explain: Priority 0 = DROTHER always.
+    explain: ip ospf priority 0 on the interface takes the router out of the DR/BDR election on that segment. It still forms FULL adjacencies with the DR and BDR.
   - id: m10
     type: short
     kind: text
     level: 2
+    read: Network types
     prompt: Interface command to make G0/1 a point-to-point OSPF network (no DR)?
     answer: [ip ospf network point-to-point]
-    explain: Common on /30 Ethernet links.
+    explain: ip ospf network point-to-point turns off the DR election on that link. Set it on both ends, or the network types mismatch.
   - id: m11
     type: short
     kind: ip
     level: 2
+    read: 'Router ID: how it is chosen'
     prompt: R1 has Lo0 1.1.1.1, Lo1 11.11.11.11, G0/0 192.168.1.1; no router-id command. Router ID?
     answer: [11.11.11.11]
-    explain: Highest loopback wins over physical interfaces.
+    explain: 'No router-id command, so the highest IP on an up loopback wins: 11.11.11.11 beats 1.1.1.1. Physical interfaces only count if there is no loopback.'
   - id: m12
     type: short
     kind: ip
     level: 2
+    read: 'Router ID: how it is chosen'
     prompt: 'R2 has no loopbacks: G0/0 10.0.12.2, G0/1 172.16.1.1 (shut down), G0/2 10.0.23.1. Router ID?'
     answer: [10.0.23.1]
-    explain: Highest ACTIVE interface IP.
+    explain: No router-id and no loopbacks, so the highest IP on an UP interface wins. 172.16.1.1 is shut down, so 10.0.23.1 beats 10.0.12.2.
   - id: m13
     type: mcq
     level: 3
+    shape: explain
+    read: Neighbour states
     prompt: In `show ip ospf neighbor`, "FULL/BDR" means...
     options: [Adjacency is full and that neighbour is the BDR, Adjacency is full and this router is the BDR, 'The adjacency is half built, waiting for the BDR', The BDR election failed on this segment]
     answer: 0
-    explain: The role shown is the neighbour's.
+    notes: ['', 'The role in the neighbour table is the NEIGHBOUR''s role, not this router''s.', FULL means the LSDBs are synchronised; nothing is half built., A failed election would not show a neighbour as BDR.]
+    explain: In show ip ospf neighbor, the role after the slash belongs to the NEIGHBOUR. FULL/BDR means the LSDBs are synchronised and that neighbour is the BDR.
   - id: m14
     type: mcq
     level: 3
+    shape: predict
+    read: DR and BDR
     prompt: Four routers on a LAN, priorities 1,1,1,0, RIDs 1.1.1.1, 2.2.2.2, 3.3.3.3, 4.4.4.4 (in that order), all boot together. DR and BDR?
     options: ['DR 3.3.3.3, BDR 2.2.2.2', 'DR 4.4.4.4, BDR 3.3.3.3', 'DR 1.1.1.1, BDR 2.2.2.2', No DR]
     answer: 0
-    explain: 4.4.4.4 has priority 0 and cannot take part.
-  - {id: m15, type: free, level: 3, prompt: 'Why do DR and BDR exist on multi-access networks?', rubric: 'Reduce adjacencies (n(n-1)/2 full mesh) and LSA flooding: routers form FULL only with DR/BDR, send updates to 224.0.0.6, DR floods to 224.0.0.5; BDR takes over fast if DR fails.'}
+    notes: ['', '4.4.4.4 is out (priority 0); among the rest, the highest RID wins.', 'With equal priority the HIGHEST router ID wins, not the lowest.', 'Three routers can still take part, so there is a DR.']
+    explain: 'Priority 0 takes 4.4.4.4 out of the election. The other three tie on priority 1, so the highest RIDs win: 3.3.3.3 is DR and 2.2.2.2 is BDR.'
+  - {id: m15, type: free, level: 3, read: DR and BDR, prompt: 'Why do DR and BDR exist on multi-access networks?', rubric: 'Reduce adjacencies (n(n-1)/2 full mesh) and LSA flooding: routers form FULL only with DR/BDR, send updates to 224.0.0.6, DR floods to 224.0.0.5; BDR takes over fast if DR fails.'}
   - {id: m16, type: free, level: 4, prompt: 'After replacing the DR router, a weak branch router is now DR on the LAN. Explain how this happened and how to prevent it.', rubric: 'DR not pre-emptive: when DR went down BDR (or remaining highest) became DR and stays; new router joined later. Set priority 0 on weak routers, high on intended DR, then clear process/maintenance window.'}
   - id: m17
     type: short
     kind: ip
     level: 2
+    read: 'Router ID: how it is chosen'
     prompt: 'R3: Lo0 3.3.3.3, G0/0 192.168.99.1, configured router-id 7.7.7.7. Router ID?'
     answer: [7.7.7.7]
-    explain: The manual router-id wins.
+    explain: The router-id command always wins, even over a loopback with a higher or lower IP. 7.7.7.7 is used.
   - id: m18
     type: mcq
     level: 3
+    shape: choose
+    read: 'Router ID: how it is chosen'
     prompt: Why use a loopback as router ID source rather than a physical interface?
     options: ['Loopbacks never go down, so the ID stays stable', Loopbacks forward OSPF packets faster, Physical interface IPs are not allowed as IDs, Loopbacks have a lower OSPF cost]
     answer: 0
-    explain: Or set router-id explicitly.
+    notes: ['', Loopbacks do not change how fast OSPF packets are forwarded., Any up interface IP can be the router ID., The router ID has nothing to do with cost.]
+    explain: A loopback is up as long as the router is up, so the router ID never changes because a cable was pulled. Setting router-id by hand is even more stable.
   - id: m19
     type: short
     kind: text
     level: 3
+    read: DR and BDR
     prompt: Interface command to give G0/0 OSPF priority 200?
     answer: [ip ospf priority 200]
-    explain: Range 0-255.
+    explain: ip ospf priority 200 on the interface. A higher priority wins the next election on that segment, but the current DR keeps its role until then.
   - id: m20
     type: mcq
     level: 4
+    shape: explain
+    read: Neighbour states
     prompt: On a broadcast segment, show ip ospf neighbor on R1 lists R2 as "FULL/DR" and R3 as "FULL/BDR". What is R1's role on that segment?
     options: [DROTHER, DR, BDR, It cannot tell from this output]
     answer: 0
+    notes: ['', 'R1 would be listed as DR by the others, not here; R2 is already the DR.', 'R3 is the BDR, so R1 cannot be.', 'The neighbour roles are enough: only one DR and one BDR exist on a segment.']
     explain: The neighbor table shows each neighbour's role. If the other two routers are DR and BDR, R1 is a DROTHER, which is FULL with DR and BDR only.
-  - {id: m21, type: free, level: 3, prompt: 'Explain what "FULL/DR", "FULL/BDR" and "2WAY/DROTHER" in show ip ospf neighbor tell you from R1''s point of view.', rubric: 'State/role of each NEIGHBOUR: FULL adjacency with the DR and the BDR; 2WAY with another DROTHER (normal when R1 is also a DROTHER).'}
+  - {id: m21, type: free, level: 3, read: Neighbour states, prompt: 'Explain what "FULL/DR", "FULL/BDR" and "2WAY/DROTHER" in show ip ospf neighbor tell you from R1''s point of view.', rubric: 'State/role of each NEIGHBOUR: FULL adjacency with the DR and the BDR; 2WAY with another DROTHER (normal when R1 is also a DROTHER).'}
   - id: m22
-    type: mcq
+    type: short
+    kind: text
     level: 2
-    prompt: Which OSPF network type elects a DR and BDR?
-    options: [Broadcast, Point-to-point, Loopback, Point-to-multipoint]
-    answer: 0
-    explain: Broadcast (and NBMA) elect; point-to-point does not.
+    shape: recall
+    read: Network types
+    prompt: Which OSPF network type does Ethernet use by default, and elects a DR and BDR? (one word)
+    answer: [broadcast]
+    explain: Ethernet defaults to the broadcast network type, which elects a DR and BDR. Serial HDLC/PPP links default to point-to-point, which does not.
   - id: m24
     type: mcq
-    level: 3
+    level: 4
+    shape: diagnose
+    read: Network types
     prompt: One side of a router link is point-to-point and the other broadcast. Hello timers match. What happens?
     options: [They may reach FULL but routes can be missing, They never see each other at all, They form FULL with no side effects, They elect two DRs and load balance]
     answer: 0
-    explain: Mismatched network types confuse the LSA view of the link.
+    notes: ['', 'They do exchange hellos, so they see each other.', 'The LSAs describe the link differently on each side, so the link is not usable cleanly.', OSPF never elects two DRs on one segment.]
+    explain: One side expects a DR and makes a type 2 LSA; the other treats the link as point-to-point. They can reach FULL, but SPF does not see a clean two-way link, so routes go missing. Make the types match.
   - id: sim1
     type: lab
-    lab: ospf-lab
     level: 2
+    lab: ospf-lab
     prompt: 'OSPF lab: change R1''s router ID to 11.11.11.11 and make it take effect. R2 and R3 must see R1 as 11.11.11.11.'
     hints: ['In `router ospf 1`: `router-id 11.11.11.11`. IOS tells you what else is needed.', '`clear ip ospf process` (answer yes) restarts OSPF with the new ID.']
     checks:
@@ -546,8 +562,8 @@ modules:
     explain: 'The router ID is chosen once, when the process starts: router-id command, else the highest loopback address, else the highest up interface address. Changing it later needs a restart of the process, which drops every adjacency for a moment.'
   - id: sim2
     type: lab
-    lab: ospf-dr
     level: 2
+    lab: ospf-dr
     prompt: 'DR/BDR lab: four routers share one segment. Find the DR and BDR. Then make sure R1 can never become DR or BDR.'
     hints: ['`show ip ospf neighbor` on any router shows the roles.', '`ip ospf priority 0` on R1 G0/0.']
     checks:
@@ -556,8 +572,8 @@ modules:
     explain: 'They came up together, so the highest priority, then the highest router ID won: R4 is DR, R3 is BDR. Priority 0 makes a router ineligible. DROTHERs stay in 2WAY with each other and go FULL only with the DR and BDR.'
   - id: sim3
     type: lab
-    lab: ospf-dr
     level: 3
+    lab: ospf-dr
     prompt: 'Make R2 the DR. Give it priority 200, then restart OSPF on as few routers as you need. (The election is not pre-emptive: a higher priority alone changes nothing.)'
     hints: ['After `ip ospf priority 200` on R2 G0/0, nothing moves. Clear the process on the DR (R4): the BDR becomes DR and R2 becomes BDR.', 'Then clear the process on the new DR (R3): R2, the BDR, takes over.']
     checks:
@@ -566,8 +582,8 @@ modules:
     explain: When the DR goes away the BDR is promoted and a new BDR is elected; nobody else takes over just for having a higher priority. That is why you restart the current DR and then the BDR, and why `clear ip ospf process` on R2 itself would not help.
   - id: sim4
     type: lab
-    lab: ospf-lab
     level: 3
+    lab: ospf-lab
     prompt: 'OSPF lab: remove the router-id command from R1 and restart OSPF. Predict the router ID R1 picks before you check.'
     hints: ['`router ospf 1`, `no router-id`, then `clear ip ospf process`.', 'No router-id: highest loopback address, else highest up interface address.']
     checks:
@@ -576,14 +592,154 @@ modules:
     explain: Without a router-id command OSPF takes the highest loopback address (1.1.1.1), even though 192.168.1.1 is a higher interface address. Loopbacks win because they never go down.
   - id: sim5
     type: lab
-    lab: ospf-lab
     level: 3
+    lab: ospf-lab
     prompt: On R3, add Loopback1 with 33.33.33.33/32 and restart OSPF on R3. Which router ID does R3 use now?
     hints: ['`interface loopback 1`, `ip address 33.33.33.33 255.255.255.255`, then `clear ip ospf process` on R3.']
     checks:
     - {node: R1, command: show ip ospf neighbor, expect: ^33\.33\.33\.33\s+\d+\s+FULL/, label: R1 sees R3 as 33.33.33.33}
     - {node: R3, command: show ip protocols, expect: Router ID 33\.33\.33\.33, label: R3 uses 33.33.33.33}
     explain: 'The highest loopback address wins, whether or not OSPF advertises it. That is why most designs set `router-id` by hand: adding a loopback later can otherwise change the ID at the next restart.'
+  - id: r1
+    type: order
+    level: 2
+    shape: order
+    concept: ospf-rid
+    read: 'Router ID: how it is chosen'
+    prompt: Put the sources of the OSPF router ID in the order the router checks them.
+    steps: [The router-id command under router ospf, The highest IP on an up loopback interface, The highest IP on an up physical interface]
+    explain: The router uses the first source that gives an answer. It decides when the OSPF process starts, so later changes need clear ip ospf process.
+  - id: r2
+    type: match
+    level: 3
+    shape: explain
+    concept: ospf-neighbor-table
+    read: Neighbour states
+    prompt: R1 is a DROTHER on a LAN. Match each line of R1's show ip ospf neighbor to what it tells you.
+    pairs:
+    - [FULL/DR, 'Synchronised, and that neighbour is the DR']
+    - [FULL/BDR, 'Synchronised, and that neighbour is the BDR']
+    - [2WAY/DROTHER, 'Normal: another DROTHER, no LSDB sync with it']
+    - [FULL/ -, 'Synchronised on a point-to-point link, no DR']
+    - [EXSTART/DR, 'Stuck starting the LSDB exchange, often an MTU mismatch']
+    explain: The role after the slash is always the neighbour's role. 2WAY with a DROTHER is normal; being stuck in EXSTART or EXCHANGE is not.
+  - id: r3
+    type: short
+    level: 4
+    shape: fix
+    concept: ospf-dr
+    read: DR and BDR
+    prompt: "The HQ core router CORE1 (RID 10.0.0.1) was replaced last night. Now the small branch router BR9 (RID 9.9.9.9) is the DR on the HQ LAN and its CPU is high.\n\n```\nCORE1# show ip ospf interface g0/0 | include Priority|Designated\n  Transmit Delay is 1 sec, State DROTHER, Priority 1\n  Designated Router (ID) 9.9.9.9, Interface address 10.10.0.9\n  Backup Designated router (ID) 10.0.0.2, Interface address 10.10.0.2\n```"
+    parts:
+    - type: mcq
+      prompt: Why is BR9 the DR even though CORE1 has a higher router ID?
+      options: ['The election is not pre-emptive: BR9 won while CORE1 was down and keeps the role', BR9 has a higher priority than CORE1, A lower router ID wins the DR election, CORE1 is in a different area]
+      answer: 0
+      notes: ['', Both are on default priority 1 here (CORE1 shows Priority 1)., 'The HIGHEST router ID wins a tie, not the lowest.', 'CORE1 sees BR9 as DR, so they share the area.']
+      explain: While CORE1 was out, the old BDR became DR and BR9 won the new BDR slot; when the BDR moved on, BR9 got promoted. Elections never re-run just because a better router appears.
+    - type: short
+      kind: text
+      prompt: Which interface command on BR9 G0/0 stops it from ever becoming DR or BDR again?
+      answer: [ip ospf priority 0]
+      explain: Priority 0 takes BR9 out of every election on that segment. It still forms FULL adjacencies with the DR and BDR.
+    - type: short
+      kind: text
+      prompt: Which command on CORE1 G0/0 makes sure it wins future elections? (use the highest value)
+      answer: [ip ospf priority 255]
+      explain: Priority 255 beats every router on default priority 1, whatever its router ID.
+    - type: short
+      kind: text
+      prompt: Which command, run on BR9, forces a new election now?
+      answer: [clear ip ospf process]
+      explain: Restarting OSPF on BR9 removes it as DR; the BDR takes over and CORE1 (priority 255) wins the BDR, then DR at the next change. Do this in a maintenance window.
+    explain: Plan the DR with priorities on every router of a segment, so a reboot or replacement cannot hand the role to a weak router.
+  - id: r4
+    type: short
+    level: 4
+    shape: diagnose
+    concept: ospf-network-type
+    read: Network types
+    prompt: "R1 and R2 are FULL on their link, but R1 has no route to R2's LANs.\n\n```\nR1# show ip ospf interface g0/1 | include Network Type\n  Process ID 1, Router ID 1.1.1.1, Network Type POINT_TO_POINT, Cost: 1\nR2# show ip ospf interface g0/1 | include Network Type|Designated\n  Process ID 1, Router ID 2.2.2.2, Network Type BROADCAST, Cost: 1\n  Designated Router (ID) 2.2.2.2, Interface address 10.0.12.2\n```"
+    parts:
+    - type: mcq
+      prompt: What is the cause?
+      options: [The OSPF network types do not match on the link, The costs do not match, 'R2 is the DR, so R1 cannot learn routes', The router IDs are too far apart]
+      answer: 0
+      notes: ['', 'Both are cost 1, and costs may differ anyway.', Being DR is normal on a broadcast network; it does not block routes., Router IDs only need to be unique.]
+      explain: R1 treats the link as point-to-point, R2 as broadcast with itself as DR. The hellos still match, so they go FULL, but the LSAs describe the link in two different ways and SPF cannot use it.
+    - type: short
+      kind: text
+      prompt: Which interface command on R2 G0/1 fixes it?
+      answer: [ip ospf network point-to-point]
+      explain: Make both ends point-to-point (a router-to-router link has no use for a DR).
+    explain: FULL does not prove routes will appear. When routes are missing over a FULL link, compare the network type on both ends.
+  - id: r5
+    type: short
+    level: 4
+    shape: fix
+    concept: ospf-rid
+    read: 'Router ID: how it is chosen'
+    prompt: "R3 was built by copying R2's config. Since then, OSPF routes flap on both routers.\n\n```\n%OSPF-4-DUP_RTRID_NBR: OSPF detected duplicate router-id 2.2.2.2 from 10.0.23.2 on interface GigabitEthernet0/1\nR3# show running-config | section router ospf\nrouter ospf 1\n router-id 2.2.2.2\n network 10.0.0.0 0.255.255.255 area 0\n```"
+    parts:
+    - type: short
+      kind: text
+      prompt: Which router-ospf command on R3 fixes the cause? (use 3.3.3.3)
+      answer: [router-id 3.3.3.3]
+      explain: Router IDs must be unique in the area. The copied router-id line gave R3 the same RID as R2.
+    - type: short
+      kind: text
+      prompt: The new RID does not show up yet. Which command makes it take effect?
+      answer: [clear ip ospf process]
+      explain: The router ID is chosen when the process starts, so OSPF must restart to use 3.3.3.3.
+    explain: When you copy configs, remove or change the router-id line. A duplicate RID breaks adjacencies and makes LSAs from the two routers overwrite each other.
+  - id: r6
+    type: short
+    kind: text
+    level: 4
+    shape: diagnose
+    concept: ospf-rid
+    read: 'Router ID: how it is chosen'
+    prompt: "An engineer added Loopback0 10.255.255.1 on R1 an hour ago so it would be the router ID. Nothing has been restarted.\n\n```\nR1# show ip protocols | include Router ID\n  Router ID 192.168.1.1\n```\n\nWhat command makes R1 use the loopback as router ID?"
+    answer: [clear ip ospf process]
+    explain: The router picks its ID once, when the OSPF process starts. Adding a loopback later changes nothing until clear ip ospf process (or a reload). Note that 10.255.255.1 wins only because loopbacks come before physical interfaces, not because it is higher.
+  - id: r7
+    type: short
+    kind: text
+    level: 4
+    shape: explain
+    concept: ospf-dr
+    read: Neighbour states
+    prompt: 'A colleague says R4 has an OSPF problem.
+
+
+      ```
+
+      R4# show ip ospf neighbor
+
+      Neighbor ID   Pri  State          Dead Time  Address    Interface
+
+      1.1.1.1         1  FULL/DR        00:00:35   10.1.1.1   Gi0/0
+
+      2.2.2.2         1  FULL/BDR       00:00:33   10.1.1.2   Gi0/0
+
+      3.3.3.3         1  2WAY/DROTHER   00:00:38   10.1.1.3   Gi0/0
+
+      ```
+
+
+      Is this a fault? (yes or no)'
+    answer: ['no']
+    explain: 'No. R4 is a DROTHER: FULL with the DR and BDR, and 2WAY with the other DROTHER is exactly how a broadcast segment should look.'
+  - id: r8
+    type: short
+    kind: text
+    level: 3
+    shape: predict
+    concept: ospf-dr
+    read: DR and BDR
+    prompt: 'Three routers boot together on one LAN, all priority 1: R1 RID 1.1.1.1, R2 RID 2.2.2.2, R3 RID 3.3.3.3. Later R3 reloads and comes back. Who is the DR after R3 is back?'
+    answer: [R2, 2.2.2.2]
+    explain: 'R3 was DR and R2 BDR. When R3 went down, R2 was promoted to DR and R1 became BDR. R3 comes back as a DROTHER: elections are not pre-emptive.'
 - id: ch07-config
   title: Configure single-area OSPF
   topology: ccna-routing-triangle
