@@ -85,7 +85,7 @@ All ARP caches are already full. PC1 sends a ping to SRV with TTL ${ttl0}.`;
       };
       return chain(exhibit, [
         fields,
-        some(r, 'What does each router change before it forwards the packet? (choose two)', ['It writes a new source and destination MAC', 'It lowers the TTL by 1'], [
+        some(r, 'What does each router change before it forwards the packet? (Choose two.)', ['It writes a new source and destination MAC', 'It lowers the TTL by 1'], [
           ['It replaces the source IP with its own', 'That is NAT, and there is none here. Routing alone never touches the IP addresses.'],
           ['It sets the destination IP to the next hop', 'The next hop is only used to find the next MAC (by ARP). The destination IP stays the server.'],
           ['Nothing: routers forward the frame unchanged', 'The frame always changes: a router ends one layer 2 link and starts another.'],
@@ -196,7 +196,7 @@ All ARP caches are already full. PC1 sends a ping to SRV with TTL ${ttl0}.`;
       const exhibit = `Site A host **${h1}** opens TCP port ${port} on site B host **${h2}**. R1 (public ${p1}) and R2 (public ${p2}) run a site-to-site IPsec tunnel (ESP, tunnel mode) between them.`;
       return chain(exhibit, [
         { type: 'match', prompt: 'On the Internet between R1 and R2, what does each header carry?', pairs: [['Outer source IP', p1], ['Outer destination IP', p2], ['Inner source IP (encrypted)', h1], ['Inner destination IP (encrypted)', h2]], explain: `Tunnel mode wraps the whole original packet (${h1} -> ${h2}) inside ESP and a new IP header between the tunnel endpoints (${p1} -> ${p2}). Only the outer header is routed on the Internet.` },
-        some(r, 'Which can someone sniffing the Internet link see? (choose two)', [`The tunnel endpoints ${p1} and ${p2}`, 'That the packet is ESP (IP protocol 50)'], [
+        some(r, 'Which can someone sniffing the Internet link see? (Choose two.)', [`The tunnel endpoints ${p1} and ${p2}`, 'That the packet is ESP (IP protocol 50)'], [
           [`The real hosts ${h1} and ${h2}`, 'The original IP header is inside the encrypted payload.'],
           [`The TCP port ${port}`, 'The TCP header is inside the encrypted payload too.'],
           ['The application data', 'ESP encrypts the data; that is the point of the tunnel.'],
@@ -339,12 +339,12 @@ All ARP caches are already full. PC1 sends a ping to SRV with TTL ${ttl0}.`;
     title: 'Compare two prompts for a network task',
     gen: (r) => {
       const t = r.pick([
-        { goal: 'find why OSPF neighbors on R1 G0/1 are stuck in EXSTART', data: 'show ip ospf interface g0/1 and show interfaces g0/1 output' },
-        { goal: 'write an extended ACL that lets only 10.1.1.0/24 reach the web server 10.9.9.9 on HTTPS', data: 'the current ACL and the interface it is applied to' },
-        { goal: 'check why users in VLAN 20 get 169.254 addresses', data: 'show ip dhcp pool, show run | section dhcp and the SVI config' },
+        { a: 'Why is OSPF broken?', goal: 'find why the OSPF neighbor on R1 G0/1 is stuck in EXSTART', data: 'show ip ospf interface g0/1 and show interfaces g0/1 output', ask: 'Explain the likely cause, give the exact IOS commands to fix it, and the show commands to verify.' },
+        { a: 'Write an ACL for the web server.', goal: 'write an extended ACL that lets only 10.1.1.0/24 reach the web server 10.9.9.9 on HTTPS', data: 'the current ACL and the interface it is applied to', ask: 'Give the ACL lines in order, where to apply it and in which direction, and how to test it.' },
+        { a: 'DHCP does not work, help.', goal: 'find why users in VLAN 20 get 169.254 addresses', data: 'show ip dhcp pool, show run | section dhcp and the SVI config', ask: 'Explain the likely cause, give the exact IOS commands to fix it, and the show commands to verify.' },
       ]);
-      const a = `"${t.goal.charAt(0).toUpperCase() + t.goal.slice(1).replace(/ on .*| that .*| in .*/, '')}?"`;
-      const b = `"Goal: ${t.goal}. Here is ${t.data}: <pasted>. Explain the likely cause, give the exact IOS commands to fix it, and the show commands to verify. Say if anything is missing."`;
+      const a = `"${t.a}"`;
+      const b = `"Goal: ${t.goal}. Here is ${t.data}: <pasted>. ${t.ask} Say if anything is missing."`;
       const exhibit = `Two prompts to an AI assistant:\n\n**Prompt A:** ${a}\n\n**Prompt B:** ${b}`;
       return chain(exhibit, [
         one(r, 'Which prompt will give a more useful answer, and why?', 'B: it states the goal, gives the real device output, and asks for verify steps', [
@@ -352,7 +352,7 @@ All ARP caches are already full. PC1 sends a ping to SRV with TTL ${ttl0}.`;
           ['B: longer prompts are always better', 'Length is not the point; B is better because of WHAT it adds (goal, data, verification).'],
           ['Both are equal; the model knows networking', 'The model knows networking in general, not your devices. Only the pasted output tells it about them.'],
         ], 'Good prompts give context (the goal), evidence (real output), and the form of answer you want (fix + verify). Then you still check the answer against the device.'),
-        some(r, 'Before pasting output into a public AI tool, what should you remove or check? (choose two)', ['Passwords, secrets and SNMP communities', 'Whether company policy allows sharing this data'], [
+        some(r, 'Before pasting output into a public AI tool, what should you remove or check? (Choose two.)', ['Passwords, secrets and SNMP communities', 'Whether company policy allows sharing this data'], [
           ['Interface names', 'Interface names are not sensitive and the model needs them.'],
           ['The show command you used', 'The command helps the model read the output.'],
           ['Line numbers in the ACL', 'Line numbers are part of the logic it must reason about.'],

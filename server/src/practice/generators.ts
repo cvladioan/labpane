@@ -63,10 +63,13 @@ function macForward(r: Rng, vlans: boolean): Omit<PracticeItem, 'id'> {
       };
       const base = { prompt: `${vlanRows}\n\nMAC table:\n\n| VLAN | MAC | Port |\n|---|---|---|\n${rows}`, shape: 'predict' as const, concept: 'mac-forward', tags: ['switching'] };
       const learned = table.some((e) => e.mac === src);
-      const step2 = noted(
-        mcq(r, 'What does the switch do with the **source** MAC of that frame?', learned ? `Refreshes the entry ${src} on ${inPort}${onV}` : `Adds ${src} on ${inPort}${onV}`, [learned ? `Adds ${src} on ${inPort}${onV}` : `Refreshes the entry ${src} on ${inPort}${onV}`, `Adds ${dst === 'ffff.ffff.ffff' ? 'ffff.ffff.ffff' : dst} on ${inPort}`, 'Nothing: switches learn from destination MACs only'], `Switches learn from the SOURCE MAC of every frame, on the port (and VLAN) it arrived on. ${learned ? 'It was already there, so the aging timer restarts.' : 'It was not in the table yet, so it is added.'} A reply to ${src} will now go only out ${inPort}.`),
-        (o) => (/destination/.test(o) ? 'Learning uses the source MAC; the destination is only used to look up where to send.' : !o.includes(src) ? 'A frame teaches the switch only where its SENDER is. The destination MAC is learned when that host sends a frame of its own.' : learned ? `${src} is already in the table on ${inPort}, so it is refreshed, not added.` : `${src} is not in the table yet, so there is nothing to refresh.`),
-      );
+      // Step 2: learning. The reply to the sender is known unicast now, whatever happened to step 1.
+      const step2 = {
+        type: 'short' as const, kind: 'list' as const,
+        prompt: `A frame now comes back **to ${src}** (from another port${inV}). Out which port(s) does the switch send it?`,
+        answer: [inPort],
+        explain: `Switches learn from the SOURCE MAC of every frame. The frame in step 1 came from ${src} on ${inPort}, so ${learned ? 'its entry was refreshed' : 'it was added to the table'}: frames to ${src} now go only out ${inPort}, never flooded.`,
+      };
       return { ...step1, ...base, parts: [step1, step2] };
 }
 

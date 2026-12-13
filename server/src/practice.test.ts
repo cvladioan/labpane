@@ -73,7 +73,7 @@ test('public items never carry answers, rubrics or regexes', () => {
   for (const m of loadCourse('ccna')!.chapters.flatMap((c) => c.modules))
     for (const it of m.items) {
       const p = JSON.stringify(engine.publicItem(it));
-      assert.ok(!p.includes('"answer"') && !p.includes('"rubric"') && !p.includes('"expect"') && !p.includes('"explain"'));
+      assert.ok(!p.includes('"answer":') && !p.includes('"rubric":') && !p.includes('"expect":') && !p.includes('"explain":') && !p.includes('"notes":'), it.id);
     }
 });
 
