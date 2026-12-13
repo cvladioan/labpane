@@ -108,11 +108,7 @@ All ARP caches are already full. PC1 sends a ping to SRV with TTL ${ttl0}.`;
       const exhibit = `A capture on the client:\n\n${block('No Time   Source -> Destination        Info\n' + rows.join('\n'))}`;
       return chain(exhibit, [
         short('Which frame number completes the three-way handshake?', 'number', ['3'], 'SYN (1), SYN-ACK (2), ACK (3). After frame 3 both sides have agreed on sequence numbers and data can flow (frame 4).'),
-        one(r, 'What does the client\'s port tell you?', `${eph} is an ephemeral port the client chose for this connection`, [
-          [`${eph} is the service the client is using`, `The service is the server's well-known port, ${svc[0]} (${svc[1]}). The client picks a random high port as its own.`],
-          [`${eph} means the connection is encrypted`, 'Port numbers say nothing about encryption by themselves; they identify the application endpoints.'],
-          [`${eph} is the sequence number`, 'Sequence numbers are in the Seq= field; ports are the numbers before and after the arrow.'],
-        ], `Clients use a temporary (ephemeral) source port from 49152-65535; the destination port ${svc[0]} identifies ${svc[1]} on the server. The reply flips them.`),
+        short(`Which service is PC1 using? (its name, e.g. FTP)`, 'text', [svc[1], svc[1].toLowerCase()], `The DESTINATION port of the client's first segment names the service: ${svc[0]} = ${svc[1]}. ${eph} is only the client's ephemeral source port, picked at random for this connection; the reply flips them.`),
         one(r, `What would the server send instead of frame 2 if nothing listened on port ${svc[0]}?`, 'A TCP RST (reset)', [
           ['An ICMP port unreachable', 'That is what a host sends for a closed UDP port. TCP answers a SYN to a closed port with RST.'],
           ['Nothing at all', 'Silence is what a firewall that drops the SYN causes. A host with a closed port actively refuses with RST.'],
