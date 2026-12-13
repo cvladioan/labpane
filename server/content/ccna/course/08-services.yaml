@@ -15,572 +15,408 @@ modules:
   - {type: dns-fault, cap: 14}
   items:
   - id: xt1
-    type: match
-    level: 1
-    prompt: Put the DHCP messages in order by matching them to their step.
-    pairs:
-    - [Step 1, Discover]
-    - [Step 2, Offer]
-    - [Step 3, Request]
-    - [Step 4, Acknowledge]
-    explain: DORA. A relay (ip helper-address) turns the broadcasts into unicast to the server.
-  - id: d1
-    type: mcq
-    prompt: What are the four DHCPv4 messages in order?
-    options: ['Discover, Offer, Request, Ack', 'Request, Offer, Discover, Ack', 'Solicit, Advertise, Request, Reply', 'Hello, Offer, Accept, Done']
-    answer: 0
-    explain: Solicit/Advertise/Request/Reply is DHCPv6.
-    level: 1
-  - id: d2
-    type: mcq
-    prompt: Why do you need 'ip helper-address' on a router's LAN interface?
-    options: [To forward DHCP broadcasts as unicast to a server elsewhere, To give the router interface an address by DHCP, To forward DNS queries to a server in another subnet, To translate client addresses for the DHCP server]
-    answer: 0
-    explain: Routers do not forward broadcasts. The relay also fills in giaddr so the server picks the right pool.
+    type: order
     level: 2
+    shape: order
+    prompt: Put the four DHCPv4 messages of a new lease in order.
+    steps: [Discover, Offer, Request, Acknowledge]
+    explain: DORA. Discover and Request are broadcast by the client; a relay (ip helper-address) turns them into unicasts to a remote server. DHCPv6 uses Solicit, Advertise, Request, Reply instead.
   - id: d3
     type: short
     kind: list
+    level: 2
+    read: Router as DHCP server
     prompt: Which UDP ports do the DHCPv4 server and client use? (server, client)
     answer: ['67,68']
-    explain: Server 67, client 68.
-    level: 2
-  - id: d4
-    type: mcq
-    prompt: Which command keeps a DHCP pool from handing out the router's own address?
-    options: [ip dhcp excluded-address 192.168.10.1 192.168.10.10, default-router 192.168.10.1 inside the pool, network 192.168.10.0 255.255.255.0 exclude 1, no ip dhcp conflict logging]
-    answer: 0
-    explain: Global config, not inside the pool.
-    level: 2
-  - id: d5
-    type: mcq
-    prompt: Which DNS record maps a name to an IPv6 address?
-    options: [AAAA, A, PTR, MX]
-    answer: 0
-    explain: A = IPv4, PTR = reverse, MX = mail, CNAME = alias.
-    level: 1
-  - {id: d6, type: free, prompt: 'A user can ping 8.8.8.8 but not open www.example.com. What do you check, in order?', rubric: 'It''s name resolution: check the host''s DNS server setting (ipconfig /all, resolv.conf), nslookup the name, reach the DNS server (UDP/TCP 53, ACLs), the DHCP option that hands out DNS.', level: 3}
-  - id: d7
-    type: mcq
-    prompt: Users reach www.example.com by name but mail to @example.com bounces. Which record do you check first?
-    options: [MX, AAAA, PTR, CNAME]
-    answer: 0
-    explain: MX tells senders which host receives mail for the domain.
-    level: 2
+    explain: DHCPv4 servers listen on UDP 67 and clients on UDP 68. Both are fixed, which is why the client can be reached before it has an address.
+  - {id: d6, type: free, level: 3, read: DHCP relay, prompt: 'A user can ping 8.8.8.8 but not open www.example.com. What do you check, in order?', rubric: 'It''s name resolution: check the host''s DNS server setting (ipconfig /all, resolv.conf), nslookup the name, reach the DNS server (UDP/TCP 53, ACLs), the DHCP option that hands out DNS.'}
   - id: d8
-    type: mcq
-    prompt: A server is reachable by IP and by its A record, but syslog shows only IP addresses and reverse lookups fail. Which record is missing?
-    options: [PTR, A, NS, TXT]
-    answer: 0
-    explain: Reverse lookups (IP to name) use PTR records in in-addr.arpa.
+    type: short
+    kind: text
     level: 3
-  - {id: d9, type: free, prompt: 'You moved a web server to a new IP and updated its A record, but some users still reach the old IP for hours. Why, and what would you check?', rubric: 'Cached answers: the record''s TTL; clients and resolvers keep the old answer until it expires. Check the TTL, flush caches (ipconfig /flushdns), lower the TTL before future moves.', level: 4}
+    shape: diagnose
+    read: DNS
+    prompt: A server is reachable by IP and by its A record, but reverse lookups (IP to name) fail and syslog shows only IPs. Which DNS record type is missing?
+    answer: [ptr]
+    explain: Reverse lookups use PTR records in the in-addr.arpa zone (ip6.arpa for IPv6). A records only map name to address.
+  - {id: d9, type: free, level: 4, read: DNS, prompt: 'You moved a web server to a new IP and updated its A record, but some users still reach the old IP for hours. Why, and what would you check?', rubric: 'Cached answers: the record''s TTL; clients and resolvers keep the old answer until it expires. Check the TTL, flush caches (ipconfig /flushdns), lower the TTL before future moves.'}
   - id: d10
     type: mcq
+    level: 3
+    shape: explain
+    read: DNS
     prompt: Which DNS transport is used for normal queries, and when does it switch?
     options: [UDP 53; TCP 53 for large answers and zone transfers, TCP 53 always; UDP 53 only for zone transfers, 'UDP 67 always, the same port as DHCP', 'TCP 443 always, because DNS is encrypted']
     answer: 0
-    explain: Truncated responses trigger a retry over TCP.
-    level: 3
+    notes: ['', Normal queries are small and fit in UDP; TCP is only the fallback., UDP 67 is the DHCP server port., Classic DNS is plain text on port 53; DNS over HTTPS is a separate thing.]
+    explain: DNS queries use UDP 53 because they are small and fast. If an answer does not fit (truncated) or a whole zone is transferred, DNS uses TCP 53.
   - id: m4
     type: mcq
     level: 3
+    shape: choose
+    read: DHCP relay
     prompt: Where is ip helper-address configured?
     options: [On the router interface facing the DHCP clients, 'On the DHCP server, pointing to the router', On every access switch port with a client, On the router WAN interface facing the server]
     answer: 0
-    explain: It turns the client broadcast into a unicast to the server.
+    notes: ['', The server needs no helper; it answers the relay by unicast., Access switches do not relay DHCP (unless they are the L3 gateway)., 'The broadcast never reaches the WAN interface, so a helper there does nothing.']
+    explain: ip helper-address goes on the router interface (or SVI) where the client broadcasts arrive. The router turns them into unicasts to the server and fills giaddr with that interface's IP.
   - id: m5
-    type: mcq
+    type: short
+    kind: text
     level: 3
-    prompt: Which command shows the leases a Cisco DHCP server handed out?
-    options: [show ip dhcp binding, show ip dhcp pool only, show dhcp lease, show ip arp dhcp]
-    answer: 0
-    explain: show ip dhcp conflict shows addresses found in use (ping/gratuitous ARP).
+    shape: recall
+    read: Router as DHCP server
+    prompt: Which command shows the leases a Cisco DHCP server has handed out (IP, MAC, expiry)?
+    answer: [show ip dhcp binding]
+    explain: show ip dhcp binding lists each lease with the client MAC and expiry. show ip dhcp pool shows totals and show ip dhcp conflict shows addresses found in use.
   - {id: m6, type: free, level: 4, prompt: 'A router should act as a DHCP client on its Internet interface and as DHCP server for LAN 10.1.10.0/24 (gateway .1, DNS 8.8.8.8, .1-.20 reserved). Write the config.', rubric: 'interface g0/1: ip address dhcp. ip dhcp excluded-address 10.1.10.1 10.1.10.20; ip dhcp pool LAN; network 10.1.10.0 255.255.255.0; default-router 10.1.10.1; dns-server 8.8.8.8.'}
   - id: m7
     type: short
     kind: text
     level: 1
+    read: Router as DHCP server
     prompt: Global command to create a DHCP pool called LAN10?
     answer: [ip dhcp pool lan10]
-    explain: Pool names are case-sensitive in config but not in grading here.
+    explain: ip dhcp pool LAN10 creates the pool and enters its config mode, where you set network, default-router and dns-server.
   - id: m8
     type: short
     kind: text
     level: 2
+    read: Router as DHCP server
     prompt: Inside the pool, set the network 10.1.10.0/24.
     answer: [network 10.1.10.0 255.255.255.0, network 10.1.10.0 /24]
-    explain: The pool serves addresses from this range.
+    explain: network 10.1.10.0 255.255.255.0 inside the pool sets the range to lease from. The router serves this pool to requests from the matching subnet.
   - id: m9
     type: short
     kind: text
     level: 2
+    read: Router as DHCP server
     prompt: Inside the pool, set the gateway 10.1.10.1.
     answer: [default-router 10.1.10.1]
-    explain: Option 3.
+    explain: default-router 10.1.10.1 sends option 3, the default gateway. Without it clients cannot leave their subnet.
   - id: m10
     type: short
     kind: text
     level: 2
+    read: Router as DHCP server
     prompt: Inside the pool, set DNS 8.8.8.8.
     answer: [dns-server 8.8.8.8]
-    explain: Option 6.
+    explain: dns-server 8.8.8.8 sends option 6. Clients without it can reach the Internet by IP but not by name.
   - id: m11
     type: short
     kind: text
     level: 2
+    read: DHCP relay
     prompt: Interface command to relay DHCP to 10.9.9.9?
     answer: [ip helper-address 10.9.9.9]
-    explain: On the client-facing interface/SVI.
+    explain: ip helper-address 10.9.9.9 on the client-facing interface turns DHCP broadcasts into unicasts to the server at 10.9.9.9.
   - id: m13
     type: short
     kind: text
     level: 2
+    read: Also on the exam
     prompt: Global command to make a router resolve names using server 8.8.8.8?
     answer: [ip name-server 8.8.8.8]
-    explain: ip domain-lookup must be on (default).
+    explain: ip name-server 8.8.8.8 lets the router itself resolve names, for example for ping www.example.com. It does not affect clients.
   - id: m14
-    type: mcq
+    type: short
+    kind: text
     level: 3
-    prompt: Which DHCP message is sent as broadcast by the client to accept an offer?
-    options: [Request, Offer, Ack, Discover]
-    answer: 0
-    explain: Broadcast so other servers know their offers were declined.
+    shape: explain
+    read: 'DHCP: DORA'
+    prompt: Which DHCP message does the client broadcast to accept one offer? (one word)
+    answer: [request, dhcprequest]
+    explain: The Request is broadcast and names the chosen server, so every other server that made an offer learns it lost and frees its address.
   - id: m16
     type: mcq
     level: 3
+    shape: explain
+    read: DHCP relay
     prompt: Which address does a relay put in the giaddr field?
     options: [The IP of the interface where the client request arrived, The IP of the DHCP server the request is sent to, The MAC address of the client making the request, 'All zeros, 0.0.0.0, until the server answers']
     answer: 0
-    explain: The server uses giaddr to choose the pool.
+    notes: ['', 'The server address is the destination of the relayed packet, not giaddr.', 'The client MAC is in chaddr, not giaddr.', The relay fills giaddr at once; zeros mean "no relay".]
+    explain: giaddr is set to the IP of the interface where the client request arrived. The server uses it to choose the pool for that subnet and sends the reply back to it.
   - {id: m17, type: free, level: 3, prompt: Explain why DHCP needs a relay when the server is on another subnet., rubric: 'Client sends DISCOVER as broadcast (no IP), routers do not forward broadcasts; ip helper-address converts it to unicast to the server and sets giaddr so the server picks the right pool and replies to relay.'}
   - id: q1
-    type: mcq
+    type: short
+    kind: text
     level: 2
-    prompt: A client renews its DHCP lease halfway through the lease time. Which message does it send, and how?
-    options: ['DHCPREQUEST, unicast to the server that gave the lease', 'DHCPDISCOVER, broadcast to every server', 'DHCPOFFER, unicast to the relay agent', 'DHCPACK, broadcast to the whole VLAN']
-    answer: 0
-    explain: Renewal (T1, 50%) is a unicast Request; only if that fails does the client broadcast later (T2).
+    shape: predict
+    read: 'DHCP: DORA'
+    prompt: At 50% of its lease time (T1), which DHCP message does a client send to renew? (one word)
+    answer: [request, dhcprequest]
+    explain: At T1 the client unicasts a Request to the server that gave the lease. Only if that fails does it broadcast a Request at T2 (87.5%).
   - id: q2
     type: short
     kind: text
     level: 3
+    read: DNS
     prompt: Windows command that clears the local DNS cache?
     answer: [ipconfig /flushdns]
-    explain: Useful after a DNS record changed.
-  - {id: q3, type: free, level: 3, prompt: 'PCs in VLAN 20 get no address, PCs in VLAN 10 do. Both use the same DHCP server on another subnet. List what you compare between the two VLANs.', rubric: 'ip helper-address on SVI/subinterface 20, a pool for the VLAN 20 subnet (network matches giaddr), excluded ranges not covering the whole pool, VLAN 20 exists/allowed on trunks, SVI 20 up, ACLs or DHCP snooping trust differences, pool exhausted (show ip dhcp pool / binding).'}
-  - id: h1
-    type: mcq
-    level: 1
-    prompt: What does DHCP give a host?
-    options: ['Its IP settings: address, mask, gateway, DNS', Only a host name for the PC, Only the MAC address of the gateway, A copy of the routing table]
-    answer: 0
-    explain: Plus the lease time.
-  - id: h2
-    type: mcq
-    level: 1
-    prompt: What does DNS do?
-    options: [Turns names into IP addresses, Gives hosts IP addresses, Turns IP addresses into MACs, Encrypts web traffic]
-    answer: 0
-    explain: ARP does IP to MAC.
-  - id: h3
-    type: mcq
-    level: 1
-    prompt: Which DHCP message does the client send first?
-    options: [Discover, Offer, Request, Ack]
-    answer: 0
-    explain: D-O-R-A.
-  - id: h4
-    type: mcq
-    level: 1
-    prompt: Which DHCP message does the server send to confirm the lease?
-    options: [Ack, Offer, Discover, Request]
-    answer: 0
-    explain: After the Ack the client uses the address.
+    explain: ipconfig /flushdns empties the Windows DNS cache, so the next lookup asks the DNS server again and gets the new answer.
+  - {id: q3, type: free, level: 3, read: DHCP relay, prompt: 'PCs in VLAN 20 get no address, PCs in VLAN 10 do. Both use the same DHCP server on another subnet. List what you compare between the two VLANs.', rubric: 'ip helper-address on SVI/subinterface 20, a pool for the VLAN 20 subnet (network matches giaddr), excluded ranges not covering the whole pool, VLAN 20 exists/allowed on trunks, SVI 20 up, ACLs or DHCP snooping trust differences, pool exhausted (show ip dhcp pool / binding).'}
   - id: h5
     type: short
     kind: number
     level: 1
+    read: Router as DHCP server
     prompt: Which UDP port does a DHCPv4 server listen on?
     answer: ['67']
-    explain: Client 68.
+    explain: The server listens on UDP 67 and the client on UDP 68. Firewalls and ACLs on a relay path must allow both.
   - id: h6
     type: short
     kind: number
     level: 1
+    read: DNS
     prompt: Which UDP port does DNS use for normal queries?
     answer: ['53']
-    explain: TCP 53 for large answers and zone transfers.
-  - id: h7
-    type: mcq
-    level: 1
-    prompt: Which DNS record maps a name to an IPv4 address?
-    options: [A, AAAA, MX, PTR]
-    answer: 0
-    explain: AAAA = IPv6.
-  - id: h8
-    type: mcq
-    level: 1
-    prompt: Which DNS record is an alias for another name?
-    options: [CNAME, A, PTR, NS]
-    answer: 0
-    explain: e.g. www -> web01.
-  - id: h9
-    type: mcq
-    level: 1
-    prompt: Which DNS record maps an IP address back to a name?
-    options: [PTR, A, CNAME, MX]
-    answer: 0
-    explain: Reverse lookup.
-  - id: h10
-    type: mcq
-    level: 1
-    prompt: Why is the Discover sent as a broadcast?
-    options: [The client has no IP yet and does not know the server, Broadcasts are faster than unicasts, DHCP servers only listen to broadcasts on port 53, The router asks for it to be broadcast]
-    answer: 0
-    explain: Source 0.0.0.0, destination 255.255.255.255.
+    explain: DNS uses UDP 53 for normal queries, falling back to TCP 53 for large answers and zone transfers.
   - id: h11
-    type: mcq
+    type: short
+    kind: ip
     level: 2
-    prompt: What source IP does a client use in its DHCP Discover?
-    options: [0.0.0.0, 255.255.255.255, 169.254.0.1, 'Its last address, always']
-    answer: 0
-    explain: It has no address yet.
+    shape: predict
+    read: 'DHCP: DORA'
+    prompt: A PC with no address sends a DHCP Discover. What is its source IP?
+    answer: [0.0.0.0]
+    explain: It has no address yet, so it uses 0.0.0.0 as the source. The destination is the limited broadcast 255.255.255.255, because it does not know any server.
   - id: h12
-    type: mcq
+    type: short
+    kind: ip
     level: 2
+    shape: predict
+    read: 'DHCP: DORA'
     prompt: What destination IP does a DHCP Discover use?
-    options: [255.255.255.255, 224.0.0.9, The gateway IP, 0.0.0.0]
-    answer: 0
-    explain: Limited broadcast.
+    answer: [255.255.255.255]
+    explain: The limited broadcast 255.255.255.255 reaches every host on the local segment but is never routed. That is why a remote server needs a relay.
   - id: h13
-    type: mcq
+    type: short
+    kind: text
     level: 2
-    prompt: A Windows PC shows 169.254.23.7. What does that mean?
-    options: [It found no DHCP server and gave itself an APIPA address, It got a lease from a DHCP server in another VLAN, It is using a static address typed by the user, It is a valid public address from the ISP]
-    answer: 0
-    explain: 169.254.0.0/16 = link-local (APIPA).
+    shape: explain
+    read: 'DHCP: DORA'
+    prompt: A Windows PC shows 169.254.23.7 with no gateway. Which service did it fail to reach? (one word)
+    answer: [dhcp]
+    explain: '169.254.0.0/16 is APIPA: Windows gives itself one when no DHCP server answers. Check the link, the VLAN, the relay and the pool.'
   - id: h14
     type: short
     kind: text
     level: 2
+    read: 'DHCP: DORA'
     prompt: Windows command to show the full IP settings including the DHCP server and DNS servers?
     answer: [ipconfig /all]
-    explain: ipconfig alone shows less.
+    explain: ipconfig /all shows the address, mask, gateway, DNS servers, DHCP server and lease times. Plain ipconfig leaves out DNS and DHCP details.
   - id: h15
     type: short
     kind: text
     level: 2
+    read: 'DHCP: DORA'
     prompt: Windows command to give back the DHCP lease?
     answer: [ipconfig /release]
-    explain: Then ipconfig /renew.
+    explain: ipconfig /release sends a DHCPRELEASE and drops the address, so the server can reuse it. Follow with ipconfig /renew.
   - id: h16
     type: short
     kind: text
     level: 2
+    read: 'DHCP: DORA'
     prompt: Windows command to ask DHCP for an address again?
     answer: [ipconfig /renew]
-    explain: Sends a new Request/Discover.
+    explain: 'ipconfig /renew asks for a lease again: a Request for the old address, or a full Discover if it has none.'
   - id: h17
     type: short
     kind: text
     level: 2
+    read: 'DHCP: DORA'
     prompt: Interface command that makes a router interface get its address from DHCP?
     answer: [ip address dhcp]
-    explain: Typical on an Internet-facing interface.
+    explain: ip address dhcp on the interface makes the router a DHCP client, as on an Internet link where the ISP hands out the address.
   - id: h18
     type: short
     kind: text
     level: 2
+    read: Router as DHCP server
     prompt: Inside a DHCP pool, set the lease to 7 days.
     answer: [lease 7]
-    explain: lease days [hours] [minutes]; default 1 day.
+    explain: lease 7 in the pool sets a 7-day lease (lease days hours minutes). The default is 1 day; short leases suit busy guest networks.
   - id: h19
     type: short
     kind: text
     level: 2
+    read: Router as DHCP server
     prompt: Inside a DHCP pool, hand out the domain name lab.local.
     answer: [domain-name lab.local]
-    explain: Option 15.
+    explain: domain-name lab.local sends option 15, so clients can resolve short names like srv1 as srv1.lab.local.
   - id: h20
     type: short
     kind: text
     level: 2
+    read: Router as DHCP server
     prompt: 'Global command: never hand out 10.1.10.1 to 10.1.10.20.'
     answer: [ip dhcp excluded-address 10.1.10.1 10.1.10.20]
-    explain: Exclusions are global, not inside the pool.
-  - id: h21
-    type: mcq
-    level: 2
-    prompt: Where is `ip dhcp excluded-address` typed?
-    options: [In global configuration, Inside the DHCP pool, On the client-facing interface, On the DHCP server's VTY lines]
-    answer: 0
-    explain: It applies to all pools.
-  - id: h22
-    type: mcq
-    level: 2
-    prompt: Which DHCP option carries the default gateway?
-    options: [Option 3, Option 6, Option 15, Option 51]
-    answer: 0
-    explain: 6 = DNS, 15 = domain name, 51 = lease time.
-  - id: h23
-    type: mcq
-    level: 2
-    prompt: Which DHCP option carries the DNS servers?
-    options: [Option 6, Option 3, Option 66, Option 82]
-    answer: 0
-    explain: default-router = 3, dns-server = 6.
-  - id: h24
-    type: mcq
-    level: 2
-    prompt: Cisco IP phones learn their TFTP (call manager) server from which DHCP option?
-    options: [Option 150, Option 3, Option 6, Option 51]
-    answer: 0
-    explain: option 150 ip x.x.x.x in the pool.
-  - id: h25
-    type: mcq
-    level: 2
-    prompt: Which DHCP message does a server send to refuse a client's request, e.g. for a wrong subnet?
-    options: [DHCPNAK, DHCPDECLINE, DHCPRELEASE, DHCPOFFER]
-    answer: 0
-    explain: The client then starts again with Discover.
-  - id: h26
-    type: mcq
-    level: 2
-    prompt: Which DHCP message does a client send when it finds the offered address already in use?
-    options: [DHCPDECLINE, DHCPNAK, DHCPRELEASE, DHCPACK]
-    answer: 0
-    explain: It detects the duplicate with ARP.
-  - id: h27
-    type: mcq
-    level: 2
-    prompt: Which DHCP message does `ipconfig /release` send?
-    options: [DHCPRELEASE, DHCPDECLINE, DHCPNAK, DHCPDISCOVER]
-    answer: 0
-    explain: The server can then reuse the address.
-  - id: h28
-    type: mcq
-    level: 2
-    prompt: Which DNS record names the authoritative name servers of a zone?
-    options: [NS, MX, PTR, CNAME]
-    answer: 0
-    explain: NS = name server.
+    explain: ip dhcp excluded-address 10.1.10.1 10.1.10.20 is a global command that keeps those addresses out of every pool, for routers, servers and printers.
   - id: h29
     type: short
     kind: text
     level: 2
+    read: DNS
     prompt: Command (Windows or Cisco-less PC) to ask DNS for the address of www.example.com?
     answer: [nslookup www.example.com]
-    explain: Shows which server answered.
-  - id: h30
-    type: mcq
-    level: 2
-    prompt: A PC resolves a name it has never looked up. Which server does it ask?
-    options: [Its configured DNS server (the resolver), 'A root server, directly', The DHCP server, 'The default gateway, always']
-    answer: 0
-    explain: The resolver does the rest of the work.
+    explain: nslookup www.example.com shows which DNS server answered and the addresses it returned. It bypasses the hosts file.
   - id: h31
     type: mcq
     level: 2
+    shape: explain
+    read: DNS
     prompt: What does a DNS record's TTL control?
     options: [How long resolvers may cache the answer, How many hops the query can cross, How long the DHCP lease lasts, How long the server waits for TCP]
     answer: 0
-    explain: After the TTL a fresh lookup is made.
+    notes: ['', 'TTL in DNS is about caching time, not hop count (that is the IP TTL).', 'Lease time is a DHCP option, not a DNS one.', There is no TCP wait timer in a DNS record.]
+    explain: The TTL tells resolvers how long they may cache the answer. Until it runs out, they keep handing out the old address even if the record changed.
   - id: h32
     type: short
     kind: text
     level: 2
+    read: Also on the exam
     prompt: Global command that stops a router from trying DNS when you mistype a command?
     answer: [no ip domain-lookup]
-    explain: Otherwise a typo is treated as a host name to Telnet to.
-  - id: h33
-    type: mcq
-    level: 2
-    prompt: Which file on a PC maps names to addresses before DNS is asked?
-    options: [The hosts file, The ARP cache, The DHCP lease file, The routing table]
-    answer: 0
-    explain: e.g. C:\Windows\System32\drivers\etc\hosts.
+    explain: no ip domain-lookup stops the router from treating a mistyped command as a host name and waiting for DNS to time out.
   - id: h34
     type: mcq
     level: 3
+    shape: diagnose
+    read: DHCP relay
     prompt: A client on 10.1.20.0/24 gets an address from the pool for 10.1.10.0/24 through a relay. What is the most likely mistake?
     options: ['The helper is on the wrong interface, so giaddr is wrong', The pool has no DNS server configured, The client sent its Discover as unicast, The lease time on the pool is too short]
     answer: 0
-    explain: The server picks the pool by giaddr.
-  - id: h35
-    type: mcq
-    level: 3
-    prompt: Why does the DHCP server ping an address before offering it?
-    options: [To avoid handing out an address that is already in use, To measure the round trip time to the client, To check the client has a working default gateway, To learn the client's MAC address]
-    answer: 0
-    explain: Conflicts show in show ip dhcp conflict.
+    notes: ['', A missing DNS server would not change which subnet the address came from., Discovers are always broadcast; the relay makes them unicast., A short lease does not change the subnet of the address.]
+    explain: The server chooses the pool from giaddr. A client on 10.1.20.0/24 getting a 10.1.10.x address means the request was relayed from an interface in 10.1.10.0/24.
   - id: h36
     type: short
     kind: text
     level: 3
+    read: Router as DHCP server
     prompt: Command that lists addresses a Cisco DHCP server found already in use?
     answer: [show ip dhcp conflict]
-    explain: Clear them with clear ip dhcp conflict *.
+    explain: show ip dhcp conflict lists addresses the server found already in use (by ping or gratuitous ARP). They are not leased until cleared.
   - id: h37
     type: short
     kind: text
     level: 3
+    read: Router as DHCP server
     prompt: Command that shows DHCP pool usage (addresses leased, next address)?
     answer: [show ip dhcp pool]
-    explain: Bindings show each lease.
+    explain: show ip dhcp pool shows each pool's range, how many addresses are leased, and the next address it will offer.
   - id: h38
     type: mcq
     level: 3
+    shape: diagnose
+    read: Router as DHCP server
     prompt: The router is the DHCP server for VLAN 10, but clients get no addresses. `show ip dhcp pool` shows 0 leased. The pool network is 10.1.11.0/24. The SVI is 10.1.10.1/24. Fix?
     options: [Correct the pool network to 10.1.10.0/24, Add ip helper-address 10.1.10.1 on the SVI, Add an excluded address for 10.1.10.1, Lower the lease to one hour]
     answer: 0
-    explain: The router serves the pool matching the receiving interface's subnet.
+    notes: ['', The router is itself the server; a helper pointing at itself does nothing., Excluding .1 is good practice but does not fix a pool in the wrong subnet., Lease time has nothing to do with matching the subnet.]
+    explain: A router serves the pool that matches the subnet of the interface the request came in on. 10.1.11.0/24 does not match the SVI 10.1.10.1/24, so nothing is leased.
   - id: h39
-    type: mcq
+    type: short
+    kind: number
     level: 3
-    prompt: A pool has `network 10.1.10.0 255.255.255.0` and `excluded-address 10.1.10.1 10.1.10.254`. What happens?
-    options: ['No addresses can be leased: the whole range is excluded', Clients get 10.1.10.255, Clients get addresses outside the pool, The router ignores the exclusion]
-    answer: 0
-    explain: Exclusions must leave room.
+    shape: predict
+    read: Router as DHCP server
+    prompt: A pool has `network 10.1.10.0 255.255.255.0` and `ip dhcp excluded-address 10.1.10.1 10.1.10.254`. How many addresses can it lease?
+    answer: ['0']
+    explain: Every usable host address (.1 to .254) is excluded, so the pool has nothing to give and clients fall back to APIPA.
   - id: h40
-    type: mcq
+    type: short
+    kind: text
     level: 3
-    prompt: Clients get addresses but cannot leave the subnet. ipconfig shows no default gateway. What is missing in the pool?
-    options: [default-router, dns-server, domain-name, lease]
-    answer: 0
-    explain: Option 3.
-  - id: h41
-    type: mcq
-    level: 3
-    prompt: Clients reach the Internet by IP but not by name. ipconfig /all shows DNS server 10.1.10.1, the router, which is not a DNS server. Fix?
-    options: [Set dns-server to a real DNS server in the DHCP pool, Add ip helper-address on the router, Add a default-router to the pool, Add an A record on the router for each site]
-    answer: 0
-    explain: Then renew the leases.
+    shape: fix
+    read: Router as DHCP server
+    prompt: Clients get addresses but cannot leave the subnet, and ipconfig shows no default gateway. Which pool command fixes it? (gateway 10.1.10.1)
+    answer: [default-router 10.1.10.1]
+    explain: default-router sends option 3, the default gateway. Without it, clients can only talk to their own subnet. They pick it up at the next renewal.
   - id: h42
     type: mcq
     level: 3
+    shape: predict
+    read: 'DHCP: DORA'
     prompt: At 50% of the lease, the renewal unicast gets no answer. What does the client do?
     options: [Keeps the address; at T2 it broadcasts a Request, Drops the address at once and stops using it, Picks a 169.254 address at once and keeps it, Sends a DHCPDECLINE to the server and waits]
     answer: 0
-    explain: It keeps the address until the lease expires.
+    notes: ['', The client keeps using the address until the lease expires., APIPA is only used when there is no lease at all., DECLINE is for an address found in use by ARP.]
+    explain: 'The renewal at T1 failing changes nothing yet: the client keeps the address and broadcasts a Request at T2 (87.5%). Only at expiry does it give the address up.'
   - id: h43
-    type: mcq
+    type: short
+    kind: number
     level: 3
-    prompt: Your DNS change has a TTL of 86400. How long might some users still get the old answer?
-    options: [Up to 24 hours, Up to 86 seconds, Up to 8.6 minutes, It changes at once for everyone]
-    answer: 0
-    explain: 86400 s = 1 day; lower the TTL before planned changes.
+    shape: predict
+    read: DNS
+    prompt: Your DNS change has a TTL of 86400. For up to how many hours may some users still get the old answer?
+    answer: ['24']
+    explain: '86400 seconds is 24 hours: resolvers that cached the old answer keep it until the TTL runs out. Lower the TTL a day before a planned change.'
   - id: h44
-    type: mcq
+    type: short
+    kind: text
     level: 3
-    prompt: In recursive resolution, after asking a root server, who does the resolver ask next for www.example.com?
-    options: [A .com (TLD) server, The example.com mail server, Another root server, The client PC]
-    answer: 0
-    explain: Root -> TLD -> authoritative server.
-  - id: h45
-    type: mcq
-    level: 3
-    prompt: Which server holds the actual record for www.example.com?
-    options: [The authoritative server for example.com, A root server for the Internet, The client's own resolver, The .com TLD name server]
-    answer: 0
-    explain: The resolver caches what it learns.
-  - id: h46
-    type: mcq
-    level: 3
-    prompt: Why does DNS use TCP for zone transfers?
-    options: [The data is large and must arrive complete and in order, UDP packets cannot cross any routers, TCP hides the zone data from attackers, Zone transfers must use port 67 on TCP]
-    answer: 0
-    explain: Normal queries are small and use UDP.
-  - id: h47
-    type: mcq
-    level: 3
-    prompt: A user types `pign` on a router and waits 30 seconds with "Translating pign". Why?
-    options: [The router tries to resolve the typo as a host name, pign is a valid hidden command, The router is pinging every DNS server, The console line speed is too low]
-    answer: 0
-    explain: no ip domain-lookup stops it.
-  - id: h48
-    type: mcq
-    level: 3
-    prompt: Which command on R1's G0/0 makes R1 forward DHCP to two servers?
-    options: ['Two ip helper-address lines, one per server', ip helper-address 10.9.9.9 10.9.9.10, ip dhcp relay 10.9.9.9 secondary, One helper address; the server copies it]
-    answer: 0
-    explain: The relay sends to each.
-  - id: h49
-    type: mcq
-    level: 3
-    prompt: ip helper-address forwards which broadcasts by default besides DHCP?
-    options: [Several UDP services such as DNS and TFTP, Only DHCP and nothing else, 'All broadcasts, including ARP', Only DNS queries to port 53]
-    answer: 0
-    explain: It forwards several UDP ports unless limited.
+    shape: order
+    read: DNS
+    prompt: A resolver looks up www.example.com with an empty cache. After a root server, which kind of server does it ask next? (TLD or authoritative)
+    answer: [tld, .com, top-level domain]
+    explain: Root servers point to the .com top-level-domain servers, which point to the authoritative servers for example.com, which hold the record.
   - id: h50
-    type: mcq
+    type: short
+    kind: text
     level: 4
-    prompt: VLAN 10 clients get addresses from a remote server; VLAN 20 clients do not. Both SVIs are on the same L3 switch. `show run int vlan 20` has no helper. Fix?
-    options: [Add ip helper-address <server> on interface vlan 20, Add the helper to the server's interface, Add a DHCP pool on the L3 switch for VLAN 10, Make VLAN 20 a trunk]
-    answer: 0
-    explain: Each client-facing interface needs its own helper.
+    shape: fix
+    read: DHCP relay
+    prompt: VLAN 10 clients get addresses from the server 10.1.99.10; VLAN 20 clients do not. Both SVIs are on the same L3 switch, and `show run int vlan 20` has no helper. Which command on interface vlan 20 fixes it?
+    answer: [ip helper-address 10.1.99.10]
+    explain: Each client-facing interface needs its own helper. VLAN 10 has one, VLAN 20 does not, so its Discovers die at the SVI.
   - id: h51
     type: mcq
     level: 4
+    shape: diagnose
+    read: DHCP relay
     prompt: Clients in VLAN 30 get addresses, but from the VLAN 10 range. The server has scopes for both. What is the most likely cause?
     options: [The VLAN 30 SVI has a VLAN 10 address (wrong giaddr), The server has run out of VLAN 30 addresses, The clients used the wrong UDP port for DHCP, The helper is set on the VLAN 10 SVI only]
     answer: 0
-    explain: giaddr picks the scope.
+    notes: ['', 'A full VLAN 30 scope would mean no address, not one from the wrong range.', All DHCP uses UDP 67/68; the port does not select the scope., Then VLAN 30 clients would get no address at all.]
+    explain: The relay puts its SVI address in giaddr. If the VLAN 30 SVI was given a VLAN 10 address, the server hands out VLAN 10 addresses to VLAN 30 clients.
   - id: h52
     type: mcq
     level: 4
+    shape: diagnose
+    read: Router as DHCP server
     prompt: New PCs get a 169.254 address; old PCs keep working. `show ip dhcp pool` shows 254 leased of 254. Cause and fix?
     options: ['The pool is full: shorten the lease or enlarge the subnet', 'The helper is wrong: move it to the server side', 'The DNS server is down: fix DNS first', The new PCs need static gateways]
     answer: 0
-    explain: Old PCs still hold leases.
-  - id: h53
-    type: mcq
-    level: 4
-    prompt: After a DHCP server move, clients keep their old address for days and then fail. What explains the delay?
-    options: ['They keep the lease until it expires, then look for a server', DHCP servers announce a move to every client, The ARP cache holds the lease, DNS caches DHCP leases]
-    answer: 0
-    explain: Renewals to the old server fail silently until T2 and expiry.
+    notes: ['', 'The relay works: old PCs renew through it.', DNS does not hand out addresses; a DNS fault would not cause 169.254., Static gateways do not give the PCs an address.]
+    explain: Every address is leased (254 of 254). Old PCs renew their leases; new ones get nothing and fall back to APIPA. Shorten the lease, clear stale bindings or use a bigger subnet.
   - id: h54
     type: mcq
     level: 4
+    shape: choose
+    read: DNS
     prompt: '`nslookup www.example.com` works on a PC but the browser still opens the old site. What to try first?'
     options: [Flush the PC and browser DNS caches, Renew the DHCP lease on the PC, Change the PC's default gateway, Restart the company DNS server]
     answer: 0
-    explain: The PC or browser cached the old answer.
+    notes: ['', The PC already has a working address; renewing does not touch DNS caches., 'The gateway is fine: nslookup and the old site both work.', nslookup already returns the new answer from the server.]
+    explain: nslookup asks the DNS server directly and sees the new answer, but the browser and the OS resolver may still hold the old one. ipconfig /flushdns and a browser restart clear them.
   - id: h55
-    type: mcq
+    type: short
+    kind: text
     level: 4
-    prompt: Mail from outside to @example.com fails, but www.example.com works. `nslookup -type=mx example.com` returns nothing. Fix?
-    options: [Add an MX record pointing to the mail server, Add a PTR record for the web server, Add a CNAME for mail to www, Raise the TTL of the A record]
-    answer: 0
-    explain: Senders look up MX.
+    shape: diagnose
+    read: DNS
+    prompt: Mail from outside to @example.com fails, but www.example.com works. `nslookup -type=mx example.com` returns nothing. Which record type must you add?
+    answer: [mx]
+    explain: Senders look up the MX record to find the mail server for a domain. The web works because it only needs an A record.
   - {id: h56, type: free, level: 4, prompt: 'Write the router config: DHCP server for 10.1.10.0/24, gateway .1, DNS 10.1.99.53, domain lab.local, 8-day lease, .1 to .20 reserved; and relay for VLAN 20 clients to 10.1.99.10.', rubric: ip dhcp excluded-address 10.1.10.1 10.1.10.20; ip dhcp pool LAN10; network 10.1.10.0 255.255.255.0; default-router 10.1.10.1; dns-server 10.1.99.53; domain-name lab.local; lease 8; interface vlan 20 (or g0/0.20); ip helper-address 10.1.99.10}
   - {id: h57, type: free, level: 4, prompt: 'A user says "the Internet is down". Describe how you decide between a DHCP, gateway and DNS problem with three quick tests.', rubric: 'ipconfig /all: 169.254 or no address = DHCP; ping gateway / ping 8.8.8.8 fails = gateway or routing; ping 8.8.8.8 works but nslookup/browse by name fails = DNS.'}
-  - id: h58
-    type: mcq
-    level: 2
-    prompt: Which DHCP message carries the server's proposed address?
-    options: [Offer, Discover, Request, Ack]
-    answer: 0
-    explain: The client may get several offers and picks one.
-  - id: h59
-    type: mcq
-    level: 3
-    prompt: The client receives two Offers. How do the servers learn which one it accepted?
-    options: [The Request is broadcast and names the chosen server, The client unicasts an Ack to both, The losing server times out after 1 hour, The router tells the other server]
-    answer: 0
-    explain: Other servers free their offered addresses.
-  - id: h60
-    type: mcq
-    level: 3
-    prompt: Which DNS record lists the mail server for a domain, with a preference value?
-    options: [MX, A, NS, CNAME]
-    answer: 0
-    explain: Lower preference is tried first.
   - id: sim1
     type: lab
-    lab: dhcp-lab
     level: 2
+    lab: dhcp-lab
     prompt: 'DHCP lab: make R1 the DHCP server for LAN 10. Pool name LAN10, network 192.168.10.0/24, gateway 192.168.10.1, DNS server 8.8.8.8, and keep 192.168.10.1 to .10 out of the pool. Then run `ipconfig /renew` on PC1.'
     hints: ['Globally: `ip dhcp excluded-address 192.168.10.1 192.168.10.10`. Then `ip dhcp pool LAN10` and, inside it, `network 192.168.10.0 255.255.255.0`, `default-router 192.168.10.1`, `dns-server 8.8.8.8`.']
     checks:
@@ -590,8 +426,8 @@ modules:
     explain: Exclude addresses before clients ask. The pool whose network contains the receiving interface (or the relay address) is the one that answers.
   - id: sim2
     type: lab
-    lab: dhcp-lab
     level: 1
+    lab: dhcp-lab
     prompt: Renew PC2 as well, then check on R1 which address each PC got and how many addresses are leased.
     hints: ['`ipconfig /renew` on PC2; on R1, `show ip dhcp binding` and `show ip dhcp pool`.']
     checks:
@@ -600,8 +436,8 @@ modules:
     explain: The client ID is 01 (Ethernet) followed by the client's MAC. The binding table maps it to the leased address and the lease expiry.
   - id: sim3
     type: lab
-    lab: dhcp-lab
     level: 3
+    lab: dhcp-lab
     prompt: 'PC3 on R2''s LAN gets no address. Keep R1 as the only DHCP server: add a pool LAN20 on R1 (192.168.20.0/24, gateway 192.168.20.1) and make R2 relay the requests.'
     hints: [DISCOVER is a broadcast and routers do not forward broadcasts. `ip helper-address 10.0.0.1` on R2 G0/0 (the LAN side) turns it into a unicast to R1., 'R1 picks the pool from the relay address in the request (giaddr 192.168.20.1), so LAN20 must cover 192.168.20.0/24.']
     checks:
@@ -610,14 +446,109 @@ modules:
     explain: The helper goes on the interface where the clients are, not the one facing the server. R1 needs a route back to 192.168.20.0/24 to answer the relay.
   - id: sim4
     type: lab
-    lab: dhcp-lab
     level: 4
+    lab: dhcp-lab
     prompt: Printers need 192.168.20.2 to .20 on LAN 20. Exclude them on R1 and make sure PC3 ends up outside that range.
     hints: ['`ip dhcp excluded-address 192.168.20.2 192.168.20.20` stops new leases from the range, but PC3 keeps renewing the address it already has.', 'Clear the old lease on R1 (`clear ip dhcp binding *`, or just that address), then `ipconfig /renew` on PC3.']
     checks:
     - {node: PC3, command: ipconfig /renew, expect: 'IPv4 Address[ .]*: 192\.168\.20\.(2[1-9]|[3-9]\d|1\d\d|2[0-4]\d|25[0-4])$', label: PC3 is outside the printer range}
     - {node: R1, command: show running-config | include excluded, expect: 192\.168\.20\.2 192\.168\.20\.20$, label: The printer range is excluded}
     explain: 'An exclusion only affects new leases: an existing binding is renewed as it is. Clearing it forces the client through DORA again.'
+  - id: a1
+    type: match
+    level: 2
+    shape: recall
+    concept: dns-records
+    read: DNS
+    prompt: Match each DNS record type to what it holds.
+    pairs:
+    - [A, Name to IPv4 address]
+    - [AAAA, Name to IPv6 address]
+    - [CNAME, 'Alias: one name pointing to another name']
+    - [PTR, IP address back to a name]
+    - [MX, The mail server for a domain]
+    - [NS, The authoritative name servers of a zone]
+    explain: A typical web name is a CNAME to a host with A and AAAA records. Mail needs MX, and logs or traceroute need PTR to show names.
+  - id: a2
+    type: match
+    level: 2
+    shape: recall
+    concept: dhcp-options
+    read: Router as DHCP server
+    prompt: Match each DHCP option to what it carries, and the pool command that sets it.
+    pairs:
+    - [Option 3, Default gateway (default-router)]
+    - [Option 6, DNS servers (dns-server)]
+    - [Option 15, Domain name (domain-name)]
+    - [Option 51, Lease time (lease)]
+    - [Option 150, TFTP server for Cisco IP phones]
+    explain: Options are how DHCP hands out more than an address. Phones use option 150 to find their call manager.
+  - id: a3
+    type: match
+    level: 3
+    shape: explain
+    concept: dhcp-messages
+    read: 'DHCP: DORA'
+    prompt: Match each DHCP message to when it is sent.
+    pairs:
+    - [DHCPNAK, 'The server refuses a request, for example for a wrong subnet']
+    - [DHCPDECLINE, The client finds the offered address already in use]
+    - [DHCPRELEASE, The client gives its address back (ipconfig /release)]
+    - [DHCPOFFER, A server proposes an address]
+    - [DHCPINFORM, A client with a static IP asks only for options]
+    explain: After a NAK the client starts again with a Discover. After a DECLINE it waits and asks again, and the server marks that address as a conflict.
+  - id: a4
+    type: short
+    level: 4
+    shape: fix
+    concept: dhcp-relay
+    read: DHCP relay
+    prompt: "The DHCP server 10.1.99.10 has scopes for VLAN 10 (10.1.10.0/24) and VLAN 30 (10.1.30.0/24). VLAN 30 PCs get 169.254 addresses.\n\n```\nDSW1# show running-config interface vlan 30\ninterface Vlan30\n ip address 10.1.30.1 255.255.255.0\nDSW1# show running-config interface vlan 10\ninterface Vlan10\n ip address 10.1.10.1 255.255.255.0\n ip helper-address 10.1.99.10\n```"
+    parts:
+    - type: short
+      kind: text
+      prompt: Which command on interface Vlan30 fixes it?
+      answer: [ip helper-address 10.1.99.10]
+      explain: Without a helper, the Discovers from VLAN 30 are broadcasts that stop at the SVI.
+    - type: short
+      kind: ip
+      prompt: Which address will DSW1 put in giaddr for VLAN 30 requests?
+      answer: [10.1.30.1]
+      explain: giaddr is the IP of the interface where the request arrived. The server sees 10.1.30.1 and picks the 10.1.30.0/24 scope.
+    - type: short
+      kind: number
+      prompt: Which UDP port must an ACL between DSW1 and the server allow for the relayed requests?
+      answer: ['67']
+      explain: The relay sends to the server on UDP 67 (and the server replies to the relay on 67 too).
+    explain: Every client VLAN with a remote server needs its own ip helper-address. The SVI address doubles as the pool selector.
+  - id: a5
+    type: short
+    level: 4
+    shape: fix
+    concept: dns-fault
+    read: DNS
+    prompt: "Users can ping 8.8.8.8 but no web site opens by name.\n\n```\nC:\\> ipconfig /all\n   IPv4 Address. . . . . . . . : 10.1.10.57\n   Default Gateway . . . . . . : 10.1.10.1\n   DHCP Server . . . . . . . . : 10.1.10.1\n   DNS Servers . . . . . . . . : 10.1.10.1\nC:\\> nslookup www.example.com\n*** Request to UnKnown timed-out\n```\n\nThe router 10.1.10.1 is the DHCP server but not a DNS server. The company DNS server is 10.1.99.53."
+    parts:
+    - type: short
+      kind: text
+      prompt: Which command in the router's DHCP pool fixes it?
+      answer: [dns-server 10.1.99.53]
+      explain: The pool hands out the router as DNS server (option 6), and the router does not answer DNS. Point clients to the real server.
+    - type: short
+      kind: text
+      prompt: Which Windows command makes a PC pick up the change now?
+      answer: [ipconfig /renew]
+      explain: Clients only learn new options when they renew. ipconfig /renew asks for the lease again and gets the new DNS server.
+    explain: Ping by IP working while names fail puts the fault in DNS. ipconfig /all shows which DNS server the PC uses; nslookup shows if it answers.
+  - id: a6
+    type: order
+    level: 3
+    shape: order
+    concept: host-troubleshoot
+    read: The idea
+    prompt: A user says "the Internet is down". Put the quick checks in a sensible order.
+    steps: ['ipconfig /all: is there a valid address, not 169.254?', ping the default gateway, ping 8.8.8.8 (an address on the Internet), nslookup www.example.com]
+    explain: 'Each step clears one layer: DHCP, then the local link and gateway, then routing to the Internet, then DNS. The first failing step names the fault.'
 - id: ch08-nat
   title: NAT and PAT
   topology: ccna-reference

@@ -274,7 +274,15 @@ interface G0/0.20
             snooping: 'SW1\'s uplink to R1 is untrusted, so DHCP snooping drops the OFFERs',
             'wrong-pool': 'The pool network (192.168.21.0) does not match the interface subnet',
           }[fault];
-      return mcq(r, prompt, right, ['There is no ip helper-address on G0/0.20, so DISCOVER broadcasts never leave the VLAN', 'ip helper-address is on G0/1; it must be on G0/0.20, the interface facing the clients', 'Every address in the pool is excluded', 'SW1\'s uplink to R1 is untrusted, so DHCP snooping drops the OFFERs', 'The pool network (192.168.21.0) does not match the interface subnet', 'The default-router is wrong'], `${right}. 169.254.x.x (APIPA) means no OFFER reached the client.`, ['dhcp']);
+      const fix = {
+        'no-helper': { prompt: 'Which command on G0/0.20 fixes it?', answer: ['ip helper-address 10.9.9.9'] },
+        'helper-wrong-if': { prompt: 'After removing the helper from G0/1, which command on G0/0.20 fixes it?', answer: ['ip helper-address 10.9.9.9'] },
+        'excluded-all': { prompt: 'After removing the bad exclusion, which global command excludes only 192.168.20.1 to .10?', answer: ['ip dhcp excluded-address 192.168.20.1 192.168.20.10'] },
+        snooping: { prompt: 'Which interface command on SW1 Gi0/1 fixes it?', answer: ['ip dhcp snooping trust'] },
+        'wrong-pool': { prompt: 'Which command inside pool VLAN20 fixes it?', answer: ['network 192.168.20.0 255.255.255.0', 'network 192.168.20.0 /24'] },
+      }[fault];
+      const q = mcq(r, prompt, right, ['There is no ip helper-address on G0/0.20, so DISCOVER broadcasts never leave the VLAN', 'ip helper-address is on G0/1; it must be on G0/0.20, the interface facing the clients', 'Every address in the pool is excluded', 'SW1\'s uplink to R1 is untrusted, so DHCP snooping drops the OFFERs', 'The pool network (192.168.21.0) does not match the interface subnet', 'The default-router is wrong'], `${right}. 169.254.x.x (APIPA) means no OFFER reached the client.`, ['dhcp']);
+      return { ...q, fixCmd: fix } as typeof q;
     },
   },
   'ts-nat': {

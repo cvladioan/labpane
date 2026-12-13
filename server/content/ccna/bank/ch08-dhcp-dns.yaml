@@ -36,20 +36,12 @@
       answer: 0
       notes: *a2
       explain: "Excluded addresses are never offered; with all of them excluded there is nothing to lease. The evidence: excluded-address covering the whole pool range."
-    - type: mcq
-      prompt: What fixes it?
-      options:
-        - Move ip helper-address to G0/0.20
-        - Set default-router to the gateway address
-        - ip helper-address 10.9.9.9 on G0/0.20
-        - Shrink the excluded range (for example .1 to .10)
-      answer: 3
-      notes:
-        - "That fixes a different fault: a helper on the uplink, none on the client subinterface."
-        - "That fixes a different fault: clients with addresses but no way off the subnet."
-        - "That fixes a different fault: a remote DHCP server and no helper on the client-facing interface."
-        - ""
-      explain: Shrink the excluded range (for example .1 to .10). Excluded addresses are never offered; with all of them excluded there is nothing to lease.
+    - type: short
+      kind: text
+      prompt: After removing the bad exclusion, which global command excludes only 192.168.20.1 to .10?
+      answer:
+        - ip dhcp excluded-address 192.168.20.1 192.168.20.10
+      explain: ip dhcp excluded-address 192.168.20.1 192.168.20.10. Excluded addresses are never offered; with all of them excluded there is nothing to lease.
   id: bank1
   source: ts-dhcp
 - type: order
@@ -123,20 +115,12 @@
       notes: *a5
       answer: 0
       explain: 'The evidence: "Default servers are not available". Ping by IP works, so the network is fine; only name resolution fails.'
-    - type: mcq
-      prompt: What fixes it?
-      options:
-        - Update the A record for wiki.corp.example to 10.20.29.160
-        - Set PC1's DNS server to 10.0.0.53 (fix the DHCP pool's dns-server)
-        - Add an A record for wiki.corp.example -> 10.20.29.160 on 10.0.0.53
-        - "Give PC1 a DNS server: 10.0.0.53 (dns-server in the DHCP pool)"
-      notes:
-        - That fixes a different fault (DNS answers, but with 10.20.93.30).
-        - "That fixes a different fault (Server: dns.google, and the answer is NXDOMAIN)."
-        - That fixes a different fault (NXDOMAIN (Non-existent domain) from the internal server).
-        - ""
-      answer: 3
-      explain: "Give PC1 a DNS server: 10.0.0.53 (dns-server in the DHCP pool). Then ipconfig /flushdns on the PC and test with nslookup again."
+    - type: short
+      kind: text
+      prompt: Which command inside the router's DHCP pool gives PCs the right DNS server?
+      answer:
+        - dns-server 10.0.0.53
+      explain: "Give PC1 a DNS server: 10.0.0.53 (dns-server in the DHCP pool). PCs pick it up at their next renewal (ipconfig /renew to force it)."
   level: 4
   shape: diagnose
   concept: dns-fault
@@ -182,19 +166,494 @@
       answer: 0
       notes: *a7
       explain: "The helper acts on broadcasts that ARRIVE on its interface. The clients' broadcasts arrive on G0/0.20. The evidence: a helper on the uplink, none on the client subinterface."
-    - type: mcq
-      prompt: What fixes it?
-      options:
-        - ip dhcp snooping trust on SW1's uplink to R1
-        - ip helper-address 10.9.9.9 on G0/0.20
-        - Move ip helper-address to G0/0.20
-        - Set network 192.168.20.0 255.255.255.0 in the pool
-      answer: 2
-      notes:
-        - "That fixes a different fault: snooping enabled and the uplink toward the server untrusted."
-        - "That fixes a different fault: a remote DHCP server and no helper on the client-facing interface."
-        - ""
-        - "That fixes a different fault: a pool network that differs from the interface subnet."
-      explain: Move ip helper-address to G0/0.20. The helper acts on broadcasts that ARRIVE on its interface. The clients' broadcasts arrive on G0/0.20.
+    - type: short
+      kind: text
+      prompt: After removing the helper from G0/1, which command on G0/0.20 fixes it?
+      answer:
+        - ip helper-address 10.9.9.9
+      explain: ip helper-address 10.9.9.9. The helper acts on broadcasts that ARRIVE on its interface. The clients' broadcasts arrive on G0/0.20.
   id: bank4
   source: ts-dhcp
+- type: order
+  prompt: PCs in VLAN 20 (10.20.0.0/24) get addresses from a DHCP server at **10.99.8.22** in another subnet. R1 G0/0.20 is 10.20.0.1/24, the PCs' gateway. The server has pools for 10.10.0.0/24, 10.20.0.0/24, 10.30.0.0/24 and 10.40.0.0/24.
+  steps: &a8
+    - DISCOVER (client broadcast)
+    - OFFER (server proposes an address)
+    - REQUEST (client asks for that address)
+    - ACK (server confirms the lease)
+  explain: "DORA: Discover, Offer, Request, Acknowledge. The client keeps using broadcasts until it has an address."
+  parts:
+    - type: order
+      prompt: Put the DHCP exchange in order.
+      steps: *a8
+      explain: "DORA: Discover, Offer, Request, Acknowledge. The client keeps using broadcasts until it has an address."
+    - type: short
+      kind: text
+      prompt: What command on R1 G0/0.20 lets the PCs' DISCOVER reach 10.99.8.22?
+      answer:
+        - ip helper-address 10.99.8.22
+      explain: Routers do not forward broadcasts. ip helper-address 10.99.8.22 turns the DISCOVER into a unicast to the server, sourced from 10.20.0.1.
+    - type: mcq
+      prompt: How does the server know which pool to use?
+      options:
+        - The 10.40.0.0/24 pool
+        - The 10.30.0.0/24 pool
+        - The 10.10.0.0/24 pool
+        - The 10.20.0.0/24 pool
+      notes:
+        - The relay writes its own interface address (10.20.0.1) in the giaddr field; 10.20.0.1 is in 10.20.0.0/24, not this pool.
+        - The relay writes its own interface address (10.20.0.1) in the giaddr field; 10.20.0.1 is in 10.20.0.0/24, not this pool.
+        - The relay writes its own interface address (10.20.0.1) in the giaddr field; 10.20.0.1 is in 10.20.0.0/24, not this pool.
+        - ""
+      answer: 3
+      explain: "R1 puts 10.20.0.1 in the giaddr field. The server picks the pool whose subnet contains giaddr: 10.20.0.0/24."
+  level: 3
+  shape: order
+  concept: dhcp-walk
+  tags:
+    - dhcp
+  id: bank5
+  source: dhcp-walk
+- type: mcq
+  prompt: |-
+    Users cannot open **files.corp.example**. The server really is at **10.20.43.69**, and `ping 10.20.43.69` works from PC1.
+
+    PC1 ipconfig /all: DNS Servers . . . : (none)
+
+    ```
+    C:\> nslookup files.corp.example
+    *** Default servers are not available
+    Server:  UnKnown
+    Address: 127.0.0.1
+    ```
+  options: &a9
+    - PC1 has no DNS server configured
+    - The internal DNS server has no record for the name
+    - The A record points to the wrong address
+    - PC1 asks a public DNS server that cannot know internal names
+  notes: &a10
+    - ""
+    - If it were this, nslookup would show NXDOMAIN (Non-existent domain) from the internal server.
+    - If it were this, nslookup would show DNS answers, but with 10.20.55.86.
+    - "If it were this, nslookup would show Server: dns.google, and the answer is NXDOMAIN."
+  answer: 0
+  explain: 'The evidence: "Default servers are not available". Ping by IP works, so the network is fine; only name resolution fails.'
+  parts:
+    - type: mcq
+      prompt: What is the cause?
+      options: *a9
+      notes: *a10
+      answer: 0
+      explain: 'The evidence: "Default servers are not available". Ping by IP works, so the network is fine; only name resolution fails.'
+    - type: short
+      kind: text
+      prompt: Which command inside the router's DHCP pool gives PCs the right DNS server?
+      answer:
+        - dns-server 10.0.0.53
+      explain: "Give PC1 a DNS server: 10.0.0.53 (dns-server in the DHCP pool). PCs pick it up at their next renewal (ipconfig /renew to force it)."
+  level: 4
+  shape: diagnose
+  concept: dns-fault
+  tags:
+    - dns
+  id: bank6
+  source: dns-fault
+- type: mcq
+  prompt: |-
+    PCs in VLAN 20 get 169.254.x.x addresses. R1 is the DHCP server.
+
+    ```
+    R1# show running-config | section interface|dhcp
+    ip dhcp excluded-address 192.168.20.1 192.168.20.10
+    ip dhcp pool VLAN20
+     network 192.168.20.0 255.255.255.0
+     default-router 192.168.20.1
+    interface G0/0.20
+     encapsulation dot1Q 20
+     ip address 192.168.20.1 255.255.255.0
+    ```
+    ```
+    SW1# show ip dhcp snooping
+    Switch DHCP snooping is enabled
+    DHCP snooping is configured on following VLANs: 20
+    Interface    Trusted
+    ---------    -------
+    Gi0/1        no
+    ```
+    (Gi0/1 is SW1's uplink to R1.)
+  options: &a11
+    - ip helper-address is on G0/1; it must be on G0/0.20, the interface facing the clients
+    - SW1's uplink to R1 is untrusted, so DHCP snooping drops the OFFERs
+    - There is no ip helper-address on G0/0.20, so DISCOVER broadcasts never leave the VLAN
+    - The pool network (192.168.21.0) does not match the interface subnet
+  answer: 1
+  explain: "DHCP snooping drops server messages (OFFER, ACK) that arrive on untrusted ports. The evidence: snooping enabled and the uplink toward the server untrusted."
+  tags:
+    - dhcp
+  level: 4
+  notes: &a12
+    - If it were this, you would see a helper on the uplink, none on the client subinterface. Look again at the evidence.
+    - ""
+    - If it were this, you would see a remote DHCP server and no helper on the client-facing interface. Look again at the evidence.
+    - If it were this, you would see a pool network that differs from the interface subnet. Look again at the evidence.
+  shape: diagnose
+  concept: ts-dhcp
+  parts:
+    - type: mcq
+      prompt: What is wrong?
+      options: *a11
+      answer: 1
+      notes: *a12
+      explain: "DHCP snooping drops server messages (OFFER, ACK) that arrive on untrusted ports. The evidence: snooping enabled and the uplink toward the server untrusted."
+    - type: short
+      kind: text
+      prompt: Which interface command on SW1 Gi0/1 fixes it?
+      answer:
+        - ip dhcp snooping trust
+      explain: ip dhcp snooping trust. DHCP snooping drops server messages (OFFER, ACK) that arrive on untrusted ports.
+  id: bank7
+  source: ts-dhcp
+- type: order
+  prompt: PCs in VLAN 40 (10.40.0.0/24) get addresses from a DHCP server at **10.99.4.35** in another subnet. R1 G0/0.40 is 10.40.0.1/24, the PCs' gateway. The server has pools for 10.10.0.0/24, 10.20.0.0/24, 10.30.0.0/24 and 10.40.0.0/24.
+  steps: &a13
+    - DISCOVER (client broadcast)
+    - OFFER (server proposes an address)
+    - REQUEST (client asks for that address)
+    - ACK (server confirms the lease)
+  explain: "DORA: Discover, Offer, Request, Acknowledge. The client keeps using broadcasts until it has an address."
+  parts:
+    - type: order
+      prompt: Put the DHCP exchange in order.
+      steps: *a13
+      explain: "DORA: Discover, Offer, Request, Acknowledge. The client keeps using broadcasts until it has an address."
+    - type: short
+      kind: text
+      prompt: What command on R1 G0/0.40 lets the PCs' DISCOVER reach 10.99.4.35?
+      answer:
+        - ip helper-address 10.99.4.35
+      explain: Routers do not forward broadcasts. ip helper-address 10.99.4.35 turns the DISCOVER into a unicast to the server, sourced from 10.40.0.1.
+    - type: mcq
+      prompt: How does the server know which pool to use?
+      options:
+        - The 10.30.0.0/24 pool
+        - The 10.20.0.0/24 pool
+        - The 10.10.0.0/24 pool
+        - The 10.40.0.0/24 pool
+      notes:
+        - The relay writes its own interface address (10.40.0.1) in the giaddr field; 10.40.0.1 is in 10.40.0.0/24, not this pool.
+        - The relay writes its own interface address (10.40.0.1) in the giaddr field; 10.40.0.1 is in 10.40.0.0/24, not this pool.
+        - The relay writes its own interface address (10.40.0.1) in the giaddr field; 10.40.0.1 is in 10.40.0.0/24, not this pool.
+        - ""
+      answer: 3
+      explain: "R1 puts 10.40.0.1 in the giaddr field. The server picks the pool whose subnet contains giaddr: 10.40.0.0/24."
+  level: 3
+  shape: order
+  concept: dhcp-walk
+  tags:
+    - dhcp
+  id: bank8
+  source: dhcp-walk
+- type: mcq
+  prompt: |-
+    Users cannot open **crm.corp.example**. The server really is at **10.20.21.130**, and `ping 10.20.21.130` works from PC1.
+
+    PC1 ipconfig /all: DNS Servers . . . : 8.8.8.8
+
+    ```
+    C:\> nslookup crm.corp.example
+    Server:  dns.google
+    Address: 8.8.8.8
+    *** dns.google can't find crm.corp.example: Non-existent domain
+    ```
+  options: &a14
+    - The A record points to the wrong address
+    - The internal DNS server has no record for the name
+    - PC1 asks a public DNS server that cannot know internal names
+    - PC1 has no DNS server configured
+  notes: &a15
+    - If it were this, nslookup would show DNS answers, but with 10.20.58.99.
+    - If it were this, nslookup would show NXDOMAIN (Non-existent domain) from the internal server.
+    - ""
+    - If it were this, nslookup would show "Default servers are not available".
+  answer: 2
+  explain: "The evidence: Server: dns.google, and the answer is NXDOMAIN. Ping by IP works, so the network is fine; only name resolution fails."
+  parts:
+    - type: mcq
+      prompt: What is the cause?
+      options: *a14
+      notes: *a15
+      answer: 2
+      explain: "The evidence: Server: dns.google, and the answer is NXDOMAIN. Ping by IP works, so the network is fine; only name resolution fails."
+    - type: short
+      kind: text
+      prompt: Which command inside the router's DHCP pool gives PCs the right DNS server?
+      answer:
+        - dns-server 10.0.0.53
+      explain: Set PC1's DNS server to 10.0.0.53 (fix the DHCP pool's dns-server). PCs pick it up at their next renewal (ipconfig /renew to force it).
+  level: 4
+  shape: diagnose
+  concept: dns-fault
+  tags:
+    - dns
+  id: bank9
+  source: dns-fault
+- type: mcq
+  prompt: |-
+    PCs in VLAN 20 get 169.254.x.x addresses. The DHCP server is **10.9.9.9** in the data centre, not on R1.
+
+    ```
+    R1# show running-config interface G0/0.20
+    interface G0/0.20
+     encapsulation dot1Q 20
+     ip address 192.168.20.1 255.255.255.0
+    !
+    interface G0/1
+     ip address 10.0.12.1 255.255.255.252
+    ```
+  options: &a16
+    - SW1's uplink to R1 is untrusted, so DHCP snooping drops the OFFERs
+    - There is no ip helper-address on G0/0.20, so DISCOVER broadcasts never leave the VLAN
+    - Every address in the pool is excluded
+    - The default-router is wrong
+  answer: 1
+  explain: "DISCOVER is a broadcast; routers do not forward broadcasts unless the receiving interface has ip helper-address. The evidence: a remote DHCP server and no helper on the client-facing interface."
+  tags:
+    - dhcp
+  level: 4
+  notes: &a17
+    - If it were this, you would see snooping enabled and the uplink toward the server untrusted. Look again at the evidence.
+    - ""
+    - If it were this, you would see excluded-address covering the whole pool range. Look again at the evidence.
+    - If it were this, you would see clients with addresses but no way off the subnet. Look again at the evidence.
+  shape: diagnose
+  concept: ts-dhcp
+  parts:
+    - type: mcq
+      prompt: What is wrong?
+      options: *a16
+      answer: 1
+      notes: *a17
+      explain: "DISCOVER is a broadcast; routers do not forward broadcasts unless the receiving interface has ip helper-address. The evidence: a remote DHCP server and no helper on the client-facing interface."
+    - type: short
+      kind: text
+      prompt: Which command on G0/0.20 fixes it?
+      answer:
+        - ip helper-address 10.9.9.9
+      explain: ip helper-address 10.9.9.9. DISCOVER is a broadcast; routers do not forward broadcasts unless the receiving interface has ip helper-address.
+  id: bank10
+  source: ts-dhcp
+- type: order
+  prompt: PCs in VLAN 10 (10.10.0.0/24) get addresses from a DHCP server at **10.99.7.20** in another subnet. R1 G0/0.10 is 10.10.0.1/24, the PCs' gateway. The server has pools for 10.10.0.0/24, 10.20.0.0/24, 10.30.0.0/24 and 10.40.0.0/24.
+  steps: &a18
+    - DISCOVER (client broadcast)
+    - OFFER (server proposes an address)
+    - REQUEST (client asks for that address)
+    - ACK (server confirms the lease)
+  explain: "DORA: Discover, Offer, Request, Acknowledge. The client keeps using broadcasts until it has an address."
+  parts:
+    - type: order
+      prompt: Put the DHCP exchange in order.
+      steps: *a18
+      explain: "DORA: Discover, Offer, Request, Acknowledge. The client keeps using broadcasts until it has an address."
+    - type: short
+      kind: text
+      prompt: What command on R1 G0/0.10 lets the PCs' DISCOVER reach 10.99.7.20?
+      answer:
+        - ip helper-address 10.99.7.20
+      explain: Routers do not forward broadcasts. ip helper-address 10.99.7.20 turns the DISCOVER into a unicast to the server, sourced from 10.10.0.1.
+    - type: mcq
+      prompt: How does the server know which pool to use?
+      options:
+        - The 10.30.0.0/24 pool
+        - The 10.20.0.0/24 pool
+        - The 10.10.0.0/24 pool
+        - The 10.40.0.0/24 pool
+      notes:
+        - The relay writes its own interface address (10.10.0.1) in the giaddr field; 10.10.0.1 is in 10.10.0.0/24, not this pool.
+        - The relay writes its own interface address (10.10.0.1) in the giaddr field; 10.10.0.1 is in 10.10.0.0/24, not this pool.
+        - ""
+        - The relay writes its own interface address (10.10.0.1) in the giaddr field; 10.10.0.1 is in 10.10.0.0/24, not this pool.
+      answer: 2
+      explain: "R1 puts 10.10.0.1 in the giaddr field. The server picks the pool whose subnet contains giaddr: 10.10.0.0/24."
+  level: 3
+  shape: order
+  concept: dhcp-walk
+  tags:
+    - dhcp
+  id: bank11
+  source: dhcp-walk
+- type: mcq
+  prompt: |-
+    Users cannot open **intranet.corp.example**. The server really is at **10.20.37.57**, and `ping 10.20.37.57` works from PC1.
+
+    PC1 ipconfig /all: DNS Servers . . . : 8.8.8.8
+
+    ```
+    C:\> nslookup intranet.corp.example
+    Server:  dns.google
+    Address: 8.8.8.8
+    *** dns.google can't find intranet.corp.example: Non-existent domain
+    ```
+  options: &a19
+    - PC1 has no DNS server configured
+    - PC1 asks a public DNS server that cannot know internal names
+    - The A record points to the wrong address
+    - The internal DNS server has no record for the name
+  notes: &a20
+    - If it were this, nslookup would show "Default servers are not available".
+    - ""
+    - If it were this, nslookup would show DNS answers, but with 10.20.88.52.
+    - If it were this, nslookup would show NXDOMAIN (Non-existent domain) from the internal server.
+  answer: 1
+  explain: "The evidence: Server: dns.google, and the answer is NXDOMAIN. Ping by IP works, so the network is fine; only name resolution fails."
+  parts:
+    - type: mcq
+      prompt: What is the cause?
+      options: *a19
+      notes: *a20
+      answer: 1
+      explain: "The evidence: Server: dns.google, and the answer is NXDOMAIN. Ping by IP works, so the network is fine; only name resolution fails."
+    - type: short
+      kind: text
+      prompt: Which command inside the router's DHCP pool gives PCs the right DNS server?
+      answer:
+        - dns-server 10.0.0.53
+      explain: Set PC1's DNS server to 10.0.0.53 (fix the DHCP pool's dns-server). PCs pick it up at their next renewal (ipconfig /renew to force it).
+  level: 4
+  shape: diagnose
+  concept: dns-fault
+  tags:
+    - dns
+  id: bank12
+  source: dns-fault
+- type: mcq
+  prompt: |-
+    PCs in VLAN 20 get 169.254.x.x addresses. R1 is the DHCP server.
+
+    ```
+    R1# show running-config | section interface|dhcp
+    ip dhcp excluded-address 192.168.20.1 192.168.20.10
+    ip dhcp pool VLAN20
+     network 192.168.21.0 255.255.255.0
+     default-router 192.168.20.1
+    interface G0/0.20
+     encapsulation dot1Q 20
+     ip address 192.168.20.1 255.255.255.0
+    ```
+  options: &a21
+    - Every address in the pool is excluded
+    - The pool network (192.168.21.0) does not match the interface subnet
+    - SW1's uplink to R1 is untrusted, so DHCP snooping drops the OFFERs
+    - ip helper-address is on G0/1; it must be on G0/0.20, the interface facing the clients
+  answer: 1
+  explain: "The router picks the pool that matches the receiving interface's subnet; no matching pool means no OFFER. The evidence: a pool network that differs from the interface subnet."
+  tags:
+    - dhcp
+  level: 4
+  notes: &a22
+    - If it were this, you would see excluded-address covering the whole pool range. Look again at the evidence.
+    - ""
+    - If it were this, you would see snooping enabled and the uplink toward the server untrusted. Look again at the evidence.
+    - If it were this, you would see a helper on the uplink, none on the client subinterface. Look again at the evidence.
+  shape: diagnose
+  concept: ts-dhcp
+  parts:
+    - type: mcq
+      prompt: What is wrong?
+      options: *a21
+      answer: 1
+      notes: *a22
+      explain: "The router picks the pool that matches the receiving interface's subnet; no matching pool means no OFFER. The evidence: a pool network that differs from the interface subnet."
+    - type: short
+      kind: text
+      prompt: Which command inside pool VLAN20 fixes it?
+      answer:
+        - network 192.168.20.0 255.255.255.0
+        - network 192.168.20.0 /24
+      explain: network 192.168.20.0 255.255.255.0. The router picks the pool that matches the receiving interface's subnet; no matching pool means no OFFER.
+  id: bank13
+  source: ts-dhcp
+- type: order
+  prompt: PCs in VLAN 20 (10.20.0.0/24) get addresses from a DHCP server at **10.99.3.39** in another subnet. R1 G0/0.20 is 10.20.0.1/24, the PCs' gateway. The server has pools for 10.10.0.0/24, 10.20.0.0/24, 10.30.0.0/24 and 10.40.0.0/24.
+  steps: &a23
+    - DISCOVER (client broadcast)
+    - OFFER (server proposes an address)
+    - REQUEST (client asks for that address)
+    - ACK (server confirms the lease)
+  explain: "DORA: Discover, Offer, Request, Acknowledge. The client keeps using broadcasts until it has an address."
+  parts:
+    - type: order
+      prompt: Put the DHCP exchange in order.
+      steps: *a23
+      explain: "DORA: Discover, Offer, Request, Acknowledge. The client keeps using broadcasts until it has an address."
+    - type: short
+      kind: text
+      prompt: What command on R1 G0/0.20 lets the PCs' DISCOVER reach 10.99.3.39?
+      answer:
+        - ip helper-address 10.99.3.39
+      explain: Routers do not forward broadcasts. ip helper-address 10.99.3.39 turns the DISCOVER into a unicast to the server, sourced from 10.20.0.1.
+    - type: mcq
+      prompt: How does the server know which pool to use?
+      options:
+        - The 10.40.0.0/24 pool
+        - The 10.20.0.0/24 pool
+        - The 10.30.0.0/24 pool
+        - The 10.10.0.0/24 pool
+      notes:
+        - The relay writes its own interface address (10.20.0.1) in the giaddr field; 10.20.0.1 is in 10.20.0.0/24, not this pool.
+        - ""
+        - The relay writes its own interface address (10.20.0.1) in the giaddr field; 10.20.0.1 is in 10.20.0.0/24, not this pool.
+        - The relay writes its own interface address (10.20.0.1) in the giaddr field; 10.20.0.1 is in 10.20.0.0/24, not this pool.
+      answer: 1
+      explain: "R1 puts 10.20.0.1 in the giaddr field. The server picks the pool whose subnet contains giaddr: 10.20.0.0/24."
+  level: 3
+  shape: order
+  concept: dhcp-walk
+  tags:
+    - dhcp
+  id: bank14
+  source: dhcp-walk
+- type: mcq
+  prompt: |-
+    Users cannot open **files.corp.example**. The server really is at **10.20.12.145**, and `ping 10.20.12.145` works from PC1.
+
+    PC1 ipconfig /all: DNS Servers . . . : 10.0.0.53
+
+    ```
+    C:\> nslookup files.corp.example
+    Server:  10.0.0.53
+    Name:    files.corp.example
+    Address: 10.20.63.188
+    ```
+  options: &a24
+    - PC1 asks a public DNS server that cannot know internal names
+    - The internal DNS server has no record for the name
+    - The A record points to the wrong address
+    - PC1 has no DNS server configured
+  notes: &a25
+    - "If it were this, nslookup would show Server: dns.google, and the answer is NXDOMAIN."
+    - If it were this, nslookup would show NXDOMAIN (Non-existent domain) from the internal server.
+    - ""
+    - If it were this, nslookup would show "Default servers are not available".
+  answer: 2
+  explain: "The evidence: DNS answers, but with 10.20.63.188. Ping by IP works, so the network is fine; only name resolution fails."
+  parts:
+    - type: mcq
+      prompt: What is the cause?
+      options: *a24
+      notes: *a25
+      answer: 2
+      explain: "The evidence: DNS answers, but with 10.20.63.188. Ping by IP works, so the network is fine; only name resolution fails."
+    - type: short
+      kind: ip
+      prompt: The A record for files.corp.example must be corrected. Which address should it hold?
+      answer:
+        - 10.20.12.145
+      explain: Update the A record for files.corp.example to 10.20.12.145. Then ipconfig /flushdns on the PC, because it may have cached the old answer, and test with nslookup again.
+  level: 4
+  shape: diagnose
+  concept: dns-fault
+  tags:
+    - dns
+  id: bank15
+  source: dns-fault

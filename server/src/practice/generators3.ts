@@ -348,7 +348,11 @@ All ARP caches are already full. PC1 sends a ping to SRV with TTL ${ttl0}.`;
       const others = (Object.keys(C) as (keyof typeof C)[]).filter((k) => k !== fault);
       return chain(exhibit, [
         one(r, 'What is the cause?', cause, others.map((k) => [C[k][0], `If it were this, nslookup would show ${C[k][1]}.`] as [string, string]), `The evidence: ${sign}. Ping by IP works, so the network is fine; only name resolution fails.`),
-        one(r, 'What fixes it?', fix, others.map((k) => [C[k][2], `That fixes a different fault (${C[k][1]}).`] as [string, string]), `${fix}. Then ipconfig /flushdns on the PC and test with nslookup again.`),
+        fault === 'stale-a'
+          ? short(`The A record for ${name} must be corrected. Which address should it hold?`, 'ip', [right], `${fix}. Then ipconfig /flushdns on the PC, because it may have cached the old answer, and test with nslookup again.`)
+          : fault === 'no-record'
+            ? short(`Which DNS record type do you add on ${dnsSrv} so ${name} resolves to an IPv4 address?`, 'text', ['A', 'a record'], `${fix}. An A record maps a name to an IPv4 address (AAAA for IPv6). Test again with nslookup.`)
+            : short('Which command inside the router\'s DHCP pool gives PCs the right DNS server?', 'text', [`dns-server ${dnsSrv}`], `${fix}. PCs pick it up at their next renewal (ipconfig /renew to force it).`),
       ], { level: 4, shape: 'diagnose', concept: 'dns-fault', tags: ['dns'] });
     },
   },
