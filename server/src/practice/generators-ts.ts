@@ -228,7 +228,7 @@ GigabitEthernet0/1 is up, line protocol is up
         rid: 'Both routers have the same router ID',
         auth: 'Authentication is on only on R2',
       }[fault];
-      return mcq(
+      const q = mcq(
         r,
         `R1 and R2 should be OSPF neighbours on G0/1.\n\n${block(show('R1', a))}\n${block(show('R2', b))}\n${block(state)}\nWhy is there no FULL adjacency?`,
         right,
@@ -236,6 +236,16 @@ GigabitEthernet0/1 is up, line protocol is up
         `${right}. Neighbours must agree on: area, subnet/mask, hello/dead timers, authentication, MTU (else EXSTART), and have unique router IDs; passive interfaces send no hellos.`,
         ['ospf'],
       );
+      const fix = {
+        hello: { prompt: `Which interface command on R2 G0/1 makes its hellos match R1's?`, answer: [`ip ospf hello-interval ${h}`] },
+        area: { prompt: 'Which interface command on R2 G0/1 puts it in area 0 of OSPF process 1?', answer: ['ip ospf 1 area 0'] },
+        subnet: { prompt: 'Which interface command on R2 G0/1 puts it in R1\'s /30 with the address 10.0.12.2?', answer: ['ip address 10.0.12.2 255.255.255.252'] },
+        passive: { prompt: 'Which router-ospf command on R2 lets G0/1 send hellos again?', answer: ['no passive-interface g0/1', 'no passive-interface gigabitethernet0/1'] },
+        mtu: { prompt: 'Which interface command on R2 G0/1 makes its IP MTU match R1\'s?', answer: ['ip mtu 1500'] },
+        rid: { prompt: 'Which router-ospf command on R2 gives it a unique router ID (use 2.2.2.2)?', answer: ['router-id 2.2.2.2'] },
+        auth: { prompt: 'Which interface command on R2 G0/1 turns its OSPF authentication off so it matches R1?', answer: ['no ip ospf authentication'] },
+      }[fault];
+      return { ...q, fixCmd: fix } as typeof q;
     },
   },
   'ts-dhcp': {

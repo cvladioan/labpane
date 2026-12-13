@@ -756,26 +756,24 @@ modules:
   - id: xt1
     type: multi
     level: 2
+    read: Enable OSPF – two ways
     prompt: Which two put G0/0 (10.0.12.1/30) in OSPF area 0? (Choose two.)
     options: [network 10.0.12.0 0.0.0.3 area 0, ip ospf 1 area 0 under interface G0/0, network 10.0.12.0 255.255.255.252 area 0, router ospf 0 area 10.0.12.1, ospf area 0 under router ospf 1]
     answer: [0, 1]
-    explain: Use a wildcard in the network command, or enable OSPF on the interface directly.
+    notes: ['', '', 'A network statement takes a wildcard, not a subnet mask.', This is not valid syntax; the process ID comes after router ospf and the area goes in the network statement., There is no ospf area command under router ospf.]
+    explain: A network statement with a wildcard (0.0.0.3 for a /30) or ip ospf 1 area 0 on the interface both enable OSPF on G0/0. A subnet mask in a network statement is rejected or misread.
   - id: o1
-    type: mcq
-    prompt: Which network statement enables OSPF area 0 on exactly 10.0.12.1/30?
-    options: [network 10.0.12.1 0.0.0.0 area 0, network 10.0.12.1 255.255.255.252 area 0, network 10.0.12.0 0.0.0.255 area 1, network 10.0.0.0 255.0.0.0 area 0]
-    answer: 0
-    explain: Network statements use wildcards. FRR also accepts 'network 10.0.12.0/30 area 0'.
+    type: short
+    kind: text
     level: 2
-  - id: o2
-    type: mcq
-    prompt: What does passive-interface do?
-    options: [Advertises the subnet but sends no hellos on that interface, Stops advertising the subnet but keeps sending hellos, Shuts the interface down for OSPF and IP alike, Makes the router the DR on that interface]
-    answer: 0
-    explain: Use it on LANs with only hosts.
-    level: 1
+    shape: build
+    read: Enable OSPF – two ways
+    prompt: Write the network statement that enables OSPF area 0 on exactly the interface 10.0.12.1/30 and no other interface.
+    answer: [network 10.0.12.1 0.0.0.0 area 0]
+    explain: Wildcard 0.0.0.0 matches one exact address, so only the interface with 10.0.12.1 joins. 10.0.12.0 0.0.0.3 would also work for a /30 but could catch the other end if it were on this router.
   - id: o3
     type: lab
+    level: 3
     prompt: Remove any static routes to 192.168.30.0/24 and 192.168.10.0/24, then run OSPF area 0 on R1, R2 and R3 for all their links and LANs. PC1 must reach SRV1 using OSPF routes.
     hints: ['FRR: configure terminal / router ospf / network 10.0.12.0/30 area 0 (and so on for each connected subnet)', Remove statics with 'no ip route 192.168.30.0/24 10.0.13.2' (repeat the exact line from show running-config)]
     checks:
@@ -784,9 +782,9 @@ modules:
     - {node: R3, command: show ip route, expect: O>\* 192\.168\.10\.0/24, label: R3 learned PC1's LAN from OSPF}
     - {node: R1, command: show ip route, expect: S>\* 192\.168\.30\.0/24, absent: true, label: No static route overrides OSPF on R1}
     - {node: PC1, command: ping 192.168.30.50, expect: '[1-9] packets received', label: PC1 reaches SRV1}
-    level: 3
   - id: o4
     type: lab
+    level: 3
     prompt: Make the LAN interfaces passive (R1 eth3 and R3 eth3) and advertise R2's loopback 2.2.2.2/32. PC1 must still reach SRV1.
     hints: ['router ospf / passive-interface eth3 (newer FRR writes it as: interface eth3 / ip ospf passive)', 'On R2: network 2.2.2.2/32 area 0']
     checks:
@@ -794,150 +792,159 @@ modules:
     - {node: R3, command: show running-config, expect: passive-interface eth3|ip ospf passive, label: R3's LAN is passive}
     - {node: R1, command: show ip route, expect: O>\* 2\.2\.2\.2/32, label: R1 learned R2's loopback}
     - {node: PC1, command: ping 192.168.30.50, expect: '[1-9] packets received', label: PC1 still reaches SRV1}
-    level: 3
   - id: o5
     type: lab
+    level: 3
     prompt: 'Set the router IDs explicitly: R1 1.1.1.1, R2 2.2.2.2, R3 3.3.3.3. Neighbours must come back up.'
     hints: [router ospf / ospf router-id 1.1.1.1 ; then 'clear ip ospf process' to apply it]
     checks:
     - {node: R1, command: show ip ospf, expect: 'Router ID: 1\.1\.1\.1|OSPF Routing Process, Router ID: 1\.1\.1\.1', label: R1's router ID is 1.1.1.1}
     - {node: R3, command: show ip ospf, expect: 'Router ID: 3\.3\.3\.3', label: R3's router ID is 3.3.3.3}
     - {node: R2, command: show ip ospf neighbor, expect: 1\.1\.1\.1.*Full/, label: R2 sees R1 (1.1.1.1) as FULL}
-    level: 3
   - id: o6
     type: lab
+    level: 4
     prompt: Make traffic from R1 to SRV1's LAN prefer the path through R2 instead of the direct link, by changing the OSPF cost on R1 eth2. Check with traceroute from PC1.
     hints: [interface eth2 / ip ospf cost 100]
     checks:
     - {node: R1, command: show ip route, expect: O>\* 192\.168\.30\.0/24 .*via 10\.0\.12\.2, label: R1 now reaches 192.168.30.0/24 via R2}
     - {node: PC1, command: traceroute 192.168.30.50, expect: 10\.0\.12\.2, label: Traceroute from PC1 passes through R2}
-    level: 4
-  - id: m1
-    type: mcq
-    level: 1
-    prompt: Which IOS command enables OSPF on all interfaces in 10.1.0.0/16, area 0?
-    options: [network 10.1.0.0 0.0.255.255 area 0, network 10.1.0.0 255.255.0.0 area 0, ospf network 10.1.0.0/16, ip ospf 1 area 0 10.1.0.0]
-    answer: 0
-    explain: IOS uses wildcard masks in network statements.
   - id: m2
-    type: mcq
+    type: short
+    kind: text
     level: 2
-    prompt: Which interface command puts G0/1 in OSPF process 1, area 0 directly?
-    options: [ip ospf 1 area 0, network g0/1 area 0, router ospf 1 area 0, ospf enable area 0]
-    answer: 0
-    explain: Interface-level config is an alternative to network statements.
+    shape: build
+    read: Enable OSPF – two ways
+    prompt: Which interface command puts G0/1 in OSPF process 1, area 0 without any network statement?
+    answer: [ip ospf 1 area 0]
+    explain: ip ospf <process> area <area> on the interface enables OSPF there directly. It wins over network statements and is easier to read in the interface config.
   - id: m3
-    type: mcq
+    type: short
+    kind: text
     level: 2
-    prompt: How do you advertise a default route into OSPF from the edge router?
-    options: [default-information originate (with a default route present), redistribute static subnets under router ospf, network 0.0.0.0 255.255.255.255 area 0, ip default-network on the edge router]
-    answer: 0
-    explain: '"always" sends it even without a default route.'
+    shape: build
+    read: Default route into OSPF
+    prompt: The edge router has `ip route 0.0.0.0 0.0.0.0 203.0.113.1`. Which router-ospf command makes OSPF advertise that default route to the other routers?
+    answer: [default-information originate]
+    explain: default-information originate advertises 0.0.0.0/0 as an external (O*E2) route, but only while the router has a default route itself. Add always to send it regardless.
   - id: m4
     type: mcq
     level: 3
+    shape: choose
+    read: Passive interfaces
     prompt: Which command stops OSPF hellos on a LAN but still advertises its subnet?
     options: [passive-interface g0/2, no network on g0/2, shutdown, ip ospf priority 0]
     answer: 0
-    explain: 'Passive: no hellos, no neighbours, subnet still advertised.'
+    notes: ['', Removing the network statement stops advertising the subnet as well., 'shutdown takes the whole interface down, LAN and all.', Priority 0 only affects the DR election; hellos still go out.]
+    explain: passive-interface g0/2 stops hellos (no neighbours can form there) but OSPF still advertises the G0/2 subnet. Use it on LANs that only have hosts.
   - id: m5
     type: mcq
     level: 3
+    shape: choose
+    read: Also on the exam
     prompt: To make OSPF tell 10 Gbps and 1 Gbps links apart, you set...
     options: [auto-cost reference-bandwidth 100000 on every router, bandwidth 10000 on every 10 Gbps interface only, ip ospf priority 10 on the 10 Gbps links, maximum-paths 10 under router ospf]
     answer: 0
-    explain: Default reference 100 Mbps gives cost 1 to everything 100 Mbps and faster.
+    notes: ['', 'Bandwidth on one side changes only that interface; the reference stays 100 Mb/s, so 1G and 10G still both cost 1.', 'Priority is for the DR election, not cost.', 'maximum-paths controls load sharing, not cost.']
+    explain: 'Raise the reference to 100000 (100 Gb/s) on EVERY router: 10 Gb/s then costs 10 and 1 Gb/s costs 100. Doing it on only some routers gives inconsistent costs.'
   - {id: m6, type: free, level: 4, prompt: 'Write the OSPF config for a router with G0/0 10.0.12.1/30 (to R2), G0/1 192.168.10.1/24 (users, no routers) and Lo0 1.1.1.1/32, all area 0, with router ID 1.1.1.1.', rubric: router ospf 1; router-id 1.1.1.1; network 10.0.12.0 0.0.0.3 area 0; network 192.168.10.0 0.0.0.255 area 0; network 1.1.1.1 0.0.0.0 area 0; passive-interface g0/1. Or interface ip ospf 1 area 0.}
   - id: m7
     type: short
     kind: text
     level: 1
+    read: Enable OSPF – two ways
     prompt: Global command to start OSPF process 10?
     answer: [router ospf 10]
-    explain: Process IDs are local, they need not match between routers.
+    explain: 'router ospf 10 starts process 10 and enters router config mode. The number is local: neighbours can use different process IDs.'
   - id: m8
     type: short
     kind: text
     level: 2
+    read: Enable OSPF – two ways
     prompt: Network statement to put 172.16.0.0/24 in area 0 (IOS).
     answer: [network 172.16.0.0 0.0.0.255 area 0]
-    explain: Wildcard = inverse mask.
+    explain: Network 172.16.0.0 with wildcard 0.0.0.255 (the inverse of 255.255.255.0) matches every interface whose IP starts 172.16.0, and puts them in area 0.
   - id: m9
     type: short
     kind: text
     level: 2
+    read: Enable OSPF – two ways
     prompt: Network statement that matches exactly interface IP 10.0.12.1 in area 0.
     answer: [network 10.0.12.1 0.0.0.0 area 0]
-    explain: Wildcard 0.0.0.0 = this exact address.
+    explain: Wildcard 0.0.0.0 means every bit must match, so only the interface with exactly 10.0.12.1 joins area 0.
   - id: m10
     type: short
     kind: text
     level: 2
+    read: Passive interfaces
     prompt: Command under router ospf to make all interfaces passive by default?
     answer: [passive-interface default]
-    explain: Then no passive-interface g0/0 for the ones that need neighbours.
+    explain: passive-interface default makes every interface passive. Then use no passive-interface on the few links that need OSPF neighbours. Handy on routers with many LANs.
   - id: m11
     type: short
     kind: text
     level: 2
+    read: Also on the exam
     prompt: Interface command to set OSPF cost 50?
     answer: [ip ospf cost 50]
-    explain: Overrides reference-bandwidth calculation.
+    explain: ip ospf cost 50 on the interface sets the cost directly and ignores the reference-bandwidth formula. Only outgoing interface costs count on a path.
   - id: m12
     type: short
     kind: text
     level: 2
+    read: Also on the exam
     prompt: Interface command to set hello interval to 5 seconds?
     answer: [ip ospf hello-interval 5]
-    explain: Must match the neighbour.
+    explain: ip ospf hello-interval 5 on the interface. IOS then sets the dead interval to 20 s (4 x hello) unless set by hand; the neighbour must match both.
   - id: m13
     type: short
     kind: number
     level: 3
+    read: Also on the exam
     prompt: Reference bandwidth 10000 Mbps. OSPF cost of a 1 Gbps interface?
     answer: ['10']
-    explain: 10000 / 1000.
+    explain: Cost = reference / interface bandwidth = 10000 / 1000 = 10. A 10 Gb/s link would cost 1.
   - id: m14
     type: short
     kind: number
     level: 3
+    read: Also on the exam
     prompt: Default reference bandwidth. Cost of a 10 Mbps interface?
     answer: ['10']
-    explain: 100 / 10.
-  - id: m15
-    type: mcq
-    level: 3
-    prompt: Which command shows which interfaces run OSPF with their cost, state and neighbour count?
-    options: [show ip ospf interface brief, show ip ospf, show ip protocols, show ip ospf database]
-    answer: 0
-    explain: Quick view per interface.
+    explain: Cost = 100 / 10 = 10 with the default 100 Mb/s reference. Fast Ethernet and faster all cost 1.
   - id: m16
     type: mcq
     level: 3
+    shape: predict
+    read: Enable OSPF – two ways
     prompt: Will `network 10.0.0.0 0.255.255.255 area 0` enable OSPF on interface 10.1.2.3/24?
     options: ['Yes: the wildcard matches any 10.x.x.x interface', 'No: the network statement must match the /24 mask', Only if 10.1.2.3 is configured on a loopback, 'No: a 10.0.0.0/8 statement needs area 1']
     answer: 0
-    explain: Network statements select interfaces, not prefixes to advertise.
+    notes: ['', A network statement selects interfaces by IP; the mask on the interface does not matter., 'Any interface type matches, loopback or physical.', The area is whatever the statement says; nothing forces area 1.]
+    explain: Yes. The wildcard 0.255.255.255 only checks the first octet, so any interface with a 10.x.x.x address joins area 0, and OSPF advertises its real /24.
   - {id: m17, type: free, level: 4, prompt: 'You need R1 to send OSPF hellos only on G0/1 and G0/2, advertise all its subnets and originate a default route learned from the ISP. Write the router ospf section.', rubric: router ospf 1; router-id x; network ... area 0 for all subnets (or 0.0.0.0 255.255.255.255 area 0); passive-interface default; no passive-interface g0/1; no passive-interface g0/2; default-information originate.}
   - id: m18
     type: short
     kind: text
     level: 3
+    read: Also on the exam
     prompt: Under router ospf, set the reference bandwidth to 10 Gbps.
     answer: [auto-cost reference-bandwidth 10000]
-    explain: Value in Mbps; same on all routers.
+    explain: auto-cost reference-bandwidth 10000 (the value is in Mb/s). Set the same on every OSPF router so costs stay consistent.
   - id: m19
-    type: mcq
+    type: short
+    kind: text
     level: 3
-    prompt: 'Process IDs differ: R1 uses router ospf 1, R2 uses router ospf 99. Can they become neighbours?'
-    options: ['Yes, the process ID is local only', 'No, they must match', Only in area 0, Only with authentication]
-    answer: 0
-    explain: Area, subnet, timers etc. must match - not the process ID.
+    shape: predict
+    read: Enable OSPF – two ways
+    prompt: R1 uses router ospf 1 and R2 uses router ospf 99. Everything else matches. Do they become neighbours? (yes or no)
+    answer: ['yes']
+    explain: The process ID is local to each router and is never sent in hellos. Area, subnet, timers, authentication and MTU must match; the process ID need not.
   - {id: m20, type: free, level: 4, prompt: 'Write the config to make R2 advertise its LAN 10.2.0.0/24 and link 10.0.12.0/30 in area 0 using interface commands instead of network statements, with G0/1 (LAN) passive.', rubric: 'interface g0/0: ip ospf 1 area 0; interface g0/1: ip ospf 1 area 0; router ospf 1: passive-interface g0/1 (router-id optional).'}
   - id: sim1
     type: lab
-    lab: ospf-config
     level: 2
+    lab: ospf-config
     prompt: 'OSPF configuration lab: run OSPF process 1 in area 0 on R1, R2 and R3 for all the 10.x.x.x links and the two LANs (192.168.1.0/24 on R1, 192.168.3.0/24 on R3). PC1 must reach PC3.'
     hints: ['`router ospf 1`, then `network 10.0.0.0 0.255.255.255 area 0` covers every link.', 'R1: `network 192.168.1.0 0.0.0.255 area 0`. R3: `network 192.168.3.0 0.0.0.255 area 0`.']
     checks:
@@ -948,8 +955,8 @@ modules:
     explain: A network statement enables OSPF on every interface whose address matches it (wildcard 0 bits must match). Each router took its loopback address as router ID even though the loopbacks are not advertised yet.
   - id: sim2
     type: lab
-    lab: ospf-config
     level: 2
+    lab: ospf-config
     prompt: 'Stop sending OSPF hellos to the PCs: make the LAN interfaces passive (R1 G0/0 and R3 G0/0). The LANs must still be advertised.'
     hints: ['In `router ospf 1`: `passive-interface g0/0` on R1 and R3.']
     checks:
@@ -959,8 +966,8 @@ modules:
     explain: A passive interface sends no hellos and forms no neighbours, but its network is still advertised. Use it on every interface that faces hosts.
   - id: sim3
     type: lab
-    lab: ospf-config
     level: 3
+    lab: ospf-config
     prompt: Advertise each router's loopback (1.1.1.1, 2.2.2.2, 3.3.3.3) by enabling OSPF directly on the Loopback0 interfaces, without network statements.
     hints: ['In `interface lo0`: `ip ospf 1 area 0`.']
     checks:
@@ -970,8 +977,8 @@ modules:
     explain: Interface configuration (`ip ospf <process> area <area>`) is the alternative to network statements. Loopbacks are always advertised as /32 host routes, whatever their mask.
   - id: sim4
     type: lab
-    lab: ospf-config
     level: 3
+    lab: ospf-config
     prompt: R2 has a static default route to the ISP. Make OSPF advertise it so that R1 and R3 learn a default route, then ping 8.8.8.8 from PC1.
     hints: ['In `router ospf 1` on R2: `default-information originate`.']
     checks:
@@ -979,6 +986,95 @@ modules:
     - {node: R3, command: show ip route, expect: '^O\*E2  0\.0\.0\.0/0 \[110/1\] via 10\.0\.23\.1', label: R3 has an O*E2 default via R2}
     - {node: PC1, command: ping 8.8.8.8, expect: 'Reply from 8\.8\.8\.8: bytes', label: PC1 reaches 8.8.8.8}
     explain: 'default-information originate advertises a default route only while the router has one itself (add `always` to send it anyway). It arrives as an external type 2 route: its metric stays 1 however far away you are.'
+  - id: c1
+    type: match
+    level: 2
+    shape: compare
+    concept: ospf-config
+    read: Enable OSPF – two ways
+    prompt: Match each configuration line to what it does.
+    pairs:
+    - [network 10.0.0.0 0.255.255.255 area 0, Enables OSPF on every interface with a 10.x.x.x address]
+    - [ip ospf 1 area 0, Enables OSPF on this one interface]
+    - [passive-interface g0/2, Advertises G0/2 but sends no hellos there]
+    - [default-information originate, Advertises this router's default route]
+    - [router-id 1.1.1.1, Sets the router ID by hand]
+    explain: Network statements and interface commands both select interfaces; neither of them is a prefix to advertise. OSPF always advertises each selected interface's real subnet.
+  - id: c2
+    type: order
+    level: 3
+    shape: order
+    concept: ospf-config
+    read: Enable OSPF – two ways
+    prompt: Put the steps in order to bring up OSPF on a new router with a stable router ID.
+    steps: [Configure the interface IP addresses and no shutdown, Configure Loopback0 with its /32, router ospf 1, router-id 1.1.1.1, network statements (or ip ospf 1 area 0 on each interface), passive-interface on the host LANs, show ip ospf neighbor to check]
+    explain: Setting router-id before OSPF selects interfaces avoids a clear ip ospf process later. Passive goes on LANs with no routers before any rogue device can try to peer.
+  - id: c3
+    type: short
+    level: 4
+    shape: diagnose
+    concept: ospf-config
+    read: Verify
+    prompt: "PC1 on R1's LAN 192.168.1.0/24 cannot reach R3's LAN. R1 and R2 are FULL.\n\n```\nR3# show ip ospf interface brief\nInterface    PID   Area   IP Address/Mask    Cost  State Nbrs F/C\nGi0/1        1     0      10.0.23.2/30       1     DR    0/1\nR3# show running-config | section router ospf\nrouter ospf 1\n network 10.0.23.0 0.0.0.3 area 0\n```"
+    parts:
+    - type: mcq
+      prompt: Why do R1 and PC1 not learn R3's LAN (192.168.3.0/24 on G0/0)?
+      options: ['No network statement matches G0/0, so OSPF does not run there', 'G0/0 is passive, so the LAN is hidden', The area is wrong on Gi0/1, R3 is the DR on Gi0/1]
+      answer: 0
+      notes: ['', A passive interface would still appear in this list and be advertised., Gi0/1 is in area 0 like the others., Being DR has nothing to do with which subnets are advertised.]
+      explain: show ip ospf interface brief lists only Gi0/1. An interface OSPF does not run on is neither advertised nor used for neighbours.
+    - type: short
+      kind: text
+      prompt: Write the network statement on R3 that adds G0/0 (192.168.3.1/24) to area 0.
+      answer: [network 192.168.3.0 0.0.0.255 area 0, network 192.168.3.1 0.0.0.0 area 0]
+      explain: 'Either wildcard works: 0.0.0.255 for the whole /24 or 0.0.0.0 for the exact interface IP.'
+    - type: short
+      kind: text
+      prompt: Which router-ospf command then stops hellos to the PCs on G0/0?
+      answer: [passive-interface g0/0, passive-interface gigabitethernet0/0]
+      explain: 'The LAN has only hosts, so make it passive: it stays advertised but no hellos leak to the PCs.'
+    explain: 'If a subnet is missing from other routers, first check show ip ospf interface brief on the router that owns it: an interface missing there is not in OSPF.'
+  - id: c4
+    type: short
+    kind: text
+    level: 4
+    shape: diagnose
+    concept: ospf-config
+    read: Default route into OSPF
+    prompt: "R2 should hand a default route to R1 and R3, but they have none.\n\n```\nR2# show running-config | section router ospf\nrouter ospf 1\n network 10.0.0.0 0.255.255.255 area 0\n default-information originate\nR2# show ip route static\n(no output)\n```\n\nWhich command on R2 fixes it? (the ISP next hop is 203.0.113.1)"
+    answer: [ip route 0.0.0.0 0.0.0.0 203.0.113.1]
+    explain: default-information originate only advertises a default route that R2 itself has. With no static default, nothing is sent. Add the static default (or use default-information originate always).
+  - id: c5
+    type: short
+    kind: text
+    level: 4
+    shape: predict
+    concept: ospf-config
+    read: Passive interfaces
+    prompt: An engineer runs `passive-interface default` under router ospf 1 on R1 to quiet the LANs. R1 has links to R2 (G0/1) and R3 (G0/2). What happens to R1's neighbours, and which commands bring them back? Give one of the commands.
+    answer: [no passive-interface g0/1, no passive-interface g0/2, no passive-interface gigabitethernet0/1, no passive-interface gigabitethernet0/2]
+    explain: passive-interface default makes every interface passive, including the router links, so both neighbours drop after the dead timer. no passive-interface g0/1 and g0/2 turn hellos back on for those links.
+  - id: c6
+    type: short
+    kind: number
+    level: 3
+    shape: explain
+    concept: ospf-verify
+    read: Verify
+    prompt: '```
+
+      R1# show ip route ospf
+
+      O*E2  0.0.0.0/0 [110/1] via 10.0.12.2, 00:02:11, GigabitEthernet0/1
+
+      O     192.168.3.0/24 [110/3] via 10.0.13.2, 00:02:11, GigabitEthernet0/2
+
+      ```
+
+
+      What is the OSPF cost from R1 to 192.168.3.0/24? (number)'
+    answer: ['3']
+    explain: In [110/3], 110 is the administrative distance of OSPF and 3 is the metric (the total cost). O*E2 marks an external default route, such as one from default-information originate.
 - id: ch07-troubleshoot
   title: Troubleshooting OSPF
   topology: ccna-routing-triangle
