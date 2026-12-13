@@ -268,6 +268,95 @@ modules:
       answer: ['23']
       explain: SW3's root cost (4) plus Gi0/2's cost (19) = 23.
     explain: 'An Altn port is a ready backup: when the root port dies, the alternate with the next best root cost takes over.'
+  - id: u1
+    type: short
+    level: 4
+    shape: diagnose
+    read: 'Step 2: every other switch picks one root port'
+    prompt: "```\nSW3# show spanning-tree vlan 10\n  Root ID    Priority    4106\n             Address     0011.1111.1111\n             Cost        23\n             Port        2 (GigabitEthernet0/2)\nInterface           Role Sts Cost      Prio.Nbr Type\n------------------- ---- --- --------- -------- ----\nGi0/1               Altn BLK 4         128.1    P2p\nGi0/2               Root FWD 19        128.2    P2p\n```\nGi0/1 is 1 Gbps directly to the root. Gi0/2 is 100 Mbps to SW2, which reaches the root over 1 Gbps."
+    parts:
+    - type: short
+      kind: number
+      prompt: What root cost should SW3 have through Gi0/1?
+      answer: ['4']
+      explain: 'Gi0/1 connects straight to the root at 1 Gbps: cost 4.'
+    - type: short
+      kind: number
+      prompt: What is its root cost through Gi0/2 (shown)?
+      answer: ['23']
+      explain: 19 (100 Mbps) + 4 (SW2 to root, 1 Gbps) = 23.
+    - type: mcq
+      prompt: Why might Gi0/2 still be the root port?
+      options: [Someone set a higher STP cost on Gi0/1, Gi0/2 has a lower port number, The root has a lower priority on Gi0/2's side, BPDUs are not received on Gi0/2]
+      answer: 0
+      notes: ['', 'Port number only breaks ties, and the costs are not tied.', The root bridge ID is the same through both ports., 'Gi0/2 receives BPDUs: it is the root port.']
+      explain: With default costs Gi0/1 (4) beats Gi0/2 (23). If Gi0/2 still wins, Gi0/1's cost was raised (spanning-tree vlan 10 cost ...), e.g. to more than 23.
+    - type: short
+      prompt: Which command shows the running config line to check that? (show the config of Gi0/1)
+      answer: [show running-config interface gi0/1, show run interface gi0/1, show running-config interface gigabitethernet0/1, show run int gi0/1]
+      explain: Look for spanning-tree cost or spanning-tree vlan 10 cost under the interface.
+  - id: u2
+    type: short
+    level: 4
+    shape: predict
+    read: 'Step 3: every link picks one designated port'
+    prompt: SW1 is root (all 1 Gbps links). SW2 (priority 32768, MAC 0022.2222.2222) and SW3 (priority 32768, MAC 0033.3333.3333) each have one link to SW1 and one link to each other.
+    parts:
+    - type: short
+      kind: number
+      prompt: Root cost of SW2 and of SW3?
+      answer: ['4']
+      explain: 'Each is one 1 Gbps hop from the root: cost 4.'
+    - type: short
+      prompt: On the SW2-SW3 link, which switch has the designated port? (SW2 or SW3)
+      answer: [sw2]
+      explain: 'Equal root cost (4), so the lower bridge ID wins: same priority, SW2''s MAC is lower.'
+    - type: short
+      prompt: Which switch blocks its port on that link? (SW2 or SW3)
+      answer: [sw3]
+      explain: 'The non-designated end is SW3''s port: alternate, blocking.'
+    - type: short
+      kind: number
+      prompt: How many ports in the whole triangle are blocking?
+      answer: ['1']
+      explain: One loop, one blocked port. All root ports and designated ports forward.
+  - id: u3
+    type: short
+    level: 3
+    shape: explain
+    read: 'Step 1: elect the root bridge'
+    prompt: "```\nSW2# show spanning-tree vlan 30\n  Root ID    Priority    24606\n             Address     0011.aaaa.0001\n  Bridge ID  Priority    32798  (priority 32768 sys-id-ext 30)\n             Address     0022.bbbb.0002\n```"
+    parts:
+    - type: short
+      kind: number
+      prompt: What priority was configured on the root for VLAN 30?
+      answer: ['24576']
+      explain: 24606 - 30 (sys-id-ext) = 24576, which is what spanning-tree vlan 30 root primary sets.
+    - type: short
+      prompt: Is SW2 the root for VLAN 30? (yes or no)
+      answer: ['no']
+      explain: Root ID and Bridge ID differ, so SW2 is not root. On the root they are identical and it says "This bridge is the root".
+    - type: short
+      prompt: Type the command that makes SW2 root for VLAN 30 with the macro.
+      answer: [spanning-tree vlan 30 root primary]
+      explain: root primary sets 24576 or, as here, 4096 less than the current root (24576 is already used, so it picks 20480).
+  - id: u4
+    type: short
+    level: 4
+    shape: diagnose
+    read: 'Step 1: elect the root bridge'
+    prompt: A new switch from the lab, SW9, is plugged into the production network. All production switches use default priorities. Within seconds traffic paths change and users complain.
+    parts:
+    - type: mcq
+      prompt: What most likely happened?
+      options: [SW9 has a lower MAC so it became root, SW9 brought new VLANs, SW9 has a faster CPU, SW9 runs a newer IOS]
+      answer: 0
+      notes: ['', New VLANs do not change STP paths for existing ones., CPU speed plays no part in STP., IOS version plays no part in STP.]
+      explain: With every priority equal, the lowest MAC wins. An older or lab switch often has a lower MAC, so it steals the root role.
+    - type: short
+      prompt: What should have been done on the core switch to prevent this? (set what?)
+      answer: [lower priority, root primary, a lower priority, set priority, spanning-tree vlan root primary, priority]
+      explain: Set the core's priority low (root primary, or e.g. 4096) so no switch with a default priority can ever win.
 - id: ch05-rstp
   title: Rapid PVST+, states and timers
   topology: ccna-stp-triangle
