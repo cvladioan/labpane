@@ -1279,3 +1279,159 @@ modules:
     - {node: PC1, command: tracert 192.168.3.10, expect: ^\s+2 .*10\.0\.13\.2, label: PC1 reaches PC3 via R3's direct link}
     - {node: PC1, command: ping 2.2.2.2, expect: Reply from 2\.2\.2\.2, label: PC1 reaches R2's loopback}
     explain: Closing a ticket on "the agent said it is fixed" skips the step that catches mistakes. Before-and-after evidence (neighbours, routes, end-to-end tests) is what goes into the ticket.
+  - id: v1
+    type: short
+    level: 4
+    shape: diagnose
+    read: Check the output
+    prompt: 'An AI assistant was asked: "Block Telnet from 10.1.1.0/24 to any device, allow everything else." It produced:
+
+      ```
+
+      access-list 120 deny tcp 10.1.1.0 0.0.0.255 any eq 22
+
+      access-list 120 permit ip any any
+
+      ```'
+    parts:
+    - type: short
+      kind: number
+      prompt: Which port does Telnet actually use?
+      answer: ['23']
+      explain: Telnet is TCP 23. Port 22 is SSH, so the generated line blocks the secure protocol instead.
+    - type: short
+      prompt: Type the corrected first line.
+      answer: [access-list 120 deny tcp 10.1.1.0 0.0.0.255 any eq 23, access-list 120 deny tcp 10.1.1.0 0.0.0.255 any eq telnet]
+      explain: '`access-list 120 deny tcp 10.1.1.0 0.0.0.255 any eq 23` (or `eq telnet`).'
+    - type: short
+      prompt: What is this kind of confident but wrong output called? (one word)
+      answer: [hallucination, a hallucination]
+      explain: 'A hallucination: plausible text that is factually wrong. Checking port numbers and wildcards is part of reviewing AI output.'
+  - id: v2
+    type: short
+    level: 3
+    shape: choose
+    read: Writing good prompts
+    prompt: 'You want an AI assistant to find why R2 and R3 are not OSPF neighbours. Prompt A: "fix ospf". Prompt B: "Here is show ip ospf interface g0/2 from R2 and R3 (pasted). Single area 0, standard timers. Find why they are not neighbours. Explain the evidence and propose the change, do not apply it."'
+    parts:
+    - type: short
+      prompt: Which prompt is better? (A or B)
+      answer: [b, prompt b]
+      explain: B gives context, the real output, the design, the goal, limits and the answer format.
+    - type: mcq
+      prompt: Which part of prompt B grounds the answer in real data?
+      options: [The pasted show output from both routers, '"Single area 0"', '"Explain the evidence"', '"Do not apply it"']
+      answer: 0
+      notes: ['', 'That states the design, which helps, but it is not data from the devices.', 'That asks for a format, it adds no facts.', 'That is a limit on actions, not data.']
+      explain: 'The pasted show output: the model reasons from facts about this network instead of guessing.'
+    - type: mcq
+      prompt: Which part of prompt B keeps a human in control?
+      options: ['"Propose the change, do not apply it"', '"Find why they are not neighbours"', '"Standard timers"', The pasted output]
+      answer: 0
+      notes: ['', That is the goal of the task., That is context about the design., That is the evidence.]
+      explain: Asking only for a proposal leaves the change for a person to review and approve.
+  - id: v3
+    type: match
+    level: 2
+    shape: recall
+    read: Parts of an agent
+    prompt: Match each term to its meaning in an AI agent for network operations.
+    pairs:
+    - [Tool, 'A function the agent may call, such as running a show command']
+    - [Context, The information the model sees with the request]
+    - [Guardrail, 'A limit on what the agent may do, such as read-only access']
+    - [Human in the loop, A person approves actions before they happen]
+    explain: The model decides what to do; tools act; context grounds it; guardrails and human approval keep it safe.
+  - id: v4
+    type: short
+    level: 3
+    shape: explain
+    read: Why it works this way
+    prompt: A team builds an assistant that answers questions about their network using their own runbooks and configs, which it retrieves before answering.
+    parts:
+    - type: short
+      prompt: What is this technique called? (initials)
+      answer: [rag, retrieval augmented generation, retrieval-augmented generation]
+      explain: 'Retrieval-augmented generation: relevant documents are fetched and given to the model with the question.'
+    - type: mcq
+      prompt: Main benefit?
+      options: [Answers are based on the team's real documents instead of general training data, The model no longer needs a prompt, The model can change device configs safely, It removes the need to review answers]
+      answer: 0
+      notes: ['', A prompt is still needed to ask the question., 'RAG is about what the model reads, not what it may change.', 'Answers still need checking, though errors become rarer.']
+      explain: Grounding the answer in current, local documents reduces hallucinations and keeps answers specific to this network.
+    - type: short
+      prompt: Should the runbooks contain device passwords before they are sent to an outside AI service? (yes or no)
+      answer: ['no']
+      explain: Secrets and customer data must not leave to services that are not approved. Remove or mask them first.
+  - id: v5
+    type: order
+    level: 3
+    shape: order
+    read: Where agents fit in network ops
+    prompt: Put the steps of a safe AI-assisted change in order.
+    steps: [The agent collects show output with read-only access, The agent proposes a change with its evidence and a rollback, An engineer reviews and approves it, Automation applies it in the change window, The same checks run again and the before and after output is saved to the ticket]
+    explain: Read, propose, approve, apply, verify. The verification step is what catches a change that "worked" but broke something else.
+  - id: v6
+    type: short
+    level: 3
+    shape: choose
+    read: Also on the exam
+    prompt: Classify each use of AI in network operations as predictive or generative.
+    parts:
+    - type: short
+      prompt: Forecasting when a WAN link will reach 90% use
+      answer: [predictive]
+      explain: Predicting a future value from past data is predictive AI (machine learning).
+    - type: short
+      prompt: Writing a summary of last night's syslog messages
+      answer: [generative]
+      explain: Producing new text is what generative AI (an LLM) does.
+    - type: short
+      prompt: Flagging unusual traffic compared to the normal baseline
+      answer: [predictive]
+      explain: 'Anomaly detection learns what normal looks like and flags outliers: a predictive/analytic use of ML.'
+  - id: v7
+    type: mcq
+    level: 3
+    shape: choose
+    read: Parts of an agent
+    prompt: An agent that can run any CLI command on every router is asked to "clean up unused interfaces". What is the most important control to add first?
+    options: [Limit it to read-only commands and require approval for any configuration change, Give it a longer context window, Ask it to be careful in the prompt, Let it run only at night]
+    answer: 0
+    notes: ['', 'More context helps answers, not safety.', A prompt instruction is not an enforced limit., A night-time mistake is still an outage.]
+    explain: Least privilege and human approval are enforced controls; wording in a prompt is not. Start read-only and widen access step by step.
+  - id: v8
+    type: short
+    level: 4
+    shape: diagnose
+    read: Check the output
+    prompt: 'The AI assistant reports: "R1 has OSPF neighbours 2.2.2.2 and 3.3.3.3, both FULL." You run:
+
+      ```
+
+      R1# show ip ospf neighbor
+
+      Neighbor ID     Pri   State           Dead Time   Address         Interface
+
+      2.2.2.2           1   FULL/BDR        00:00:35    10.0.12.2       GigabitEthernet0/1
+
+      3.3.3.3           1   INIT/DROTHER    00:00:38    10.0.13.2       GigabitEthernet0/2
+
+      ```'
+    parts:
+    - type: short
+      prompt: Is the AI's report correct? (yes or no)
+      answer: ['no']
+      explain: 3.3.3.3 is in INIT, not FULL. The summary did not match the evidence.
+    - type: mcq
+      prompt: What does INIT on R1 tell you about R3?
+      options: ['R1 hears R3''s hellos, but R3''s hellos do not list R1 yet', R3 is the DR, R3 and R1 have exchanged databases, R3 has a duplicate router ID]
+      answer: 0
+      notes: ['', DROTHER means R3 is neither DR nor BDR., 'Database exchange happens after 2-WAY, in EXSTART and EXCHANGE.', 'A duplicate ID produces a log message, not INIT.']
+      explain: 'INIT is one-way: R3 is not hearing R1 (often an ACL or filter on one direction).'
+    - type: mcq
+      prompt: What should you attach to the ticket?
+      options: [The real show output from the device, The AI summary only, A screenshot of the AI chat, 'Nothing, the AI already checked']
+      answer: 0
+      notes: ['', The summary was wrong here., A chat log is not evidence from the device., The check above shows why "the AI checked" is not enough.]
+      explain: The raw output is the evidence. Summaries, human or AI, are checked against it.

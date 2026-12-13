@@ -1648,6 +1648,192 @@ modules:
       prompt: Type the interface command on R1 that removes the mismatch.
       answer: [no ip mtu, ip mtu 1500]
       explain: Make the IP MTU equal on both sides (ip ospf mtu-ignore only hides it).
+  - id: v1
+    type: short
+    level: 4
+    shape: diagnose
+    read: 1. No neighbour – check the hello rules
+    prompt: '```
+
+      R1# show ip ospf neighbor
+
+      Neighbor ID     Pri   State           Dead Time   Address         Interface
+
+      2.2.2.2           1   EXSTART/DR      00:00:36    10.0.12.2       GigabitEthernet0/1
+
+      ```
+
+      The state has stayed EXSTART for ten minutes.'
+    parts:
+    - type: short
+      prompt: Which setting most likely differs between R1 and R2 on this link?
+      answer: [mtu, ip mtu, the mtu]
+      explain: Hellos passed (they are past 2-WAY), but database description packets are rejected when the interface MTUs differ, so they stay in EXSTART/EXCHANGE.
+    - type: short
+      prompt: Which show command displays the IP MTU of G0/1?
+      answer: [show ip interface g0/1, show ip interface gigabitethernet0/1, show ip int g0/1, show interfaces g0/1, show interface g0/1]
+      explain: '`show ip interface g0/1` prints "MTU is 1500 bytes" (IP MTU); `show interfaces` shows the interface MTU.'
+    - type: short
+      prompt: R2 has `ip mtu 1400` on that link. Type the interface command on R2 that returns it to the default.
+      answer: [no ip mtu]
+      explain: Removing the line returns R2 to 1500, matching R1, and the DBD exchange completes to FULL.
+  - id: v2
+    type: short
+    level: 4
+    shape: diagnose
+    read: Logs
+    prompt: 'R3 logs every few seconds:
+
+      ```
+
+      %OSPF-4-DUP_RTRID_NBR: OSPF detected duplicate router-id 1.1.1.1 from 10.0.13.1 on interface GigabitEthernet0/1
+
+      ```
+
+      R1 is 10.0.13.1 and also uses router ID 1.1.1.1.'
+    parts:
+    - type: short
+      prompt: Which other router has router ID 1.1.1.1? (the one that logs the message)
+      answer: [r3]
+      explain: 'A router logs DUP_RTRID_NBR when a neighbour''s hello carries its own router ID: R3 itself is set to 1.1.1.1.'
+    - type: short
+      prompt: Type the router ospf command to give R3 router ID 3.3.3.3.
+      answer: [router-id 3.3.3.3]
+      explain: '`router-id 3.3.3.3` under `router ospf 1`. IOS warns that it takes effect after a reload or a process reset.'
+    - type: short
+      prompt: Which EXEC command applies it right away?
+      answer: [clear ip ospf process, clear ip ospf 1 process]
+      explain: '`clear ip ospf process` restarts OSPF so the new ID is used. It drops every adjacency for a moment, so do it in a change window.'
+  - id: v3
+    type: short
+    level: 4
+    shape: diagnose
+    read: 1. No neighbour – check the hello rules
+    prompt: "```\nR2# show ip protocols | section Passive\n  Passive Interface(s):\n    GigabitEthernet0/0\n    GigabitEthernet0/2\nR2# show ip ospf interface brief\nInterface    PID   Area   IP Address/Mask    Cost  State Nbrs F/C\nGi0/2        1     0      10.0.23.1/30       1     DR    0/0\nGi0/1        1     0      10.0.12.2/30       1     BDR   1/1\nGi0/0        1     0      192.168.20.1/24    1     DR    0/0\n```\nG0/2 links to R3; G0/0 is the user LAN."
+    parts:
+    - type: short
+      prompt: Which interface should not be passive?
+      answer: [g0/2, gi0/2, gigabitethernet0/2]
+      explain: G0/2 faces another router, so it must send hellos. G0/0 faces only PCs and is correctly passive.
+    - type: short
+      prompt: Is 10.0.23.0/30 still advertised to R1 while G0/2 is passive? (yes or no)
+      answer: ['yes']
+      explain: 'Passive stops hellos, not advertisement: the subnet stays in R2''s router LSA, so R1 still learns it.'
+    - type: short
+      prompt: Type the router ospf command that fixes it.
+      answer: [no passive-interface g0/2, no passive-interface gi0/2, no passive-interface gigabitethernet0/2]
+      explain: Under `router ospf 1`, `no passive-interface g0/2` restores hellos and the R2–R3 adjacency forms.
+  - id: v4
+    type: short
+    level: 4
+    shape: diagnose
+    read: Logs
+    prompt: "```\nR1# show ip ospf interface g0/2 | include Internet\n  Internet Address 10.0.13.1/30, Area 1, Attached via Network Statement\nR3# show ip ospf interface g0/1 | include Internet\n  Internet Address 10.0.13.2/30, Area 0, Attached via Network Statement\n```\nR1 and R3 never become neighbours on 10.0.13.0/30."
+    parts:
+    - type: short
+      prompt: Which setting differs between the two ends?
+      answer: [area, area id, the area]
+      explain: R1 put G0/2 in area 1 and R3 put its side in area 0. Hellos carry the area ID and must match on a link.
+    - type: short
+      prompt: If the network is single-area, which router is wrong?
+      answer: [r1]
+      explain: Area 0 is the design, so R1s area 1 statement is the mistake. R3 is correct.
+    - type: short
+      prompt: If the design is single-area 0, type R1's corrected network statement for 10.0.13.0/30.
+      answer: [network 10.0.13.0 0.0.0.3 area 0]
+      explain: Remove the area 1 statement and add `network 10.0.13.0 0.0.0.3 area 0`. Both ends of a link must agree on the area.
+  - id: v5
+    type: short
+    level: 4
+    shape: diagnose
+    read: 1. No neighbour – check the hello rules
+    prompt: "```\nR1# show ip ospf interface g0/1 | include Internet|Area|Hello\n  Internet Address 10.0.12.1/30, Area 0\n  Timer intervals configured, Hello 10, Dead 40\nR2# show ip ospf interface g0/1 | include Internet|Area|Hello\n  Internet Address 10.0.12.2/29, Area 0\n  Timer intervals configured, Hello 10, Dead 40\n```\nNo neighbour forms on this Ethernet link."
+    parts:
+    - type: short
+      prompt: Which value differs?
+      answer: [mask, subnet mask, prefix, prefix length, the mask]
+      explain: R1 uses /30 and R2 uses /29. On broadcast links the hello carries the mask and both must match.
+    - type: short
+      prompt: Which router is wrong if the link plan says /30?
+      answer: [r2]
+      explain: R2 has /29. Every point-to-point link in the plan is a /30.
+    - type: short
+      prompt: Type R2's corrected interface command.
+      answer: [ip address 10.0.12.2 255.255.255.252]
+      explain: '`ip address 10.0.12.2 255.255.255.252` on G0/1. The adjacency forms within one hello interval.'
+  - id: v6
+    type: short
+    level: 4
+    shape: diagnose
+    read: 2. FULL, but the route is missing
+    prompt: "```\nR3# show running-config | section router ospf\nrouter ospf 1\n network 10.0.13.0 0.0.0.3 area 0\n network 10.0.23.0 0.0.0.3 area 0\n network 192.168.3.0 0.0.0.0 area 0\n```\nR3's LAN interface G0/0 is 192.168.3.1/24. R1 does not learn 192.168.3.0/24."
+    parts:
+    - type: short
+      prompt: Which interface address does the third network statement match? (an address, or none)
+      answer: [none, 192.168.3.0, nothing]
+      explain: Wildcard 0.0.0.0 matches only the exact address 192.168.3.0, and no interface has that address, so G0/0 is not in OSPF.
+    - type: short
+      prompt: Type a network statement that enables only G0/0.
+      answer: [network 192.168.3.1 0.0.0.0 area 0, network 192.168.3.0 0.0.0.255 area 0]
+      explain: Either the exact interface address with 0.0.0.0, or the subnet with 0.0.0.255. Both put G0/0 in area 0.
+    - type: short
+      prompt: Which command on R3 confirms G0/0 is now in OSPF?
+      answer: [show ip ospf interface brief, show ip ospf interface, show ip ospf interface g0/0, show ip protocols]
+      explain: '`show ip ospf interface brief` lists every OSPF interface with its area and neighbour count.'
+  - id: v7
+    type: short
+    level: 4
+    shape: diagnose
+    read: 2. FULL, but the route is missing
+    prompt: "```\nR1# show ip route 192.168.3.0\nRouting entry for 192.168.3.0/24\n  Known via \"static\", distance 1, metric 0\n  Routing Descriptor Blocks:\n  * 10.0.12.2\nR1# show ip ospf database router 3.3.3.3 | include 192.168.3\n    Link ID (Network/subnet number): 192.168.3.0\n```"
+    parts:
+    - type: short
+      prompt: Does R1 know about 192.168.3.0/24 from OSPF? (yes or no)
+      answer: ['yes']
+      explain: The prefix is in R3's router LSA, so OSPF knows it; it just is not the best route.
+    - type: short
+      prompt: Why is the OSPF route not installed? Name the deciding value.
+      answer: [administrative distance, ad, distance]
+      explain: The static route has AD 1 and OSPF has AD 110 for the same prefix length, so the static route wins.
+    - type: short
+      prompt: Type the command that removes the old static route.
+      answer: [no ip route 192.168.3.0 255.255.255.0 10.0.12.2]
+      explain: Once the static route is gone, the OSPF route (O, AD 110) is installed automatically.
+  - id: v8
+    type: short
+    level: 4
+    shape: diagnose
+    read: 1. No neighbour – check the hello rules
+    prompt: 'R1 and R2 have area 0, matching timers, matching /30 masks and different router IDs. On R1:
+
+      ```
+
+      R1# debug ip ospf adj
+
+      OSPF-1 ADJ   Gi0/1: Rcv pkt from 10.0.12.2 : Mismatched Authentication type. Input packet specified type 0, we use type 2
+
+      ```'
+    parts:
+    - type: short
+      prompt: Which hello setting differs?
+      answer: [authentication, auth, authentication type]
+      explain: One side uses OSPF authentication (for example MD5) and the other none, so hellos are rejected.
+    - type: short
+      prompt: Which router is configured for MD5 authentication (type 2)?
+      answer: [r1]
+      explain: '"We use type 2" is R1 talking about itself; R2s hellos carry type 0, no authentication.'
+    - type: short
+      prompt: Which interface command shows the authentication setting? (show ...)
+      answer: [show ip ospf interface g0/1, show ip ospf interface, show ip ospf interface gi0/1]
+      explain: '`show ip ospf interface` prints the authentication type configured on that interface, so you can compare both sides.'
+  - id: v9
+    type: order
+    level: 3
+    shape: order
+    read: 'Worked example: no neighbour between R1 and R2'
+    prompt: Put the checks for "no OSPF neighbour on a link" in the order that finds the fault fastest.
+    steps: [Interface up/up and both addresses in the same subnet (ping the neighbour), The interface is in OSPF and not passive (show ip ospf interface brief), 'Area, hello/dead timers and mask match on both sides', Authentication and router IDs, 'MTU, if the neighbour is stuck in EXSTART or EXCHANGE']
+    explain: Work from the bottom up. If the link cannot ping, nothing OSPF-related matters yet; MTU only matters once hellos work and the database exchange starts.
 - id: ch07-ospfv3
   title: OSPFv3 and IPv6 routing
   topology: ccna-ipv6
@@ -1659,16 +1845,6 @@ modules:
   - {type: ospfv3-fault, cap: 14}
   target: 100
   items:
-  - id: v2
-    type: mcq
-    level: 2
-    shape: explain
-    read: What is different from OSPFv2
-    prompt: What does an OSPFv3 router still need even on an IPv6-only router?
-    options: [A 32-bit router ID, An IPv4 address on every interface, A /64 on every link, DHCPv6]
-    answer: 0
-    notes: ['', 'Interfaces need IPv6, not IPv4; OSPFv3 only borrows an IPv4 address for its router ID.', Links can use any prefix length; OSPFv3 does not need /64., OSPFv3 does not need DHCPv6.]
-    explain: OSPFv3 still uses a 32-bit router ID. It takes it from an IPv4 address if one exists; on an IPv6-only router you must set router-id by hand.
   - {id: m5, type: free, level: 4, read: What is different from OSPFv2, prompt: 'Compare OSPFv2 and OSPFv3: two things that stay the same and two that change.', rubric: 'Same: SPF/link state, areas, DR/BDR, hello/dead, cost metric, neighbour states. Changes: per-interface config, link-local next hops/hellos to ff02::5/6, router ID needed without IPv4, LSA types adapted, runs over IPv6.'}
   - id: m6
     type: short
@@ -2133,3 +2309,184 @@ modules:
     - [Neighbours and next hops use link-local addresses, 'OSPFv3 only, IPv6 link-local']
     - [Router ID is a 32-bit number, Both versions]
     explain: OSPFv3 uses IPv6 multicast and per-interface config, but keeps the 32-bit router ID, areas, cost and DR/BDR rules of OSPFv2.
+  - id: v1
+    type: short
+    level: 4
+    shape: diagnose
+    read: Config
+    prompt: '```
+
+      R1(config)# ipv6 router ospf 1
+
+      %OSPFv3-4-NORTRID: Process OSPFv3-1-IPv6 could not pick a router-id, please configure manually
+
+      ```
+
+      R1 has only IPv6 addresses.'
+    parts:
+    - type: short
+      prompt: Why could OSPFv3 not pick a router ID?
+      answer: [no ipv4 address, no ipv4, no ipv4 addresses, no ipv4 address configured]
+      explain: The router ID is a 32-bit IPv4-style number taken from IPv4 addresses. With none configured, OSPFv3 cannot choose one.
+    - type: short
+      prompt: Type the command (in router mode) that fixes it with ID 1.1.1.1.
+      answer: [router-id 1.1.1.1]
+      explain: '`router-id 1.1.1.1` under `ipv6 router ospf 1`. It does not need to be a real address.'
+    - type: short
+      prompt: Is that router ID an IPv6 address? (yes or no)
+      answer: ['no']
+      explain: OSPFv3 keeps the 32-bit router ID from OSPFv2, written in dotted decimal, even though it routes IPv6.
+  - id: v2
+    type: short
+    level: 4
+    shape: diagnose
+    read: Config
+    prompt: '```
+
+      R2(config)# interface g0/1
+
+      R2(config-if)# ipv6 ospf 1 area 0
+
+      % IPv6 routing not enabled
+
+      ```'
+    parts:
+    - type: short
+      prompt: Type the global command R2 is missing.
+      answer: [ipv6 unicast-routing]
+      explain: IOS does not route IPv6 by default. Without `ipv6 unicast-routing` the router acts like an IPv6 host and refuses OSPFv3.
+    - type: short
+      prompt: Without it, does R2 send Router Advertisements to its LAN? (yes or no)
+      answer: ['no']
+      explain: A router only sends RAs when IPv6 routing is on, so hosts on its LANs would not get a SLAAC prefix either.
+    - type: short
+      prompt: After fixing it, re-type the interface command.
+      answer: [ipv6 ospf 1 area 0]
+      explain: OSPFv3 is enabled per interface with `ipv6 ospf 1 area 0`, not with network statements.
+  - id: v3
+    type: short
+    level: 3
+    shape: explain
+    read: 'Worked example: enable OSPFv3 on R1'
+    prompt: "```\nR1# show ipv6 route ospf\nO   2001:DB8:30::/64 [110/3]\n     via FE80::3, GigabitEthernet0/2\n```"
+    parts:
+    - type: short
+      prompt: What kind of address is the next hop? (two words)
+      answer: [link-local, link local, link-local address]
+      explain: 'OSPFv3 talks over link-local addresses, so routes point at the neighbour''s FE80:: address.'
+    - type: mcq
+      prompt: Why must the exit interface be listed with the next hop?
+      options: [The same link-local address can exist on several links, Link-local addresses change every few minutes, OSPFv3 cannot read link-local addresses, The route would otherwise be static]
+      answer: 0
+      notes: ['', Link-local addresses are stable (often EUI-64 or set by hand)., OSPFv3 uses link-local addresses for everything., The interface has nothing to do with the route source.]
+      explain: FE80::3 can exist on every link of the router, so the interface tells it which neighbour is meant.
+    - type: short
+      kind: number
+      prompt: What is the total cost of this route?
+      answer: ['3']
+      explain: In [110/3], 110 is the administrative distance and 3 is the OSPF cost (the metric).
+  - id: v4
+    type: short
+    level: 4
+    shape: diagnose
+    read: What is different from OSPFv2
+    prompt: '```
+
+      R3# show ipv6 ospf interface brief
+
+      Interface    PID   Area   Intf ID   Cost  State Nbrs F/C
+
+      Gi0/2        1     0      4         1     DR    0/0
+
+      Gi0/1        1     0      3         1     BDR   1/1
+
+      ```
+
+      R3''s LAN G0/0 (2001:db8:30::1/64) is missing from R1''s IPv6 routing table.'
+    parts:
+    - type: short
+      prompt: Which R3 interface is not running OSPFv3?
+      answer: [g0/0, gi0/0, gigabitethernet0/0]
+      explain: Only G0/1 and G0/2 are listed, so the LAN interface was never enabled for OSPFv3.
+    - type: short
+      prompt: Type the interface command that adds it to area 0.
+      answer: [ipv6 ospf 1 area 0]
+      explain: Under `interface g0/0`, `ipv6 ospf 1 area 0` advertises the LAN prefix.
+    - type: short
+      prompt: Which router-mode command stops hellos toward the PCs on G0/0?
+      answer: [passive-interface g0/0, passive-interface gi0/0, passive-interface gigabitethernet0/0]
+      explain: Under `ipv6 router ospf 1`, `passive-interface g0/0` keeps the prefix advertised but sends no hellos to the LAN.
+  - id: v5
+    type: match
+    level: 2
+    shape: compare
+    read: What is different from OSPFv2
+    prompt: Match each item to its OSPFv3 (IPv6) value.
+    pairs:
+    - [All OSPF routers multicast, 'ff02::5']
+    - [DR/BDR multicast, 'ff02::6']
+    - [Hello source address, The link-local address]
+    - [Router ID format, 32-bit dotted decimal]
+    explain: OSPFv3 keeps the OSPFv2 design (same multicast group numbers in IPv6 form, same router ID format) but runs on link-local addresses.
+  - id: v6
+    type: short
+    level: 3
+    shape: predict
+    read: IPv6 static and default routes
+    prompt: R1 needs a default IPv6 route toward the ISP, whose link-local address on G0/1 is fe80::1.
+    parts:
+    - type: short
+      prompt: Type the IPv6 default route using the interface and the link-local next hop.
+      answer: ['ipv6 route ::/0 g0/1 fe80::1', 'ipv6 route ::/0 gigabitethernet0/1 fe80::1', 'ipv6 route ::/0 gi0/1 fe80::1']
+      explain: 'A link-local next hop must come with the exit interface: `ipv6 route ::/0 g0/1 fe80::1`.'
+    - type: short
+      prompt: Which router ospf command sends this default to the other OSPFv3 routers?
+      answer: [default-information originate]
+      explain: '`default-information originate` under `ipv6 router ospf 1` advertises ::/0 as long as R1 has a default route itself.'
+    - type: short
+      prompt: How does the default show on the other routers? (route code)
+      answer: [oe2, o e2, e2, ospf external type 2]
+      explain: 'An originated default is an external route: it appears as OE2 ::/0 in `show ipv6 route`.'
+  - id: v7
+    type: short
+    level: 4
+    shape: diagnose
+    read: 'Worked example: enable OSPFv3 on R1'
+    prompt: '```
+
+      R2# show ipv6 ospf neighbor
+
+      Neighbor ID   Pri  State     Dead Time  Interface ID  Interface
+
+      1.1.1.1       1    FULL/DR   00:00:33   4             GigabitEthernet0/1
+
+      R2# show ipv6 route 2001:db8:10::/64
+
+      % Route not found
+
+      ```
+
+      R1''s LAN is 2001:db8:10::/64 on G0/0.'
+    parts:
+    - type: short
+      prompt: Is the R1–R2 adjacency the problem? (yes or no)
+      answer: ['no']
+      explain: They are FULL, so the problem is what R1 advertises, not the neighbour relationship.
+    - type: short
+      prompt: Which R1 interface is most likely not running OSPFv3?
+      answer: [g0/0, gi0/0, gigabitethernet0/0]
+      explain: A prefix is only advertised from interfaces enabled with `ipv6 ospf 1 area 0`. The LAN interface G0/0 is the suspect.
+    - type: short
+      prompt: Which command on R1 lists the interfaces running OSPFv3?
+      answer: [show ipv6 ospf interface brief, show ipv6 ospf interface, show ipv6 protocols]
+      explain: '`show ipv6 ospf interface brief` shows every OSPFv3 interface, its area and neighbour count.'
+  - id: v8
+    type: mcq
+    level: 3
+    shape: choose
+    read: What is different from OSPFv2
+    prompt: Two routers share a link. Their global IPv6 addresses are in different /64 prefixes by mistake, but both have link-local addresses and the same area. What happens with OSPFv3?
+    options: ['They still become neighbours, because OSPFv3 hellos use link-local addresses', 'They never become neighbours, because the prefixes differ', They become neighbours only after a DR is elected, OSPFv3 refuses to start on both interfaces]
+    answer: 0
+    notes: ['', 'That is the OSPFv2 rule (same subnet). OSPFv3 runs per link, not per subnet.', 'DR election happens after neighbours are discovered, not as a condition for it.', OSPFv3 starts on the interface as long as IPv6 is enabled on it.]
+    explain: OSPFv3 forms adjacencies on the link using link-local addresses, so mismatched global prefixes do not stop it, though hosts would still be misconfigured.
