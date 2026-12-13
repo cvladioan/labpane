@@ -88,7 +88,7 @@ export function moduleProgress(track: string, moduleId: string, now = new Date()
   // One suggested next step.
   const cur = stats.levels.find((l) => l.level === stats.level);
   let next: { text: string; action: 'practice' | 'lab' | 'weak' | 'cards' | 'read' };
-  if (!rows.length) next = { text: 'Read the lesson, then start practising at level 1.', action: 'read' };
+  if (!rows.length) next = stats.level > 1 && cur ? { text: `Start practising at level ${cur.level}, ${cur.name.toLowerCase()}.`, action: 'practice' } : { text: 'Read the lesson, then start practising at level 1.', action: 'read' };
   else if (weak.some((w) => !w.lastCorrect) && weak.length >= 3) next = { text: `Retry the ${weak.filter((w) => !w.lastCorrect).length} items you got wrong last time.`, action: 'weak' };
   else if (labs.total && labs.done < labs.total && stats.level >= 3) next = { text: `Do the next lab task (${labs.done}/${labs.total} done).`, action: 'lab' };
   else if (cards.due >= 5) next = { text: `Review ${cards.due} flashcards due in this module.`, action: 'cards' };

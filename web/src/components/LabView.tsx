@@ -149,6 +149,12 @@ export function LabView({ sessionId, pane, onNode, onMap, onTab }: { sessionId: 
   const [picker, setPicker] = useState(false); // the task list while a lab runs
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
   const [gui, setGui] = useState(false); // WLC: web GUI instead of the CLI console
+  // Each task opens in the view it needs: the WLC GUI for GUI tasks, the file editor when a file is to be written.
+  const taskId = pane.practice?.item?.id;
+  const taskPrompt = pane.practice?.item?.prompt ?? '';
+  useEffect(() => {
+    setGui(/\bGUI\b|web interface|switch to \W*Files/i.test(taskPrompt) || /\b(write|create|edit)\b[^.]*\.(py|ya?ml|ini|cfg)\b/i.test(taskPrompt));
+  }, [taskId]);
   const module = pane.practice?.module;
   const lastResult = pane.practice?.result?.correct;
   useEffect(() => {

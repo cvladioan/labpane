@@ -52,6 +52,12 @@ export function CourseNav(props: {
     );
     return () => clearTimeout(t);
   }, [q]);
+  // Keep the open module in view when it changes (e.g. opened from search or Home).
+  useEffect(() => {
+    if (!currentModule) return;
+    const t = setTimeout(() => document.querySelector('.course-nav .module-btn.on')?.scrollIntoView({ block: 'nearest' }), 80);
+    return () => clearTimeout(t);
+  }, [currentModule]);
   // "/" focuses the topic search from anywhere except a text field.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
