@@ -36,6 +36,7 @@ interface ExamItem {
   module: string;
   moduleTitle: string;
   domain: string;
+  testlet?: boolean; // one step of a scenario served whole
 }
 interface ExamRow {
   id: string;
@@ -52,7 +53,24 @@ const domainOf = (m: ModuleDef) => (m.exam?.[0] ?? '').split('.')[0];
 // Later steps of a multi-step item lean on the step before, so exams only use step 1.
 const autoGraded = (it: PracticeItem) => (it.step ?? 1) === 1 && ['mcq', 'short', 'multi', 'match', 'order'].includes(it.type);
 
-/** Pick `size` items: per-domain counts by blueprint weight, ~1 in 4 from generators, no module over-represented. */
+const TESTLET_TYPES = ['mcq', 'short', 'multi', 'match', 'order'];
+/** Share of each domain's questions that come as testlets: one scenario, several linked questions. */
+export const TESTLET_SHARE = 0.2;
+
+/** Multi-step chains usable as exam testlets: 2-4 auto-graded steps on one exhibit, level 3 or 4. */
+function testletsOf(m: ModuleDef): PracticeItem[][] {
+  const by = new Map<string, PracticeItem[]>();
+  for (const it of allItems(m)) if (it.chain) by.set(it.chain, [...(by.get(it.chain) ?? []), it]);
+  return [...by.values()].filter(
+    (c) => c.length >= 2 && c.length <= 4 && c.length === c[0].of && c.every((s) => TESTLET_TYPES.includes(s.type)) && (c[0].level ?? 0) >= 3,
+  );
+}
+
+/**
+ * Pick `size` items: per-domain counts by blueprint weight, about a fifth of them as testlets
+ * (every step of one scenario, kept together and in order), ~1 in 4 singles from generators,
+ * no module over-represented.
+ */
 export function buildExam(track: string, size: number, seed = Date.now()): ExamItem[] {
   const course = loadCourse(track);
   if (!course) throw new Error('No course for this track');
@@ -60,13 +78,30 @@ export function buildExam(track: string, size: number, seed = Date.now()): ExamI
   const mods = course.chapters.flatMap((c) => c.modules).filter((m) => !m.optional && !m.id.startsWith('ch12'));
   const counts = DOMAINS.map((d) => Math.round(size * d.weight));
   counts[0] += size - counts.reduce((a, b) => a + b, 0);
-  const out: ExamItem[] = [];
+  const units: ExamItem[][] = [];
+  // Item ids are unique per module only (u1, bank3 ...); answers are keyed by id, so never serve one id twice.
+  const ids = new Set<string>();
   DOMAINS.forEach((d, di) => {
     const dm = mods.filter((m) => domainOf(m) === d.id);
     if (!dm.length) return;
-    // Round-robin over shuffled modules so the domain's topics are spread.
-    const queues = r.shuffle(dm).map((m) => ({ m, items: r.shuffle(allItems(m).filter(autoGraded)), gens: m.generators }));
     let need = counts[di];
+    // Testlets first, from different modules where possible.
+    const used = new Set<string>();
+    let budget = Math.round(need * TESTLET_SHARE);
+    if (di === 0 && budget < 3) budget = 3; // a short exam still gets one scenario
+    const pool = r.shuffle(dm.flatMap((m) => r.shuffle(testletsOf(m)).slice(0, 2).map((c) => ({ m, c }))));
+    for (const { m, c } of pool) {
+      if (budget < 2) break;
+      if (c.length > budget || [...used].some((u) => u.startsWith(m.id + '/')) || c.some((it) => ids.has(it.id))) continue;
+      c.forEach((it) => ids.add(it.id));
+      units.push(c.map((it) => ({ item: it, module: m.id, moduleTitle: m.title, domain: d.id, testlet: true })));
+      used.add(`${m.id}/${c[0].chain}`);
+      budget -= c.length;
+      need -= c.length;
+    }
+    const usedChains = new Set([...used].map((u) => u.split('/')[1]));
+    // Round-robin over shuffled modules so the domain's topics are spread.
+    const queues = r.shuffle(dm).map((m) => ({ m, items: r.shuffle(allItems(m).filter((it) => autoGraded(it) && !usedChains.has(it.chain ?? ''))), gens: m.generators }));
     let guard = 0;
     while (need > 0 && guard++ < 5000) {
       const q = queues[guard % queues.length];
@@ -77,15 +112,16 @@ export function buildExam(track: string, size: number, seed = Date.now()): ExamI
         if (autoGraded(cand)) it = cand;
       }
       it ??= q.items.pop();
-      if (!it) continue;
-      out.push({ item: it, module: q.m.id, moduleTitle: q.m.title, domain: d.id });
+      if (!it || ids.has(it.id)) continue;
+      ids.add(it.id);
+      units.push([{ item: it, module: q.m.id, moduleTitle: q.m.title, domain: d.id }]);
       need--;
     }
   });
-  return r.shuffle(out);
+  return r.shuffle(units).flat();
 }
 
-const viewOf = (e: ExamItem) => ({ ...publicItem(e.item), hints: undefined, module: e.module, moduleTitle: e.moduleTitle, domain: e.domain });
+const viewOf = (e: ExamItem) => ({ ...publicItem(e.item), hints: undefined, testlet: e.testlet ? e.item.chain : undefined, module: e.module, moduleTitle: e.moduleTitle, domain: e.domain });
 
 export function startExam(track: string, size: number) {
   if (!(EXAM_SIZES as readonly number[]).includes(size)) throw new Error('bad size');
@@ -149,6 +185,7 @@ export function submitExam(id: string, answers: Record<string, string | number>)
       expected: res.expected,
       correct: res.correct,
       explain: e.item.explain,
+      testlet: e.testlet ? { step: e.item.step, of: e.item.of } : undefined,
       module: e.module,
       moduleTitle: e.moduleTitle,
       domain: e.domain,

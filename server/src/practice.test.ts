@@ -229,6 +229,14 @@ test('mock exam: blueprint weights, no answers in the view, scoring per domain',
   assert.equal(res.domains.reduce((a: number, d: any) => a + d.total, 0), 100);
   assert.ok(res.review.every((r: any) => r.expected !== undefined));
   assert.equal(exam.listExams('ccna')[0].id, e.id);
+  // Testlets: about a fifth of the questions, every step of one scenario kept together and in order.
+  const tl = e.items.filter((i: any) => i.testlet);
+  assert.ok(tl.length >= 12 && tl.length <= 25, `testlet steps ${tl.length}`);
+  e.items.forEach((i: any, k: number) => {
+    if (!i.testlet) return;
+    if (i.step > 1) assert.equal(e.items[k - 1].testlet, i.testlet);
+    if (i.step < i.of) assert.equal(e.items[k + 1].testlet, i.testlet);
+  });
 });
 
 test('grader: prefix items with a full prefix answer are not matched by junk; abbreviated stored commands accept the full word', () => {

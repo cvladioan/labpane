@@ -160,6 +160,11 @@ function ExamRunner(props: { exam: ExamState; busy: boolean; onFinish: (a: Recor
         <span className="exam-q">
           Question {i + 1} of {exam.items.length}
         </span>
+        {it.testlet && (
+          <span className="exam-testlet" title="One scenario with several linked questions, like a testlet on the real exam">
+            Scenario, part {it.step} of {it.of}
+          </span>
+        )}
         <span className="muted small">{answered} answered</span>
         <span className={`exam-timer ${left < 300 ? 'low' : ''}`}>⏱ {mmss(left)}</span>
         <button className="btn small" disabled={busy} onClick={submit}>
@@ -192,7 +197,7 @@ function ExamRunner(props: { exam: ExamState; busy: boolean; onFinish: (a: Recor
         {exam.items.map((x, k) => (
           <button
             key={x.id}
-            className={`exam-dot ${k === i ? 'on' : ''} ${answers[x.id] !== undefined && answers[x.id] !== '' ? 'done' : ''} ${flags[x.id] ? 'flag' : ''}`}
+            className={`exam-dot ${x.testlet ? 'tl' : ''} ${x.testlet && x.testlet !== exam.items[k - 1]?.testlet ? 'tl-start' : ''} ${k === i ? 'on' : ''} ${answers[x.id] !== undefined && answers[x.id] !== '' ? 'done' : ''} ${flags[x.id] ? 'flag' : ''}`}
             onClick={() => go(k)}
             title={`Question ${k + 1}`}
           >
@@ -328,7 +333,10 @@ function ExamResults(props: { exam: ExamState; result: ExamResult; onClose: () =
         </div>
         {list.map((r, k) => (
           <div key={r.id + k} className={`exam-review-item ${r.correct ? 'right' : 'wrong'}`}>
-            <div className="muted small">{r.moduleTitle}</div>
+            <div className="muted small">
+              {r.moduleTitle}
+              {r.testlet && ` · scenario, part ${r.testlet.step} of ${r.testlet.of}`}
+            </div>
             <div className="exam-prompt md">{md(r.prompt)}</div>
             <div className="exam-answers">
               <span className={r.correct ? 'good' : 'bad'}>Your answer: {r.given === undefined || r.given === '' ? '(none)' : String(r.given)}</span>

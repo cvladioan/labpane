@@ -134,6 +134,9 @@ export interface ExamItemView {
   options?: string[];
   lefts?: string[];
   kind?: string;
+  step?: number;
+  of?: number;
+  testlet?: string; // set on every step of a scenario with several linked questions
   module: string;
   moduleTitle: string;
   domain: string;
@@ -146,7 +149,7 @@ export interface ExamResult {
   target: number;
   domains: ExamDomainResult[];
   weakest: { module: string; title: string; correct: number; total: number; pct: number }[];
-  review: { id: string; prompt: string; options?: string[]; given?: string | number; expected: string; correct: boolean; explain?: string; module: string; moduleTitle: string; domain: string }[];
+  review: { id: string; prompt: string; options?: string[]; given?: string | number; expected: string; correct: boolean; explain?: string; testlet?: { step: number; of: number }; module: string; moduleTitle: string; domain: string }[];
 }
 export interface ExamState {
   id: string;
