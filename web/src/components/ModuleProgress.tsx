@@ -72,6 +72,34 @@ export function ModuleProgress(props: { sessionId: string; module: string; refre
         </div>
       </div>
 
+      <h4>Path to mastery</h4>
+      <ol className="mp-path" aria-label="Three steps to master this module">
+        {(() => {
+          const today = new Date().toISOString().slice(0, 10);
+          const c = s.check;
+          const early = c ? today < c.due : true;
+          const steps = [
+            { ok: done >= s.target, title: 'Answer every item right once', note: `${done}/${s.target} items` },
+            { ok: s.learned, title: '85% on your last 20 answers', note: s.recent === null ? 'no answers yet' : `${pct(s.recent)} now` },
+            {
+              ok: !!c?.passed,
+              title: '3-day check: 10 mixed answers, 80% right',
+              note: !c ? '–' : c.passed ? `passed (${pct(c.recent)})` : early ? `opens ${c.due}${s.attempts ? '' : ' (3 days after your first answer)'}` : `${c.done}/10 answers${c.recent !== null ? ` · ${pct(c.recent)}` : ''}`,
+            },
+          ];
+          return steps.map((st, k) => (
+            <li key={k} className={`mp-step ${st.ok ? 'ok' : ''}`}>
+              <span className="mp-sn">{st.ok ? '✓' : k + 1}</span>
+              <span>
+                {st.title}
+                <span className="muted small"> · {st.note}</span>
+              </span>
+            </li>
+          ));
+        })()}
+      </ol>
+      <p className="muted small mp-why">The 3-day check is there because getting it right today is not the same as remembering it next week: answers from 3 or more days after you started this module count.</p>
+
       <h4>Level ladder</h4>
       <ol className="mp-ladder">
         {s.levels
