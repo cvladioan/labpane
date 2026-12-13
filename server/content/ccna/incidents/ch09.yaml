@@ -53,7 +53,7 @@ incidents:
     **From:** Nadia (branch office)
     **Subject:** VPN down since the branch router was replaced
 
-    The branch router was swapped on Saturday and the config was restored from the old box with a few lines edited by hand. The branch server (192.168.50.20) used to be reachable from HQ over the tunnel, now it is not, and the branch cannot reach the HQ LAN (192.168.10.0/24) either. The tunnel interface shows up/up on both routers. The branch can still browse the internet through the ISP without any problem.
+    The branch router was swapped on Saturday and its configuration was rebuilt from the backup of the old box. The branch server (192.168.50.20) used to be reachable from HQ over the tunnel, now it is not, and the branch cannot reach the HQ LAN (192.168.10.0/24) either. The tunnel interface shows up/up on both routers. The branch can still browse the internet through the ISP without any problem.
   baseCheck: false
   config:
     HQ:
@@ -73,13 +73,13 @@ incidents:
   checks:
   - {node: PC1, command: ping 192.168.50.20, expect: 'Received = [1-4]', label: HQ PC reaches the branch server}
   - {node: BR, command: ping 172.16.0.1, expect: 'Success rate is [1-9]', label: The branch reaches the HQ tunnel address}
-  - {node: BR, command: show interfaces tunnel0, expect: 'source 198\.51\.100\.1 \(', label: The tunnel is sourced from the branch public address}
+  - {node: BR, command: show interfaces tunnel0, expect: 'Tunnel source 198\.51\.100\.1[ ,]', label: The tunnel is sourced from the branch public address}
   - {node: BR, command: show interfaces tunnel0, expect: 'destination 203\.0\.113\.1\s*$', label: The tunnel still points at the HQ public address}
   hints:
   - Each side builds its GRE packets from its own tunnel source and only accepts packets whose source equals the tunnel destination it has configured. Compare the two ends.
   - '`show interfaces tunnel0` on BR and HQ: which address is each end using as the outer source? The far end expects it to be the address in its own `tunnel destination`.'
   - 'BR uses g0/0 (the server LAN, 192.168.50.1) as the tunnel source instead of the public interface g0/1 (198.51.100.1). Change `tunnel source g0/1` under `interface tunnel0` on BR.'
-  cause: BR's Tunnel0 takes its outer source address from g0/0, the inside LAN interface (192.168.50.1), instead of the internet-facing g0/1 (198.51.100.1). The tunnel is up/up because g0/0 is up, but HQ is configured to talk to 198.51.100.1 and drops GRE that arrives from 192.168.50.1, while HQ's own GRE packets arrive at BR addressed to 198.51.100.1, which is not the address of the tunnel source there, so BR drops them too. The ISP never sees the private source as a problem for plain forwarding, which is why ordinary internet traffic from the branch (NATted or default-routed on its own) is unaffected.
+  cause: BR's Tunnel0 takes its outer source address from g0/0, the inside LAN interface (192.168.50.1), instead of the internet-facing g0/1 (198.51.100.1). The tunnel is up/up because g0/0 is up, but HQ is configured to talk to 198.51.100.1 and drops GRE that arrives from 192.168.50.1, while HQ's own GRE packets arrive at BR addressed to 198.51.100.1, which is not the address of the tunnel source there, so BR drops them too. On top of that, BR's GRE packets leave with the private source 192.168.50.1, which the ISP is likely to drop (RFC 1918 source, anti-spoofing filters). Ordinary internet traffic from the branch is unaffected because it is sourced from g0/1 or NATted.
   find: Start with `show interfaces tunnel0` on both ends. The line "Tunnel source x (interface), destination y" on each router must mirror the other (BR source = HQ destination). Here BR reports a source of 192.168.50.1 (GigabitEthernet0/0). A walk of a ping from the HQ PC shows the GRE reply reaching HQ with a source that no local tunnel expects.
   solution:
     BR: [configure terminal, interface tunnel0, tunnel source g0/1, end]
@@ -124,6 +124,7 @@ incidents:
   - {node: PC1, command: 'curl http://192.168.50.20', expect: It works, label: HQ PC opens the branch web page}
   - {node: HQ, command: show ip interface g0/1, expect: 'Inbound  access list is FROM-INTERNET', label: The inbound filter is still applied to the internet link}
   - {node: HQ, command: show access-lists, expect: 'permit (ip|gre) any any', absent: true, label: The filter was not opened to every address}
+  - {node: HQ, command: show access-lists, expect: 'permit ip ', absent: true, label: No blanket IP permit was added}
   hints:
   - Ping to 198.51.100.1 works but traffic through the tunnel does not. What IP protocol number does a GRE tunnel use, and which line of the new filter could match it?
   - '`show access-lists` on HQ: the list allows TCP established, ICMP and UDP 53, and nothing else. GRE is neither TCP nor UDP (it is IP protocol 47), so the implicit deny at the end drops it. The branch''s GRE packets arrive inbound on g0/1.'
@@ -136,15 +137,15 @@ incidents:
 - id: gre-recursive-route
   module: ch09-vpn
   title: Tunnel flaps as soon as the monitoring route goes in
-  level: hard
-  minutes: 30
+  level: medium
+  minutes: 20
   lab: gre-lab
   start: HQ
   ticket: |
     **From:** Marcus (NOC)
     **Subject:** HQ-branch VPN keeps dropping since the monitoring change
 
-    The HQ-branch GRE tunnel worked all week. This afternoon we added a static route on HQ so the monitoring system would reach the branch router "through the VPN", and since then the HQ PC (192.168.10.10) cannot reach the branch server (192.168.50.20), and our monitoring graph shows Tunnel0 bouncing. HQ can still ping its own tunnel address and the ISP next hop. The branch side has not been touched. The change was `ip route 198.51.100.0 255.255.255.252 172.16.0.2`.
+    The HQ-branch GRE tunnel worked all week. This afternoon we added a static route on HQ so the monitoring system would reach the branch router "through the VPN", and since then the HQ PC (192.168.10.10) cannot reach the branch server (192.168.50.20), and our monitoring graph shows Tunnel0 bouncing. HQ can still ping its own tunnel address and the ISP next hop. The branch side has not been touched. The change was a static route for the branch router's public network pointing at the tunnel.
   baseCheck: false
   config:
     HQ:
@@ -170,7 +171,7 @@ incidents:
   hints:
   - A tunnel needs a route to its own destination, and that route must not use the tunnel. Which route covers 198.51.100.1 on HQ, and which interface does it point at?
   - '`show ip route 198.51.100.1` on HQ: the most specific route wins over the default route. Does it go out g0/1 to the ISP or into Tunnel0?'
-  - 'The /30 added for monitoring is more specific than the default route and points into the tunnel, so the tunnel destination is reached through the tunnel itself. Remove it: `no ip route 198.51.100.0 255.255.255.252 172.16.0.2`. Monitoring traffic that needs the branch addresses behind the tunnel can use the branch LAN route that already exists.'
+  - 'The /30 added for monitoring is more specific than the default route and points into the tunnel, so the tunnel destination is reached through the tunnel itself. Remove it: `no ip route 198.51.100.0 255.255.255.252 172.16.0.2`. Monitor the branch router on its tunnel address 172.16.0.2 or its LAN address instead.'
   cause: The new static route sends 198.51.100.0/30, which contains the tunnel destination 198.51.100.1, to the far tunnel address. The route is more specific than the default route, so the outer GRE packets would have to enter Tunnel0 to leave HQ. The tunnel needs the destination to be reachable by a path other than itself, so as soon as it resolves through the tunnel, IOS logs a recursive routing error and takes the tunnel down (%TUN-5-RECURDOWN), the route to 172.16.0.2 disappears with it, the tunnel comes up again, and the cycle repeats. While it is down, no traffic crosses.
   find: 'On real gear the log says "Tunnel0 temporarily disabled due to recursive routing" (%TUN-5-RECURDOWN), which names the problem; either way `show ip route 198.51.100.1` shows the next hop for the tunnel destination; if it points at Tunnel0 or the far tunnel IP, that is the loop. `show ip route` and `show running-config | include ip route` then show the offending route, added in the last change. The rule: the underlay (the path to the tunnel destination) and the overlay (the routes through the tunnel) must never overlap.'
   solution:
@@ -289,6 +290,7 @@ incidents:
   - {node: PC2, command: ping 192.168.99.11, expect: 'Received = [1-4]', label: ENG reaches the switch management address again}
   - {node: PC2, command: ping 192.168.10.11, expect: 'Received = 0', label: ENG is still kept out of SALES}
   - {node: PC2, command: ping 10.2.2.10, expect: 'Received = [1-4]', label: ENG still reaches the server}
+  - {node: PC2, command: ping 192.168.20.1, expect: 'Received = [1-4]', label: ENG reaches its own gateway again}
   - {node: PC1, command: ping 192.168.99.11, expect: 'Received = [1-4]', label: SALES reaches the management network as before}
   - {node: R1, command: show ip interface g0/0.20, expect: 'Inbound  access list is ENG-IN', label: The ACL is still applied on the ENG subinterface}
   - {node: R1, command: show access-lists, expect: 'permit ip any any', label: The ACL still ends with a permit for everything else}
@@ -296,7 +298,7 @@ incidents:
   - ENG is blocked from SALES as asked, but also from something it should reach. Which destination range does the deny line actually cover?
   - '`show access-lists` on R1: read the destination wildcard of the deny line and work out the first and last address it matches. Compare it with 192.168.10.0/24.'
   - 'The destination is written 192.168.10.0 0.0.255.255, so it matches every 192.168.x.x host, including MGMT (192.168.99.0/24). A /24 needs the wildcard 0.0.0.255. Replace the line, keeping it above the permit: `no deny ...` the old one, then `5 deny ip 192.168.20.0 0.0.0.255 192.168.10.0 0.0.0.255`.'
-  cause: The deny line uses the wildcard 0.0.255.255 on the destination instead of 0.0.0.255. A wildcard bit of 1 means "don't care", so the line matches 192.168.0.0 through 192.168.255.255, not just the SALES /24. Every packet from ENG to any 192.168.x.x network, including the MGMT VLAN 99 where the switches live, is dropped. The server (10.2.2.0/24) is outside the range, which is why it still works.
+  cause: The deny line uses the wildcard 0.0.255.255 on the destination instead of 0.0.0.255. A wildcard bit of 1 means "don't care", so the line matches 192.168.0.0 through 192.168.255.255, not just the SALES /24. Every packet from ENG to any 192.168.x.x network, including the MGMT VLAN 99 where the switches live, is dropped, and so are pings from ENG to its own gateway 192.168.20.1, which is also a 192.168.x.x address. The server (10.2.2.0/24) is outside the range, which is why it still works.
   find: '`show access-lists` shows the deny counter growing for a ping from PC2 to 192.168.99.11 although the destination is not in SALES. Work out the range of `192.168.10.0 0.0.255.255` (the third and fourth octets are free), compare it with the subnet you meant, and fix the wildcard. Remember to keep the deny above the `permit ip any any`.'
   solution:
     R1: [configure terminal, ip access-list extended ENG-IN, no deny ip 192.168.20.0 0.0.0.255 192.168.10.0 0.0.255.255, 5 deny ip 192.168.20.0 0.0.0.255 192.168.10.0 0.0.0.255, end]
@@ -330,7 +332,7 @@ incidents:
   - {node: R1, command: show ip interface g0/0.20, expect: 'Inbound  access list is ENG-IN', label: The filter is still applied inbound on the ENG gateway}
   hints:
   - DNS (UDP) gets through and the web (TCP) does not. Compare the two permit lines, looking at which side of the line each address and port is on.
-  - '`show access-lists` on R1: after a curl from PC2, which lines have matches? Remember the ACL sits inbound on the ENG interface, so it sees packets as they come from the PCs: source is the PC, destination is the server and the web port.'
+  - '`show access-lists` on R1: after a curl from PC2, which lines have matches? Remember the ACL sits inbound on the ENG interface, so it sees packets as they come from the PCs.'
   - 'The web line is `permit tcp host 10.2.2.10 192.168.20.0 0.0.0.255 eq www`: source and destination are swapped, so it permits packets from the server to port 80 on the PCs. Remove it and add `permit tcp 192.168.20.0 0.0.0.255 host 10.2.2.10 eq www`.'
   cause: The web line has source and destination in the wrong order. The ACL is inbound on g0/0.20, so it sees the PC''s request (source 192.168.20.x, destination 10.2.2.10, TCP port 80). The line permits source 10.2.2.10 to destination 192.168.20.0/24 port 80, which can only match a packet the server sends to port 80 of a PC, and no such traffic exists. The SYN from the PC matches nothing and hits the implicit deny. The DNS line is written in the right order, which is why names resolve.
   find: 'Names resolve and the page does not, so the filter allows UDP 53 but not TCP 80. `show access-lists` shows matches on the DNS line and none on the web line while PC2 keeps retrying. Read it as the router does: source first, then destination, then the port that belongs to the destination. A walk of a curl from PC2 shows the SYN stopping at the inbound ACL on g0/0.20.'
@@ -385,7 +387,7 @@ incidents:
     **From:** Dan (Engineering, switch admin)
     **Subject:** Locked out of SW1 after the management ACL went in
 
-    Security restricted SSH to SW1 (192.168.99.11) to the admin workstations in Engineering (192.168.20.0/24) with an access list on the vty lines. Since then my SSH from PC2 is refused. A Sales colleague told me yesterday, as a joke, that he could log in to the switch login prompt from PC1 (192.168.10.11), which should not be possible. Pings to the switch work from both. The local account and SSH settings were not touched.
+    Security restricted SSH to SW1 (192.168.99.11) to the admin workstations in Engineering (192.168.20.0/24) with an access list on the vty lines. Since then my SSH from PC2 is refused. Security tested from PC1 in Sales (192.168.10.11) and could still reach the switch login prompt, which should not be possible. Pings to the switch work from both. The local account and SSH settings were not touched.
   baseCheck: false
   config:
     SW1:
@@ -415,15 +417,15 @@ incidents:
 - id: local-username-typo
   module: ch09-access
   title: Admin account rejected on one switch only
-  level: medium
-  minutes: 15
+  level: easy
+  minutes: 10
   lab: campus
   start: SW1
   ticket: |
     **From:** Dan (Engineering, switch admin)
     **Subject:** SSH to SW1 asks for a password and then says authentication failed
 
-    SW1 (192.168.99.11) was rebuilt on Friday after a hardware swap. SSH now connects from my PC (PC2), shows the login prompt, and then rejects my admin account with "Authentication failed". The same account and password work on SW2 (192.168.99.12). The password is certainly right, I tried it three times and then pasted it from the password manager.
+    SW1 (192.168.99.11) was rebuilt on Friday after a hardware swap. SSH now connects from my PC (PC2), shows the login prompt, and then rejects my admin account with "Authentication failed". The same account and password work on SW2 (192.168.99.12). The password (the shared admin password, Lab2024pw) is certainly right, I tried it three times and then pasted it from the password manager.
   baseCheck: false
   config:
     SW1:
@@ -459,8 +461,8 @@ incidents:
 - id: aaa-tacacs-no-local-fallback
   module: ch09-access
   title: Everyone locked out of SW1 after the AAA rollout
-  level: hard
-  minutes: 30
+  level: medium
+  minutes: 20
   lab: campus
   start: SW1
   ticket: |
@@ -481,7 +483,7 @@ incidents:
     - exit
   checks:
   - {node: PC2, command: ssh -l admin 192.168.99.11, expect: 'as admin: accepted', label: The local admin account can SSH to SW1 again}
-  - {node: SW1, command: show running-config, expect: 'aaa authentication login default group tacacs\+ local', label: TACACS+ is still the first method, with a local fallback}
+  - {node: SW1, command: show running-config, expect: 'aaa authentication login \S+ group tacacs\+ local', label: TACACS+ is still the first method, with a local fallback}
   - {node: SW1, command: show running-config, expect: '^aaa new-model', label: AAA is still enabled}
   hints:
   - The user exists locally and the connection works, but authentication fails. With AAA enabled, who decides which user database is consulted?

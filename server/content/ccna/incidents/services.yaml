@@ -22,7 +22,7 @@ incidents:
   - {node: PC3, command: ping 10.2.2.10, expect: 'Received = [1-4]', label: PC3 reaches the server}
   - {node: PC3, command: 'curl http://www.corp.local', expect: It works, label: PC3 opens the intranet}
   - {node: PC4, command: ping 10.2.2.10, expect: 'Received = [1-4]', label: Engineering (PC4) still works}
-  - {node: R1, command: show running-config, expect: 'ip dhcp pool SALES[\s\S]*?default-router 192\.168\.10\.1\s*$[\s\S]*?ip dhcp pool ENG', label: The SALES pool itself was corrected, not a static address on the PC}
+  - {node: R1, command: show running-config, expect: 'ip dhcp pool SALES[\s\S]*?default-router 192\.168\.10\.1\s*$', label: The SALES pool itself was corrected, not a static address on the PC}
   hints:
   - The PC has an address, so DHCP worked and Layer 2 is fine, and it still talks to a neighbour in the same subnet. What does a PC need in addition to address and mask to leave its own subnet?
   - 'On PC3 run `ipconfig /all` and look at the default gateway. Then ask: is any device actually using that address? Compare it with the router interface of VLAN 10 (`show ip interface brief` on R1).'
@@ -46,7 +46,7 @@ incidents:
 
     Dave in Engineering (PC2, fixed address 192.168.20.21) had his docking station replaced and re-typed his network settings by hand. Since then he can open the intranet (www.corp.local) and the file server fine, but he cannot ping Maria's PC (192.168.10.11) or the switch management addresses (192.168.99.x), and the Sales people say they cannot reach his PC either. PC4 next to him (also Engineering) can reach everything.
 
-    Note: the gateway of the ENG VLAN is hardened and answers no ARP on behalf of other subnets (proxy ARP is off).
+    Network team: the gateway of the ENG VLAN is hardened and answers no ARP on behalf of other subnets (proxy ARP is off).
   hosts:
     PC2: {mask: 255.255.0.0}
   config:
@@ -92,12 +92,12 @@ incidents:
   - {node: PC4, command: 'curl http://www.corp.local', expect: It works, label: ENG (PC4) opens the intranet}
   - {node: PC2, command: ping 192.168.10.11, expect: 'Received = 0', label: ENG still cannot reach SALES}
   - {node: PC1, command: ping 10.2.2.10, expect: 'Received = [1-4]', label: SALES still reaches the server}
-  - {node: R1, command: show ip interface g0/0.10, expect: 'Outgoing access list is (?!not set)\S', label: The filter is still applied, on the SALES side}
-  - {node: R1, command: show ip interface g0/0.20, expect: 'Inbound  access list is not set', label: The ENG interface is no longer filtered inbound}
+  - {node: R1, command: show access-lists, expect: deny, label: A deny filter still exists}
+  - {node: PC2, command: ping 192.168.20.1, expect: 'Received = [1-4]', label: ENG reaches its own gateway}
   hints:
   - The ACL does what it says, it is the place where it was applied that hurts. Which traffic does the ACL see where it is attached, and which traffic should it see?
-  - '`show ip interface g0/0.20` and `show access-lists` on R1: on which interface and in which direction is ACL 10 applied, and how many packets does the deny line match? Remember the rule of thumb: a standard ACL filters on the source only, so place it as close to the destination as possible.'
-  - 'ACL 10 is applied inbound on g0/0.20, where it drops everything coming from ENG, to every destination. Remove it there (`no ip access-group 10 in`) and apply it outbound toward SALES: `interface g0/0.10`, `ip access-group 10 out`.'
+  - '`show ip interface g0/0.20` and `show access-lists` on R1: on which interface and in which direction is the ACL applied, and how many packets does the deny line match?'
+  - 'ACL 10 is applied inbound on g0/0.20, where it drops everything coming from ENG, to every destination. A standard ACL sees only the source, so it belongs as close to the destination as possible. Remove it there (`no ip access-group 10 in`) and apply it outbound toward SALES: `interface g0/0.10`, `ip access-group 10 out`.'
   cause: Standard ACL 10 (deny 192.168.20.0/24, permit any) is applied inbound on the ENG gateway subinterface g0/0.20. A standard ACL can only match the source, so on that interface it drops every packet from ENG, including those for the server and for R1 itself. It should be placed as close to the destination as possible, outbound on the SALES subinterface g0/0.10, where only ENG traffic going into SALES is dropped.
   find: '`show ip interface g0/0.20` shows the inbound ACL, and `show access-lists` shows the match counter of the deny line growing with every ping from PC2. A walk of a ping from PC2 to 10.2.2.10 stops at R1 with the ACL as the reason. Reading the ACL tells you it cannot tell destinations apart (standard ACL, source only), so the filter has to sit on the interface toward the protected network.'
   solution:
@@ -124,7 +124,7 @@ incidents:
   - {node: PC1, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: HQ users (PC1) reach the internet}
   - {node: PC2, command: 'curl http://www.example.com', expect: It works, label: HQ users (PC2) open www.example.com}
   - {node: PC3, command: ping 8.8.8.8, expect: 'Received = [1-4]', label: The branch (PC3) still reaches the internet}
-  - {node: HQ, command: show ip nat statistics, expect: 'Outside interfaces:\s+GigabitEthernet0/1\s+Inside interfaces:\s+GigabitEthernet0/0', label: Only G0/1 (to the ISP) is the outside interface}
+  - {node: HQ, command: show ip nat statistics, expect: 'Outside interfaces:\s+GigabitEthernet0/1\s+Inside interfaces:\s+(GigabitEthernet0/[02],?\s*){2}', label: Only G0/1 (to the ISP) is the outside interface, G0/0 and G0/2 are inside}
   hints:
   - The ISP sees our traffic but does not answer. What must the ISP see as the source address of packets coming from private LANs?
   - '`show ip nat statistics` and `show ip nat translations` on HQ: which interfaces are listed as inside and outside, and are there translations for 192.168.1.x?'
@@ -137,8 +137,8 @@ incidents:
 - id: acl-blocks-dns-replies
   module: ch09-acl
   title: Websites work by IP address but not by name
-  level: hard
-  minutes: 25
+  level: medium
+  minutes: 20
   lab: wan
   start: HQ
   ticket: |
@@ -160,7 +160,7 @@ incidents:
   - {node: PC1, command: 'curl http://www.example.com', expect: It works, label: PC1 opens www.example.com by name}
   - {node: PC3, command: 'curl http://www.example.com', expect: It works, label: The branch (PC3) opens www.example.com by name}
   - {node: HQ, command: show ip interface g0/1, expect: 'Inbound  access list is FROM-INTERNET', label: The inbound filter is still applied to the internet link}
-  - {node: HQ, command: show access-lists, expect: 'permit (ip|udp|tcp) any any\s*(\(\d+ matches?\))?\s*$', absent: true, label: The filter was not simply opened to everything}
+  - {node: HQ, command: show access-lists, expect: 'permit (ip|udp|tcp) any any(?!\s+established)', absent: true, label: The filter was not opened to all UDP, TCP or IP traffic}
   hints:
   - Names fail but addresses work, so the data path is fine. What protocol and transport does a name lookup use, and which direction does its answer travel in?
   - '`show access-lists` on HQ: look at which lines match and what is missing. The DNS request goes out and the server answers back in through the filter you applied on g0/1.'

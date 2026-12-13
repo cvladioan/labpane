@@ -3,8 +3,8 @@ incidents:
 - id: cli-unsaved-readdress
   module: ch01-cli
   title: Servers unreachable after the power cut
-  level: hard
-  minutes: 30
+  level: medium
+  minutes: 15
   lab: basics-lab
   start: R1
   ticket: |
@@ -29,15 +29,15 @@ incidents:
   - {node: PC1, command: ping 172.16.0.10, expect: 'Received = [1-4]', label: PC1 reaches SRV}
   - {node: R1, command: show running-config interface g0/1, expect: 'ip address 172\.16\.0\.1 255\.255\.255\.0', label: R1 g0/1 is back on the server subnet}
   - {node: R1, command: show startup-config, expect: 'ip address 172\.16\.0\.1 255\.255\.255\.0', label: The saved configuration holds the new server address}
-  - {node: R1, command: show startup-config, expect: '172\.16\.1\.1', absent: true, label: The saved configuration no longer holds the old subnet}
+  - {node: R1, command: show startup-config, expect: '172\.16\.1\.1\s+255', absent: true, label: The saved configuration no longer holds the old subnet}
   hints:
-  - The router did not lose its mind, it started again. Ask which of its two configurations it loads when it boots, and whether anyone ever wrote the change to that one.
+  - Nothing is broken in the cabling. A power cut only clears what lives in RAM. What did this router remember from before Tuesday?
   - '`show ip interface brief` on R1 and compare g0/1 with the subnet SRV is really in. Then `show startup-config`: what does it say for g0/1?'
   - R1 came back with the old g0/1 address 172.16.1.1 because the change from Tuesday was only in the running config. Set `ip address 172.16.0.1 255.255.255.0` on g0/1 and then run `copy running-config startup-config`; without the save the next reload brings the fault back.
   cause: >-
     Marcus changed g0/1 on R1 to 172.16.0.1/24 at the console but never ran `copy running-config startup-config`. The change lived only in RAM (the running config), so it worked for three days. The power cut made R1 reboot and load the startup config from NVRAM, which still had the old 172.16.1.1/24 address. R1's LAN side (192.168.1.1) was saved earlier, which is why the PCs still reach their gateway, but SRV (172.16.0.10) is now in a different subnet from R1's g0/1, so R1 never ARPs for it and no route to it exists.
   find: >-
-    The PCs reach 192.168.1.1, so the router is up and the problem is behind it. `show ip interface brief` on R1 shows g0/1 with 172.16.1.1 while SRV is 172.16.0.10, and `show ip arp` has no entry for SRV. Nobody changed anything today, so ask what changed on its own: `show version` shows a short uptime, which means a reload. A reload restores the startup config, so `show startup-config` has the old address too, and no unsaved change is left to compare with. The lesson is to correct the address and then save with `copy running-config startup-config`, and to verify with `show startup-config` rather than trusting what worked before the reboot.
+    The PCs reach 192.168.1.1, so the router is up and the problem is behind it. `show ip interface brief` on R1 shows g0/1 with 172.16.1.1 while SRV is 172.16.0.10, and `show ip arp` has no entry for SRV. Nobody changed anything today, so ask what changed on its own: `show logging` or `show version` on real gear gives the restart reason and a short uptime. A reload restores the startup config, so `show running-config` and `show startup-config` both show the OLD address and agree with each other, which means the Tuesday change was never saved. The lesson is to correct the address and then save with `copy running-config startup-config`, and to verify with `show startup-config` rather than trusting what worked before the reboot.
   solution:
     R1: [configure terminal, interface g0/1, ip address 172.16.0.1 255.255.255.0, end, copy running-config startup-config]
   walk: {from: PC1, to: 172.16.0.10}
@@ -81,8 +81,8 @@ incidents:
 - id: cli-duplicate-hostname
   module: ch01-cli
   title: Backup job sees two switches called SW1
-  level: medium
-  minutes: 15
+  level: easy
+  minutes: 10
   lab: basics-lab
   start: SW2
   ticket: |
@@ -120,7 +120,7 @@ incidents:
     **From:** Sam (Field engineer)
     **Subject:** Cut-over finished but the office has no network
 
-    I re-did the interface blocks on R1 during tonight's window: users on one port, the server rack on the other. IOS accepted everything without an error, and both interfaces show up/up. But since then none of the office PCs can ping their gateway 192.168.1.1, SRV cannot ping its gateway 172.16.0.1, and PC1 to PC3 can still talk to each other. I have not touched the switches or any cable.
+    I removed the old addresses on R1 during tonight's window and pasted the new blocks, users on g0/0 and the server rack on g0/1. IOS accepted everything without an error, and both interfaces show up/up. But since then none of the office PCs can ping their gateway 192.168.1.1, SRV cannot ping its gateway 172.16.0.1, and PC1 to PC3 can still talk to each other. I have not touched the switches or any cable.
   config:
     R1:
     - interface g0/0
@@ -138,12 +138,12 @@ incidents:
   - {node: R1, command: show ip interface brief, expect: 'GigabitEthernet0/1\s+172\.16\.0\.1\s+YES manual up\s+up', label: G0/1 (servers) has the 172.16.0.1 address}
   hints:
   - The interfaces are up/up, so layer 1 is fine. Check that each interface has the address that belongs to the network it is cabled to.
-  - '`show ip interface brief` on R1. Which interface faces the users switch (see `show cdp neighbors`) and which faces SRV? Compare with the addresses.'
+  - '`show ip interface brief` on R1, and `show cdp neighbors` (Gig 0/0 should face SW1). The server LAN is the other port. Compare with the addresses.'
   - The two addresses are on the wrong interfaces. Remove both with `no ip address` first (IOS will not let two interfaces overlap), then put 192.168.1.1/24 on g0/0 and 172.16.0.1/24 on g0/1.
   cause: >-
     The two interface blocks were typed under the wrong interface headings, so g0/0 (cabled to the user switch) carries 172.16.0.1/24 and g0/1 (cabled to SRV) carries 192.168.1.1/24. Both interfaces are up/up because the cables are fine, but each router address is on a LAN where nothing else uses that subnet. The PCs ARP for 192.168.1.1 and nobody answers, and SRV ARPs for 172.16.0.1 with the same result.
   find: >-
-    Up/up means layers 1 and 2 are fine, so read layer 3. `show ip interface brief` on R1 shows g0/0 = 172.16.0.1 and g0/1 = 192.168.1.1. `show cdp neighbors` tells which interface faces which neighbour (Gig 0/0 to SW1, Gig 0/1 to the server). `arp -a` on PC1 has no entry for 192.168.1.1. A walk of a ping from PC1 to the server shows the ARP request for the gateway going unanswered. Always read the prompt (`R1(config-if)#`) and the interface name before pasting an address.
+    Up/up means layers 1 and 2 are fine, so read layer 3. `show ip interface brief` on R1 shows g0/0 = 172.16.0.1 and g0/1 = 192.168.1.1. `show cdp neighbors` shows Gig 0/0 facing SW1 (the office switch), so the other port is the server LAN (SRV is a host and never appears in CDP). `arp -a` on PC1 has no entry for 192.168.1.1. A walk of a ping from PC1 to the server shows the ARP request for the gateway going unanswered. Always read the prompt (`R1(config-if)#`) and the interface name before pasting an address.
   solution:
     R1: [configure terminal, interface g0/0, no ip address, interface g0/1, no ip address, interface g0/0, ip address 192.168.1.1 255.255.255.0, interface g0/1, ip address 172.16.0.1 255.255.255.0, end]
   walk: {from: PC1, to: 172.16.0.10}
@@ -202,7 +202,7 @@ incidents:
   - {node: PC1, command: ipconfig /all, expect: 'DHCP Enabled[ .]*: No', label: PC1 keeps its static settings}
   hints:
   - Local traffic works and only off-subnet traffic fails, so look at what PC1 uses to leave its subnet.
-  - '`ipconfig /all` on PC1, then `arp -a` after a failed ping: whose MAC address is in the cache for the gateway, and whose is it really (`ipconfig /all` on PC2)?'
+  - '`ipconfig /all` on PC1 shows the gateway it uses. Then do a walk of a ping to SRV: which destination MAC does the frame carry, and whose is it (`ipconfig /all` on PC2 and on R1)?'
   - PC1's default gateway is 192.168.1.12, which is PC2, not the router. Set the static address again with the right gateway, `ipconfig 192.168.1.11 255.255.255.0 192.168.1.1`.
   cause: >-
     The default gateway on PC1 was typed as 192.168.1.12 (PC2) instead of 192.168.1.1. For an off-subnet destination PC1 puts the gateway's MAC in the frame, so it ARPs for 192.168.1.12 and sends every frame for SRV to PC2's MAC with SRV's IP inside. PC2 is not a router and drops the packet. Local destinations are unaffected, which is why the rest of the office still works.
@@ -238,9 +238,9 @@ incidents:
   - '`show ip arp` on R1 and compare the hardware address next to 172.16.0.10 with `ipconfig /all` on SRV.'
   - R1 still has the old card's MAC in its ARP cache (it lives 4 hours). Clear it with `clear arp-cache` on R1 and let it ARP again.
   cause: >-
-    ARP maps IP addresses to MAC addresses, and R1 had cached SRV's old MAC (up to 4 hours by default). The new network card has a different MAC, so R1 keeps addressing frames for 172.16.0.10 to a MAC that no longer exists on the segment. The switch has no port for that MAC and floods the frames, but no one accepts them. SRV itself is fine and answers anything that reaches it.
+    ARP maps IP addresses to MAC addresses, and R1 had cached SRV's old MAC (up to 4 hours by default). The new network card has a different MAC, so R1 keeps addressing frames for 172.16.0.10 to a MAC that no longer exists on the segment. The switch delivers (or floods) those frames, but the new card has a different MAC and ignores them. SRV itself is fine and answers anything that reaches it.
   find: >-
-    A swapped card means a changed MAC. `show ip arp` on R1 shows 172.16.0.10 with the old hardware address; `ipconfig /all` on SRV shows a different Physical Address. `show mac address-table` on SW1 does not list the old MAC, and a walk of a ping from PC1 to SRV shows R1 sending to the old MAC. `clear arp-cache` on R1 forces a new ARP exchange. On real hardware the server often fixes it by itself as soon as it sends anything (a gratuitous ARP or an ARP request from the new MAC refreshes the entry), so a silent server can stay unreachable until the entry ages out.
+    A swapped card means a changed MAC. `show ip arp` on R1 shows 172.16.0.10 with the old hardware address; `ipconfig /all` on SRV shows a different Physical Address. A walk of a ping from PC1 to SRV shows R1 sending to the old MAC. `clear arp-cache` on R1 forces a new ARP exchange. On real hardware the server often fixes it by itself as soon as it sends anything (a gratuitous ARP or an ARP request from the new MAC refreshes the entry), so a silent server can stay unreachable until the entry ages out.
   solution:
     R1: [clear arp-cache]
   walk: {from: PC1, to: 172.16.0.10}
@@ -256,7 +256,7 @@ incidents:
     **From:** Lena (Office manager)
     **Subject:** PC1 and PC2 keep taking turns
 
-    Our two reception PCs were built from the same disk image on Monday. Since then PC1 (192.168.1.11) and PC2 (192.168.1.12) behave strangely: when one of them is online the other one cannot reach the server or anything else, and a restart of one makes the other drop. PC3 is fine. The IP addresses are different on both machines, I checked twice. IT swapped the cable on PC1, no change.
+    Our two reception PCs are cloned virtual machines, built from the same image on Monday. Since then PC1 (192.168.1.11) and PC2 (192.168.1.12) behave strangely: when one of them is online the other one cannot reach the server or anything else, and a restart of one makes the other drop. PC3 is fine. The IP addresses are different on both machines, I checked twice. IT swapped the cable on PC1, no change.
   run:
   - [PC2, macaddress 0050.060f.1401]
   - [PC2, ping 192.168.1.1 -n 1]
@@ -264,15 +264,15 @@ incidents:
   checks:
   - {node: PC1, command: ping 172.16.0.10, expect: 'Received = [1-4]', label: PC1 reaches SRV}
   - {node: PC2, command: ping 172.16.0.10, expect: 'Received = [1-4]', label: PC2 reaches SRV}
-  - {node: SW1, command: show mac address-table dynamic, expect: '0050\.060f\.1401\s+DYNAMIC\s+Fa0/1', label: PC1's MAC address is learned on Fa0/1}
-  - {node: SW1, command: show mac address-table dynamic, expect: '0050\.060f\.1401\s+DYNAMIC\s+Fa0/2', absent: true, label: PC1's MAC address is not on PC2's port}
-  - {node: PC2, command: ipconfig /all, expect: 'Physical Address[ .]*: 00-50-06-0F-14-01', absent: true, label: PC2 no longer uses PC1's MAC address}
+  - {node: SW1, command: show mac address-table dynamic, expect: '0050\.06[0-9a-f.]{7}\s+DYNAMIC\s+Fa0/1', label: PC1's MAC address is learned on Fa0/1}
+  - {node: SW1, command: show mac address-table dynamic, expect: '0050\.06[0-9a-f.]{7}\s+DYNAMIC\s+Fa0/2', label: PC2's MAC address is learned on Fa0/2}
+  - {node: R1, command: show ip arp, expect: 'Internet\s+192\.168\.1\.11\s+\d+\s+(\S+)\s+ARPA[\s\S]*192\.168\.1\.12\s+\d+\s+\1', absent: true, label: R1 holds different MACs for .11 and .12}
   hints:
   - Two machines that cannot be online together although their IP addresses differ suggests that something else is shared. What identifies a device at layer 2?
   - '`ipconfig /all` on both PCs and `show mac address-table` on SW1: compare the Physical Addresses and watch which port holds the MAC.'
-  - PC2 uses the same MAC address as PC1 (the image carried a fixed MAC override). Give PC2 a unique one, for example its own `macaddress 0050.06a2.1701`, then clear the router's ARP cache so it stops sending PC2's traffic to the wrong place.
+  - PC1 and PC2 report the same Physical Address. Give one of them a unique one (`macaddress ...`), then clear stale entries on R1 and SW1.
   cause: >-
-    Both PCs came from one disk image that included a manual MAC address override in the NIC driver, so PC1 and PC2 use 0050.060f.1401. The switch learns a MAC from the source address of whatever frame arrives, so the entry follows whoever sent last and bounces between Fa0/1 and Fa0/2. Frames for either PC, including the router's replies, are delivered only to the port that spoke last, so one PC works while the other is silent. R1 also holds the same MAC for both 192.168.1.11 and 192.168.1.12 in its ARP table, which is why fixing one PC is not enough until R1's entries are refreshed.
+    Both PCs are clones of one VM image that carried a fixed MAC address override in the NIC settings, so PC1 and PC2 use 0050.060f.1401. The switch learns a MAC from the source address of whatever frame arrives, so the entry follows whoever sent last and bounces between Fa0/1 and Fa0/2. Frames for either PC, including the router's replies, are delivered only to the port that spoke last, so one PC works while the other is silent. R1 also holds the same MAC for both 192.168.1.11 and 192.168.1.12 in its ARP table, which is why fixing one PC is not enough until R1's entries are refreshed.
   find: >-
     The IPs differ, so look at layer 2. `ipconfig /all` on both PCs shows the same Physical Address. `show mac address-table` on SW1 shows that one MAC and it moves between Fa0/1 and Fa0/2 depending on who spoke last (on real gear also `%SW_MATM-4-MACFLAP_NOTIF` in the log). `show ip arp` on R1 shows the same hardware address for 192.168.1.11 and .12. Give one PC a unique MAC (remove the override), then `clear arp-cache` on R1.
   solution:
@@ -282,17 +282,17 @@ incidents:
   walk: {from: PC1, to: 172.16.0.10}
 
 - id: eth-half-duplex-uplink
-  module: ch01-ethernet
+  module: ch01-interfaces
   title: PC3 is slow all afternoon, nothing shows as broken
-  level: hard
-  minutes: 25
+  level: medium
+  minutes: 15
   lab: basics-lab
   start: SW1
   ticket: |
     **From:** Tom (Finance)
     **Subject:** Network is "slow" for PC3 only since Friday's maintenance
 
-    Pings from PC3 are fine and nothing is lost, but file copies from PC3 to the server start fast and then crawl, and during the afternoon peak PC3 sometimes stalls completely. PC1 and PC2 on the first switch are fine. The link lights are green everywhere, no one reports errors on the console of either switch, and the interface counters do not show any CRC errors. The maintenance on Friday touched "the link between the two switches".
+    Pings from PC3 are fine and nothing is lost, but big file copies from PC3 to the server start fast and then crawl at peak times. PC1 and PC2 on the first switch are fine. The link lights are green everywhere, no one reports errors on the console of either switch, and the interface counters do not show any CRC errors. The maintenance on Friday touched "the link between the two switches".
   config:
     SW1:
     - interface g0/1
@@ -313,7 +313,7 @@ incidents:
   cause: >-
     The uplink between SW1 and SW2 was hard-coded to 100 Mb/s half duplex on both ends. Because both ends agree there is no duplex mismatch and no CRC or late-collision errors, and ping works, but a half-duplex link shares one wire for both directions under CSMA/CD: it cannot send and receive at the same time, collisions and back-off appear under load, and the usable capacity is a fraction of what a full-duplex gigabit uplink gives. Only traffic that crosses the uplink (PC3 on SW2) suffers.
   find: >-
-    No errors and no loss means this is not a cabling problem, it is a negotiated or configured limit. `show interfaces status` on both switches shows Gi0/1 as `half 100` instead of `a-full a-1000`, and `show running-config interface g0/1` shows the hard-coded `speed 100` and `duplex half`. On a loaded real link `show interfaces g0/1` also shows the collision counter rising, which a full-duplex link never has. Take the hard-coding out on both ends (a one-sided fix would create a duplex mismatch).
+    No errors and no loss means this is not a cabling problem, it is a negotiated or configured limit. `show interfaces status` on both switches shows Gi0/1 as `half 100` instead of `a-full a-1000`, and `show running-config interface g0/1` shows the hard-coded `speed 100` and `duplex half`. On a loaded real link `show interfaces g0/1` can also show collisions, which a full-duplex link never has. Take the hard-coding out on both ends (a one-sided fix would create a duplex mismatch).
   solution:
     SW1: [configure terminal, interface g0/1, no speed, no duplex, end]
     SW2: [configure terminal, interface g0/1, no speed, no duplex, end]
@@ -365,7 +365,7 @@ incidents:
     **From:** Dave (Network admin)
     **Subject:** SW2 management IP does not answer after upgrade
 
-    After the firmware upgrade on SW2 its management address was reset, so Kim typed 192.168.99.12/24 back in. `show ip interface brief` on the console shows the address and an up interface, but I cannot ping 192.168.99.12 from PC1 or from SW1, and I cannot telnet in. The second floor users are working. The default gateway line is in the config.
+    After the firmware upgrade on SW2 its management address was reset, so Kim typed 192.168.99.12/24 back in. `show ip interface brief` on the console shows the address on Vlan1 but the line is down/down, and I cannot ping 192.168.99.12 from PC1 or from SW1, and I cannot telnet in. The second floor users are working. The default gateway line is in the config.
   config:
     SW2:
     - interface vlan 99
@@ -379,7 +379,7 @@ incidents:
   - {node: SW2, command: show ip interface brief | include 192.168.99.12, expect: 'Vlan99\s+192\.168\.99\.12', label: The address is on Vlan99}
   - {node: SW2, command: show ip interface brief | include Vlan1, expect: 'Vlan1\s+192\.168\.', absent: true, label: Vlan1 carries no address any more}
   hints:
-  - "The address is on SW2 and the interface is configured, but a switch only talks to the others in the VLAN its SVI belongs to. Which VLAN carries management traffic in this network?"
+  - "An SVI only works if its VLAN is active on a port that is up. Which VLAN carries management traffic here?"
   - '`show running-config | section interface Vlan` on SW2 and SW1: compare which SVI holds the management address on each, and `show interfaces trunk` for the VLANs the uplink carries.'
   - The address was entered on `interface vlan 1` instead of `interface vlan 99`. Remove it from Vlan1 (`no ip address`), and configure `ip address 192.168.99.12 255.255.255.0` and `no shutdown` on `interface vlan 99`.
   cause: >-
@@ -393,15 +393,15 @@ incidents:
 - id: sw-uplink-wrong-access-vlan
   module: ch01-switching
   title: PC3 isolated after the weekend port clean-up
-  level: hard
-  minutes: 25
+  level: medium
+  minutes: 15
   lab: basics-lab
   start: SW2
   ticket: |
     **From:** Kevin (Facilities IT)
     **Subject:** PC3 cannot reach anything but its own switch
 
-    On Monday morning PC3 (192.168.1.13, behind SW2) can reach the management address of SW2 (192.168.1.3) but nothing else: not the gateway 192.168.1.1, not SRV, not PC1 or PC2. PC1 and PC2 on SW1 are fine with each other and with the server. Nobody touched PC3. Both switches show their uplink port as connected (green) and a weekend clean-up changed some VLANs on SW2 "to remove leftovers".
+    On Monday morning PC3 (192.168.1.13, behind SW2) can reach the management address of SW2 (192.168.1.3) but nothing else: not the gateway 192.168.1.1, not SRV, not PC1 or PC2. PC1 and PC2 on SW1 are fine with each other and with the server. Nobody touched PC3. Both switches show their uplink port as connected (green) and a weekend clean-up was done on SW2.
   config:
     SW2:
     - vlan 5
@@ -422,7 +422,7 @@ incidents:
   cause: >-
     During the clean-up SW2's uplink Gi0/1 was left as an access port in VLAN 5 (a leftover VLAN), while SW1's end and every PC are in VLAN 1. A switch forwards and floods only within a VLAN, so PC3's frames (VLAN 1) never leave through Gi0/1 and nothing from SW1 enters VLAN 1 on SW2. PC3 still talks to SW2's own management interface because both are in VLAN 1 on the same switch. The link is up/up because layer 1 and the port state do not depend on VLAN agreement.
   find: >-
-    PC3 reaches only SW2, so the break is the uplink. `show interfaces status` shows Gi0/1 connected, but in VLAN 5; `show vlan brief` on SW2 has Gi0/1 alone in VLAN 5 `OLD` and Fa0/3 in VLAN 1. `show mac address-table` on SW1 never learns PC3's MAC and on SW2 PC1's MAC appears in VLAN 5 (unicasts and broadcasts are separated per VLAN). A walk of a ping from PC3 to the gateway shows the ARP broadcast flooded in VLAN 1 and stopping before the uplink.
+    PC3 reaches only SW2, so the break is the uplink. `show interfaces status` shows Gi0/1 connected, but in VLAN 5, and `show interfaces g0/1 switchport` on SW2 confirms Access Mode VLAN 5; `show vlan brief` on SW2 has Gi0/1 alone in VLAN 5 `OLD` and Fa0/3 in VLAN 1. `show mac address-table` on SW1 never learns PC3's MAC and on SW2 PC1's MAC appears in VLAN 5 (unicasts and broadcasts are separated per VLAN). A walk of a ping from PC3 to the gateway shows the ARP broadcast flooded in VLAN 1 and stopping before the uplink.
   solution:
     SW2: [configure terminal, interface g0/1, switchport access vlan 1, end]
   walk: {from: PC3, to: 192.168.1.1}
@@ -454,7 +454,7 @@ incidents:
   hints:
   - A device that works for a while and then does not, with a warning on another PC, is a classic sign of two devices claiming one thing. What identifies a host at layer 3?
   - '`show ip arp` on R1 and `ipconfig /all` on PC1 and PC2: which MAC address does R1 hold for 192.168.1.11, and who owns it?'
-  - PC2 was configured with PC1's address 192.168.1.11 instead of 192.168.1.12. Fix PC2 with `ipconfig 192.168.1.12 255.255.255.0 192.168.1.1` and clear R1's ARP cache, which still points 192.168.1.11 to PC2's MAC.
+  - PC2 was configured with PC1's address 192.168.1.11 instead of 192.168.1.12. Fix PC2 with `ipconfig 192.168.1.12 255.255.255.0 192.168.1.1` and clear stale ARP entries on R1 (`clear arp-cache`) and on PC3 (`arp -d`); R1 still points 192.168.1.11 to PC2's MAC.
   cause: >-
     PC2 was given 192.168.1.11, the address of PC1. Two machines now answer ARP for the same IP. Every host and router that caches the answer keeps whichever reply came last, so R1 has 192.168.1.11 mapped to PC2's MAC after PC2 sent its own ARP, and the replies from SRV for PC1 are sent to PC2 and dropped. After PC1 re-ARPs it works again until PC2 speaks next, hence the dropping in and out. Fixing PC2's address is not enough on its own, because R1 still holds the stale mapping.
   find: >-
@@ -548,7 +548,7 @@ incidents:
   - {node: SRV, command: ipconfig, expect: 'Default Gateway[ .]*: 172\.16\.0\.1\s*$', label: SRV keeps its gateway}
   hints:
   - The server is up and can reach its gateway, so it is somewhere. Look at which address it really has.
-  - '`ipconfig` on SRV, and `show ip arp` on R1 after a failed ping to 172.16.0.10 (is there a complete entry?).'
+  - '`ipconfig` on SRV. Then `ping 172.16.0.10` from R1 and `show ip arp`: is the entry incomplete?'
   - SRV was configured as 172.16.0.100, a typo for 172.16.0.10. Reconfigure it with `ipconfig 172.16.0.10 255.255.255.0 172.16.0.1`.
   cause: >-
     The address typed on SRV is 172.16.0.100 instead of 172.16.0.10. R1 ARPs for 172.16.0.10 on g0/1 and nobody replies, so the ARP entry never completes and the packets are dropped. The server itself works fine and answers on .100, where nothing is looking for it.
@@ -580,30 +580,32 @@ incidents:
   - {node: PC1, command: ping 172.16.0.10, expect: 'Received = [1-4]', label: PC1 reaches SRV}
   - {node: PC2, command: ping 172.16.0.10, expect: 'Received = [1-4]', label: PC2 reaches SRV}
   - {node: SW1, command: show interfaces status, expect: 'Fa0/3\s+disabled', label: Unused port Fa0/3 stays disabled}
+  - {node: SW1, command: show interfaces status, expect: 'Fa0/12\s+disabled', label: Unused port Fa0/12 stays disabled}
+  - {node: SW1, command: show interfaces status, expect: 'Fa0/23\s+disabled', label: Unused port Fa0/23 stays disabled}
   - {node: SW1, command: show interfaces status, expect: 'Fa0/24\s+disabled', label: Unused port Fa0/24 stays disabled}
   hints:
   - Dark link lights on the PC side with intact cables point at the switch ports. What state are the ports in?
-  - '`show interfaces status` on SW1: which ports are `disabled`, and which of them have PCs connected?'
+  - 'Which ports hold PC1 and PC2? The topology diagram, a cabling sheet or port descriptions say so; `show interfaces status` on SW1 shows which are `disabled`.'
   - The range command shut Fa0/1-24 and included the two used ports. Re-enable only the used ports with `interface range fa0/1 - 2` and `no shutdown`.
   cause: >-
     The tech typed `interface range fa0/1 - 24` instead of `fa0/3 - 24` before `shutdown`, so the two ports with PCs (Fa0/1 and Fa0/2) were administratively shut down along with the unused ones. Admin-down ports show no link on either end. The audit requirement (unused ports disabled) is still valid and must stay.
   find: >-
-    No link on a port whose cable is fine is `disabled` / `administratively down` until proven otherwise. `show interfaces status` on SW1 shows Fa0/1-24 as disabled (Gi0/1 and Gi0/2 connected); `show running-config` shows `shutdown` under interface Fa0/1 and Fa0/2 as well. Use `show cdp neighbors` or the MAC table history to know which ports are in use, and re-enable only those.
+    No link on a port whose cable is fine is `disabled` / `administratively down` until proven otherwise. `show interfaces status` on SW1 shows Fa0/1-24 as disabled (Gi0/1 and Gi0/2 connected); `show running-config` shows `shutdown` under interface Fa0/1 and Fa0/2 as well. Use the topology map or port labels to know which ports are in use (hosts never show up in CDP), and re-enable only those.
   solution:
     SW1: [configure terminal, interface range fa0/1 - 2, no shutdown, end]
 
 - id: if-speed-mismatch-uplink
   module: ch01-interfaces
   title: SW1 to SW2 link dead since Friday, both ends look "fine"
-  level: hard
-  minutes: 25
+  level: medium
+  minutes: 15
   lab: basics-lab
   start: SW1
   ticket: |
     **From:** Kevin (Facilities IT)
     **Subject:** PC3 offline, uplink between the switches dark
 
-    Since Friday evening PC3 behind SW2 has no network. The cable between SW1 Gi0/1 and SW2 Gi0/1 is known good: we tried a second one and a different pair of ports during the weekend, and the link light stays off on both switches. Each admin says "my side is configured correctly" and that nobody has `shutdown` on the interfaces. SW1 and PC1/PC2 are fine, and so is the router.
+    Since Friday evening PC3 behind SW2 has no network. The cable between SW1 Gi0/1 and SW2 Gi0/1 is known good: we tried a second cable during the weekend, and the link light stays off on both switches. Each admin says "my side is configured correctly" and that nobody has `shutdown` on the interfaces. SW1 and PC1/PC2 are fine, and so is the router.
   config:
     SW1:
     - interface g0/1
@@ -621,43 +623,50 @@ incidents:
   - '`show interfaces status` and `show running-config interface g0/1` on both switches: read the speed on each end.'
   - SW1 has `speed 100` and SW2 has `speed 1000` on Gi0/1; two fixed speeds that differ never link up. Remove them with `no speed` on both Gi0/1 ports so they auto-negotiate (do not just copy one value to the other end).
   cause: >-
-    Both Gi0/1 ports have a manually set speed and the values differ, SW1 at 100 Mb/s (a leftover from troubleshooting a slow link) and SW2 at 1000 Mb/s (from a "gigabit standard" template). With auto-negotiation switched off on both sides, nothing sorts out a common speed, and the two ports cannot establish a link at all: notconnect on both ends. The ports are not shut down, so `show ip interface brief` would say down/down rather than administratively down.
+    Both Gi0/1 ports have a manually set speed and the values differ, SW1 at 100 Mb/s (a leftover from troubleshooting a slow link) and SW2 at 1000 Mb/s (from a "gigabit standard" template). Each port still negotiates but advertises only its own configured speed (100 versus 1000), so they have no speed in common and the link never comes up: notconnect on both ends. The ports are not shut down, so `show ip interface brief` would say down/down rather than administratively down.
   find: >-
-    `show interfaces status` shows Gi0/1 as `notconnect` on both switches, and the Speed column shows 100 on SW1 and 1000 on SW2 (fixed, without the `a-` prefix). `show running-config interface g0/1` on each end shows the `speed` lines. Because the status is down/down and not administratively down, the cable and the shutdown state are fine: next step is to compare speed and duplex on both ends.
+    `show interfaces status` shows Gi0/1 as `notconnect` on both switches, and the Speed column shows 100 on SW1 and 1000 on SW2 (configured, without the `a-` prefix). `show running-config interface g0/1` on each end shows the `speed` lines. Because the status is down/down and not administratively down, the cable and the shutdown state are fine: next step is to compare speed and duplex on both ends.
   solution:
     SW1: [configure terminal, interface g0/1, no speed, end]
     SW2: [configure terminal, interface g0/1, no speed, end]
 
-- id: if-pc-port-forced-10mbps
+- id: if-user-port-wrong-vlan
   module: ch01-interfaces
-  title: PC3 downloads at 9 Mb/s, PC1 and PC2 are fine
+  title: PC1 has a link light and an address but reaches nothing
   level: easy
   minutes: 10
   lab: basics-lab
-  start: SW2
+  start: SW1
   ticket: |
-    **From:** Tom (Finance)
-    **Subject:** PC3 is slow, everyone else is fast
+    **From:** Anna (Reception)
+    **Subject:** PC1 is "connected" but nothing works
 
-    Downloads on PC3 never go faster than about 9 Mb/s, even on a quiet network. The PC has a gigabit network card and a good cable, and the same PC on another desk with another switch gets full speed. Ping times are normal and no packets are lost. The switch port was "looked at" last month because of some flapping.
+    After the desk move on Monday, PC1 shows a green link light and Windows says the network cable is connected. The address is still 192.168.1.11 with gateway 192.168.1.1, yet PC1 cannot ping the router, the server or even its neighbour PC2. PC2, one desk along, works normally. Another cable from the same wall socket changed nothing.
   config:
-    SW2:
-    - interface fa0/3
-    - speed 10
+    SW1:
+    - vlan 10
+    - name RECEPTION
+    - exit
+    - interface fa0/1
+    - switchport mode access
+    - switchport access vlan 10
   checks:
-  - {node: PC3, command: ping 172.16.0.10, expect: 'Received = [1-4]', label: PC3 reaches SRV}
-  - {node: SW2, command: show interfaces status, expect: 'Fa0/3\s+connected\s+1\s+a-full\s+a-100', label: Fa0/3 negotiates 100 Mb/s full duplex}
-  - {node: SW2, command: show running-config interface fa0/3, expect: 'speed', absent: true, label: The hard-coded speed is gone from Fa0/3}
+  - {node: PC1, command: ping 172.16.0.10, expect: 'Received = [1-4]', label: PC1 reaches SRV}
+  - {node: PC1, command: ping 192.168.1.12, expect: 'Received = [1-4]', label: PC1 reaches PC2 on the same LAN}
+  - {node: SW1, command: show interfaces status, expect: 'Fa0/1\s+connected\s+1\s', label: Fa0/1 is connected in VLAN 1}
+  - {node: SW1, command: show interfaces status, expect: 'Fa0/2\s+connected\s+1\s', label: PC2 stays in VLAN 1}
+  - {node: SW1, command: show running-config interface fa0/1, expect: 'trunk', absent: true, label: Fa0/1 was not turned into a trunk}
   hints:
-  - Only one PC is slow, so look at the port it is plugged into and the speed it runs at.
-  - '`show interfaces status` on SW2: read the Speed column for Fa0/3 and compare it with the other ports.'
-  - Fa0/3 has `speed 10` hard-coded, a leftover. Remove it with `no speed` under `interface fa0/3` so the port auto-negotiates again.
+  - The cable and the link light are fine and PC2 works, so compare what the two switch ports are set to rather than the PC.
+  - '`show interfaces status` on SW1: compare the VLAN column for Fa0/1 with the one for Fa0/2 and the router port.'
+  - Fa0/1 is an access port in VLAN 10, a VLAN nobody else uses. Put it back in the office VLAN with `switchport access vlan 1` (or `no switchport access vlan`) under `interface fa0/1`.
   cause: >-
-    A `speed 10` command was left on Fa0/3 on SW2 (probably from a flapping-link experiment). The port only offers 10 Mb/s, so PC3 links at 10 Mb/s even though both sides can do 100 or 1000. The link is stable and has no errors, it is just slow, and ping (small packets) does not show it.
+    During the desk move Fa0/1 on SW1 was re-labelled with `switchport access vlan 10` (a Reception VLAN that exists only on this switch, with no router interface or other port in it). The port is up/up, so the PC has a link light, but it now lives in a different broadcast domain from PC2 and from the router on Gi0/2, which stay in VLAN 1. Its ARP requests for the gateway never reach anyone.
   find: >-
-    `show interfaces status` on SW2 lists Fa0/3 with speed 10 (without the `a-`, meaning fixed) while the other ports show `a-100`/`a-1000`. `show running-config interface fa0/3` has `speed 10`. The PC's own network status also shows 10 Mbps.
+    The link is fine, so look at layer 2 of the switch port. `show interfaces status` on SW1 shows Fa0/1 connected in VLAN 10 while Fa0/2 and the router-facing Gi0/2 are in VLAN 1. `show interfaces fa0/1 switchport` confirms Access Mode VLAN 10. `show mac address-table` shows PC1's MAC (after a ping attempt) in VLAN 10 only, and `arp -a` on PC1 has no entry for 192.168.1.1.
   solution:
-    SW2: [configure terminal, interface fa0/3, no speed, end]
+    SW1: [configure terminal, interface fa0/1, switchport access vlan 1, end]
+  walk: {from: PC1, to: SRV}
 
 - id: if-far-end-shutdown
   module: ch01-interfaces
@@ -668,9 +677,9 @@ incidents:
   start: SW1
   ticket: |
     **From:** Kevin (Facilities IT)
-    **Subject:** PC3 offline since last night's work on SW2
+    **Subject:** PC3 offline since last night's maintenance
 
-    PC3 (behind SW2) has had no network since last night. On SW1 the uplink port Gi0/1 to SW2 shows `notconnect` and no link light. The cabling was checked twice (and re-seated), and the port on SW1 has no shutdown and no unusual configuration. SW1, PC1, PC2 and the router are fine. The maintenance was done on SW2.
+    PC3 (behind SW2) has had no network since last night. On SW1 the uplink port Gi0/1 to SW2 shows `notconnect` and no link light. The cabling was checked twice (and re-seated), and the port on SW1 has no shutdown and no unusual configuration. SW1, PC1, PC2 and the router are fine. Last night's maintenance work is the only thing that changed.
   config:
     SW2:
     - interface g0/1
@@ -711,7 +720,7 @@ incidents:
   - [PC3, ipconfig /renew]
   checks:
   - {node: PC3, command: ipconfig /renew, expect: 'IPv4 Address[ .]*: 192\.168\.10\.', label: PC3 gets a SALES address by DHCP}
-  - {node: PC3, command: ipconfig /all, expect: 'DNS Servers[ .]*: 10\.2\.2\.10', label: PC3 learns the real DNS server 10.2.2.10}
+  - {node: PC3, command: ipconfig /all, expect: 'DNS Servers[ .]*: 10\.2\.2\.10\s*$', label: PC3 learns the real DNS server 10.2.2.10}
   - {node: PC3, command: nslookup www.corp.local, expect: '10\.2\.2\.10', label: PC3 resolves www.corp.local}
   - {node: PC3, command: curl 10.2.2.10, expect: 'It works', label: PC3 still reaches the web server}
   hints:
@@ -721,7 +730,7 @@ incidents:
   cause: >-
     The SALES DHCP pool was changed to `dns-server 10.2.2.1`, the router's own address. R1 is the gateway but not a DNS server, so DNS queries (UDP 53) sent there are answered with an ICMP port-unreachable, and nslookup reports "port 53 closed". The real DNS server is 10.2.2.10, which hosts www.corp.local. Statically addressed PCs and the ENG pool still have the correct DNS server, so only DHCP clients of the SALES pool fail.
   find: >-
-    Separate the layers: ping and `curl 10.2.2.10` work, so L3 and TCP port 80 are fine; only name resolution fails. `ipconfig /all` on PC3 shows DNS Servers 10.2.2.1, and `nslookup` says port 53 closed, which is what UDP to a port with no listener returns. `show running-config | section ip dhcp pool SALES` shows the dns-server line. A walk (kind dns) from PC3 shows the query reaching R1 and coming back unreachable.
+    Separate the layers: ping and `curl 10.2.2.10` work, so L3 and TCP port 80 are fine; only name resolution fails. `ipconfig /all` on PC3 shows DNS Servers 10.2.2.1, and `nslookup` fails (a real Windows nslookup shows `DNS request timed out`; the simulator reports port 53 closed because nothing on R1 listens on UDP 53). `show running-config | section ip dhcp pool SALES` shows the dns-server line. A walk (kind dns) from PC3 shows the query reaching R1 and coming back unreachable.
   solution:
     R1: [configure terminal, ip dhcp pool SALES, dns-server 10.2.2.10, end]
     PC3: [ipconfig /renew]
@@ -746,10 +755,11 @@ incidents:
   checks:
   - {node: ADMIN, command: snmpget 192.168.1.1 public, expect: 'sysName\.0 = STRING: R1', label: ADMIN can read sysName from R1}
   - {node: R1, command: show running-config | include snmp-server community, expect: 'snmp-server community public RO', label: R1 has the read-only community public}
+  - {node: R1, command: show running-config | include snmp-server community, expect: 'community Public', absent: true, label: The mistyped community is removed}
   - {node: R1, command: show running-config | include snmp-server community, expect: 'RW', absent: true, label: No read-write community was added}
   hints:
   - SNMP runs over UDP and the agent only answers requests with the right community string. How does the NMS learn it asked wrongly?
-  - '`show running-config | include snmp` on R1: compare the community string exactly with the one ADMIN uses.'
+  - '`show running-config | include snmp` on R1: compare the community string character by character with `public`, the one ADMIN sends.'
   - The router has the community `Public` (capital P) and the NMS uses `public`. Community strings are case sensitive. Remove the wrong one and configure `snmp-server community public RO`.
   cause: >-
     R1's community string is `Public` while the monitoring system polls with `public`. SNMP community strings are case sensitive, and when a request carries a community the agent does not know, it simply discards it (UDP, no error reply), so the NMS only sees a timeout. Nothing is wrong with the network path or the UDP 161 port, which is why ping works.
@@ -761,8 +771,8 @@ incidents:
 - id: tcp-syslog-wrong-host
   module: ch01-tcpudp
   title: R1 messages stopped arriving at the syslog server
-  level: hard
-  minutes: 25
+  level: medium
+  minutes: 15
   lab: mgmt-lab
   start: R1
   ticket: |

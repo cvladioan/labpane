@@ -11,7 +11,7 @@ incidents:
     **From:** Dan (Engineering, switch admin)
     **Subject:** SW1 lets me in over SSH, but I cannot get to privileged mode
 
-    SW1 (192.168.99.11) was rebuilt on Friday after a hardware swap. From my PC (PC2) the SSH login with my admin account now works, but I land at the `SW1>` prompt, and when I type `enable` the switch answers `% No password set` and I stay in user mode. I cannot run `configure terminal` or `show running-config` from my desk. The same thing never happened on the old switch. Strangely, a colleague standing at the console cable says he gets the `SW1#` prompt without being asked for anything. The security audit says we must not use a shared clear-text password and the account must stay an ordinary (not privilege 15) user.
+    SW1 (192.168.99.11) was rebuilt on Friday after a hardware swap. From my PC (PC2) the SSH login with my admin account now works, but I land at the `SW1>` prompt, and when I type `enable` the switch answers `% No password set` and I stay in user mode. I cannot run `configure terminal` or `show running-config` from my desk. The same thing never happened on the old switch. Strangely, a colleague at the console cable types `enable` and gets `SW1#` without any password prompt. The security audit says we must not use a shared clear-text password and the account must stay an ordinary (not privilege 15) user.
   baseCheck: false
   config:
     SW1:
@@ -33,9 +33,9 @@ incidents:
   - 'A device with no enable secret refuses `enable` from a vty line (`% No password set`) but is lenient on the console. Check `show running-config | include enable` on SW1.'
   - 'Set one in global configuration mode with `enable secret <password>` (not `enable password`, which is stored readable). Keep the account `admin` as it is.'
   cause: >-
-    The rebuilt SW1 has the username, the RSA key and the vty settings, but nobody re-entered the enable secret. A user who logs in over a vty line starts at privilege level 1 (the account has no `privilege 15`), and the only way up is `enable`. With no enable secret or enable password configured IOS refuses it from a remote line with `% No password set`, because an empty password on a remote line would be an open door. The console is treated as physically secure, so it is let through, which is why the person with the console cable sees `SW1#` and the SSH user does not.
+    The rebuilt SW1 has the username, the RSA key and the vty settings, but nobody re-entered the enable secret. A user who logs in over a vty line starts at privilege level 1 (the account has no `privilege 15`), and the only way up is `enable`. With no enable secret or enable password configured IOS refuses it from a remote line with `% No password set`, because an empty password on a remote line would be an open door. The console is treated as physically secure, so `enable` is let through there without a prompt, which is why the person with the console cable reaches `SW1#` and the SSH user does not.
   find: >-
-    'Separate the three stages of a login: reachability and SSH (fine, the prompt appears), authentication (fine, the account is accepted) and authorization, which is the privilege level you end up with. `show privilege` after login says level 1. The message `% No password set` after `enable` points straight at the missing enable secret, and `show running-config | include enable` returns nothing. Add `enable secret` (a hashed secret, type 5/8/9 depending on the release), not `enable password`, and not a `username admin privilege 15` shortcut that would hand every vty user full rights and bypass the second factor of knowing the enable secret.'
+    Separate the three stages of a login: reachability and SSH (fine, the prompt appears), authentication (fine, the account is accepted) and authorization, which is the privilege level you end up with. `show privilege` after login says level 1. The message `% No password set` after `enable` points straight at the missing enable secret, and `show running-config | include enable` returns nothing. Add `enable secret` (a hashed secret, type 5/8/9 depending on the release), not `enable password`, and not a `username admin privilege 15` shortcut that would hand every vty user privilege 15 and skip the enable gate.
   solution:
     SW1: [configure terminal, enable secret Str0ngEnable!24, end]
   walk: {from: PC2, to: 192.168.99.11, kind: tcp, port: 22}
@@ -52,7 +52,7 @@ incidents:
     **From:** Service desk
     **Subject:** Wi-Fi down at 08:10, controller web page does not open
 
-    Over the weekend the cable of the wireless controller (WLC, 10.0.99.10) was moved to a new switch port after the old SFP slot started to flap. Since Monday morning the Contoso SSID has gone on every floor and nobody can open the controller's web page from the wired desks. The controller itself says its network link is up and the port on the switch shows a link light. The RADIUS server and the AP in the corridor are on the same switch and look healthy, and wired staff in VLAN 10 are fine. The switch port was cleaned up by the contractor ("reset to defaults, it was a mess") and the configuration of the old port was not copied.
+    Over the weekend the cable of the wireless controller (WLC, 10.0.99.10) was moved to a new switch port after the old SFP slot started to flap. Since Monday morning the Contoso SSID is gone and the corridor AP no longer registers, and nobody can open the controller's web page from the wired desks. The controller itself says its network link is up and the port on the switch shows a link light. The RADIUS server and the AP's own port are on the same switch and look healthy, and wired staff in VLAN 10 are fine. The switch port was cleaned up by the contractor ("reset to defaults, it was a mess") and the configuration of the old port was not copied.
   config:
     SW1:
     - interface g0/1
@@ -119,6 +119,8 @@ incidents:
   - {node: PC1, command: ping 192.168.3.10, expect: 'Received = [1-4]', label: PC1 reaches PC3 again}
   - {node: PC3, command: ping 192.168.1.10, expect: 'Received = [1-4]', label: PC3 reaches PC1 again}
   - {node: R3, command: show access-lists, expect: '^\s*10 deny tcp 192\.168\.1\.0 0\.0\.0\.255 192\.168\.3\.0 0\.0\.0\.255 eq telnet', label: The Telnet deny is still the first line of the ACL}
+  - {node: R3, command: show access-lists, expect: '^\s*(1[1-9]|[2-9]\d|\d{3,}) permit ip any any', label: A permit for everything else sits below the Telnet deny}
+  - {node: PC1, command: telnet 192.168.3.10, expect: 'Could not open connection', label: Telnet from the R1 LAN to the R3 LAN is still blocked}
   - {node: R3, command: show ip interface g0/0, expect: 'Outgoing access list is NO-TELNET-TO-LAN3', label: The ACL is still applied outbound on R3 Gi0/0}
   - {node: R1, command: show ip ospf neighbor, expect: '^3\.3\.3\.3\s+1\s+FULL', label: OSPF between R1 and R3 is untouched}
   hints:
@@ -200,7 +202,7 @@ incidents:
     **From:** Network automation team
     **Subject:** Compliance report: SW2 VLAN 10 does not match the source of truth
 
-    Our Git repository (the source of truth) says that VLAN 10 is called `STAFF` on every access switch. The nightly Ansible run compares that with what the switches report. SW1 is clean, but SW2 is flagged every night with "VLAN 10: expected name STAFF, found Staff", and a `state: replaced` task for it shows `changed` on each run instead of settling. Nothing in Git has changed, the VLAN is present and the staff PCs on SW2 work, and the people on SW2 say "it is the same name". The repository must not be edited: it is the standard.
+    Our Git repository (the source of truth) says that VLAN 10 is called `STAFF` on every access switch. The nightly Ansible run compares that with what the switches report. SW1 is clean, but SW2 is flagged every night with "VLAN 10: expected name STAFF, found Staff", and the same compare in check mode (`--check --diff`) shows VLAN 10 `Staff` against `STAFF` as a pending change on every run. Nothing in Git has changed, the VLAN is present and the staff PCs on SW2 work, and the people on SW2 say "it is the same name". The repository must not be edited: it is the standard.
   config:
     SW2:
     - line vty 0 4
@@ -220,7 +222,7 @@ incidents:
   - '`show vlan brief` on both switches, compared character by character. Remember that VLAN names are stored exactly as typed.'
   - 'On SW2 rename the VLAN: `vlan 10`, `name STAFF`. No need to delete the VLAN, which would take the ports out of it.'
   cause: >-
-    On SW2 VLAN 10 was named `Staff` instead of `STAFF`. IOS keeps a VLAN name exactly as typed (it is case-sensitive data), so a tool that compares the device's value with the value in the source of truth sees two different strings. Humans read them as the same word, which is why the people on SW2 see no problem. A declarative task (replaced) wants to put `STAFF` back, and while the device keeps `Staff` the task reports a change on every run, so the playbook is never idempotent for this switch.
+    On SW2 VLAN 10 was named `Staff` instead of `STAFF`. IOS keeps a VLAN name exactly as typed (it is case-sensitive data), so a tool that compares the device's value with the value in the source of truth sees two different strings. Humans read them as the same word, which is why the people on SW2 see no problem. A declarative task wants to put `STAFF` back, and while nobody applies it the device keeps `Staff`, so a check-mode run (`--check --diff`) reports the same pending change every night.
   find: >-
     Automation fails on exact values, so look at the exact value. `ansible SW2 -m ios_command -a "commands='show vlan brief'"` (or the CLI) prints `Staff` for VLAN 10 and SW1 prints `STAFF`. This is configuration drift in a small form: someone typed the VLAN by hand. Fix the device to match the source of truth (the repository is the standard), by renaming the VLAN so that the ports stay in it, and re-run the check.
   solution:
@@ -259,8 +261,8 @@ incidents:
   - {node: SW2, command: show interfaces description, expect: '^Gi0/1\s+up\s+up\s+UPLINK-SW1\s*$', label: The correct SW2 description is untouched}
   - {node: DEV, command: ansible SW1 -m ping, expect: '^SW1 \| SUCCESS', label: Ansible still reaches SW1}
   hints:
-  - 'The script is strict: a pattern either matches the whole description or it does not. Compare each SW1 description with the standard letter by letter, and with the SW2 line that works.'
-  - '`show interfaces description` on SW1 and SW2. Look at capital letters and at the character between UPLINK and the neighbour name.'
+  - 'The script is strict: a pattern either matches the whole description or it does not. Apply the regex mentally to each SW1 description. What differs from the SW2 line that works?'
+  - '`show interfaces description` on SW1 and SW2: compare every character of the descriptions, one port at a time.'
   - 'Two descriptions are off: Gi0/1 uses mixed case (`Uplink-SW2`), and Gi0/2 uses a space instead of the hyphen (`UPLINK R1`). Re-enter them as `UPLINK-SW2` and `UPLINK-R1` under their interfaces.'
   cause: >-
     Two descriptions on SW1 break the naming standard that the inventory script parses. Gi0/1 says `Uplink-SW2` and Gi0/2 says `UPLINK R1`. A regular expression is case-sensitive and the second one has a space instead of a hyphen, so neither matches `^UPLINK-[A-Z0-9]+$` and the script silently records no uplinks for SW1. The ports themselves are fine, which is why monitoring and users notice nothing. Free text in a field that a program parses is a data-quality fault, not a network fault.
@@ -271,8 +273,8 @@ incidents:
 - id: r2c-data-cdp-discovery
   module: ch11-data
   title: Topology collector lost SW2 from the map
-  level: hard
-  minutes: 25
+  level: medium
+  minutes: 20
   lab: automation-lab
   start: DEV
   ticket: |
@@ -351,39 +353,43 @@ incidents:
     Do not blame the controller first. `GET /network-device` (no filter) lists the switches and SW1 appears as SW1-FLOOR2, with the same id and management address as before; SW1 is still reachable. The filter and the data disagree, and the data comes from the device, so the fix is on SW1. `show running-config | include hostname` confirms the manual change. Restore the planned name, then repeat the exact call from the script. In production the script should also check `count` before it indexes the list and fail with a clear message.
   solution:
     SW1: [configure terminal, hostname SW1, end]
-- id: r2c-sdn-svi-shutdown
+- id: r2c-sdn-ctrl-acl-no-icmp
   module: ch11-sdn
-  title: Controller says SW1 is unreachable, 503 on every write
-  level: easy
-  minutes: 10
+  title: Controller shows both switches Unreachable after the controller port was locked down
+  level: medium
+  minutes: 20
   lab: api-lab
-  start: PC1
+  start: R1
   ticket: |
-    **From:** Voice project
-    **Subject:** POST /vlan on SW1 returns 503 Service Unavailable
+    **From:** Security team
+    **Subject:** Change CR-2210 done, controller inventory is red and writes fail
 
-    Yesterday the roll-out script created VLANs on SW1 through the controller without trouble. Today every write to SW1 returns HTTP 503 with a message that the device is unreachable from the controller, and the inventory shows SW1 as `Unreachable`, while SW2 is reported `Reachable`. The users plugged into SW1 are working normally, PC1 included (it is on SW1 and can browse the controller's API). The change log of last night says "management VLAN tidy-up on SW1", nothing else. Please do not restart the controller.
+    As part of CR-2210 we put an inbound list on R1's port towards the network controller (g0/1, 10.10.10.0/24). The intent: the controller may only answer API calls (HTTPS replies to the users) and nothing else may come out of it. The API still works for the users, PC1 logs in and reads the inventory. But the inventory now lists SW1 and SW2 as `Unreachable`, and every POST /vlan to either switch returns 503. Nothing was changed on the switches, they are up and the users behind them work. The security team says the list "only blocks what the controller has no business doing". Please do not remove the list.
   config:
+    R1:
+    - ip access-list extended FROM-CTRL
+    - permit tcp host 10.10.10.50 eq 443 any
+    - exit
+    - interface g0/1
+    - ip access-group FROM-CTRL in
+    - exit
     SW2:
     - ip default-gateway 192.168.10.1
-    SW1:
-    - interface vlan 1
-    - shutdown
-    - exit
   baseCheck: false
   checks:
-  - {node: PC1, command: 'curl -k -X POST -u devnet:Labpane1 https://10.10.10.50/api/v1/auth/token', expect: '"Token"', label: PC1 can log in to the controller}
+  - {node: PC1, command: 'curl -k -X POST -u devnet:Labpane1 https://10.10.10.50/api/v1/auth/token', expect: '"Token"', label: PC1 can still log in to the controller}
   - {node: PC1, command: 'curl -k -H "X-Auth-Token: $TOKEN" "https://10.10.10.50/api/v1/network-device?hostname=SW1"', expect: '"reachabilityStatus": "Reachable"', label: The controller reports SW1 as Reachable}
-  - {node: PC1, command: ping 192.168.10.2, expect: 'Received = [1-4]', label: PC1 can ping SW1's management address}
-  - {node: SW1, command: show ip interface brief, expect: '^Vlan1\s+192\.168\.10\.2\s', label: The management address of SW1 is unchanged}
-  - {node: SW1, command: show running-config interface vlan 1, expect: '^ shutdown$', absent: true, label: The management SVI is not shut down}
+  - {node: PC1, command: 'curl -k -H "X-Auth-Token: $TOKEN" "https://10.10.10.50/api/v1/network-device?hostname=SW2"', expect: '"reachabilityStatus": "Reachable"', label: The controller reports SW2 as Reachable}
+  - {node: R1, command: show ip interface g0/1, expect: 'Inbound\s+access list is FROM-CTRL', label: The inbound filter is still applied on the controller port}
+  - {node: R1, command: show access-lists, expect: 'permit (ip|icmp) any any', absent: true, label: The filter was not opened to every destination}
+  - {node: R1, command: show access-lists, expect: 'permit tcp host 10\.10\.10\.50 eq 443 any', label: The HTTPS reply line is still in the list}
   hints:
-  - 'A 503 from the controller means it could not reach the device on its management address. The users behind the switch are fine because switching does not need the management address at all.'
-  - 'On SW1: `show ip interface brief`. Look at the line for Vlan1, the interface that carries the management IP.'
-  - 'The management SVI Vlan1 is administratively down. Enter `interface vlan 1` and `no shutdown`.'
+  - The controller itself and the API work, so the northbound path is fine. How does the controller decide that a switch is `Reachable`, and in which direction do those packets travel on R1?
+  - '`show ip interface g0/1` and `show access-lists` on R1: the list is inbound on the controller port, so it sees everything the controller sends. Which of its lines matches a probe sent from the controller to 192.168.10.2?'
+  - 'The list permits only TCP source port 443 (the API replies). The controller''s own probes to the switches (ICMP echo requests, plus SSH or SNMP in a real deployment) match nothing and hit the implicit deny. Add a narrow permit for the controller towards the management subnet, for example `permit icmp host 10.10.10.50 192.168.10.0 0.0.0.255`, in `ip access-list extended FROM-CTRL`.'
   cause: >-
-    The "management VLAN tidy-up" left the switch virtual interface Vlan1 (192.168.10.2) administratively shut down. A switch forwards user frames at layer 2 with no SVI, so every user on SW1 is fine, but the switch itself no longer has an up IP interface: it cannot answer ping, SSH or the controller's probes. The controller checks reachability of the management address before it pushes a change, found none, and answers 503 for the write calls and `Unreachable` in the inventory. SW2's SVI is up, so it is reported normally.
+    The new inbound list FROM-CTRL on R1 g0/1 permits only TCP packets with source port 443, the controller's replies to API clients. Everything else the controller originates matches the implicit deny at the end: its reachability probes and, on real gear, its SSH, NETCONF and SNMP sessions towards the switch management addresses on 192.168.10.0/24. The inventory therefore shows both switches as Unreachable and the controller answers 503 when asked to push a change, while the northbound API for the users works because those are replies to HTTPS requests. The switches, their SVIs and their routes are untouched.
   find: >-
-    Split the picture into data plane and management plane. PC1 on the same switch works, so frames are forwarded. `ping 192.168.10.2` from PC1 or R1 fails, and `show ip interface brief` on SW1 shows Vlan1 `administratively down` with the address still configured. The inventory field `reachabilityStatus` is the controller's own view of the same fact. Bring the SVI up and repeat the inventory call, then the write.
+    Treat the controller as a client of the switches too. PC1 reads the API fine, so the northbound path works. Pings from R1 to the switch addresses succeed, so the switches are alive. Look at what sits between the controller and the switches: `show ip interface g0/1` shows the inbound list, `show access-lists` shows a single permit for TCP source port 443 and match counters that stay at zero for the controller's probes. Add the narrowest permit for what the controller must do towards the management subnet, not a permit any.
   solution:
-    SW1: [configure terminal, interface vlan 1, no shutdown, end]
+    R1: [configure terminal, ip access-list extended FROM-CTRL, permit icmp host 10.10.10.50 192.168.10.0 0.0.0.255, end]

@@ -11,7 +11,7 @@ incidents:
     **From:** NOC
     **Subject:** R3 has no OSPF neighbours, R1/R2/R4 are happy
 
-    After the patch panel clean-up in the server room, monitoring shows that R1, R2 and R4 still see each other, but nobody sees R3 any more and R3's loopback (3.3.3.3) is unreachable from the others. On R3 itself the interface is up/up and OSPF is enabled, and R3 even says it is the **DR** for the segment. Nobody changed a router configuration.
+    After the access-switch port template was re-applied in the server room, monitoring shows that R1, R2 and R4 still see each other, but nobody sees R3 any more and R3's loopback (3.3.3.3) is unreachable from the others. On R3 itself the interface is up/up and OSPF is enabled, and R3 even says it is the **DR** for the segment. Nobody changed a router configuration.
   config:
     SW1:
     - vlan 20
@@ -27,7 +27,7 @@ incidents:
   - A router that is "DR" with zero neighbours is simply alone on its segment. Is R3 still on the same broadcast domain as the others?
   - 'Check the layer 2 path: R3 is plugged into one port of SW1. `show vlan brief` and `show interfaces status` on SW1 show which VLAN every port is in. R1, R2 and R4 should be together with R3.'
   - SW1 port Fa0/3 (R3) was moved to VLAN 20. Put it back with `interface fa0/3` and `switchport access vlan 1` (or `no switchport access vlan`).
-  cause: When the patch panel was tidied up, SW1 port Fa0/3 (the one going to R3) ended up in VLAN 20 while the other router ports are in VLAN 1. OSPF hellos (224.0.0.5) are only flooded inside one VLAN, so R3 hears nothing. Alone on its own broadcast domain, R3 waits out the wait timer, finds no other candidate and elects itself DR. The other three routers keep a perfectly healthy DR/BDR election without R3, which is why they have no alarms except the missing neighbour.
+  cause: When the access-port template was re-applied on SW1, port Fa0/3 (the one going to R3) was left in VLAN 20 while the other router ports are in VLAN 1. OSPF hellos (224.0.0.5) are only flooded inside one VLAN, so R3 hears nothing. Alone on its own broadcast domain, R3 waits out the wait timer, finds no other candidate and elects itself DR. The other three routers keep a perfectly healthy DR/BDR election without R3, which is why they have no alarms except the missing neighbour.
   find: 'On R3 `show ip ospf neighbor` is empty and `show ip ospf interface g0/0` says "State DR" with "Neighbor Count is 0" and no backup DR. A DR with no neighbours is always a sign of an isolated segment, not of an OSPF parameter problem, because the election is done per broadcast domain. The same command on R1 lists only 2.2.2.2 and 4.4.4.4. Layer 3 settings (area, timers, mask) on R3 are identical to the others, so look at layer 2: `show vlan brief` on SW1 shows Fa0/3 in VLAN 20.'
   solution:
     SW1: [configure terminal, interface fa0/3, switchport access vlan 1, end]
@@ -96,10 +96,10 @@ incidents:
   - {node: BR, command: show ip route, expect: '^S', absent: true, label: The branch has no static routes, OSPF carries the routes}
   hints:
   - The link works at layer 2 and 3, and the change was made on one side only. Which OSPF interface parameters describe how the link behaves, not just who is on it?
-  - 'Compare `show ip ospf interface` for the WAN interface on both routers, looking at "Network Type" and the "State" line (DR/BDR or P2P).'
+  - Compare `show ip ospf interface` for the WAN interface on both routers, looking at "Network Type" and the "State" line (DR/BDR or P2P). `show ip route ospf` on BR is empty.
   - HQ G0/2 is POINT_TO_POINT, BR G0/1 is still BROADCAST (the Ethernet default). Make BR follow the standard with `interface g0/1` and `ip ospf network point-to-point`.
-  cause: '`ip ospf network point-to-point` was configured on HQ''s WAN interface only. BR still treats the Ethernet link as a broadcast network and waits for a DR election, while HQ runs it as point-to-point without any election. The two ends no longer agree on how the link works, so the adjacency does not come up properly and OSPF cannot build the topology for this link. BR keeps its connected LAN and loses HQ''s LAN and the default route.'
-  find: '`show ip ospf neighbor` on BR is empty (or stuck short of FULL) although the link pings. `show ip ospf interface g0/2` on HQ says "Network Type POINT_TO_POINT"; the same command on BR says "Network Type BROADCAST" with an election state (DR/BDR/DROTHER). Area, hello/dead timers and mask are equal. Depending on the IOS version a mismatched network type either leaves the neighbours in INIT/2-WAY or lets them reach FULL with an inconsistent LSA, so SPF drops the link; in every case the fix is to make both ends the same type.'
+  cause: '`ip ospf network point-to-point` was configured on HQ''s WAN interface only. BR still treats the Ethernet link as a broadcast network (DR election, a transit network in its router LSA), while HQ runs it as point-to-point without any election. The two ends no longer agree on how the link works. On real IOS the hellos are still accepted and the neighbours may even reach FULL, but the two ends then describe the link differently (a transit network on one side, a point-to-point link on the other), so SPF discards it and BR learns no routes from HQ. In this simulator the adjacency simply stays down. Either way BR keeps its connected LAN and loses HQ''s LAN and the default route.'
+  find: On BR `show ip route ospf` is empty although the link pings and the interfaces are up. `show ip ospf neighbor` on BR is empty in the simulator, while on real IOS it may show HQ as FULL or stuck short of it, depending on the version. `show ip ospf interface` for the WAN interface says "Network Type POINT_TO_POINT" on HQ and "Network Type BROADCAST" with an election state (DR/BDR/DROTHER) on BR. Area, hello/dead timers and mask are equal, so the network type is the difference. In every case the fix is to make both ends the same type.
   solution:
     BR: [configure terminal, interface g0/1, ip ospf network point-to-point, end]
   walk: {from: PC3, to: 192.168.1.10}
@@ -130,7 +130,7 @@ incidents:
   hints:
   - The priority is only used in the election, and only on the interface that takes part in it. Which interface of R1 carries the command?
   - '`show running-config | section interface` on R1: where is `ip ospf priority 100`? Then `show ip ospf interface g0/0` for the real priority. Once that is fixed, remember that OSPF does not pre-empt an existing DR.'
-  - The priority sits on loopback 0 instead of G0/0. Move it (`interface lo0`, `no ip ospf priority`; `interface g0/0`, `ip ospf priority 100`). A new election is needed afterwards. Clear the OSPF process on the current DR (R4) first and then on R3, the BDR that takes over (`clear ip ospf process`, answer yes), or on all routers.
+  - 'The priority sits on Loopback0 instead of G0/0: move it to `interface g0/0` (and remove it from the loopback). Moving it is not enough, because the DR does not pre-empt: restart OSPF (`clear ip ospf process`) on the current DR and then on the BDR.'
   cause: The `ip ospf priority 100` command was entered on interface Loopback0, which never takes part in a DR election, so G0/0 kept the default priority 1 and nothing changed. Even after the command is put on the right interface, the running election does not change, because OSPF DR election is not pre-emptive. R4 (highest router ID among equal priorities) won the first election and keeps the DR role until it fails or the process is restarted on the DR and BDR.
   find: '`show ip ospf interface g0/0` on R1 says "State DROTHER, Priority 1" and lists 4.4.4.4 as DR. `show running-config` on R1 shows `ip ospf priority 100` under interface Loopback0. Move the command to G0/0. Then the roles stay as they are, so force a new election: `clear ip ospf process` on R4 makes the BDR (R3) the DR and a new BDR is elected (R1, highest priority); repeat on R3 and R1 becomes the DR. Doing it one router at a time keeps the LAN partly working during the change.'
   solution:
@@ -143,8 +143,8 @@ incidents:
 - id: ospf-config-passive-default
   module: ch07-config
   title: Failover test failed, and nobody can say why
-  level: hard
-  minutes: 25
+  level: medium
+  minutes: 20
   lab: ospf-lab
   start: R1
   ticket: |
@@ -197,20 +197,53 @@ incidents:
   - {node: BR, command: show running-config interface g0/1, expect: 'ip address 10\.0\.12\.2 255\.255\.255\.252', label: BR uses the /30 mask like HQ}
   - {node: HQ, command: show running-config interface g0/2, expect: 'ip address 10\.0\.12\.1 255\.255\.255\.252', label: HQ was not changed}
   hints:
-  - The routers ping each other, so the IP layer works, but OSPF still refuses the neighbour. A hello carries the interface mask on broadcast links.
-  - 'Compare `show ip interface brief` or `show ip ospf interface` on both ends. Look at the mask, not just at the address.'
+  - The routers ping each other, so IP works, but OSPF still refuses the neighbour. Which values in an OSPF hello must match on both sides?
+  - 'Compare `show ip ospf interface` on BR (g0/1) and on HQ (g0/2): address line, area, timers.'
   - HQ is 10.0.12.1/30 and BR was set to 10.0.12.2 with mask 255.255.255.248 (/29). Set `ip address 10.0.12.2 255.255.255.252` on BR G0/1.
   cause: BR's WAN interface was re-addressed with the mask 255.255.255.248 instead of 255.255.255.252. The addresses are still in the same network, so the routers can ping each other, but on a broadcast network OSPF compares the network mask in the hello and ignores a hello with a different mask (mismatched hello parameters). The adjacency therefore never forms and BR learns nothing from HQ.
   find: '`show ip ospf neighbor` is empty on both routers although `ping 10.0.12.1` works. The interface is in OSPF (`show ip ospf interface brief` lists it on both) and area and timers are equal, which leaves the mask. `show ip ospf interface g0/1` on BR shows 10.0.12.2/29 and on HQ 10.0.12.1/30. On real IOS `debug ip ospf hello` shows "Mismatched hello parameters ... Mask R ... C ..." Point-to-point interfaces skip the mask check, so this is typical of Ethernet links.'
   solution:
     BR: [configure terminal, interface g0/1, ip address 10.0.12.2 255.255.255.252, end]
   walk: {from: PC3, to: 192.168.1.10}
-
-- id: ospf-ts-acl-blocks-ospf
+- id: ospf-ts-passive-wrong-interface
   module: ch07-troubleshoot
+  title: Branch lost HQ after the OSPF hardening checklist
+  level: easy
+  minutes: 10
+  lab: wan
+  start: BR
+  ticket: |
+    **From:** Tom (Branch office)
+    **Subject:** No HQ, no internet at the branch since last night's router hardening
+
+    The network team ran an OSPF hardening checklist on the branch router BR last night. Since then PC3 cannot reach the HQ PCs or the internet. The WAN interface is up/up, BR can ping HQ's WAN address 10.0.12.1 and HQ users report no problem. Nobody can say exactly which lines were typed.
+  config:
+    BR:
+    - router ospf 1
+    - no passive-interface g0/0
+    - passive-interface g0/1
+  checks:
+  - {node: PC3, command: ping 192.168.1.10, expect: 'Received = [1-4]', label: Branch PC3 reaches HQ (PC1)}
+  - {node: PC3, command: curl http://www.example.com, expect: It works, label: Branch PC3 opens www.example.com}
+  - {node: BR, command: show ip ospf neighbor, expect: FULL, label: BR has a full OSPF adjacency with HQ}
+  - {node: BR, command: show ip protocols, expect: 'Passive Interface\(s\):\s+GigabitEthernet0/0', label: The branch LAN interface is passive}
+  - {node: BR, command: show ip route, expect: '^S', absent: true, label: The branch has no static routes, OSPF carries the routes}
+  hints:
+  - The link pings, so layers 1 to 3 are fine, but there is no OSPF neighbour. Which OSPF setting stops a router from sending hellos on one interface while its subnet is still advertised?
+  - '`show ip protocols` on BR lists the passive interfaces. Compare that list with the LAN port (G0/0) and the WAN port (G0/1).'
+  - 'BR has the WAN port G0/1 passive instead of the LAN port G0/0. Under `router ospf 1` on BR enter `no passive-interface g0/1` and `passive-interface g0/0`.'
+  cause: The hardening checklist meant to make the user-facing LAN port G0/0 passive, but the command was typed for the wrong port. BR now has `passive-interface g0/1`, the WAN link to HQ, and G0/0 lost its passive status. A passive interface still advertises its subnet but sends no hellos and ignores the ones it receives, so BR and HQ never become neighbours although the link pings. BR learns neither HQ's LAN nor the default route, and its LAN, no longer passive, sends hellos towards the PCs for nothing.
+  find: '`show ip ospf neighbor` is empty on BR and on HQ although `ping 10.0.12.1` works. `show ip protocols` on BR lists GigabitEthernet0/1 as passive and not GigabitEthernet0/0, while `show ip ospf interface brief` still shows the WAN interface in area 0, which is why the network statements look right. Area, timers, mask and router IDs are equal, which leaves passive. The WAN port must be active and the LAN port passive, so swap them.'
+  solution:
+    BR: [configure terminal, router ospf 1, no passive-interface g0/1, passive-interface g0/0, end]
+  walk: {from: PC3, to: 192.168.1.10}
+
+# ---------------------------------------------------------------- ch09-acl
+- id: ospf-ts-acl-blocks-ospf
+  module: ch09-acl
   title: Branch dead after the WAN port got its security ACL
-  level: hard
-  minutes: 30
+  level: medium
+  minutes: 20
   lab: wan
   start: HQ
   baseCheck: false
@@ -234,13 +267,15 @@ incidents:
   - {node: BR, command: show ip ospf neighbor, expect: FULL, label: BR has a full OSPF adjacency with HQ}
   - {node: HQ, command: show ip interface g0/2, expect: 'Inbound\s+access list is BRANCH-IN', label: The inbound ACL is still applied to the WAN port}
   - {node: HQ, command: show access-lists BRANCH-IN, expect: 'permit tcp 192\.168\.2\.0', label: The existing security rules are still in the ACL}
+  - {node: HQ, command: show access-lists BRANCH-IN, expect: 'permit ospf', label: OSPF (IP protocol 89) is permitted explicitly}
+  - {node: HQ, command: show access-lists BRANCH-IN, expect: 'permit ip any any', absent: true, label: The ACL was not simply opened to everything}
   - {node: BR, command: show ip route, expect: '^S', absent: true, label: The branch has no static routes, OSPF carries the routes}
   hints:
   - One side hears hellos, the other does not. What could filter traffic in only one direction of a link, without touching the OSPF configuration?
   - '`show ip ospf neighbor` on BR shows INIT, on HQ nothing. `show ip interface g0/2` on HQ shows an inbound access list. OSPF is not TCP, UDP or ICMP: what IP protocol number does it use, and does the list permit it?'
-  - "The ACL on HQ G0/2 ends in an implicit deny ip any any, which drops OSPF (IP protocol 89, to 224.0.0.5 and unicast). Add an entry for the branch router's WAN address above it, in `ip access-list extended BRANCH-IN`: on real IOS `5 permit ospf host 10.0.12.2 any`; this simulator only knows ip/icmp/tcp/udp, so use `5 permit ip host 10.0.12.2 any`. Do not remove the ACL."
+  - The ACL on HQ G0/2 ends in an implicit deny ip any any, which drops OSPF (IP protocol 89, sent to 224.0.0.5 or unicast). Add an entry above it for the branch router's WAN address in `ip access-list extended BRANCH-IN`, for example `5 permit ospf host 10.0.12.2 any`. Do not remove the ACL and do not open it with `permit ip any any`.
   cause: The new inbound ACL BRANCH-IN on HQ's G0/2 permits ICMP, TCP and DNS but not OSPF. OSPF is its own IP protocol (89), so its hellos from BR are matched by the implicit `deny ip any any` and dropped on arrival at HQ. HQ never hears BR, so HQ's hellos list no neighbour, and BR hears HQ but is never seen in the hello (INIT state, one-way). No adjacency can form, so BR loses HQ's LAN and the default route.
   find: '`show ip ospf neighbor` on BR shows HQ in INIT (it hears HQ, but HQ does not list BR), and on HQ nothing. INIT is the classic sign of a one-way hello path: an ACL or a unidirectional link. `show ip interface g0/2` on HQ shows "Inbound access list is BRANCH-IN" and `show access-lists` has no entry for OSPF; the counters for the implicit deny are not shown but are inferred from the missing `permit ospf`. Fix by permitting protocol 89 from the branch router in the ACL (`permit ospf host 10.0.12.2 any`), keeping the filter in place.'
   solution:
-    HQ: [configure terminal, ip access-list extended BRANCH-IN, 5 permit ip host 10.0.12.2 any, end]
+    HQ: [configure terminal, ip access-list extended BRANCH-IN, 5 permit ospf host 10.0.12.2 any, end]
   walk: {from: PC3, to: 192.168.1.10}

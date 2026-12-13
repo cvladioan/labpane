@@ -45,7 +45,7 @@ incidents:
     **From:** Priya (Service desk)
     **Subject:** P2: all of Sales offline, Engineering fine
 
-    Since the "VLAN housekeeping" this morning, every Sales user in the building is offline. PC1 (fixed 192.168.10.11) cannot reach its gateway, and PC3 on the second floor now shows 169.254.x.x after a reboot. Engineering users on both floors are fine. Link lights are green on every Sales port and nobody touched the switch ports or the cabling. The cleanup was done on SW1 only; the change record says "removed unused VLANs".
+    Since the "VLAN housekeeping" this morning, every Sales user in the building is offline. PC1 (fixed 192.168.10.11) cannot reach its gateway, and PC3 on the second floor now shows 169.254.x.x after a reboot. Engineering users on both floors are fine. Nobody touched the switch ports or the cabling. The cleanup was done on SW1 only; the change record says "removed unused VLANs".
   config:
     SW1:
     - no vlan 10
@@ -63,7 +63,7 @@ incidents:
   - VLAN 10 was deleted from SW1. Recreate it with `vlan 10` and `name SALES` in global configuration; the ports that point at VLAN 10 come back by themselves.
   cause: The VLAN housekeeping removed VLAN 10 from SW1's VLAN database. A port keeps its `switchport access vlan 10` line but becomes inactive when the VLAN does not exist, so PC1's port stops forwarding. The trunk lists 10 as allowed but not as active on SW1, so Sales frames from SW2 (PC3) are not forwarded through SW1 to the router either. VLAN 10 still exists on SW2, so PC3's port itself looks fine, which makes the second floor confusing.
   find: >-
-    `show vlan brief` on SW1 has no VLAN 10 at all and Fa0/1 is not listed under any VLAN; `show interfaces fa0/1 switchport` shows `Access Mode VLAN: 10 (Inactive)`. `show interfaces trunk` shows VLAN 10 in the "allowed on trunk" list but missing from "allowed and active in management domain", which explains why the second floor is hit as well. Compare with `show vlan brief` on SW2, where VLAN 10 is still defined. A walk of a ping from PC1 to 192.168.10.1 shows SW1 dropping the frame because the ingress VLAN is inactive.
+    Start with `show interfaces fa0/1 switchport` on SW1: `Access Mode VLAN: 10 (Inactive)` says the port is configured for a VLAN that does not exist (on real gear `show interfaces status` also lists the port as `inactive`; the simulator still prints connected). `show vlan brief` on SW1 has no VLAN 10 at all and Fa0/1 is not listed under any VLAN. `show interfaces trunk` shows VLAN 10 in the "allowed on trunk" list but missing from "allowed and active in management domain", which explains why the second floor is hit as well. Compare with `show vlan brief` on SW2, where VLAN 10 is still defined. A walk of a ping from PC1 to 192.168.10.1 shows SW1 dropping the frame because the ingress VLAN is inactive.
   solution:
     SW1: [configure terminal, vlan 10, name SALES, end]
     PC3: [ipconfig /renew]
@@ -72,8 +72,8 @@ incidents:
 - id: access-user-port-trunk
   module: ch04-access
   title: Sales PC1 has a link and the right VLAN but no network
-  level: hard
-  minutes: 25
+  level: medium
+  minutes: 15
   lab: campus
   start: SW1
   ticket: |
@@ -93,7 +93,7 @@ incidents:
   - {node: SW1, command: show interfaces fa0/1 switchport, expect: 'Administrative Mode: static access', label: Fa0/1 is a static access port again}
   - {node: SW1, command: show interfaces trunk, expect: '^Fa0/1\s', absent: true, label: Fa0/1 is no longer a trunk}
   hints:
-  - The port is up and the VLAN number is still there in the config, yet the PC acts as if it were in the wrong VLAN. A port can be in a VLAN on paper and not use it. What mode is the port really in?
+  - The port is up and the VLAN number is still there in the config, yet the PC acts as if it were in the wrong VLAN. A port can be in a VLAN on paper and not use it. Is the port really behaving as an access port?
   - '`show interfaces fa0/1 switchport` on SW1: compare Administrative Mode and Operational Mode with Fa0/2 (the working access port), then `show interfaces trunk`.'
   - Fa0/1 was turned into a trunk. A PC does not tag frames, so on a trunk its traffic lands in the native VLAN 1 and the `access vlan 10` line is ignored. Under `interface fa0/1` use `switchport mode access` and `no switchport trunk allowed vlan`.
   cause: Fa0/1 was given `switchport mode trunk` (with an allowed list copied from an uplink). The `switchport access vlan 10` line is still in the config but only applies to access ports. PC1 sends untagged frames, which a trunk puts into the native VLAN 1, where there is no gateway and no other Sales device. The port is up/up and `show vlan brief` no longer lists it under VLAN 10, but the running config still looks right, so only the operational mode gives it away.
@@ -126,14 +126,15 @@ incidents:
   - {node: PC3, command: ipconfig /renew, expect: 'IPv4 Address[ .]*: 192\.168\.10\.', label: PC3 gets a SALES address by DHCP}
   - {node: PC3, command: ping 10.2.2.10, expect: 'Received = [1-4]', label: PC3 reaches the server}
   - {node: PC4, command: ping 10.2.2.10, expect: 'Received = [1-4]', label: Engineering (PC4) still works}
-  - {node: SW2, command: show interfaces trunk, expect: 'Po1\s+on\s+802\.1q\s+trunking\s+1\s*$', label: SW2 Po1 uses native VLAN 1 again}
-  - {node: SW1, command: show interfaces trunk, expect: 'Po1\s+on\s+802\.1q\s+trunking\s+1\s*$', label: SW1 Po1 still uses native VLAN 1}
+  - {node: SW2, command: show interfaces trunk, expect: 'Po1\s+on\s+802\.1q\s+trunking\s+(1|10)\s*$', label: Po1 on SW2 is still an 802.1Q trunk}
+  - {node: SW1, command: show interfaces trunk, expect: 'Po1\s+on\s+802\.1q\s+trunking\s+(1|10)\s*$', label: Po1 on SW1 is still an 802.1Q trunk}
   - {node: SW2, command: show interfaces trunk, expect: 'Po1\s+10,20,99\s*$', label: The allowed VLAN list on SW2 Po1 is unchanged (10,20,99)}
   hints:
   - Allowed lists are identical and one VLAN of the same trunk is broken while the others work. Something besides the allowed list has to match on both ends of a trunk, and the console log may already say what.
   - '`show interfaces trunk` on SW1 and on SW2: compare the last column (Native vlan). Also look for `%CDP-4-NATIVE_VLAN_MISMATCH` in `show logging`.'
-  - SW2's Po1 has native VLAN 10, SW1's has the default 1. Put SW2 back with `no switchport trunk native vlan` under `interface port-channel 1` (or make both ends agree on the same native VLAN).
-  cause: The "uplink tuning" set `switchport trunk native vlan 10` on SW2's Po1 only; SW1 still uses native VLAN 1. The native VLAN is the one VLAN sent untagged on an 802.1Q trunk, so SW2 now sends Sales frames (VLAN 10) untagged, and SW1 puts untagged frames into its own native VLAN 1. PC3's DHCP broadcasts therefore arrive on SW1 in VLAN 1, never reach R1's VLAN 10 subinterface and the server's OFFER never returns to VLAN 10. VLANs 20 and 99 are still tagged on both ends, so Engineering and management keep working, and the allowed lists look perfect.
+  - SW2's Po1 has native VLAN 10, SW1's has the default 1. Put SW2 back with `no switchport trunk native vlan` under `interface port-channel 1` (or make both ends agree on the same native VLAN; matching on 1 is the cleaner answer).
+  cause: >-
+    The "uplink tuning" set `switchport trunk native vlan 10` on SW2's Po1 only; SW1 still uses native VLAN 1. The native VLAN is the one VLAN sent untagged on an 802.1Q trunk, so SW2 now sends Sales frames (VLAN 10) untagged, and SW1 puts untagged frames into its own native VLAN 1. PC3's DHCP broadcasts therefore arrive on SW1 in VLAN 1, never reach R1's VLAN 10 subinterface and the server's OFFER never returns to VLAN 10. VLANs 20 and 99 are still tagged on both ends, so Engineering and management keep working, and the allowed lists look perfect. The clean fix is native VLAN 1 on both ends: matching both ends on 10 would also work, but the native VLAN should not be a user VLAN, because untagged frames then travel in the Sales VLAN.
   find: >-
     One VLAN fails on a trunk whose allowed lists are correct, so compare the other trunk parameters. `show interfaces trunk` on both switches shows Native vlan 10 on SW2 against 1 on SW1. On real gear `show logging` carries `%CDP-4-NATIVE_VLAN_MISMATCH` on both sides and PVST+ can report `%SPANTREE-2-PVSTSIM_FAIL` or a VLAN-mismatch inconsistency for the affected VLAN. `show running-config interface port-channel 1` on SW2 shows the explicit native line. Confirm that the VLAN 10 broadcasts do not arrive in VLAN 10 on SW1 (`show mac address-table vlan 10` never learns PC3 on Po1).
   solution:
@@ -253,7 +254,7 @@ incidents:
     **From:** Helpdesk
     **Subject:** P1: all users lost the server, the intranet and other VLANs
 
-    Since the router maintenance last night every user lost access to anything outside their own VLAN. PC1 and PC3 (Sales) can still ping each other, as can PC2 and PC4 (Engineering), but nobody can reach their default gateway (192.168.10.1 or 192.168.20.1), the server 10.2.2.10 or the other department. The switches have not been touched and all their link lights are normal. The router engineer says "the subinterfaces are all configured correctly, I did not change them".
+    Since the router maintenance last night every user lost access to anything outside their own VLAN. PC1 and PC3 (Sales) can still ping each other, as can PC2 and PC4 (Engineering), but nobody can reach their default gateway (192.168.10.1 or 192.168.20.1), the server 10.2.2.10 or the other department. The switches have not been touched; the only dark port is the uplink from SW1 towards the router. The router engineer says "the subinterfaces are all configured correctly, I did not change them".
   config:
     R1:
     - interface g0/0
@@ -269,7 +270,7 @@ incidents:
   - The physical interface G0/0 is administratively down, which takes every subinterface with it. Use `no shutdown` under `interface g0/0`.
   cause: The parent interface G0/0 on R1 was left in `shutdown` after the maintenance window. Subinterfaces depend on their parent. When G0/0 is administratively down, G0/0.10, G0/0.20 and G0/0.99 go down/down although their IP addresses and encapsulations are perfectly configured. Every VLAN therefore loses its default gateway, while traffic inside a VLAN (even across the Po1 trunk) is switched without the router and keeps working.
   find: >-
-    Same-VLAN pings work and every gateway fails, so go to the router. `show ip interface brief` on R1 shows G0/0 "administratively down" and all three subinterfaces down/down, with the right addresses; `show running-config interface g0/0` has the `shutdown` line. The server link G0/1 is still up, which tells you R1 itself is fine. A walk of a ping from PC1 to 192.168.10.1 shows the ARP reaching R1's port and being discarded because the interface is down.
+    Same-VLAN pings work and every gateway fails, and `show interfaces status` on SW1 shows Gi0/1 (the uplink to R1) as notconnect, so go to the router. `show ip interface brief` on R1 shows G0/0 "administratively down" and all three subinterfaces down/down, with the right addresses; `show running-config interface g0/0` has the `shutdown` line. The server link G0/1 is still up, which tells you R1 itself is fine. A walk of a ping from PC1 to 192.168.10.1 shows the ARP request stopping at SW1, because its uplink toward R1 is down and the frame has nowhere to go.
   solution:
     R1: [configure terminal, interface g0/0, no shutdown, end]
   walk: {from: PC1, to: 192.168.10.1}
@@ -479,38 +480,42 @@ incidents:
     PC3: [ipconfig /renew]
   walk: {from: PC4, to: 10.2.2.10}
 
-- id: etherchannel-member-allowed-mismatch
+- id: etherchannel-po1-mode-access
   module: ch04-etherchannel
-  title: Redundancy test failed, only one uplink was ever in the bundle
-  level: hard
-  minutes: 25
+  title: Second floor lost the network, the bundle looks perfectly healthy
+  level: medium
+  minutes: 15
   lab: campus
   start: SW2
   ticket: |
     **From:** Dave (Network admin)
-    **Subject:** Patch-panel work took the whole second floor down
+    **Subject:** P1: floor 2 offline, but Po1 shows up and both members are bundled
 
-    Yesterday at 02:00 the cabling team unplugged Fa0/23 on SW2 for a patch-panel job, and the second floor lost the network for the whole hour even though Fa0/24 was still connected and lit. We were told that Po1 between SW1 and SW2 is two links bonded for exactly this situation. Today both cables are back and everything works, but I need to know why the redundancy did not work and fix it before the next maintenance. I do remember that a "management VLAN cleanup" touched one of the two uplink ports on SW2 last week.
+    Since yesterday's tidy-up on SW2, nobody on the second floor can reach the server, the other floor or the intranet. PC3 (DHCP) shows 169.254.x.x, PC4 (192.168.20.22) times out on its gateway. The two cables between SW1 and SW2 are fine, both uplink ports are up, and `show etherchannel summary` on both switches happily lists Po1 with Fa0/23 and Fa0/24 bundled. The first floor is fine. The change log only says "cleaned up SW2's interface settings".
   config:
     SW2:
-    - interface fa0/24
-    - switchport trunk allowed vlan 10,20
-  baseCheck: true
+    - interface port-channel 1
+    - switchport mode access
+  run:
+  - [PC3, ipconfig /renew]
   checks:
-  - {node: SW2, command: show etherchannel summary, expect: 'Po1\(SU\)\s+LACP\s+Fa0/23\(P\)\s+Fa0/24\(P\)', label: SW2 Po1 has both members bundled}
-  - {node: SW1, command: show etherchannel summary, expect: 'Po1\(SU\)\s+LACP\s+Fa0/23\(P\)\s+Fa0/24\(P\)', label: SW1 Po1 has both members bundled}
-  - {node: SW2, command: show interfaces trunk, expect: 'Po1\s+10,20,99\s*$', label: The allowed list on Po1 still is 10,20,99}
-  - {node: SW2, command: show interfaces trunk, expect: 'Po1\s+1-4094', absent: true, label: The trunk was not simply opened to every VLAN}
   - {node: PC4, command: ping 10.2.2.10, expect: 'Received = [1-4]', label: PC4 reaches the server}
+  - {node: PC3, command: ipconfig /renew, expect: 'IPv4 Address[ .]*: 192\.168\.10\.', label: PC3 gets a SALES address by DHCP}
+  - {node: SW2, command: show interfaces trunk, expect: 'Po1\s+\S+\s+802\.1q\s+trunking', label: Po1 on SW2 is an 802.1Q trunk}
+  - {node: SW2, command: show etherchannel summary, expect: 'Po1\(SU\)\s+LACP\s+Fa0/23\(P\)\s+Fa0/24\(P\)', label: Po1 is still a bundle of both members}
+  - {node: SW2, command: show interfaces trunk, expect: 'Po1\s+1-4094', absent: true, label: The trunk was not simply opened to every VLAN}
   hints:
-  - Both cables work and the lights are on, but a member of an EtherChannel only carries traffic if it is bundled. Look at the state of each member, not only the state of Po1.
-  - '`show etherchannel summary` on SW2: what is the flag next to Fa0/24? Then compare `show running-config interface fa0/23` with `interface fa0/24` and `interface port-channel 1`.'
-  - Fa0/24 has its own `switchport trunk allowed vlan 10,20`, which differs from Po1 (10,20,99). Members must match the port-channel exactly. Set `switchport trunk allowed vlan 10,20,99` on Fa0/24 (or, cleaner, change it on Po1 and let members inherit).
-  cause: The cleanup restricted the allowed VLAN list on Fa0/24 only. A member must have the same layer 2 configuration (mode, native VLAN and allowed VLAN list) as the port-channel and the other members. Because Fa0/24 differs, it is suspended (s) and never joined the bundle, so Po1 has been running on a single link ever since. The Po1 interface itself looks perfectly healthy, and nothing noticed until the single remaining link was unplugged, at which point the whole floor lost its path to SW1.
+  - The bundle is fine, so the problem is not what the two switches negotiate with each other. What does the logical interface Po1 do with VLAN tags?
+  - '`show interfaces trunk` on SW1 and on SW2: is Po1 listed on both? Then `show interfaces port-channel 1 switchport` on SW2 and compare Administrative Mode with SW1.'
+  - Po1 on SW2 was turned into an access port, so VLAN tags are no longer used on the uplink. Under `interface port-channel 1` set `switchport mode trunk` (the members follow the port-channel).
+  cause: >-
+    The "interface clean-up" on SW2 put `switchport mode access` on the port-channel interface itself. LACP only cares that the members agree with each other, so Po1 still bundles Fa0/23 and Fa0/24 and shows (SU), but a bundle in access mode carries a single VLAN untagged. SW1's end is still an 802.1Q trunk, so VLAN 10, 20 and 99 tagged frames from SW1 are not understood by SW2 and SW2's untagged frames land in SW1's native VLAN 1. The whole second floor is cut off from the router and the server although every layer 1 and bundling indicator is green.
   find: >-
-    `show etherchannel summary` shows `Po1(SU)` and `Fa0/23(P) Fa0/24(s)`: the bundle is up, one member is suspended. `show interfaces trunk` only lists Po1. Compare `show running-config interface fa0/24` (allowed vlan 10,20) with fa0/23 (no allowed line, inherited from Po1). On real hardware the log contains `%EC-5-CANNOT_BUNDLE2: Fa0/24 is not compatible with Fa0/23 and will be suspended (vlan mask is different)`. The monitoring graphs would have shown Fa0/24 with no traffic since the cleanup.
+    `show etherchannel summary` is healthy on both switches, so look at what the bundle carries. `show interfaces trunk` on SW1 lists Po1 as trunking, but on SW2 it lists nothing. `show interfaces port-channel 1 switchport` on SW2 shows Administrative Mode static access, and `show running-config interface port-channel 1` has the `switchport mode access` line. Switch ports in a bundle inherit their layer 2 mode from the port-channel interface, so fix it there and not on the members. A walk of a ping from PC4 to the server shows the frame leaving SW2 untagged on Po1.
   solution:
-    SW2: [configure terminal, interface fa0/24, 'switchport trunk allowed vlan 10,20,99', end]
+    SW2: [configure terminal, interface port-channel 1, switchport mode trunk, end]
+    PC3: [ipconfig /renew]
+  walk: {from: PC4, to: 10.2.2.10}
 
 - id: etherchannel-po1-shutdown
   module: ch04-etherchannel

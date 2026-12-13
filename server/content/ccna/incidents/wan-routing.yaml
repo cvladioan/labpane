@@ -10,7 +10,7 @@ incidents:
     **From:** Helpdesk
     **Subject:** P1: no internet at HQ or at the branch
 
-    Since the ISP circuit was re-patched last night nobody can open anything outside the company: PC1 at HQ cannot browse to www.example.com and PC3 at the branch cannot either. Internal traffic is fine: PC1 can still reach the branch PC3 and the other way round. The ISP says the circuit is up and they see our router on their side.
+    Since the ISP circuit was re-patched and the default route on HQ was re-typed last night nobody can open anything outside the company: PC1 at HQ cannot browse to www.example.com and PC3 at the branch cannot either. Internal traffic is fine: PC1 can still reach the branch PC3 and the other way round. The ISP says the circuit is up and they see our router on their side.
   config:
     HQ:
     - no ip route 0.0.0.0 0.0.0.0 203.0.113.2
@@ -76,7 +76,7 @@ incidents:
     BR:
     - router ospf 1
     - no network 10.0.12.0 0.0.0.3 area 0
-    - network 10.0.12.0 0.0.0.0 area 0
+    - network 10.0.12.0 255.255.255.252 area 0
   checks:
   - {node: PC3, command: ping 192.168.1.10, expect: 'Received = [1-4]', label: Branch PC3 reaches HQ (PC1)}
   - {node: PC3, command: curl http://www.example.com, expect: It works, label: Branch PC3 opens www.example.com}
@@ -86,17 +86,17 @@ incidents:
   hints:
   - The link is up, so layer 1 and 2 are fine. Do the two routers form an OSPF relationship over it?
   - '`show ip ospf neighbor` on BR is empty. `show ip ospf interface brief` lists the interfaces that really run OSPF. Is the WAN interface among them? Compare with the `network` statements under `show ip protocols`.'
-  - The `network 10.0.12.0 0.0.0.0 area 0` statement on BR only matches an interface whose address is exactly 10.0.12.0. BR's G0/1 is 10.0.12.2. Use `no network 10.0.12.0 0.0.0.0 area 0` and `network 10.0.12.0 0.0.0.3 area 0` under router ospf 1.
-  cause: The network statement for the WAN link on BR has the wildcard mask 0.0.0.0, so it matches only an interface with exactly the address 10.0.12.0. BR's G0/1 (10.0.12.2) matches no network statement, so OSPF does not run on it, no hellos are sent and no adjacency forms with HQ. BR keeps only its connected LAN and learns neither HQ's LAN nor the default route.
-  find: '`show ip route` on BR shows only connected routes. `show ip ospf neighbor` is empty and `show ip ospf interface brief` lists only Gi0/0, the LAN. `show ip protocols` shows the network statement with the 0.0.0.0 wildcard, which matches no interface address on the WAN link. A walk of a ping from PC3 to 192.168.1.10 shows BR dropping the packet for lack of a route.'
+  - The `network 10.0.12.0 255.255.255.252 area 0` statement on BR uses a subnet mask where OSPF expects a wildcard mask. As a wildcard, 255.255.255.252 ignores everything except the last two address bits, so BR's G0/1 (10.0.12.2) does not match. Use `no network 10.0.12.0 255.255.255.252 area 0` and `network 10.0.12.0 0.0.0.3 area 0` under router ospf 1.
+  cause: The network statement for the WAN link on BR was typed with the subnet mask 255.255.255.252 instead of the wildcard mask 0.0.0.3, and IOS accepts it without a warning. In a network statement a 1 bit means "do not care", so 255.255.255.252 ignores all but the last two address bits and matches only an interface whose address ends in binary 00 (10.0.12.0, 10.0.12.4 and so on). BR's G0/1 is 10.0.12.2, which ends in 10, so it matches no statement, OSPF does not run on it, no hellos are sent and no adjacency forms with HQ. BR keeps only its connected LAN and learns neither HQ's LAN nor the default route.
+  find: '`show ip route` on BR shows only connected routes. `show ip ospf neighbor` is empty and `show ip ospf interface brief` lists only Gi0/0, the LAN. `show ip protocols` (or `show running-config | section ospf`) shows the WAN network statement written with 255.255.255.252, a subnet mask, in the place of the wildcard 0.0.0.3. `network` takes address plus wildcard, the inverse of a subnet mask. A walk of a ping from PC3 to 192.168.1.10 shows BR dropping the packet for lack of a route.'
   solution:
-    BR: [configure terminal, router ospf 1, no network 10.0.12.0 0.0.0.0 area 0, network 10.0.12.0 0.0.0.3 area 0, end]
+    BR: [configure terminal, router ospf 1, no network 10.0.12.0 255.255.255.252 area 0, network 10.0.12.0 0.0.0.3 area 0, end]
   walk: {from: PC3, to: 192.168.1.10}
 - id: wan-ospf-dead-mismatch
   module: ch07-troubleshoot
   title: The branch lost HQ after a "tuning" change
-  level: hard
-  minutes: 25
+  level: medium
+  minutes: 20
   lab: wan
   start: BR
   ticket: |

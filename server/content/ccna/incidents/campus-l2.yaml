@@ -10,7 +10,7 @@ incidents:
     **From:** Helpdesk
     **Subject:** P1: whole second floor (SW2) has no network
 
-    Since this morning nobody on the second floor can reach the server, the intranet or the other floor. PC4 (Engineering, 192.168.20.22) times out on everything beyond its own switch, and PC3 (Sales, uses DHCP) never gets an address after a reboot. The first floor (SW1) is fine. The change log says that last night someone "standardised the inter-switch links on SW2 to match the other site". The fibre guys checked and both Fa0/23 and Fa0/24 show link lights on both switches.
+    Since this morning nobody on the second floor can reach the server, the intranet or the other floor. PC4 (Engineering, 192.168.20.22) times out on everything beyond its own switch, and PC3 (Sales, uses DHCP) never gets an address after a reboot. The first floor (SW1) is fine. The change log says that last night someone "standardised the inter-switch links on SW2 to match the other site". The fibre guys checked and both Fa0/23 and Fa0/24 show link lights on both switches. Our standard for bundles is LACP (active or passive), never static `on`.
   config:
     SW2:
     - interface range fa0/23-24
@@ -27,9 +27,10 @@ incidents:
   - Link lights only prove layer 1. The two switches are joined by an EtherChannel; check whether the bundle really came up and what each end thinks it is doing.
   - '`show etherchannel summary` on SW1 and on SW2: compare the Protocol column and the flags next to the member ports.'
   - SW1 negotiates with LACP (`channel-group 1 mode active`) but SW2 uses static `mode on`, which never sends LACPDUs. Make both ends use LACP. On SW2, do `no channel-group 1` and then `channel-group 1 mode active` (or passive) under `interface range fa0/23-24`; make sure the ports are up afterwards.
-  cause: SW2's members were changed to `channel-group 1 mode on` while SW1 still runs LACP (`mode active`). A static "on" end sends no LACPDUs and ignores them, and an LACP end that hears no LACPDUs will not bundle. Only combinations on/on, active/active or active/passive form a bundle, so the two floors are not joined by a working trunk, and every VLAN (10, 20 and 99) is cut between SW1 and SW2.
+  cause: >-
+    SW2's members were changed to `channel-group 1 mode on` while SW1 still runs LACP (`mode active`). A static "on" end sends no LACPDUs and ignores them, and an LACP end that hears no LACPDUs will not bundle. Only combinations on/on, active/active or active/passive form a bundle (this incident is the static-versus-LACP lesson; the PAgP-versus-LACP one is a different incident). On real gear the result is a cut or flapping floor rather than a clean outage: the static side bundles on its own while SW1's members stay stand-alone, so VLANs 10, 20 and 99 between SW1 and SW2 are broken or unstable.
   find: >-
-    Both ends of the link are up, so look above layer 1. `show etherchannel summary` on SW1 and SW2: the Protocol column differs (LACP on SW1, `-` for static on SW2) and SW1's members are not bundled (I, stand-alone, instead of P). On real switches the static side can also be err-disabled by EtherChannel misconfiguration guard (`%PM-4-ERR_DISABLE: channel-misconfig`). `show running-config interface fa0/23` shows `channel-group 1 mode on`. `show interfaces trunk` on SW2 shows no usable trunk. A walk of a ping from PC4 to the server shows the frame stopping at SW2 because no port carries it to SW1.
+    Both ends of the link are up, so look above layer 1. `show etherchannel summary` on SW1 and SW2: the Protocol column differs (LACP on SW1, `-` for static on SW2) and SW1's members are not bundled (I, stand-alone, instead of P). On real IOS the static side usually still shows Po1(SU) with (P) members, while SW1 shows I and spanning tree blocks one of its links; the simulator instead shows SW2's members as suspended. On real switches the EtherChannel misconfiguration guard can also err-disable the ports (`%PM-4-ERR_DISABLE: channel-misconfig`). `show running-config interface fa0/23` shows `channel-group 1 mode on`. `show interfaces trunk` on SW2 shows no usable trunk. A walk of a ping from PC4 to the server shows the frame stopping at SW2 because no port carries it to SW1.
   solution:
     SW2: [configure terminal, interface range fa0/23-24, no channel-group 1, channel-group 1 mode active, end]
     PC3: [ipconfig /renew]
@@ -91,12 +92,12 @@ incidents:
   - {node: SW2, command: show running-config interface fa0/23, expect: bpduguard enable, absent: true, label: BPDU guard is not configured on the uplink}
   - {node: SW2, command: show etherchannel summary, expect: 'Po1\(SU\)\s+LACP\s+Fa0/23\(P\)\s+Fa0/24\(P\)', label: The Po1 bundle is up with both members}
   hints:
-  - Link lights are off on both Fa0/23 and Fa0/24 on SW2, and all users behind it are cut off. Check the state of the ports, not only their configuration.
-  - '`show interfaces status` on SW2 and `show etherchannel summary`: what state are the uplink members in? Then look at the log messages (`show logging`) and `show running-config interface fa0/23` for the feature that put them there.'
+  - All users behind SW2 are cut off and the uplinks look dark. Check the state of the uplink ports, not only their configuration.
+  - '`show interfaces status` on SW2 and `show etherchannel summary`: what state are the uplink members in? Then look for the feature that put them there in `show running-config interface fa0/23` (on real hardware also the log messages in `show logging`).'
   - BPDU guard on Fa0/23-24 saw SW1's BPDUs and err-disabled both uplinks. Under `interface range fa0/23-24` remove it with `no spanning-tree bpduguard enable`, then recover the ports with `shutdown` followed by `no shutdown`.
   cause: BPDU guard was enabled on SW2's uplink members Fa0/23 and Fa0/24. BPDU guard is meant for edge (PortFast) ports where no switch should ever appear; the first BPDU from SW1 on a guarded port puts it in err-disabled state. Both members went down, so Po1 and the whole trunk to SW1 and the router were lost. Removing the configuration alone does not bring the ports back, because err-disabled ports stay down until they are bounced (or until `errdisable recovery` is configured and the timer expires).
   find: >-
-    `show interfaces status` on SW2 shows Fa0/23 and Fa0/24 as err-disabled, and `show etherchannel summary` shows Po1 down with the members in D. `show logging` has the `%SPANTREE-2-BLOCK_BPDUGUARD` and `%PM-4-ERR_DISABLE` messages and `show running-config interface fa0/23` shows `spanning-tree bpduguard enable`. A walk of a ping from PC4 to the server shows SW2 having no port that reaches SW1.
+    `show interfaces status` on SW2 shows Fa0/23 and Fa0/24 as err-disabled, and `show etherchannel summary` shows Po1 down with the members in D. `show running-config interface fa0/23` shows `spanning-tree bpduguard enable`, and on real hardware `show logging` has the `%SPANTREE-2-BLOCK_BPDUGUARD` and `%PM-4-ERR_DISABLE` messages (the simulator prints no log). Note that on real IOS a guard configured on the port-channel err-disables Po1 itself, whereas here the guard sits on the members and the simulator err-disables those. A walk of a ping from PC4 to the server shows SW2 having no port that reaches SW1.
   solution:
     SW2: [configure terminal, interface range fa0/23-24, no spanning-tree bpduguard enable, shutdown, no shutdown, end]
     PC3: [ipconfig /renew]
@@ -135,7 +136,7 @@ incidents:
   - Port security on Fa0/2 is locked to MAC 0000.1111.2222 (the old laptop). Remove that address with `no switchport port-security mac-address 0000.1111.2222`, add PC4's real MAC (the Last Source Address, 0050.0630.1c01) with `switchport port-security mac-address <mac>` (or `... sticky`), then recover the port with `shutdown` and `no shutdown`. Do not turn port security off.
   cause: Fa0/2 on SW2 has port security with a static secure MAC (0000.1111.2222) left over from the previous device and violation mode shutdown, with a maximum of 1 address. When PC4 sent its first frame, its MAC did not match, the port took a violation and went into err-disabled state (secure-shutdown). The port stays down until it is bounced, even after the configuration is corrected.
   find: >-
-    `show interfaces status` shows Fa0/2 err-disabled; `show port-security interface fa0/2` shows Port Status Secure-shutdown, Violation Mode Shutdown, a violation count and a "Last Source Address:Vlan" that differs from the configured secure MAC (`show running-config interface fa0/2` shows the static address). `show logging` carries the `%PORT_SECURITY-2-PSECURE_VIOLATION` message. Compare with the MAC in `ipconfig /all` on PC4.
+    `show interfaces status` shows Fa0/2 err-disabled; `show port-security interface fa0/2` shows Port Status Secure-shutdown, Violation Mode Shutdown, a violation count and a "Last Source Address:Vlan" that differs from the configured secure MAC (`show running-config interface fa0/2` shows the static address). On real hardware `show logging` carries the `%PORT_SECURITY-2-PSECURE_VIOLATION` message (the simulator prints no log). Compare with the MAC in `ipconfig /all` on PC4.
   solution:
     SW2: [configure terminal, interface fa0/2, no switchport port-security mac-address 0000.1111.2222, switchport port-security mac-address 0050.0630.1c01, shutdown, no shutdown, end]
     PC4: [ping 192.168.20.1]
@@ -143,8 +144,8 @@ incidents:
 - id: dhcp-snooping-untrusted-uplink
   module: ch09-l2sec
   title: New Sales hires on the second floor get no address
-  level: hard
-  minutes: 20
+  level: medium
+  minutes: 15
   lab: campus
   start: SW2
   ticket: |
@@ -166,6 +167,7 @@ incidents:
   - {node: SW2, command: show ip dhcp snooping, expect: 'Switch DHCP snooping is enabled', label: DHCP snooping is still enabled on SW2}
   - {node: SW2, command: show ip dhcp snooping, expect: 'operational on following VLANs:\s*\n10\b', label: DHCP snooping is still active for VLAN 10}
   - {node: SW2, command: show ip dhcp snooping, expect: 'FastEthernet0/[12]\s+yes', absent: true, label: The user ports are not trusted}
+  - {node: SW2, command: show ip dhcp snooping, expect: 'Port-channel1\s+yes', label: The uplink Po1 is trusted}
   hints:
   - Only Sales on the switch with the new feature has the problem, and the DHCP server is fine. Think about which frames the new feature is allowed to drop, and where the server's answer comes in.
   - '`show ip dhcp snooping` on SW2: which interfaces are listed as trusted? The OFFER and ACK from the router arrive over the link to SW1.'

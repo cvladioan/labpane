@@ -1,6 +1,6 @@
 incidents:
 # ---------------------------------------------------------------- ch03-format
-- id: v6-srv-gw-typo
+- id: v6-r2-addr-typo
   module: ch03-format
   title: Intranet server unreachable after the server-room change
   level: easy
@@ -11,7 +11,7 @@ incidents:
     **From:** Helpdesk
     **Subject:** P2: intranet down for everyone since the server-room change window
 
-    Nobody can open the intranet any more. Users in both buildings get a timeout, and ping to the server (2001:db8:b:1::100) fails from every PC. The server team swears the server is up, its link light is green and its address and gateway (fe80::2) were not touched. Last night R2 got a "new documented address" on the interface facing the server; the engineer who did it typed it by hand from the IP plan.
+    Nobody can open the intranet any more. Users in both buildings get a timeout, and ping to the server (2001:db8:b:1::100) fails from every PC. The server team swears the server is up, its link light is green and its address and gateway (fe80::2) were not touched. Last night R2 got a "new documented address" on the interface facing the server.
   config:
     R2:
     - interface g0/0
@@ -28,9 +28,9 @@ incidents:
   - R2 got `2001:db8:b::1/64`. The `::` swallowed the `1` in the fourth group, so R2 sits in 2001:db8:b:0::/64 and the server in 2001:db8:b:1::/64. Remove it and configure `2001:db8:b:1::1/64`.
   cause: >-
     R2 Gi0/0 was given 2001:db8:b::1/64 instead of 2001:db8:b:1::1/64. The two compression rules hide that the fourth group is 0000 in the typo and 0001 in the plan. R2 therefore believes the server LAN is 2001:db8:b:0::/64, has no connected route for 2001:db8:b:1::/64, and
-    the server's own prefix is off-link for it. Everything towards the server fails with "unreachable", while R2 and R1 look healthy and the server keeps its (correct) configuration. IOS adds a second address rather than replacing the old one, so the typo was typed after the correct address was removed.
+    the server's own prefix is off-link for it. Everything towards the server fails with "unreachable", while R2 and R1 look healthy and the server keeps its (correct) configuration. The typo was entered after the correct address had been removed (IOS adds a second address rather than replacing the old one).
   find: >-
-    Start at the router nearest the server. `show ipv6 interface brief` and `show ipv6 route` on R2: the connected prefix for Gi0/0 is 2001:DB8:B::/64, not the server's 2001:db8:b:1::/64. Expand both addresses to eight groups (2001:0db8:000b:0000 against 2001:0db8:000b:0001) and the difference is obvious. A ping from R2 to the server says "no valid route". On real gear the same ping shows the packets leave nowhere because the destination is not on any connected route.
+    Start at the router nearest the server. `show ipv6 interface brief` and `show ipv6 route` on R2: the connected prefix for Gi0/0 is 2001:DB8:B::/64, not the server's 2001:db8:b:1::/64. Expand both addresses to eight groups (2001:0db8:000b:0000 against 2001:0db8:000b:0001) and the difference is obvious. A ping from R2 to the server prints "% No valid route for destination": the server prefix is not in the table at all.
   solution:
     R2: [configure terminal, interface g0/0, no ipv6 address 2001:db8:b::1/64, ipv6 address 2001:db8:b:1::1/64, end]
 
@@ -54,7 +54,7 @@ incidents:
   - {node: PC2, command: ipconfig, expect: 'IPv6 Address[ .]*: 2001:db8:a:10::12\s*$', label: PC2 keeps its fixed address 2001:db8:a:10::12}
   - {node: PC1, command: ping 2001:db8:b:1::100, expect: 'Received = [1-4]', label: PC1 still works}
   hints:
-  - PC2 reaches nothing off its own link even though its link-local gateway is right. Ask which prefix PC2 thinks it is in, and which prefix the router serves on that LAN.
+  - PC2 reaches nothing, not even its own router. Which prefix does PC2 believe it is in, and which prefix does the router serve on that LAN?
   - '`ipconfig` on PC2, then `show ipv6 interface brief` on R1. Write both prefixes out in full, group by group, and compare the fourth group.'
   - PC2 was typed as 2001:db8:a:100::12, but the LAN is 2001:db8:a:10::/64. `10` and `100` are different hextets (0010 and 0100). Re-enter the address as 2001:db8:a:10::12/64.
   cause: >-
@@ -68,8 +68,8 @@ incidents:
 - id: v6-return-route-48
   module: ch03-format
   title: Routers can ping the server, users cannot
-  level: hard
-  minutes: 30
+  level: medium
+  minutes: 20
   lab: v6-campus
   start: R1
   ticket: |
@@ -87,7 +87,7 @@ incidents:
   - {node: PC2, command: ping 2001:db8:b:1::100, expect: 'Received = [1-4]', label: PC2 reaches the server}
   - {node: R2, command: show running-config | include ipv6 route, expect: '::/0', absent: true, label: R2 got no default route as a shortcut}
   hints:
-  - Requests reach the server but the replies do not come back. Which router has to know the way back to the user networks, and what does it have?
+  - Pings from R1 succeed but pings from the PCs fail. What is different about the source address of a ping from R1?
   - '`show ipv6 route static` on R2. Which prefix length covers the user networks 2001:db8:a:10::/64 and 2001:db8:a:20::/64?'
   - The new route is `2001:db8:a::/64`, which is only the subnet with subnet ID 0. The sites use subnet IDs 10 and 20 inside 2001:db8:a::/48. Replace it with a route for `2001:db8:a::/48` via 2001:db8:a:ff::1.
   cause: >-
@@ -100,15 +100,15 @@ incidents:
 - id: v6-nexthop-one-f
   module: ch03-format
   title: New static default route does nothing
-  level: medium
-  minutes: 20
+  level: easy
+  minutes: 10
   lab: v6-campus
   start: R1
   ticket: |
     **From:** Neil (network)
     **Subject:** Default route re-entered on R1, still no server
 
-    I re-entered the default route on R1 because the old one was "stale" in the documentation. Since then the PCs can still ping each other and the R1 gateway, but nothing beyond: the intranet on 2001:db8:b:1::100 is unreachable. R2 itself is up and I can ping its transit address from my laptop on the same cable. The line is in the running config, so I do not understand what is wrong.
+    I re-entered the default route on R1 because the old one was "stale" in the documentation. Since then the PCs can still ping each other and the R1 gateway, but nothing beyond: the intranet on 2001:db8:b:1::100 is unreachable. R2 is up and nobody touched it. The line is in the running config, so I do not understand what is wrong.
   config:
     R1:
     - no ipv6 route ::/0 2001:db8:a:ff::2
@@ -132,8 +132,8 @@ incidents:
 - id: v6-transit-slash127
   module: ch03-format
   title: Link renumbering half done, second site cut off
-  level: hard
-  minutes: 30
+  level: medium
+  minutes: 20
   lab: v6-campus
   start: R1
   ticket: |
@@ -147,18 +147,18 @@ incidents:
     - no ipv6 address 2001:db8:a:ff::1/64
     - ipv6 address 2001:db8:a:ff::1/127
   checks:
-  - {node: R1, command: ping 2001:db8:a:ff::2, expect: 'Success rate is (100|[1-9][0-9]) percent', label: R1 reaches R2 over the transit link}
+  - {node: R2, command: ping 2001:db8:a:ff::1, expect: 'Success rate is (100|[1-9][0-9]) percent', label: R2 reaches R1 over the transit link}
   - {node: PC1, command: ping 2001:db8:b:1::100, expect: 'Received = [1-4]', label: PC1 reaches the server}
   - {node: PC3, command: ping 2001:db8:b:1::100, expect: 'Received = [1-4]', label: PC3 reaches the server}
   - {node: SRV, command: ping 2001:db8:a:10::12, expect: 'Received = [1-4]', label: The server reaches PC2}
   hints:
   - Both ends of a link must agree on what addresses are on it. Compare R1 and R2 on that link, not only the addresses.
   - '`show ipv6 interface g0/2` on R1 and on R2: look at the "subnet is" line and at which addresses it contains.'
-  - R1 is /127 (only ::0 and ::1 are on the link), R2 is still /64 with ::2. R1 does not consider 2001:db8:a:ff::2 on-link. Finish the migration on R2 (`ipv6 address 2001:db8:a:ff::2/127`) or put R1 back to /64.
+  - R1 is /127 (only ::0 and ::1 are on that link) and R2 is ::2/64, so ::2 is no longer on-link for R1. Both ends must share one prefix. Put R1 back to /64, or finish the /127 move by renumbering both ends into the same /127 (R1 ::1, R2 ::0) and updating both static routes.
   cause: >-
-    R1 Gi0/2 now has 2001:db8:a:ff::1/127, a subnet that contains only ::0 and ::1. R2 is still 2001:db8:a:ff::2/64. From R1's point of view 2001:db8:a:ff::2 is no longer on the connected network, so R1 sends no neighbour solicitation for it, the next hop of its default route (::2) cannot be resolved and the default route disappears from the table. Both sides must use the same prefix length: ::1 and ::2 do not even fit in the same /127 (::0/::1 and ::2/::3 are two different /127s), so the fix is to give R2 a matching address, i.e. 2001:db8:a:ff::0/::1 or revert to /64.
+    R1 Gi0/2 now has 2001:db8:a:ff::1/127, a subnet that contains only ::0 and ::1. R2 is still 2001:db8:a:ff::2/64. From R1's point of view 2001:db8:a:ff::2 is no longer on the connected network, so R1 sends no neighbour solicitation for it, the next hop of its default route (::2) cannot be resolved and the default route disappears from the table. Both sides must use the same prefix length: ::1 and ::2 do not even fit in the same /127 (::0/::1 and ::2/::3 are two different /127s), so the two ends must be renumbered into the same /127 (R1 ::1, R2 ::0, with both static routes updated) or the link must go back to /64.
   find: >-
-    `ping` R2's transit address from R1 fails ("no valid route"). `show ipv6 route` on R1 has no default route and shows the connected prefix 2001:DB8:A:FF::/127. `show ipv6 interface g0/2` on both routers: "subnet is ...FF::/127" on R1, "/64" on R2. Work out the /127 range of ::1 (::0 to ::1) and check that ::2 is outside it. A mismatch of prefix lengths on a link is a classic half-finished change.
+    `ping` R2's transit address from R1 fails ("no valid route"). `show ipv6 route` on R1 has no default route and shows the connected prefix 2001:DB8:A:FF::/127. `show ipv6 interface g0/2` on both routers: "subnet is ...FF::/127" on R1, "/64" on R2. Work out the /127 range of ::1 (::0 to ::1) and check that ::2 is outside it. A mismatch of prefix lengths on a link is a classic half-finished change. The model solution reverts R1 to /64 to restore service quickly; completing the /127 project (R2 on ::0/127, R1's default route and R2's return route pointing at the new addresses) is the better long-term fix and also passes the checks.
   solution:
     R1: [configure terminal, interface g0/2, no ipv6 address 2001:db8:a:ff::1/127, ipv6 address 2001:db8:a:ff::1/64, end]
 
@@ -181,10 +181,11 @@ incidents:
   - {node: PC2, command: ping 2001:db8:b:1::100, expect: 'Received = [1-4]', label: PC2 reaches the server}
   - {node: PC2, command: ping 2001:db8:a:10::1, expect: 'Received = [1-4]', label: PC2 still reaches the router}
   - {node: PC2, command: ipconfig, expect: 'Default Gateway[ .]*: fe80::1\s*$', label: PC2 uses the router link-local fe80::1}
+  - {node: PC2, command: ipconfig, expect: 'IPv6 Address[ .]*: 2001:db8:a:10::12\s*$', label: PC2 keeps its fixed address}
   - {node: PC1, command: ping 2001:db8:b:1::100, expect: 'Received = [1-4]', label: PC1 still works}
   hints:
   - Local traffic works and everything off the link fails: look at the default gateway.
-  - The gateway is a link-local address. A link-local address is only meaningful on one link. Whose is fe80::2 on this LAN, and what is R1's on this LAN?
+  - '`ipconfig` on PC2 shows the gateway. Is that link-local address owned by a router on this LAN? Compare with `show ipv6 interface brief` on R1.'
   - fe80::2 is the link-local address of R2 on the server LAN; nobody answers it on this LAN. R1 is fe80::1 here. Set the PC2 gateway to `fe80::1`.
   cause: >-
     PC2 was configured with the gateway fe80::2, copied from the server's documentation. Link-local addresses are valid on one link only: on the server LAN fe80::2 is R2, on PC2's LAN the router is R1 and its link-local address is fe80::1. PC2 sends neighbour solicitations for fe80::2 and nobody answers, so it cannot send anything off-link. Traffic within the subnet and to the router's global address (on-link, resolved directly) still works, which is why the router answers pings.
@@ -219,11 +220,11 @@ incidents:
   hints:
   - The link is up and the interface has an address. What kind of address, and what does R1's static route point to?
   - '`show ipv6 interface brief` on R2 shows which addresses Gi0/2 has. Then `show running-config | include ipv6 route` on R1.'
-  - R2 Gi0/2 has only the link-local FE80::2 (`ipv6 enable`), but R1's default route points to the global address 2001:db8:a:ff::2, which nobody owns now. Put the global address back, or re-do both routes with link-local next hops and an interface (not in this fix).
+  - R2 Gi0/2 has only the link-local FE80::2 (`ipv6 enable`). R1's default route and R2's return route name the global transit addresses, which nobody owns now. Restore the global address on R2 Gi0/2 (or rewrite both routes with exit interface + link-local next hop).
   cause: >-
-    `ipv6 enable` created only a link-local address on R2 Gi0/2. R1's default route has the global address 2001:db8:a:ff::2 as next hop, and R2's return route has 2001:db8:a:ff::1; R2 also lost its connected route for 2001:db8:a:ff::/64, so it cannot even resolve its own next hop. R1 sends a neighbour solicitation for 2001:db8:a:ff::2 and nobody answers (the router no longer owns it), so traffic towards the server stops at R1 with an incomplete neighbour entry. A link-local address works for neighbours and routing protocols, but a static route written with a global next hop needs that global address.
+    `ipv6 enable` created only a link-local address on R2 Gi0/2. R1's default route has the global address 2001:db8:a:ff::2 as next hop, and R2's return route has 2001:db8:a:ff::1; R2 also lost its connected route for 2001:db8:a:ff::/64, so it cannot even resolve its own next hop. R1 sends a neighbour solicitation for 2001:db8:a:ff::2 and nobody answers (the router no longer owns it), so traffic towards the server stops at R1. A link-local address works for neighbours and routing protocols, but a static route written with a global next hop needs that global address.
   find: >-
-    Follow the path hop by hop. R1 `show ipv6 route` shows the default via 2001:DB8:A:FF::2 and `show ipv6 neighbors` shows it INCMP. R2 `show ipv6 interface brief` shows Gi0/2 with only FE80::2 and `show ipv6 route` has no 2001:DB8:A:FF::/64. Ask what depends on the global address: both static routes.
+    Follow the path hop by hop. R1 `show ipv6 route` shows the default via 2001:DB8:A:FF::2 and `ping 2001:db8:a:ff::2` from R1 prints only dots. R2 `show ipv6 interface brief` shows Gi0/2 with only FE80::2 and `show ipv6 route` has no 2001:DB8:A:FF::/64. Ask what depends on the global address: both static routes.
   solution:
     R2: [configure terminal, interface g0/2, ipv6 address 2001:db8:a:ff::2/64, end]
 
@@ -256,7 +257,7 @@ incidents:
   - '`ipconfig` on PC3 and `show ipv6 interface brief` on R1: what kind of prefix is on Gi0/1? What routes does R2 hold for the user networks?'
   - Gi0/1 got `fd00:a:20::1/64`, a unique-local (ULA) prefix. R2 only has a route for 2001:db8:a::/48, so replies to fd00:: addresses go nowhere. Restore the global prefix 2001:db8:a:20::1/64 on Gi0/1 and renew PC3.
   cause: >-
-    A ULA prefix (fd00::/8, private, never routed on the internet) from a design template was put on R1 Gi0/1 instead of the site's global prefix 2001:db8:a:20::/64. PC3 builds its SLAAC address from the new RA, so it has a perfectly valid fd00:a:20:: address, can talk to R1 and to LAN A (R1 has both networks connected), but traffic to the server is routed by R1 to R2, and R2 has no route back for fd00:a:20::/64: it only knows 2001:db8:a::/48. The replies are dropped. The old global prefix is no longer advertised, so PC3's SLAAC address was replaced as well.
+    A ULA prefix (fd00::/8, private, never routed on the internet) from a design template was put on R1 Gi0/1 instead of the site's global prefix 2001:db8:a:20::/64. PC3 builds its SLAAC address from the new RA, so it has a perfectly valid fd00:a:20:: address, can talk to R1 and to LAN A (R1 has both networks connected), but traffic to the server is routed by R1 to R2, and R2 has no route back for fd00:a:20::/64: it only knows 2001:db8:a::/48. The replies are dropped. Hosts normally keep the old global address until its lifetime runs out, which is why the faulty state looks inconsistent until PC3 renews.
   find: >-
     `ipconfig` on PC3 shows a fd00: address; `show ipv6 interface brief` on R1 shows FD00:A:20::1 on Gi0/1. The first digits give the type: fd is unique local, 2001 is global unicast. On R2, `show ipv6 route fd00:a:20::10` has no match. Fixing means putting the right prefix back (not adding a route for the ULA on R2), then PC3 renews its address.
   solution:
@@ -266,8 +267,8 @@ incidents:
 - id: v6-ll-nexthop-wrong-if
   module: ch03-types
   title: Default route moved to link-local next hop, now nothing leaves
-  level: hard
-  minutes: 30
+  level: medium
+  minutes: 20
   lab: v6-campus
   start: R1
   ticket: |
@@ -291,7 +292,7 @@ incidents:
   cause: >-
     A link-local next hop must be paired with the exit interface, because the same fe80:: addresses are used on every link of a router (here R1 and R2 reuse fe80::1 and fe80::2 on all their interfaces). The route was typed with g0/1, the LAN B interface where PC3 lives and no R2 exists, so R1 sends neighbour solicitations for fe80::2 out of Gi0/1 and nobody answers. The route is installed (the interface is up) but cannot forward. The correct exit interface is g0/2, the link to R2.
   find: >-
-    `show ipv6 route static` on R1 reads "S ::/0 via FE80::2, GigabitEthernet0/1". Trace the physical link: Gi0/1 goes to PC3's LAN, Gi0/2 goes to R2 (see the topology or `show cdp neighbors` on a real device). `show ipv6 neighbors` shows fe80::2 INCMP on Gi0/1. The same next hop address is valid on a different interface; the interface is what makes it unique.
+    `show ipv6 route static` on R1 reads "S ::/0 via FE80::2, GigabitEthernet0/1". Trace the physical link: Gi0/1 goes to PC3's LAN, Gi0/2 goes to R2 (see the topology or `show cdp neighbors` on a real device). The same next hop address is valid on a different interface; the interface is what makes it unique.
   solution:
     R1: [configure terminal, no ipv6 route ::/0 g0/1 fe80::2, ipv6 route ::/0 g0/2 fe80::2, end]
   baseCheck: false
@@ -307,7 +308,7 @@ incidents:
     **From:** Server team
     **Subject:** SRV can neither be reached nor reach anything
 
-    Since last night's change window every ping to SRV (2001:db8:b:1::100) times out from the PCs, and SRV itself cannot ping any user network any more. SRV is configured as always: address 2001:db8:b:1::100/64, gateway fe80::2. The link is up/up. The network team said they "standardised" the link-local addresses on R2 to the same value as on R1, to make troubleshooting easier.
+    Since last night's change window every ping to SRV (2001:db8:b:1::100) times out from the PCs, and SRV itself cannot ping any user network any more. SRV is configured as always: address 2001:db8:b:1::100/64, gateway fe80::2, and the server team will not touch SRV. The link is up/up. The network team said they "standardised" the link-local addresses on R2 to the same value as on R1, to make troubleshooting easier.
   config:
     R2:
     - interface g0/0
@@ -322,7 +323,7 @@ incidents:
   - '`show ipv6 interface g0/0` on R2: what link-local address does it have now compared with the server''s gateway?'
   - The server's gateway is fe80::2, but R2 Gi0/0 now has FE80::1. Set it back with `ipv6 address fe80::2 link-local` on that interface.
   cause: >-
-    The server's default gateway is fe80::2 (a link-local address learnt from router advertisements or configured by hand). R2's Gi0/0 was given the link-local fe80::1 as part of a "standardisation". Link-locals are per link, so using fe80::1 on R2 Gi0/0 is legal and no duplicate is reported (R1 uses fe80::1 on other links), but the server now sends all off-link traffic to fe80::2, which nobody owns on that link. Requests from the PCs still reach SRV, but SRV cannot answer them; its replies need the gateway.
+    The server's default gateway is fe80::2 (a link-local address configured by hand). R2's Gi0/0 was given the link-local fe80::1 as part of a "standardisation". Link-locals are per link, so using fe80::1 on R2 Gi0/0 is legal and no duplicate is reported (R1 uses fe80::1 on other links), but the server now sends all off-link traffic to fe80::2, which nobody owns on that link. Requests from the PCs still reach SRV, but SRV cannot answer them; its replies need the gateway.
   find: >-
     Both directions fail. The server can only talk to its own link. `show ipv6 interface g0/0` on R2 shows FE80::1, while the server's gateway is fe80::2. The pings from the PCs reach the server link (R2 can ping the server directly) but the reply path is dead. A capture on the server link shows neighbour solicitations for fe80::2 with no advertisement back.
   solution:
@@ -338,7 +339,7 @@ incidents:
   start: PC1
   ticket: |
     **From:** Helpdesk
-    **Subject:** Laptops only get a 169-style link-local after reboot
+    **Subject:** Laptops only get an fe80 address after reboot
 
     Since R1 was cleaned up last night, every machine that reboots or reconnects (PC1 on floor 1 and PC3 in Building 2) has only an fe80:: address and no default gateway. PC2, which has a fixed address, also cannot get out any more. The interfaces on R1 are up and have their addresses. The cleanup removed "unused global settings" from the router.
   config:
@@ -378,7 +379,7 @@ incidents:
     **From:** Dan (Floor 1)
     **Subject:** PC1 only has an fe80 address
 
-    Since Monday, PC1 and the other laptops on floor 1 get no IPv6 address except the fe80 one, and no default gateway. Reconnecting does not help. The fixed-address PC2 on the same switch still works and PC3 in Building 2 (also automatic addressing) is fine. R1's interface is up and the address is there when I look at the config. Someone pasted "the server LAN template" onto that interface last week.
+    Since Monday, PC1 and the other laptops on floor 1 get no IPv6 address except the fe80 one, and no default gateway. Reconnecting does not help. The fixed-address PC2 on the same switch still works and PC3 in Building 2 (also automatic addressing) is fine. R1's interface is up and the address is there when I look at the config. Someone worked on that interface last week.
   config:
     R1:
     - interface g0/0
@@ -389,6 +390,7 @@ incidents:
   checks:
   - {node: PC1, command: ipconfig /ipv6 auto, expect: 'IPv6 Address[ .]*: 2001:db8:a:10:', label: PC1 gets a global address by SLAAC}
   - {node: PC1, command: ping 2001:db8:b:1::100, expect: 'Received = [1-4]', label: PC1 reaches the server}
+  - {node: PC1, command: ipconfig, expect: 'Default Gateway[ .]*: fe80::1\s*$', label: PC1 learned its gateway from the RA}
   - {node: PC3, command: ping 2001:db8:b:1::100, expect: 'Received = [1-4]', label: PC3 still works}
   - {node: R1, command: show running-config interface g0/0, expect: 'ipv6 nd ra suppress', absent: true, label: Router advertisements are not suppressed on Gi0/0}
   hints:
@@ -398,14 +400,14 @@ incidents:
   cause: >-
     `ipv6 nd ra suppress` on R1 Gi0/0 stops the router from sending Router Advertisements on that link. Hosts send a Router Solicitation, nobody answers, so they never learn the 2001:db8:a:10::/64 prefix or the gateway and keep only their link-local address. Fixed-address devices (PC2) do not need RAs, so they keep working, and Gi0/1 has no suppression so PC3 is fine. The command is meant for interfaces where all hosts are static, like a server VLAN.
   find: >-
-    Link-local only plus a gateway-less host means no RA. Compare the two LAN interfaces of R1 with `show running-config interface`. `show ipv6 interface g0/0` lists the "ND router advertisements" settings, and the config line stands out. A packet capture would show an RS from the host and no RA back.
+    Link-local only plus a gateway-less host means no RA. Compare the two LAN interfaces of R1 with `show running-config interface`. `show ipv6 interface g0/0` says "ND RAs are suppressed (periodic)" where Gi0/1 says routers advertisements are sent every 200 seconds, and the config line stands out. A packet capture would show an RS from the host and no RA back.
   solution:
     R1: [configure terminal, interface g0/0, no ipv6 nd ra suppress, end]
     PC1: [ipconfig /ipv6 auto]
 
 - id: v6-eui64-router-addr
   module: ch03-slaac
-  title: Lab PC cannot leave its LAN after the router address changed
+  title: PC3 cannot leave its LAN since the R1 change
   level: medium
   minutes: 20
   lab: v6-campus
@@ -414,7 +416,7 @@ incidents:
     **From:** Marta (Building 2)
     **Subject:** PC3 lost the server and the gateway looks different
 
-    PC3 in Building 2 has a fixed address (2001:db8:a:20::10/64) and, as per the lab standard, the global address of the router as its gateway (2001:db8:a:20::1). Since yesterday it cannot reach anything outside its own LAN. A colleague said "R1 now builds its own addresses automatically", and when I look at R1's interface it no longer shows ::1.
+    PC3 in Building 2 has a fixed address (2001:db8:a:20::10/64) and the global address of the router as its gateway (2001:db8:a:20::1). Since yesterday it cannot reach anything outside its own LAN. A colleague said "R1 now builds its own addresses automatically", and when I look at R1's interface it no longer shows ::1.
   hosts:
     PC3: {auto6: false, ip6: '2001:db8:a:20::10/64', gw6: '2001:db8:a:20::1'}
   config:
@@ -441,15 +443,15 @@ incidents:
 - id: v6-lan-b-slash80
   module: ch03-slaac
   title: PC3 shows only fe80 after the Building 2 prefix change
-  level: hard
-  minutes: 30
+  level: medium
+  minutes: 20
   lab: v6-campus
   start: PC3
   ticket: |
     **From:** Marta (Building 2)
-    **Subject:** PC3: no IPv6 address, router is fine
+    **Subject:** PC3 only has an fe80 address, router is fine
 
-    Since the Friday change window on R1 (they split the LAN B address plan a bit) PC3 in Building 2 only has an fe80 address and no gateway. R1's interface is up and has its global address configured, and the router answers on it. Floor 1 laptops are fine. Last week PC3 was configured by automatic addressing and had a 2001:db8:a:20 address.
+    Since the Friday change window on R1 (they split the LAN B address plan a bit) PC3 in Building 2 only has an fe80 address and cannot leave its LAN. R1's interface is up and has its global address configured, and the router answers on it. Floor 1 laptops are fine. Last week PC3 was configured by automatic addressing and had a 2001:db8:a:20 address.
   config:
     R1:
     - interface g0/1
@@ -468,47 +470,42 @@ incidents:
   - '`show running-config interface g0/1` on R1: compare the prefix length with the one on Gi0/0.'
   - SLAAC works only on a /64 prefix (the interface ID is 64 bits). Gi0/1 has /80. Put `ipv6 address 2001:db8:a:20::1/64` back.
   cause: >-
-    R1 Gi0/1 was changed from /64 to 2001:db8:a:20::1/80. IOS advertises the prefix in its RAs with the configured length, 80 bits, and hosts only run SLAAC when the advertised prefix is exactly 64 bits (the interface ID is always 64 bits). PC3 sees the RA, discards the prefix and keeps only fe80. R1 is happy and answers pings to its own address, and the other LAN with its /64 works.
+    R1 Gi0/1 was changed from /64 to 2001:db8:a:20::1/80. IOS advertises the prefix in its RAs with the configured length, 80 bits, and hosts only run SLAAC when the advertised prefix is exactly 64 bits (the interface ID is always 64 bits). PC3 sees the RA but ignores the prefix for autoconfiguration and keeps only fe80, so it has no usable address (the simulator also shows no gateway; a real host may still install R1 as default router from the RA). R1 is happy and answers pings to its own address, and the other LAN with its /64 works.
   find: >-
-    PC3 has a link-local address and no gateway, but R1's Gi0/1 is healthy and `show ipv6 interface g0/1` lists the prefix as 2001:DB8:A:20::/80. Compare with Gi0/0, which shows /64. A debug of RAs (`debug ipv6 nd` on real gear) would show the 80-bit prefix in the advertisement. Rule: the interface ID is 64 bits, so a SLAAC prefix must be /64.
+    PC3 has only a link-local address, but R1's Gi0/1 is healthy and `show ipv6 interface g0/1` lists the prefix as 2001:DB8:A:20::/80. Compare with Gi0/0, which shows /64. A debug of RAs (`debug ipv6 nd` on real gear) would show the 80-bit prefix in the advertisement. Rule: the interface ID is 64 bits, so a SLAAC prefix must be /64.
   solution:
     R1: [configure terminal, interface g0/1, no ipv6 address 2001:db8:a:20::1/80, ipv6 address 2001:db8:a:20::1/64, end]
     PC3: [ipconfig /ipv6 auto]
 
-- id: v6-renumber-static-pc
+- id: v6-host-ra-disabled
   module: ch03-slaac
-  title: After the floor 1 renumbering only the fixed PC is dead
-  level: hard
-  minutes: 30
+  title: PC1 has only an fe80 address, the other automatic PC is fine
+  level: easy
+  minutes: 10
   lab: v6-campus
-  start: PC2
+  start: PC1
   ticket: |
     **From:** Dan (Floor 1)
-    **Subject:** Renumbering done, PC2 dead, laptops fine
+    **Subject:** PC1 has no IPv6 address except fe80 since the new image
 
-    The network team renumbered floor 1 over the weekend: the LAN is now 2001:db8:a:11::/64 (the old a:10 was reclaimed for another site). The laptops took it without any action. Only PC2, the PC with a fixed address, no longer reaches the server or the router. Its settings still say 2001:db8:a:10::12/64 and the gateway fe80::1, and the cable is fine.
-  config:
-    R1:
-    - interface g0/0
-    - no ipv6 address 2001:db8:a:10::1/64
-    - ipv6 address 2001:db8:a:11::1/64
-  run:
-  - [PC1, ipconfig /ipv6 auto]
+    Since PC1 got the new security image on Monday it has only an fe80 address and no default gateway, so the intranet (2001:db8:b:1::100) times out. PC3 in Building 2 (also automatic addressing) is fine and so is the fixed-address PC2 on the same switch. I looked at the router and nothing there looks different from last week. Replugging the cable did not help.
+  hosts:
+    PC1: {auto6: false}
   checks:
-  - {node: PC2, command: ping 2001:db8:b:1::100, expect: 'Received = [1-4]', label: PC2 reaches the server}
-  - {node: PC1, command: ping 2001:db8:b:1::100, expect: 'Received = [1-4]', label: PC1 (SLAAC) still reaches the server}
-  - {node: PC2, command: ipconfig, expect: 'IPv6 Address[ .]*: 2001:db8:a:11:', label: PC2 is in the new floor 1 prefix 2001:db8:a:11::/64}
-  - {node: R1, command: show ipv6 interface brief, expect: '2001:DB8:A:11::1\s*$', label: The renumbering on R1 was not reverted}
+  - {node: PC1, command: ipconfig, expect: 'IPv6 Address[ .]*: 2001:db8:a:10:[0-9a-f:]*ff:fe', label: PC1 has a SLAAC (EUI-64) address in 2001:db8:a:10::/64}
+  - {node: PC1, command: ipconfig, expect: 'Default Gateway[ .]*: fe80::1\s*$', label: PC1 learned the router as its gateway}
+  - {node: PC1, command: ping 2001:db8:b:1::100, expect: 'Received = [1-4]', label: PC1 reaches the server}
+  - {node: PC3, command: ping 2001:db8:b:1::100, expect: 'Received = [1-4]', label: PC3 still works}
   hints:
-  - The laptops adapted, the fixed host did not. What gives automatic hosts their prefix, and what gives PC2 its?
-  - '`ipconfig` on PC1 and PC2, then `show ipv6 interface brief` on R1: compare the prefixes.'
-  - PC2 is hard-coded to the old 2001:db8:a:10::/64. Re-address it into 2001:db8:a:11::/64 (for example 2001:db8:a:11::12) with gateway fe80::1. Do not revert R1.
+  - Only one automatic host on this LAN is affected while the router serves other hosts fine. Is the fault more likely on the router that serves everybody, or on the one machine?
+  - '`show ipv6 interface g0/0` and `show running-config interface g0/0` on R1 tell you whether R1 sends router advertisements. Then look at what PC1 does with them (`ipconfig`).'
+  - The new image turned IPv6 autoconfiguration off on PC1, so it ignores router advertisements and keeps only its link-local address. Turn it back on with `ipconfig /ipv6 auto` (on a real host re-enable router discovery / accept RAs in the OS profile).
   cause: >-
-    Hosts using SLAAC follow the router: the RA now carries 2001:db8:a:11::/64 and PC1 rebuilt its address. PC2 has the old prefix typed in by hand. R1 no longer has a connected route for 2001:db8:a:10::/64, so replies to PC2 are sent by the default route to R2, which has a return route for the /48 to R1: the packets loop until the hop limit expires. PC2 reaches R1 only through its link-local gateway, which is why `ipconfig` still shows a plausible gateway.
+    The new image has stateless autoconfiguration (processing of Router Advertisements) disabled on PC1. A host always builds an fe80 link-local address from its MAC, but without RA processing it never learns the prefix 2001:db8:a:10::/64 or the router, so it has no global address and no default gateway. R1 sends RAs normally, which PC3 on the other LAN proves, and PC2 uses a fixed address so it does not need them. A single affected host with a clean router interface points at the host.
   find: >-
-    `ipconfig` on PC1 shows 2001:db8:a:11: and on PC2 2001:db8:a:10:. `show ipv6 interface brief` on R1: only the a:11 prefix. A traceroute from the server side or a ping from R1 to PC2's address bounces between R1 and R2 (TTL expired in transit). Static hosts do not learn from RAs, so renumbering means editing them too (or moving them to SLAAC or DHCPv6).
+    Separate router from host. One automatic host out of several fails, so the common element (R1) is probably fine: `show ipv6 interface g0/0` shows router advertisements are sent every 200 seconds and `show running-config interface g0/0` has no `ipv6 nd ra suppress`. `ipconfig` on PC1 shows only the link-local address. On a real host check the autoconfiguration setting (Windows `netsh interface ipv6 show interface` Router Discovery, Linux `sysctl net.ipv6.conf.eth0.accept_ra`).
   solution:
-    PC2: [ipconfig /ipv6 2001:db8:a:11::12/64 fe80::1]
+    PC1: [ipconfig /ipv6 auto]
   baseCheck: false
 
 # ---------------------------------------------------------------- ch07-ospfv3
@@ -544,76 +541,76 @@ incidents:
   solution:
     R3: [configure terminal, interface g0/0, ipv6 ospf 1 area 0, end]
 
-- id: ospf6-passive-default
+- id: ospf6-static-default-iface-only
   module: ch07-ospfv3
-  title: Building 3 isolated after the hardening template
-  level: medium
-  minutes: 15
-  lab: ospf6-lab
-  start: R3
-  ticket: |
-    **From:** Security
-    **Subject:** Passive-interface hardening, please check R3
-
-    We rolled out the "routing protocol hardening" template on R3 yesterday evening (no OSPF hellos towards user ports). This morning the users in Building 3 cannot reach anything, and PC1 and the web server cannot reach Building 3 either. R3's interfaces are up/up and addresses are unchanged. The other routers still show each other as neighbours.
-  config:
-    R3:
-    - ipv6 router ospf 1
-    - passive-interface default
-  checks:
-  - {node: PC3, command: ping 2001:db8:8::8, expect: 'Received = [1-4]', label: PC3 reaches WEB}
-  - {node: R3, command: show ipv6 ospf neighbor, expect: '1\.1\.1\.1\s+1\s+FULL', label: R3 has a FULL adjacency with R1}
-  - {node: R3, command: show ipv6 ospf neighbor, expect: '2\.2\.2\.2\s+1\s+FULL', label: R3 has a FULL adjacency with R2}
-  - {node: R3, command: show ipv6 ospf interface g0/0, expect: 'Passive interface', label: R3 LAN interface is still passive}
-  hints:
-  - R3 has no adjacencies and no routes. Think about what an interface needs in order to form a neighbour relationship.
-  - '`show ipv6 ospf interface` on R3 and `show running-config | section ospf`: which interfaces send hellos?'
-  - '`passive-interface default` makes every interface passive, including the two links to R1 and R2. Make only those two active: `no passive-interface g0/1` and `no passive-interface g0/2`.'
-  cause: >-
-    `passive-interface default` makes all OSPFv3 interfaces passive: R3 still advertises their prefixes but sends and accepts no hellos, so no adjacency can form on the transit links. After the dead timer (40 s) both neighbours go down, R3 loses every OSPF route (including the default from R2) and R1 and R2 lose R3's LAN. The LAN interface should stay passive (it has no OSPF neighbours), but the two transit links need `no passive-interface`.
-  find: >-
-    `show ipv6 ospf neighbor` on R3 is empty and R1/R2 each have only one neighbour. `show ipv6 ospf interface brief` shows Nbrs 0/0 on all interfaces and `show running-config | section ospf` shows `passive-interface default`. The log has %OSPFv3-5-ADJCHG ... Neighbor Down: Dead timer expired from last night.
-  solution:
-    R3: [configure terminal, ipv6 router ospf 1, no passive-interface g0/1, no passive-interface g0/2, end]
-
-- id: ospf6-no-default-originate
-  module: ch07-ospfv3
-  title: Internal traffic fine, web server unreachable from the sites
+  title: Building 1 cannot reach WEB, Building 3 can
   level: medium
   minutes: 20
   lab: ospf6-lab
   start: PC1
   ticket: |
     **From:** NOC
-    **Subject:** P2: internet / WEB down from both sites, internal OK
+    **Subject:** P2: WEB unreachable from Building 1 only
 
-    From PC1 and PC3 the web server WEB (2001:db8:8::8) is unreachable. PC1 and PC3 can still ping each other and every router interface. R2 can ping WEB and the ISP at 2001:db8:ff::1 without trouble, and the link to the ISP is up/up. A colleague "tidied" the OSPF process on R2 yesterday.
+    Since yesterday evening PC1 cannot reach the web server WEB (2001:db8:8::8). PC1 can still ping PC3 and every router interface, and PC3 in Building 3 reaches WEB without any trouble. The ISP link is up and R2 pings WEB. R1 was touched during the change window: the idea was to make Building 1 independent of OSPF.
   config:
-    R2:
-    - ipv6 router ospf 1
-    - no default-information originate
+    R1:
+    - ipv6 route ::/0 g0/1
   checks:
   - {node: PC1, command: ping 2001:db8:8::8, expect: 'Received = [1-4]', label: PC1 reaches WEB}
-  - {node: PC3, command: ping 2001:db8:8::8, expect: 'Received = [1-4]', label: PC3 reaches WEB}
-  - {node: R1, command: show ipv6 route ospf, expect: 'OE2\s+::/0', label: R1 learns the default route from OSPFv3}
-  - {node: R1, command: show running-config | include ipv6 route, expect: '::/0', absent: true, label: R1 got no static default route as a shortcut}
-  - {node: R3, command: show running-config | include ipv6 route, expect: '::/0', absent: true, label: R3 got no static default route as a shortcut}
+  - {node: PC3, command: ping 2001:db8:8::8, expect: 'Received = [1-4]', label: PC3 still reaches WEB}
+  - {node: R1, command: show ipv6 route, expect: '^(S|OE[12])\s+::/0', label: R1 still has a default route}
+  - {node: R1, command: show running-config | include ipv6 route, expect: '::/0 GigabitEthernet0/1\s*$', absent: true, label: No default route that names only an exit interface}
   hints:
-  - Only R2 knows the way to the internet. How do R1 and R3 learn it?
-  - '`show ipv6 route ospf` on R1: is there a default route (::/0)? Which router should have advertised it?'
-  - R2 no longer originates the default into OSPFv3. Re-enable it with `default-information originate` under `ipv6 router ospf 1` on R2 (its own static default route is still there).
+  - PC1 and PC3 sit in the same OSPFv3 network but only PC1 fails. Compare R1's routing table with R3's.
+  - '`show ipv6 route` on R1 and on R3: where does each get its `::/0` from, and what is written after "via"? How can a router deliver a packet when the route names only an interface?'
+  - R1 has a static `::/0` that names only GigabitEthernet0/1. With administrative distance 1 it beats the OSPFv3 default (110), and on Ethernet R1 now looks for 2001:db8:8::8 itself on that link, where nobody answers. Remove it (`no ipv6 route ::/0 g0/1`) so the OSPFv3 default returns, or give it a next hop (`ipv6 route ::/0 g0/1 fe80::2`).
   cause: >-
-    R1 and R3 have no default route: R2 injected its static ::/0 into OSPFv3 with `default-information originate`, and the "tidy-up" removed that line. Inside the network everything is still known by OSPFv3, so internal pings work, and R2, which has the static default, reaches WEB. Without a default route R1 and R3 answer "destination unreachable" for anything outside 2001:db8:/48 networks.
+    R1 has `ipv6 route ::/0 GigabitEthernet0/1`, a static default that names an exit interface but no next hop. Its administrative distance is 1, so it replaces the OSPFv3 default (OE2, distance 110) learned from R2. With only an interface the route claims that every destination is directly connected on Gi0/1, so R1 sends a neighbour solicitation for 2001:db8:8::8 itself; R2 does not own that address and does not proxy it, so the packet is never delivered. Internal destinations still work because the more specific OSPFv3 and connected routes win over a default, and R3 is not affected because it has no static route.
   find: >-
-    Check where the default route should come from. `show ipv6 route` on R1 and R3 has no ::/0, `show ipv6 route` on R2 does (static, to the ISP). `show running-config | section ospf` on R2 has no `default-information originate`. A static default on every router would also work but would not be the design, so the fix is on R2.
+    Compare R1 with R3. `show ipv6 route` on R3 shows `OE2 ::/0 [110/1] via FE80::2` while R1 shows `S ::/0 [1/0] via GigabitEthernet0/1, directly connected`, and `show running-config | include ipv6 route` shows the route with no next hop. Ping from R1 to 2001:db8:8::8 fails while pings to PC3 and to R2 work. On multi-access links a static route needs a next hop (or both next hop and interface for a link-local address). Either removing the static route or adding the next hop fe80::2 with the interface repairs it.
   solution:
-    R2: [configure terminal, ipv6 router ospf 1, default-information originate, end]
+    R1: [configure terminal, no ipv6 route ::/0 g0/1, end]
+
+- id: ospf6-transit-prefix-mismatch
+  module: ch07-ospfv3
+  title: Monitor cannot ping R3 on the R1-R3 link, everything else works
+  level: medium
+  minutes: 15
+  lab: ospf6-lab
+  start: R1
+  ticket: |
+    **From:** NOC
+    **Subject:** P3: link monitor red for R3 on the R1-R3 link, users not affected
+
+    Our link monitor pings R3's address on the R1-R3 transit link (2001:db8:0:13::3) from R1 and has been red since R3 was replaced on Saturday. The OSPF neighbour count on every router is unchanged and users in both buildings reach the web server. The engineer who replaced R3 restored its interface addresses from the old documentation page. We want the monitor green again before the audit.
+  config:
+    R3:
+    - interface g0/1
+    - no ipv6 address 2001:db8:0:13::3/64
+    - ipv6 address 2001:db8:0:31::3/64
+  checks:
+  - {node: R1, command: ping 2001:db8:0:13::3, expect: 'Success rate is (100|[1-9][0-9]) percent', label: R1 reaches R3 on the transit link}
+  - {node: R3, command: show ipv6 ospf neighbor, expect: '1\.1\.1\.1\s+1\s+FULL', label: R3 still has a FULL adjacency with R1}
+  - {node: R1, command: show ipv6 interface brief, expect: '2001:DB8:0:13::1\s*$', label: R1 keeps its documented address on the link}
+  - {node: R3, command: show ipv6 interface brief, expect: '2001:DB8:0:31::3', absent: true, label: R3 no longer uses the wrong prefix}
+  - {node: PC1, command: ping 2001:db8:8::8, expect: 'Received = [1-4]', label: PC1 still reaches WEB}
+  hints:
+  - Users are fine and OSPF is fine, yet one address on the link does not answer. Compare what each end of the R1-R3 link thinks the prefix of that link is.
+  - '`show ipv6 interface brief` on R1 and on R3: write both global addresses on the R1-R3 link out in full and compare the fourth group.'
+  - R3 Gi0/1 has 2001:db8:0:31::3/64 while R1 Gi0/2 has 2001:db8:0:13::1/64 (13 and 31 are swapped). Replace the address on R3 Gi0/1 with 2001:db8:0:13::3/64.
+  cause: >-
+    The address was restored as 2001:db8:0:31::3/64 instead of 2001:db8:0:13::3/64, two digits transposed. OSPFv3 builds adjacencies over link-local addresses (hellos from FE80::x to ff02::5) and does not compare the global prefix of the link, so R1 and R3 stay FULL and routing carries on as before. R1 still believes 2001:db8:0:13::/64 is on Gi0/2, sends a neighbour solicitation for ::3 on that link and nobody owns it, so the ping fails. In OSPFv2 the same slip would have stopped the adjacency, which is why this one goes unnoticed until something pings the address.
+  find: >-
+    The adjacency is fine (`show ipv6 ospf neighbor` FULL) and users work, so this is not a routing problem. A ping from R1 to 2001:db8:0:13::3 prints only dots. Compare the two ends with `show ipv6 interface brief`: R1 has ...0:13::1, R3 has ...0:31::3 on the other end of the same cable. Two ends of one link need the same prefix even though OSPFv3 does not insist on it.
+  solution:
+    R3: [configure terminal, interface g0/1, no ipv6 address 2001:db8:0:31::3/64, ipv6 address 2001:db8:0:13::3/64, end]
 
 - id: ospf6-rid-rebuilt
   module: ch07-ospfv3
   title: R3 OSPF process rebuilt from a template, Building 3 offline
-  level: hard
-  minutes: 30
+  level: medium
+  minutes: 20
   lab: ospf6-lab
   start: R3
   ticket: |
@@ -637,24 +634,24 @@ incidents:
   - {node: PC3, command: ping 2001:db8:8::8, expect: 'Received = [1-4]', label: PC3 reaches WEB}
   - {node: R3, command: show ipv6 ospf neighbor, expect: '1\.1\.1\.1\s+1\s+FULL', label: R3 has a FULL adjacency with R1}
   - {node: R3, command: show ipv6 ospf neighbor, expect: '2\.2\.2\.2\s+1\s+FULL', label: R3 has a FULL adjacency with R2}
-  - {node: R3, command: show ipv6 ospf neighbor, expect: 'ID \(0\.0\.0\.0\)', absent: true, label: R3 OSPFv3 has a real router ID}
+  - {node: R3, command: show ipv6 protocols, expect: 'Router ID 0\.0\.0\.0', absent: true, label: R3 OSPFv3 has a real router ID}
   - {node: R3, command: show ipv6 ospf interface g0/0, expect: 'Passive interface', label: R3 LAN is still passive}
   hints:
   - The configuration looks equal to R1's, but the process is not working. What does every OSPF router need to be unique, and where does it normally come from?
-  - '`show ipv6 ospf neighbor` on R3 prints the process header: which router ID is the process using? Read the console messages after you re-created the process.'
+  - '`show ipv6 protocols` and `show ipv6 ospf` on R3: which Router ID does the process report? Read the %OSPFv3-4-NORTRID message printed when you re-created the process.'
   - There is no IPv4 address on any router, so OSPFv3 cannot pick a router ID by itself. Set one inside the process, `router-id 3.3.3.3`, as before.
   cause: >-
     OSPFv3 uses a 32-bit router ID even though it routes IPv6. IOS normally takes it from a loopback or the highest IPv4 address; this network has no IPv4 at all. The old process had `router-id 3.3.3.3`. When it was deleted and re-created from a template without that line, the process could not pick an ID (%OSPFv3-4-NORTRID) and does not start, so R3 sends no hellos and has no adjacencies and no routes. Everything else (area, passive, interfaces) looks correct.
   find: >-
-    `show ipv6 ospf neighbor` is empty, `show ipv6 protocols` or `show ipv6 ospf` show the process with ID 0.0.0.0 (or no ID), and the console printed %OSPFv3-4-NORTRID when the process was created. `show ip interface brief` has no IPv4 addresses, which explains why nothing can be chosen automatically. Compare the section with R1: `router-id 1.1.1.1` is the only line that is missing.
+    `show ipv6 ospf neighbor` is empty, `show ipv6 protocols` and `show ipv6 ospf` show Router ID 0.0.0.0, and the console printed %OSPFv3-4-NORTRID when the process was created. `show ip interface brief` has no IPv4 addresses, which explains why nothing can be chosen automatically. Compare the section with R1: `router-id 1.1.1.1` is the only line that is missing.
   solution:
     R3: [configure terminal, ipv6 router ospf 1, router-id 3.3.3.3, end]
 
 - id: ospf6-area-pasted
   module: ch07-ospfv3
   title: Building 3 offline after the interface block was pasted
-  level: hard
-  minutes: 30
+  level: medium
+  minutes: 20
   lab: ospf6-lab
   start: R3
   ticket: |
