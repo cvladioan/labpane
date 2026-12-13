@@ -1158,7 +1158,8 @@ modules:
   objectives: [Decide whether a destination is local or remote from a host's view, 'Spot wrong masks, wrong gateways and duplicate addresses from host output']
   generators:
   - {type: ts-host-config, cap: 14}
-  - {type: subnet-facts, cap: 12}
+  - {type: subnet-facts, cap: 14}
+  - {type: local-or-remote, cap: 10}
   items:
   - id: t1
     type: short
@@ -1410,3 +1411,130 @@ modules:
       notes: ['', '', DNS failing would not stop PCs from getting addresses., APIPA hosts have no gateway at all; DHCP never answered., 'A wrong mask would still give the PCs a lease, not APIPA.']
       explain: 'Only one switch is affected, so look at what that switch''s VLAN needs to reach the server: its uplink and the relay (ip helper-address) on the router.'
     explain: APIPA tells you "no DHCP answer". Who is affected tells you where to look.
+  - id: u1
+    type: short
+    level: 4
+    shape: diagnose
+    read: Fault patterns
+    prompt: "```\nC:\\> ipconfig\n   IPv4 Address. . . . . . . . . . . : 10.30.5.140\n   Subnet Mask . . . . . . . . . . . : 255.255.255.128\n   Default Gateway . . . . . . . . . : 10.30.5.1\n```\nThe router's LAN interface is 10.30.5.1/24. The PC reaches some local hosts, not others, and nothing remote."
+    parts:
+    - type: short
+      kind: prefix
+      prompt: Which subnet does the PC think it is in?
+      answer: [10.30.5.128/25]
+      explain: '/25 = mask .128: block 128. .140 is in .128-.255, so 10.30.5.128/25.'
+    - type: short
+      prompt: Is the configured gateway inside that subnet? (yes or no)
+      answer: ['no']
+      explain: 10.30.5.1 is in .0-.127, outside the PC's /25. A host cannot use a gateway outside its own subnet.
+    - type: short
+      kind: ip
+      prompt: Which mask should the PC have?
+      answer: [255.255.255.0]
+      explain: The LAN is a /24 (router 10.30.5.1/24), so the PC needs 255.255.255.0.
+  - id: u2
+    type: short
+    level: 4
+    shape: diagnose
+    read: Order of checks
+    prompt: 'PC3 results, in order:
+
+
+      ```
+
+      ping 127.0.0.1        -> replies
+
+      ping 192.168.8.33     -> replies   (its own address)
+
+      ping 192.168.8.1      -> Request timed out   (gateway)
+
+      arp -a                -> 192.168.8.1  (incomplete)
+
+      ```
+
+      Other PCs on the switch reach 192.168.8.1.'
+    parts:
+    - type: short
+      prompt: Does PC3's own TCP/IP stack work? (yes or no)
+      answer: ['yes']
+      explain: Loopback and its own address reply, so the stack and NIC driver are fine.
+    - type: short
+      prompt: Did the gateway answer ARP? (yes or no)
+      answer: ['no']
+      explain: An incomplete ARP entry means no reply came back to PC3's ARP request.
+    - type: mcq
+      prompt: What do you check next?
+      options: [PC3's cable and switch port (link up and right VLAN), The DNS server, The router's routing table, The remote server's firewall]
+      answer: 0
+      notes: ['', DNS is not involved in pinging an IP., 'Others reach the gateway, so the router is fine.', PC3 has not even reached its own gateway yet.]
+      explain: 'Others reach the gateway, so the fault is local to PC3: its link, port, or VLAN. Check show interfaces status for its port.'
+  - id: u3
+    type: short
+    level: 3
+    shape: predict
+    read: What to look at on the host
+    prompt: PC 172.16.9.60/27, gateway 172.16.9.33. For each destination, does the PC send directly (ARP for the host) or to the gateway?
+    parts:
+    - type: short
+      prompt: 172.16.9.40
+      answer: [directly, direct, host]
+      explain: '/27 blocks of 32: the PC is in .32-.63. .40 is inside, so it ARPs for .40 directly.'
+    - type: short
+      prompt: 172.16.9.70
+      answer: [gateway, the gateway, to the gateway]
+      explain: .70 is in the next block (.64-.95), so the PC sends to its gateway .33.
+    - type: short
+      prompt: 172.16.9.63
+      answer: [directly, direct, broadcast, host]
+      explain: '.63 is the broadcast of .32/27: it stays on the local subnet and goes to everyone there.'
+  - id: u4
+    type: match
+    level: 3
+    shape: diagnose
+    read: Fault patterns
+    prompt: Match each symptom to the most likely cause.
+    pairs:
+    - [169.254.x.x address, No DHCP answer]
+    - [Local pings work and remote ones fail, Wrong or missing default gateway]
+    - [IP pings work but names fail, DNS server wrong or down]
+    - ['Duplicate address warning, connection drops on and off', IP address conflict]
+    - [Some local hosts reachable and others not, Wrong subnet mask]
+    explain: Each layer of host config fails in its own way. Read the symptom, then check that one setting first.
+  - id: u5
+    type: short
+    level: 4
+    shape: diagnose
+    read: Example
+    prompt: "```\n$ ip addr show eth0\n    inet 10.50.0.25/24 brd 10.50.0.255 scope global eth0\n$ ip route\n10.50.0.0/24 dev eth0 proto kernel scope link src 10.50.0.25\n```\nThe Linux server reaches its subnet but not the Internet."
+    parts:
+    - type: short
+      prompt: Which route is missing? (one word)
+      answer: [default, default route, the default route, 0.0.0.0/0]
+      explain: There is only the connected route. Without "default via ..." the server has nowhere to send remote traffic.
+    - type: short
+      prompt: Type the Linux command to add a default route via 10.50.0.1.
+      answer: [ip route add default via 10.50.0.1, sudo ip route add default via 10.50.0.1]
+      explain: ip route add default via 10.50.0.1 installs the gateway; make it permanent in the network config.
+  - id: u6
+    type: order
+    level: 3
+    shape: order
+    read: Order of checks
+    prompt: A user cannot open a web app on another subnet. Put the checks in the usual bottom-up order.
+    steps: ['Is the link up (cable, NIC, switch port)?', 'Are IP, mask and gateway right?', 'Can it ping the gateway?', 'Can it ping the server by IP?', 'Does the name resolve (DNS)?', 'Is the app port open?']
+    explain: 'Bottom-up: physical, then addressing, then local reachability, remote reachability, name resolution, and finally the application.'
+  - id: u7
+    type: short
+    level: 3
+    shape: predict
+    read: Fault patterns
+    prompt: Two PCs both have 192.168.1.50/24. PC-A was on first; PC-B boots later.
+    parts:
+    - type: short
+      prompt: Which OS feature on PC-B usually detects the conflict? (two words, gratuitous ...)
+      answer: [gratuitous arp, garp, gratuitous arp probe]
+      explain: At startup a host sends a gratuitous ARP for its own address. A reply means someone else already has it.
+    - type: short
+      prompt: After the conflict, can traffic for 192.168.1.50 go to the wrong PC? (yes or no)
+      answer: ['yes']
+      explain: Other hosts' ARP caches may point to either MAC, so connections drop or reach the wrong PC.
