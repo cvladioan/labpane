@@ -365,8 +365,9 @@ modules:
   lesson: 5
   objectives: [Map 802.1D states to RSTP states and roles, Explain why RSTP converges faster]
   generators:
-  - {type: ts-stp, cap: 8}
-  - {type: stp-roles, cap: 9}
+  - {type: ts-stp, cap: 12}
+  - {type: stp-roles, cap: 12}
+  - {type: stp-cost, cap: 8}
   target: 100
   items:
   - id: xt1
@@ -585,6 +586,149 @@ modules:
     prompt: SW1 is root for VLANs 10 and 20. You want VLAN 20 to use the other uplink, by making DSW2 root for VLAN 20 only. Which command on DSW2, using the macro?
     answer: [spanning-tree vlan 20 root primary]
     explain: 'Per-VLAN STP: each VLAN elects its own root. With DSW2 root for VLAN 20, the access switches'' VLAN 20 traffic forwards on the uplink to DSW2 and blocks the other, so both uplinks carry traffic.'
+  - id: u1
+    type: short
+    level: 3
+    shape: explain
+    read: Roles
+    prompt: "```\nSW2# show spanning-tree vlan 10\nVLAN0010\n  Spanning tree enabled protocol rstp\nInterface           Role Sts Cost      Prio.Nbr Type\n------------------- ---- --- --------- -------- ------------\nGi0/1               Root FWD 4         128.1    P2p\nGi0/2               Altn BLK 4         128.2    P2p\nGi0/3               Desg FWD 4         128.3    P2p\nFa0/1               Desg FWD 19        128.5    P2p Edge\nFa0/2               Back BLK 19        128.6    Shr\n```"
+    parts:
+    - type: short
+      prompt: Which port takes over at once if Gi0/1 fails?
+      answer: [gi0/2, gigabitethernet0/2, g0/2]
+      explain: The alternate port is a ready backup path to the root; RSTP moves it to forwarding almost instantly.
+    - type: short
+      prompt: Which port leads to an end device? (has "Edge")
+      answer: [fa0/1, fastethernet0/1, f0/1]
+      explain: 'Edge = PortFast: an end host port that forwards immediately and causes no topology change when it flaps.'
+    - type: short
+      prompt: Fa0/2 is "Back" on a "Shr" link. What is probably connected? (one word device)
+      answer: [hub, a hub]
+      explain: 'A backup port means the switch hears its own BPDUs back on a shared segment: two of its ports on the same hub.'
+    - type: short
+      prompt: Which STP mode is running? (as shown)
+      answer: [rstp, rapid-pvst, rapid pvst]
+      explain: '"protocol rstp" per VLAN = Rapid PVST+ on Cisco switches.'
+  - id: u2
+    type: short
+    level: 4
+    shape: diagnose
+    read: Why RSTP is fast
+    prompt: 'Rapid PVST+ runs everywhere. A link between SW1 and SW2 still takes about 30 s to forward after it comes up.
+
+
+      ```
+
+      SW1# show spanning-tree interface gi0/4
+
+      Vlan                Role Sts Cost      Prio.Nbr Type
+
+      VLAN0010            Desg LRN 4         128.4    Shr
+
+      ```'
+    parts:
+    - type: short
+      prompt: Which link type is shown? (as printed)
+      answer: [shr, shared]
+      explain: Shr = shared. RSTP only uses fast proposal/agreement on point-to-point links.
+    - type: short
+      prompt: Which duplex setting usually makes RSTP choose shared? (one word)
+      answer: [half, half-duplex, half duplex]
+      explain: 'RSTP takes the link type from duplex: half = shared, full = point-to-point.'
+    - type: short
+      prompt: Type the interface command to force point-to-point (if the link is really full duplex).
+      answer: [spanning-tree link-type point-to-point]
+      explain: 'Forcing p2p lets proposal/agreement work, so the port forwards in under a second. Better still: fix the duplex.'
+  - id: u3
+    type: short
+    level: 2
+    shape: recall
+    read: States
+    prompt: For each RSTP state, type it (discarding, learning or forwarding).
+    parts:
+    - type: short
+      prompt: Drops data frames and does not learn MACs.
+      answer: [discarding]
+      explain: Discarding merges 802.1D disabled, blocking and listening.
+    - type: short
+      prompt: Drops data frames but learns source MACs.
+      answer: [learning]
+      explain: Learning fills the MAC table before forwarding starts, so there is less flooding.
+    - type: short
+      prompt: Sends and receives data frames and learns MACs.
+      answer: [forwarding]
+      explain: Forwarding is the normal working state of root, designated and edge ports.
+  - id: u4
+    type: short
+    level: 4
+    shape: build
+    read: Also on the exam
+    prompt: DSW1 and DSW2 are the distribution pair. You want VLAN 10 rooted on DSW1 and VLAN 20 on DSW2, each backing up the other. Type the command for each.
+    parts:
+    - type: short
+      prompt: On DSW1, make it root for VLAN 10.
+      answer: [spanning-tree vlan 10 root primary, spanning-tree vlan 10 priority 24576, spanning-tree vlan 10 priority 4096]
+      explain: root primary (or a low priority like 24576) makes DSW1 root for VLAN 10.
+    - type: short
+      prompt: On DSW1, make it backup root for VLAN 20.
+      answer: [spanning-tree vlan 20 root secondary, spanning-tree vlan 20 priority 28672]
+      explain: 'root secondary sets 28672: it wins only if the primary fails.'
+    - type: short
+      prompt: On DSW2, make it root for VLAN 20.
+      answer: [spanning-tree vlan 20 root primary, spanning-tree vlan 20 priority 24576, spanning-tree vlan 20 priority 4096]
+      explain: Each distribution switch is root for some VLANs, so both uplinks of every access switch carry traffic.
+    - type: short
+      prompt: 'Why bother? (one word: what does it give you on the uplinks?)'
+      answer: [load balancing, load-balancing, load sharing, loadbalancing, balance]
+      explain: With per-VLAN roots, an access switch forwards VLAN 10 on one uplink and VLAN 20 on the other, instead of leaving one idle.
+  - id: u5
+    type: short
+    level: 3
+    shape: predict
+    read: BPDUs
+    prompt: Default timers. Classic 802.1D vs RSTP. SW3's root port fails (it detects the link going down).
+    parts:
+    - type: short
+      kind: number
+      prompt: '802.1D, indirect failure (the link stays up but BPDUs stop): worst-case seconds before an alternate path forwards?'
+      answer: ['50']
+      explain: Max age 20 s + listening 15 s + learning 15 s = 50 s.
+    - type: short
+      kind: number
+      prompt: 'RSTP: after how many missed hellos does a switch consider a neighbour gone?'
+      answer: ['3']
+      explain: RSTP ages BPDU info after 3 missed hellos (6 s with 2 s hello), not 20 s max age.
+    - type: short
+      prompt: 'RSTP with an alternate port and a direct link failure: about how long before it forwards? (under one ...)'
+      answer: [second, a second, 1 second, under a second, '1']
+      explain: 'The alternate port becomes root port and forwards immediately: well under a second.'
+  - id: u6
+    type: match
+    level: 3
+    shape: compare
+    read: Also on the exam
+    prompt: Match each STP mode to what it is.
+    pairs:
+    - [PVST+, 'Cisco per-VLAN 802.1D (one tree per VLAN, slow)']
+    - [Rapid PVST+, 'Cisco per-VLAN RSTP (one tree per VLAN, fast)']
+    - [MST (802.1s), Many VLANs mapped to a few RSTP instances]
+    - [802.1D, One classic slow tree for all VLANs]
+    explain: Cisco default on older IOS was PVST+; Rapid PVST+ is the usual choice now. MST scales to many VLANs by grouping them.
+  - id: u7
+    type: short
+    level: 4
+    shape: diagnose
+    read: Why RSTP is fast
+    prompt: SW1 runs Rapid PVST+. SW5, an old switch, runs PVST+ and connects to SW1 Gi0/8.
+    parts:
+    - type: short
+      prompt: Does the network keep working? (yes or no)
+      answer: ['yes']
+      explain: 'RSTP is backward compatible: on that port SW1 falls back to 802.1D BPDUs.'
+    - type: short
+      prompt: Does Gi0/8 converge fast or slow?
+      answer: [slow, slowly]
+      explain: On a port talking to an 802.1D switch, RSTP uses the old timers (30-50 s). The rest of the network stays fast.
 - id: ch05-edge
   title: PortFast, BPDU guard and root guard
   topology: ccna-stp-triangle
