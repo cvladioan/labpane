@@ -761,6 +761,7 @@ export async function runTurn(sessionId: string, userText: string, emit: Emit) {
   const session = store.getSession(sessionId);
   if (!session) throw new Error('No such session');
   if (running.has(sessionId)) throw new Error('A reply is already in progress');
+  if (!store.isOwner()) throw new Error('The AI tutor is only on the owner account.'); // it runs on the owner's Claude subscription
 
   const abort = new AbortController();
   running.set(sessionId, abort);

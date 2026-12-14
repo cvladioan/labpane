@@ -3,6 +3,7 @@ import { Mermaid } from './Mermaid';
 import { Readiness } from './Readiness';
 import { ModuleProgress } from './ModuleProgress';
 import type { PaneState } from '../types';
+import { useTutor } from '../me';
 
 const label = { solid: 'Solid', shaky: 'Shaky', unknown: 'Not yet' } as const;
 const kindLabel = { fact: 'fact', procedure: 'procedure', model: 'model' } as const;
@@ -45,6 +46,7 @@ export function ProgressView(props: Props) {
 }
 
 function OverallProgress({ concepts, due, onReview, busy }: Props) {
+  const tutor = useTutor();
   if (!concepts.length)
     return (
       <div className="progress-page">
@@ -83,9 +85,11 @@ function OverallProgress({ concepts, due, onReview, busy }: Props) {
             </span>
           )}
         </div>
-        <button className="btn small primary" disabled={!due || busy} onClick={onReview}>
-          {due ? `Start review (${due} due)` : 'Nothing due for review'}
-        </button>
+        {tutor && (
+          <button className="btn small primary" disabled={!due || busy} onClick={onReview}>
+            {due ? `Start review (${due} due)` : 'Nothing due for review'}
+          </button>
+        )}
       </div>
       <div className="diagram-stage"><Mermaid source={graph} /></div>
       <table className="kv concepts">

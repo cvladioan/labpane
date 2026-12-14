@@ -1,3 +1,4 @@
+import type { Me } from './me';
 import type { ChatMessage, Concept, IncidentPane, ModuleProgress, PaneState, PracticeItemView, PredictionResult, ServerEvent } from './types';
 
 export interface IncidentInfo {
@@ -221,6 +222,16 @@ export const api = {
   practiceNext: (id: string, skip = false) => fetch(`/api/sessions/${id}/practice/next`, { method: 'POST', ...json({ skip }) }).then(j<{ pane: PaneState }>),
   practiceAnswer: (id: string, itemId: string, answer: string | number, sure?: boolean) =>
     fetch(`/api/sessions/${id}/practice/answer`, { method: 'POST', ...json({ itemId, answer, sure }) }).then(j<{ pane: PaneState }>),
+  practiceSelfGrade: (id: string, itemId: string, correct: boolean) =>
+    fetch(`/api/sessions/${id}/practice/self-grade`, { method: 'POST', ...json({ itemId, correct }) }).then(j<{ pane: PaneState }>),
+  updateAccount: (body: { displayName?: string; currentPassword?: string; newPassword?: string }) =>
+    fetch('/api/account', { method: 'PUT', ...json(body) }).then(j<{ user: Me }>),
+  adminUsers: () => fetch('/api/admin/users').then(j<{ users: (Me & { createdAt: string; lastLogin?: string })[] }>),
+  adminCreateUser: (body: { username: string; password: string; displayName?: string; role?: 'admin' | 'user' }) =>
+    fetch('/api/admin/users', { method: 'POST', ...json(body) }).then(j<{ user: Me }>),
+  adminUpdateUser: (id: number, body: { username?: string; displayName?: string; role?: 'admin' | 'user'; password?: string }) =>
+    fetch(`/api/admin/users/${id}`, { method: 'PUT', ...json(body) }).then(j<{ user: Me }>),
+  adminDeleteUser: (id: number) => fetch(`/api/admin/users/${id}`, { method: 'DELETE' }).then(j<{ ok: true }>),
   practiceLevel: (id: string, level: number) => fetch(`/api/sessions/${id}/practice/level`, { method: 'POST', ...json({ level }) }).then(j<{ pane: PaneState }>),
   practiceLabs: (id: string) => fetch(`/api/sessions/${id}/practice/labs`).then(j<{ tasks: LabTask[] }>),
   practicePick: (id: string, itemId: string, tab?: 'practice' | 'lab') =>

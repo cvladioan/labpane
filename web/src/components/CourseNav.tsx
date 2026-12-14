@@ -19,7 +19,7 @@ export function CourseNav(props: {
   open: boolean;
   onClose: () => void;
   onOpen: (m: CourseModule, task?: { item: string; lab?: string }) => void;
-  onFree: () => void;
+  onFree?: () => void;
   freeActive: boolean;
   view: View;
   onShow: (v: Exclude<View, 'session'>) => void;
@@ -222,9 +222,11 @@ export function CourseNav(props: {
             <button className={`tool-btn ${view === 'exam' ? 'on' : ''}`} onClick={() => onShow('exam')} title="Timed exam across the whole course">
               ⏱ Mock exam
             </button>
+            {onFree && (
             <button className={`tool-btn ${freeActive ? 'on' : ''}`} onClick={onFree} title="Ask the tutor anything, outside a module">
               💬 Free chat with the tutor
             </button>
+            )}
           </div>
         )}
       </div>

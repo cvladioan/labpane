@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { fsrs, createEmptyCard, Rating, type Card, type Grade } from 'ts-fsrs';
@@ -7,7 +8,82 @@ import { emptyPane, type ChatMessage, type Concept, type PaneState } from './typ
 const dataDir = process.env.LABPANE_DATA ?? path.resolve('data');
 mkdirSync(dataDir, { recursive: true });
 
-export const db = new DatabaseSync(path.join(dataDir, 'labpane.db'));
+/** The first database: the owner's study data plus the system tables (accounts, login sessions). */
+export const sysDb = new DatabaseSync(path.join(dataDir, 'labpane.db'));
+sysDb.exec('PRAGMA journal_mode = WAL;');
+
+// ---- Per-user data ----
+// Every account studies in its own SQLite file. The owner (user 1) keeps the original labpane.db, so
+// existing progress stays where it is; other users get data/users/u<id>.db with the same tables.
+// Code reads the current user from async context (set per request), so stores just use `db`.
+const userCtx = new AsyncLocalStorage<number>();
+export const OWNER_ID = 1;
+/** Tables that live only in the system database, never per user. */
+const SYSTEM_TABLES = new Set(['users', 'auth_sessions']);
+const userDbs = new Map<number, DatabaseSync>();
+
+export const currentUserId = () => userCtx.getStore() ?? OWNER_ID;
+export const isOwner = () => currentUserId() === OWNER_ID;
+export function runAsUser<T>(uid: number, fn: () => T): T {
+  return userCtx.run(uid, fn);
+}
+/** Keep the current user for a callback that runs later from another async context (socket events). */
+export const bindUser = <F extends (...a: any[]) => any>(fn: F): F => AsyncLocalStorage.bind(fn);
+
+/** Bring a user's database up to the owner's schema: missing tables, columns and indexes. */
+function syncSchema(target: DatabaseSync) {
+  const objs = sysDb.prepare("SELECT type, name, tbl_name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY type DESC").all() as {
+    type: string;
+    name: string;
+    tbl_name: string;
+    sql: string;
+  }[];
+  const have = new Set((target.prepare("SELECT name FROM sqlite_master WHERE sql IS NOT NULL").all() as { name: string }[]).map((r) => r.name));
+  for (const o of objs.filter((o) => o.type === 'table')) {
+    if (SYSTEM_TABLES.has(o.name)) continue;
+    if (!have.has(o.name)) {
+      target.exec(o.sql);
+      continue;
+    }
+    const cols = new Set((target.prepare(`PRAGMA table_info(${o.name})`).all() as { name: string }[]).map((c) => c.name));
+    for (const c of sysDb.prepare(`PRAGMA table_info(${o.name})`).all() as { name: string; type: string; notnull: number; dflt_value: string | null }[]) {
+      if (cols.has(c.name)) continue;
+      const dflt = c.dflt_value !== null ? ` DEFAULT ${c.dflt_value}` : '';
+      target.exec(`ALTER TABLE ${o.name} ADD COLUMN ${c.name} ${c.type}${c.notnull && dflt ? ' NOT NULL' : ''}${dflt}`);
+    }
+  }
+  for (const o of objs.filter((o) => o.type === 'index')) {
+    if (!SYSTEM_TABLES.has(o.tbl_name) && !have.has(o.name)) target.exec(o.sql);
+  }
+}
+
+export const userDbPath = (uid: number) => path.join(dataDir, 'users', `u${uid}.db`);
+
+function dbFor(uid: number): DatabaseSync {
+  if (uid === OWNER_ID) return sysDb;
+  let d = userDbs.get(uid);
+  if (!d) {
+    mkdirSync(path.join(dataDir, 'users'), { recursive: true });
+    d = new DatabaseSync(userDbPath(uid));
+    d.exec('PRAGMA journal_mode = WAL;');
+    syncSchema(d);
+    userDbs.set(uid, d);
+  }
+  return d;
+}
+export function closeUserDb(uid: number) {
+  userDbs.get(uid)?.close();
+  userDbs.delete(uid);
+}
+
+/** The current user's database. */
+export const db: DatabaseSync = new Proxy({} as DatabaseSync, {
+  get(_t, prop) {
+    const d = dbFor(currentUserId()) as any;
+    const v = d[prop];
+    return typeof v === 'function' ? v.bind(d) : v;
+  },
+});
 db.exec(`
   PRAGMA journal_mode = WAL;
   CREATE TABLE IF NOT EXISTS sessions (

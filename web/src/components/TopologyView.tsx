@@ -19,6 +19,7 @@ import type { PaneState, TopoNode, TopoLink, Hop, TopoView, PortState } from '..
 import { DeviceIcon } from './DeviceIcon';
 import { HopInspector } from './HopInspector';
 import { tablesAt, updatesAt } from '../trace';
+import { useTutor } from '../me';
 
 const NODE_W = 110;
 const ICON = 34;
@@ -232,6 +233,7 @@ export function TopologyView(props: {
   onAsk: (text: string) => void;
   busy: boolean;
 }) {
+  const tutor = useTutor();
   const theme = useTheme();
   const { pane, hop: hopIdx, onHop, onView, onPredict, onGuessFault, onAsk, busy } = props;
   const canvasRef = useRef<HTMLDivElement>(null);
@@ -425,6 +427,7 @@ export function TopologyView(props: {
                 <pre className="cli"><span className="cli-prompt">{selNode.id}# {activeCardTab}</span>{'\n'}{selNode.show[activeCardTab]}</pre>
               )}
             </div>
+            {tutor && (
             <form
               className="cli-ask"
               onSubmit={(e) => {
@@ -437,6 +440,7 @@ export function TopologyView(props: {
               <span className="cli-prompt mono">{selNode.id}#</span>
               <input className="mono" value={cmd} onChange={(e) => setCmd(e.target.value)} placeholder="show ip route (the tutor runs it)" />
             </form>
+            )}
           </div>
         )}
       </div>

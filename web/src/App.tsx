@@ -16,6 +16,8 @@ import { dailyApi } from './api';
 import { Home } from './components/Home';
 import { REVIEW_PROMPT, STARTERS } from './prompts';
 import { useDismiss } from './useDismiss';
+import { AccountButton } from './components/Account';
+import { useTutor } from './me';
 
 function useIsPhone() {
   const [phone, setPhone] = useState(() => window.matchMedia('(max-width: 900px)').matches);
@@ -35,6 +37,7 @@ const VIEW_TITLE: Record<Exclude<View, 'session'>, string> = { home: 'Home', exa
 const emptyPane: PaneState = { activeTab: 'topology', diagrams: [] };
 
 export default function App() {
+  const tutor = useTutor(); // only the owner account has the AI tutor
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   // Which screen is in front: Home, a session (module or free chat), or one of the study tools.
   useStudyReminder();
@@ -363,7 +366,7 @@ export default function App() {
   }, [split]);
 
   const phone = useIsPhone();
-  const chatOpen = chatPref ?? ((messages.length > 0 || !!streaming || running || !currentModule) && !(phone && pane.activeTab === 'lab'));
+  const chatOpen = tutor && (chatPref ?? ((messages.length > 0 || !!streaming || running || !currentModule) && !(phone && pane.activeTab === 'lab')));
   const title = view === 'session' ? currentSession?.title ?? 'Labpane' : VIEW_TITLE[view];
   const mod = currentModule ? chapters.flatMap((c) => c.modules).find((m) => m.id === currentModule) : undefined;
   const moduleWelcome = mod && {
@@ -394,7 +397,7 @@ export default function App() {
           {menu && (
             <div className="session-menu">
               <button className="session-item new" onClick={() => (setView('home'), setMenu(false))}>⌂ Home</button>
-              <button className="session-item new" onClick={newSession}>+ New free session</button>
+              {tutor && <button className="session-item new" onClick={newSession}>+ New free session</button>}
               {sessions.map((s) => (
                 <div key={s.id} className={`session-item ${s.id === current ? 'on' : ''}`}>
                   <button onClick={() => (setCurrent(s.id), setView('session'), setMenu(false))}>
@@ -407,14 +410,14 @@ export default function App() {
             </div>
           )}
         </div>
-        {due > 0 && view === 'session' && (
+        {tutor && due > 0 && view === 'session' && (
           <button className="btn small review-btn" disabled={running} onClick={() => sendText(REVIEW_PROMPT)}>
             Review · {due} due
           </button>
         )}
         <DisplaySettingsButton />
-        <TutorSettingsButton />
-        <button className="btn small ghost" onClick={() => api.logout()} title="Sign out">Sign out</button>
+        {tutor && <TutorSettingsButton />}
+        <AccountButton />
       </header>
       <div className={`body ${navShown ? 'nav-open' : ''}`}>
       {navShown && (
@@ -424,7 +427,7 @@ export default function App() {
           open={navShown}
           onClose={() => toggleNav(false)}
           onOpen={(m, task) => openModule(m, task ? 'lab' : undefined, task)}
-          onFree={openFree}
+          onFree={tutor ? openFree : undefined}
           freeActive={view === 'session' && !!currentSession && !currentModule}
           view={view}
           onShow={(v) => (v === 'daily' && refreshDaily(), v === 'cards' && setCardsModule(null), show(v))}
@@ -441,7 +444,7 @@ export default function App() {
             dailyDue={dailyDue}
             onOpenModule={openModule}
             onShow={show}
-            onFree={openFree}
+            onFree={tutor ? openFree : undefined}
           />
         </main>
       ) : view === 'record' ? (
@@ -478,8 +481,10 @@ export default function App() {
           />
         </main>
       ) : (
-      <main ref={mainRef} className={`split ${chatOpen ? '' : 'chat-closed'}`} style={{ gridTemplateColumns: chatOpen ? `${split}% 6px 1fr` : '52px 0 1fr' }}>
-        {!chatOpen ? (
+      <main ref={mainRef} className={`split ${chatOpen ? '' : 'chat-closed'}`} style={{ gridTemplateColumns: chatOpen ? `${split}% 6px 1fr` : tutor ? '52px 0 1fr' : '0 0 1fr' }}>
+        {!tutor ? (
+          <span />
+        ) : !chatOpen ? (
           <button className="chat-rail" onClick={() => setChatPref(true)} title="Open the tutor chat">
             <span className="chat-rail-icon">💬</span>
             <span className="chat-rail-label">Tutor</span>

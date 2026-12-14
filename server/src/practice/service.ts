@@ -131,7 +131,7 @@ export function practiceAnswer(sessionId: string, itemId: string, answer: string
   if (item.type === 'lab') throw new PracticeError('Lab tasks are checked with "Check my work".');
   if (item.type === 'free') {
     if (!text.trim()) throw new PracticeError('Write an answer first.');
-    pane.practice!.result = { itemId: item.id, correct: null, answer: text };
+    pane.practice!.result = { itemId: item.id, correct: null, answer: text, expected: item.rubric };
     save(sessionId, pane);
     return { pane, forward: `[practice ${item.id}] ${item.prompt}\n\nMy answer: ${text}` };
   }

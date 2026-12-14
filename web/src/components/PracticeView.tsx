@@ -6,6 +6,7 @@ import { api } from '../api';
 import type { PaneState, PracticeItemView, PracticeResult } from '../types';
 import { MiniMap } from './TopologyView';
 import { StepBar } from './StepBar';
+import { useTutor } from '../me';
 import { MatchInput, MultiInput, OrderInput, pickCount } from './ItemInputs';
 
 const TYPE_LABEL: Record<PracticeItemView['type'], string> = {
@@ -73,6 +74,7 @@ export function ModuleProgressBar({ pane, onLevel }: { pane: PaneState; onLevel?
 
 export function PracticeView(props: { sessionId: string; pane: PaneState; busy: boolean; onAsk: (text: string) => void; onTab: (t: PaneState['activeTab']) => void }) {
   const { sessionId, pane, busy, onAsk, onTab } = props;
+  const tutor = useTutor();
   const p = pane.practice;
   const item = p?.item;
   const result: PracticeResult | undefined = p?.result && item && p.result.itemId === item.id ? p.result : undefined;
@@ -113,6 +115,7 @@ export function PracticeView(props: { sessionId: string; pane: PaneState; busy: 
   const next = () => run(() => api.practiceNext(sessionId));
   const skip = () => run(() => api.practiceNext(sessionId, true));
   const answer = (a: string | number) => item && run(() => api.practiceAnswer(sessionId, item.id, a, item.askSure ? !unsure : undefined));
+  const selfGrade = (correct: boolean) => item && run(() => api.practiceSelfGrade(sessionId, item.id, correct));
   const checkLab = () => item && run(() => api.practiceCheckLab(sessionId, item.id));
   const openLab = () =>
     item?.lab &&
@@ -280,14 +283,27 @@ export function PracticeView(props: { sessionId: string; pane: PaneState; busy: 
                 value={result ? result.answer ?? '' : text}
                 onChange={(e) => setText(e.target.value)}
                 disabled={!!result || pending}
-                placeholder="Explain in your own words. The tutor grades it."
+                placeholder={tutor ? 'Explain in your own words. The tutor grades it.' : 'Explain in your own words, then compare with the model answer.'}
               />
               {!result && (
                 <button className="btn" disabled={!text.trim() || pending || busy} onClick={() => answer(text.trim())} title={busy ? 'Wait for the tutor to finish' : ''}>
-                  Send to tutor
+                  {tutor ? 'Send to tutor' : 'Show the model answer'}
                 </button>
               )}
-              {result?.correct === null && <div className="muted small">Waiting for the tutor to grade your answer…</div>}
+              {result?.correct === null && tutor && <div className="muted small">Waiting for the tutor to grade your answer…</div>}
+              {result?.correct === null && !tutor && (
+                <div className="pc-selfgrade">
+                  <div className="pc-rubric">
+                    <b>Model answer</b>
+                    <div className="md"><ReactMarkdown remarkPlugins={[remarkGfm]}>{result.expected ?? ''}</ReactMarkdown></div>
+                  </div>
+                  <div className="muted small">Did your answer cover these points? Be honest: it decides when this comes back.</div>
+                  <div className="pc-buttons">
+                    <button className="btn" disabled={pending} onClick={() => selfGrade(true)}>I got it</button>
+                    <button className="btn ghost" disabled={pending} onClick={() => selfGrade(false)}>I missed some of it</button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -387,7 +403,7 @@ export function PracticeView(props: { sessionId: string; pane: PaneState; busy: 
                 </div>
               )}
               <div className="pc-buttons">
-                <button
+                {tutor && <button
                   className="btn ghost"
                   disabled={busy}
                   onClick={() =>
@@ -395,7 +411,7 @@ export function PracticeView(props: { sessionId: string; pane: PaneState; busy: 
                   }
                 >
                   Discuss with the tutor
-                </button>
+                </button>}
                 {(item.type !== 'lab' || result!.correct) && (
                   <button ref={nextBtn} className="btn" onClick={next} disabled={pending}>
                     Next →

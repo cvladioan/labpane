@@ -4,7 +4,7 @@ import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { parse as parseYaml } from 'yaml';
-import { db } from '../db.js';
+import { db, currentUserId, runAsUser } from '../db.js';
 import type { Topology } from '../types.js';
 import { newDevice, parseIfName, findIface, type SimState, type DeviceKind } from './model.js';
 import { ospfUpdate } from './ospf.js';
@@ -172,20 +172,22 @@ export function buildLab(def: SimLabDef, now = Date.now()): SimState {
 
 // ---------- running state ----------
 
+// Each account has its own copy of every lab: keys and events carry the user id.
 const cache = new Map<string, SimState>();
+const ukey = (id: string) => `${currentUserId()}:${id}`;
 const bus = new EventEmitter();
 bus.setMaxListeners(200);
 
 function load(id: string): SimState | undefined {
-  if (cache.has(id)) return cache.get(id);
+  if (cache.has(ukey(id))) return cache.get(ukey(id));
   const row = db.prepare('SELECT state FROM sim_labs WHERE id = ?').get(id) as { state: string } | undefined;
   if (!row) return undefined;
   const st = JSON.parse(row.state) as SimState;
-  cache.set(id, st);
+  cache.set(ukey(id), st);
   return st;
 }
 function save(id: string, st: SimState) {
-  cache.set(id, st);
+  cache.set(ukey(id), st);
   db.prepare("INSERT INTO sim_labs (id, state, updated_at) VALUES (?, ?, datetime('now')) ON CONFLICT(id) DO UPDATE SET state = excluded.state, updated_at = excluded.updated_at").run(id, JSON.stringify(st));
 }
 
@@ -226,7 +228,7 @@ export function simDeploy(id: string): { ok: boolean; nodes?: Record<string, str
   try {
     const st = buildLab(def);
     save(id, st);
-    bus.emit(`reset:${id}`);
+    bus.emit(`reset:${ukey(id)}`);
     return { ok: true, nodes: Object.fromEntries(Object.keys(st.devices).map((n) => [n, 'running'])) };
   } catch (e: any) {
     return { ok: false, error: String(e?.message ?? e) };
@@ -245,9 +247,9 @@ export function simType(id: string, node: string, lines: string[]) {
 }
 
 export function simDestroy(id: string): { ok: boolean; output?: string; error?: string } {
-  cache.delete(id);
+  cache.delete(ukey(id));
   db.prepare('DELETE FROM sim_labs WHERE id = ?').run(id);
-  bus.emit(`reset:${id}`);
+  bus.emit(`reset:${ukey(id)}`);
   return { ok: true };
 }
 
@@ -271,7 +273,7 @@ export function simExec(id: string, node: string, command: string): { ok: boolea
 }
 
 function publishLogs(id: string, logs: Record<string, string[]>) {
-  for (const [dev, lines] of Object.entries(logs)) bus.emit(`log:${id}:${dev}`, lines);
+  for (const [dev, lines] of Object.entries(logs)) bus.emit(`log:${ukey(id)}:${dev}`, lines);
 }
 
 // ---------- terminal line discipline ----------
@@ -284,6 +286,8 @@ export interface SimShell {
 
 export function simShell(id: string, node: string, on: { data: (b: Buffer) => void; exit: (info: { code?: number; error?: string }) => void }): SimShell {
   const send = (s: string) => on.data(Buffer.from(s.replace(/\r?\n/g, '\r\n'), 'utf8'));
+  const uid = currentUserId(); // keystrokes and log events may arrive from other async contexts
+  const evKey = ukey(id);
   const st0 = load(id);
   if (!st0 || !st0.devices[node]) {
     setTimeout(() => on.exit({ error: st0 ? `No node ${node}` : 'The lab is not running.' }));
@@ -295,7 +299,7 @@ export function simShell(id: string, node: string, on: { data: (b: Buffer) => vo
   let hi = 0;
   let esc = '';
   let closed = false;
-  const st = () => load(id);
+  const st = () => runAsUser(uid, () => load(id));
   const showPrompt = () => {
     const s = st();
     if (s) send(prompt(s, sess) + line);
@@ -308,12 +312,12 @@ export function simShell(id: string, node: string, on: { data: (b: Buffer) => vo
   const onReset = () => {
     if (closed) return;
     closed = true;
-    bus.off(`log:${id}:${node}`, onLog);
-    bus.off(`reset:${id}`, onReset);
+    bus.off(`log:${evKey}:${node}`, onLog);
+    bus.off(`reset:${evKey}`, onReset);
     on.exit({ code: 0 });
   };
-  bus.on(`log:${id}:${node}`, onLog);
-  bus.on(`reset:${id}`, onReset);
+  bus.on(`log:${evKey}:${node}`, onLog);
+  bus.on(`reset:${evKey}`, onReset);
   const kind = st0.devices[node].kind;
   send(`\n${kind === 'host' ? `${node}: type help for commands.` : `${node} console (Labpane IOS simulator). Press ? for help, Tab to complete.`}\n\n`);
   showPrompt();
@@ -427,8 +431,8 @@ export function simShell(id: string, node: string, on: { data: (b: Buffer) => vo
     close() {
       if (closed) return;
       closed = true;
-      bus.off(`log:${id}:${node}`, onLog);
-      bus.off(`reset:${id}`, onReset);
+      bus.off(`log:${evKey}:${node}`, onLog);
+      bus.off(`reset:${evKey}`, onReset);
     },
   };
 }
