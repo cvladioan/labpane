@@ -47,7 +47,7 @@ export function ModuleProgress(props: { sessionId: string; module: string; refre
           <span>{d.next.text}</span>
           {d.next.action !== 'cards' && (
             <button className="btn small primary" onClick={go}>
-              {d.next.action === 'read' ? 'Read' : d.next.action === 'lab' ? 'Open labs' : d.next.action === 'weak' ? 'Retry' : 'Practise'} →
+              {d.next.action === 'read' ? 'Read' : d.next.action === 'lab' ? 'Open labs' : d.next.action === 'weak' ? 'Retry' : 'Practice'} →
             </button>
           )}
         </div>

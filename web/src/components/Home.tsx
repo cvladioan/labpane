@@ -24,11 +24,11 @@ export function continueModule(chapters: CourseChapter[], sessions: SessionInfo[
 
 function stepFor(m: CourseModule): { label: string; sub: string; tab: PaneState['activeTab'] } {
   const st = m.stats;
-  if (!localStorage.getItem(readKey(m.id)) && !st.attempts) return { label: 'Read the lesson', sub: 'About 3 minutes, then practise', tab: 'read' };
+  if (!localStorage.getItem(readKey(m.id)) && !st.attempts) return { label: 'Read the lesson', sub: 'About 3 minutes, then practice', tab: 'read' };
   const done = Math.min(st.done, st.target);
-  if (done >= st.target) return { label: 'Keep practising to master it', sub: `${done}/${st.target} done · aim for 85% on your recent answers`, tab: 'practice' };
+  if (done >= st.target) return { label: 'Keep practicing to master it', sub: `${done}/${st.target} done · aim for 85% on your recent answers`, tab: 'practice' };
   const lvl = st.levels?.find((l) => l.level === st.level);
-  return { label: done ? 'Continue practising' : 'Start practising', sub: `${done}/${st.target} done${lvl ? ` · level ${lvl.level}, ${lvl.name.toLowerCase()}` : ''}`, tab: 'practice' };
+  return { label: done ? 'Continue practicing' : 'Start practicing', sub: `${done}/${st.target} done${lvl ? ` · level ${lvl.level}, ${lvl.name.toLowerCase()}` : ''}`, tab: 'practice' };
 }
 
 export function Home(props: {
@@ -98,7 +98,7 @@ export function Home(props: {
           <span className="cc-bar">
             <span style={{ width: `${Math.round((Math.min(cur.stats.done, cur.stats.target) / Math.max(1, cur.stats.target)) * 100)}%` }} />
           </span>
-          <span className="cc-go">{step.tab === 'read' ? 'Start reading →' : 'Practise →'}</span>
+          <span className="cc-go">{step.tab === 'read' ? 'Start reading →' : 'Practice →'}</span>
         </button>
       ) : (
         <div className="continue-card done">Every module is mastered. Take a full mock exam to check you are ready.</div>
@@ -166,7 +166,7 @@ function Welcome({ onDone }: { onDone: (p: Partial<StudyProfile>) => void }) {
       <div className="eyebrow">Welcome to Labpane</div>
       <h2>Let's set up your CCNA study</h2>
       <p className="muted">
-        Each module is short: <b>read</b> a 3-minute lesson{tutor ? <>, <b>talk it over</b> with the tutor if you like,</> : ','} then <b>practise</b> from easy to hard, with labs that run right in your browser.
+        Each module is short: <b>read</b> a 3-minute lesson{tutor ? <>, <b>talk it over</b> with the tutor if you like,</> : ','} then <b>practice</b> from easy to hard, with labs that run right in your browser.
       </p>
       <label className="wf">
         <span>When is your exam?</span>

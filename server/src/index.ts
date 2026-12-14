@@ -253,7 +253,7 @@ app.post<{ Body: { track?: string; title?: string; module?: string } }>('/api/se
     s = store.createSession(randomUUID(), found.module.title, track, found.module.id, pane0);
     // Open on the first practice item, so there is something to do before the tutor says anything.
     practiceNext(s.id);
-    // ...but open on the Read tab: learn first, then practise.
+    // ...but open on the Read tab: learn first, then practice.
     if (found.module.reading) {
       const p = store.getPane(s.id);
       p.activeTab = 'read';

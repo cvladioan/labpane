@@ -138,7 +138,7 @@ export function PracticeView(props: { sessionId: string; pane: PaneState; busy: 
     return () => window.removeEventListener('keydown', onKey);
   });
 
-  if (!p) return <div className="empty">Open a module from the course menu to practise.</div>;
+  if (!p) return <div className="empty">Open a module from the course menu to practice.</div>;
 
   const labOpen = item?.type === 'lab' && pane.lab?.id === item.lab && !!pane.lab?.deployedAt;
   const answered = !!result && result.correct !== null;
@@ -157,7 +157,7 @@ export function PracticeView(props: { sessionId: string; pane: PaneState; busy: 
       {!item ? (
         <div className="empty">
           <button className="btn" onClick={next} disabled={pending}>
-            Start practising
+            Start practicing
           </button>
         </div>
       ) : (

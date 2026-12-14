@@ -48,7 +48,7 @@ export interface ModuleDef {
   lab?: string; // lab template for hands-on items
   target: number; // practice items to complete
   optional?: boolean; // outside the current exam (v1.1-only extras)
-  reading?: string; // short lesson (markdown) the learner reads before practising
+  reading?: string; // short lesson (markdown) the learner reads before practicing
   generators: { type: string; weight?: number }[];
   bankFrom?: { type: string; weight?: number }[]; // generators the fixed bank was frozen from
   items: PracticeItem[];

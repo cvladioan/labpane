@@ -7,7 +7,7 @@ import { useTutor, userKey } from '../me';
 import { ReadAloud } from './ReadAloud';
 import { useRef } from 'react';
 
-/** The module's short lesson. Read first, then practise. */
+/** The module's short lesson. Read first, then practice. */
 export function ReadView(props: { pane: PaneState; busy: boolean; onAsk: (text: string) => void; onTab: (t: PaneState['activeTab']) => void }) {
   const { pane, busy, onAsk, onTab } = props;
   const p = pane.practice;
