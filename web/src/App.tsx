@@ -17,7 +17,7 @@ import { Home } from './components/Home';
 import { REVIEW_PROMPT, STARTERS } from './prompts';
 import { useDismiss } from './useDismiss';
 import { AccountButton } from './components/Account';
-import { useTutor } from './me';
+import { useTutor, userKey } from './me';
 
 function useIsPhone() {
   const [phone, setPhone] = useState(() => window.matchMedia('(max-width: 900px)').matches);
@@ -42,7 +42,7 @@ export default function App() {
   // Which screen is in front: Home, a session (module or free chat), or one of the study tools.
   useStudyReminder();
   const [view, setView] = useState<View>(() => {
-    if (localStorage.getItem('labpane.exam')) return 'exam';
+    if (localStorage.getItem(userKey('labpane.exam'))) return 'exam';
     const h = location.hash.slice(1);
     if ((VIEWS as readonly string[]).includes(h)) return h as View;
     return h ? 'session' : 'home';
@@ -158,12 +158,20 @@ export default function App() {
     setStreaming('');
     setActivity([]);
     setError(undefined);
-    api.get(current).then((d) => {
-      if (cancelled) return;
-      setMessages(d.messages);
-      setPane(d.pane);
-      setRunning(d.running);
-    });
+    api.get(current).then(
+      (d) => {
+        if (cancelled) return;
+        setMessages(d.messages);
+        setPane(d.pane);
+        setRunning(d.running);
+      },
+      () => {
+        // Not this account's session (or deleted): go Home instead of a blank screen.
+        if (cancelled) return;
+        setCurrent(null);
+        setView('home');
+      },
+    );
     const onEvent = (ev: ServerEvent) => {
       switch (ev.type) {
         case 'turn_start':
@@ -244,6 +252,22 @@ export default function App() {
     const text = draft;
     setDraft('');
     return sendText(text, true);
+  };
+
+  // Spaced review runs in its own session, so it never takes over the module you are studying.
+  const REVIEW_TITLE = 'Spaced review';
+  const startReview = async () => {
+    setError(undefined);
+    try {
+      const s = sessions.find((x) => !x.module && x.title === REVIEW_TITLE) ?? (await api.create(track, REVIEW_TITLE));
+      await api.send(s.id, REVIEW_PROMPT);
+      await refreshSessions();
+      setChatPref(true);
+      setCurrent(s.id);
+      setView('session');
+    } catch (e: any) {
+      setError(e.message);
+    }
   };
 
   const newSession = async () => {
@@ -410,8 +434,8 @@ export default function App() {
             </div>
           )}
         </div>
-        {tutor && due > 0 && view === 'session' && (
-          <button className="btn small review-btn" disabled={running} onClick={() => sendText(REVIEW_PROMPT)}>
+        {tutor && due > 0 && (
+          <button className="btn small review-btn" disabled={running} onClick={startReview} title="Opens your spaced review in its own session; your module stays as it is">
             Review · {due} due
           </button>
         )}
@@ -528,7 +552,7 @@ export default function App() {
           onView={setTopoView}
           onPick={(t) => (setDraft(t), setChatPref(true))}
           onPredict={predict}
-          onReview={() => sendText(REVIEW_PROMPT)}
+          onReview={startReview}
           onHint={(n) => pane.question && setHintsUsed({ q: pane.question.id, n })}
           onAsk={(t) => sendText(t)}
           onDismissQuestion={() => {

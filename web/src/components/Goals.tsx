@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, type CourseModule, type GoalsData, type GoalSettings } from '../api';
+import { userKey } from '../me';
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const dayLetter = (iso: string) => DAYS[new Date(`${iso}T12:00:00Z`).getUTCDay()].slice(0, 2);
@@ -227,7 +228,7 @@ export function useStudyReminder() {
       if (!g.settings.studyDays.includes(now.getDay())) return;
       const [hh, mm] = g.settings.reminder.split(':').map(Number);
       if (now.getHours() * 60 + now.getMinutes() < hh * 60 + mm) return;
-      const key = `labpane:reminded:${now.toDateString()}`;
+      const key = userKey(`labpane:reminded:${now.toDateString()}`);
       if (localStorage.getItem(key)) return;
       localStorage.setItem(key, '1');
       new Notification('Time for CCNA practice', { body: `${Math.max(0, g.settings.dailyGoal - g.today)} answers to today's goal. Your streak is ${g.streak} days.`, icon: '/favicon.svg' });

@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 import type { PaneState } from '../types';
-import { useTutor } from '../me';
+import { useTutor, userKey } from '../me';
 
 /** Every module goes Read → Discuss with the tutor → Practise. Read and Discuss are remembered per module in this browser. */
 type Step = 'read' | 'discuss' | 'practice';
-const key = (s: 'read' | 'disc', m: string) => `labpane:${s}:${m}`;
+const key = (s: 'read' | 'disc', m: string) => userKey(`labpane:${s}:${m}`);
 export const markRead = (m: string) => localStorage.setItem(key('read', m), '1');
 const isSet = (s: 'read' | 'disc', m: string) => localStorage.getItem(key(s, m)) === '1';
 

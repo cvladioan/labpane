@@ -212,7 +212,7 @@ export const api = {
   saveTutorSettings: (body: { model?: string; effort?: string; classmate?: boolean }) => fetch('/api/settings/tutor', { method: 'PUT', ...json(body) }).then(j<{ model: string; effort: string; classmate: boolean }>),
   logout: () => fetch('/api/auth/logout', { method: 'POST' }).then(() => window.dispatchEvent(new Event('labpane:unauthorized'))),
   sessions: () => fetch('/api/sessions').then(j<SessionInfo[]>),
-  create: (track = 'ccna') => fetch('/api/sessions', { method: 'POST', ...json({ track }) }).then(j<SessionInfo>),
+  create: (track = 'ccna', title?: string) => fetch('/api/sessions', { method: 'POST', ...json({ track, title }) }).then(j<SessionInfo>),
   createModule: (track: string, module: string) => fetch('/api/sessions', { method: 'POST', ...json({ track, module }) }).then(j<SessionInfo>),
   searchCourse: (q: string, track = 'ccna') =>
     fetch(`/api/course/search?track=${track}&q=${encodeURIComponent(q)}`).then(j<{ hits: CourseSearchHit[] }>),

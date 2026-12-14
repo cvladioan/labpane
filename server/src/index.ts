@@ -413,7 +413,8 @@ app.delete<{ Params: { id: string } }>('/api/sessions/:id', async (req) => {
 
 function startTurn(id: string, text: string) {
   // Title new sessions from their first message.
-  if (store.getMessages(id).length === 0 && !store.getSession(id)?.module) store.renameSession(id, text.slice(0, 60));
+  const s0 = store.getSession(id);
+  if (store.getMessages(id).length === 0 && s0 && !s0.module && /^New \w+ session$/.test(s0.title)) store.renameSession(id, text.slice(0, 60));
   runTurn(id, text, broadcast(id)).catch((e) => {
     app.log.error(e);
     broadcast(id)({ type: 'turn_end', error: String(e?.message ?? e) });
