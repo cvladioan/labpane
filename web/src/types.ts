@@ -261,7 +261,7 @@ export interface IncidentPane {
 }
 
 export interface PaneState {
-  activeTab: 'read' | 'board' | 'topology' | 'diagrams' | 'progress' | 'lab' | 'practice' | 'build' | 'incidents';
+  activeTab: 'read' | 'board' | 'topology' | 'diagrams' | 'progress' | 'lab' | 'practice' | 'build' | 'incidents' | 'prove';
   incident?: IncidentPane;
   board?: Board;
   lab?: LabPane;

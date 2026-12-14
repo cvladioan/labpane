@@ -12,6 +12,7 @@ import { BuildItView } from './BuildItView';
 import { BoardView } from './BoardView';
 import { api, buildit } from '../api';
 import { IncidentsList } from './IncidentsView';
+import { ProveView } from './ProveView';
 
 const TABS: { id: PaneState['activeTab']; label: string }[] = [
   { id: 'read', label: 'Read' },
@@ -70,7 +71,8 @@ export function Pane(props: {
   // Build it lives inside Practice; old sessions saved on the 'build' tab land there.
   const sub = pane.activeTab === 'build' && module && drillCount > 0 ? 'build' : 'questions';
   const readSub = readHost && pane.activeTab === 'board' && pane.board ? 'board' : 'lesson';
-  const active = pane.activeTab === 'build' ? 'practice' : readHost && pane.activeTab === 'board' ? 'read' : pane.activeTab;
+  const active = pane.activeTab === 'build' ? 'practice' : pane.activeTab === 'prove' ? 'progress' : readHost && pane.activeTab === 'board' ? 'read' : pane.activeTab;
+  const progSub = pane.activeTab === 'prove' && module ? 'prove' : 'overview';
   const tab = tabs.some((t) => t.id === active) ? active : tabs[0].id;
   const tabsRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -159,16 +161,34 @@ export function Pane(props: {
         {tab === 'lab' && <LabView sessionId={sessionId} pane={pane} onNode={onLabNode} onMap={() => onTab('topology')} onTab={onTab} />}
         {tab === 'incidents' && <IncidentsList sessionId={sessionId} pane={pane} onTab={onTab} />}
         {tab === 'progress' && (
-          <ProgressView
-            concepts={concepts}
-            due={due}
-            onReview={onReview}
-            busy={busy}
-            sessionId={sessionId}
-            module={module}
-            refreshKey={`${pane.practice?.stats?.attempts ?? 0}:${pane.practice?.result?.itemId ?? ''}`}
-            onTab={onTab}
-          />
+          <div className="practice-wrap">
+            {module && (
+              <div className="subtabs" role="tablist" aria-label="Progress">
+                <button role="tab" aria-selected={progSub === 'overview'} className={progSub === 'overview' ? 'on' : ''} onClick={() => onTab('progress')}>
+                  Overview
+                </button>
+                <button role="tab" aria-selected={progSub === 'prove'} className={progSub === 'prove' ? 'on' : ''} onClick={() => onTab('prove')} title="The final check: unseen questions, explain why, incidents">
+                  Prove it
+                </button>
+              </div>
+            )}
+            <div className="practice-sub">
+              {progSub === 'prove' && module ? (
+                <ProveView module={module} onTab={onTab} />
+              ) : (
+                <ProgressView
+                  concepts={concepts}
+                  due={due}
+                  onReview={onReview}
+                  busy={busy}
+                  sessionId={sessionId}
+                  module={module}
+                  refreshKey={`${pane.practice?.stats?.attempts ?? 0}:${pane.practice?.result?.itemId ?? ''}`}
+                  onTab={onTab}
+                />
+              )}
+            </div>
+          </div>
         )}
       </div>
       {pane.question && (

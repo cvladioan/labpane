@@ -17,7 +17,7 @@ import { searchCourse } from './practice/search.js';
 import { moduleProgress, studyRecord } from './practice/progress.js';
 import { goals, saveGoalSettings, studyCalendar } from './practice/goals.js';
 import { startExam, getExam, saveAnswers, submitExam, listExams, readiness } from './practice/exam.js';
-import { ProveError, proveStatus, proveBadges, startRun, getRun, saveRun, submitRun, selfGradeRun, startTeachback, cancelTeachback, type ProveAnswers } from './practice/proveit.js';
+import { ProveError, hasProveit, proveStatus, proveBadges, startRun, getRun, saveRun, submitRun, selfGradeRun, startTeachback, cancelTeachback, type ProveAnswers } from './practice/proveit.js';
 import { studyQueue, gradeCard, previewIntervals, stats as flashStats, type FlashGrade } from './practice/flashcards.js';
 import { moduleStats, allItems } from './practice/engine.js';
 import { PracticeError, gradePractice, practiceNext, practiceAnswer, checkLabItem, refreshStats, showPracticeTopology, topologyFor, moduleLabTasks, pickItem, chooseLevel } from './practice/service.js';
@@ -373,6 +373,7 @@ app.get<{ Querystring: { track?: string } }>('/api/course', async (req, reply) =
   if (!c) return reply.code(404).send({ error: 'No course for this track' });
   const latest = new Map<string, string>();
   for (const s of store.listSessions() as any[]) if (s.module && !latest.has(s.module)) latest.set(s.module, s.id);
+  const proof = proveBadges(track, c.chapters.flatMap((ch) => ch.modules.map((m) => m.id)));
   return {
     track,
     chapters: c.chapters.map((ch) => ({
@@ -389,6 +390,8 @@ app.get<{ Querystring: { track?: string } }>('/api/course', async (req, reply) =
         labs: m.items.filter((i) => i.type === 'lab').length,
         drills: m.generators.length,
         stats: moduleStats(m),
+        proof: proof[m.id],
+        proveit: hasProveit(m),
         session: latest.get(m.id),
       })),
     })),
@@ -595,7 +598,7 @@ app.post<{ Params: { id: string } }>('/api/sessions/:id/stop', async (req) => {
 app.post<{ Params: { id: string }; Body: Partial<Pick<PaneState, 'activeTab' | 'activeDiagram' | 'hop' | 'view'>> & { labNode?: string; dismissQuestion?: boolean; dismissPlan?: boolean } }>('/api/sessions/:id/pane', async (req, reply) => {
   if (!store.getSession(req.params.id)) return reply.code(404).send({ error: 'Not found' });
   const b = req.body ?? {};
-  const tabs = ['read', 'board', 'topology', 'diagrams', 'progress', 'lab', 'practice', 'build', 'incidents'];
+  const tabs = ['read', 'board', 'topology', 'diagrams', 'progress', 'lab', 'practice', 'build', 'incidents', 'prove'];
   const views = ['physical', 'l2', 'l3', 'ospf'];
   if (b.activeTab !== undefined && !tabs.includes(b.activeTab)) return reply.code(400).send({ error: 'bad tab' });
   if (b.view !== undefined && !views.includes(b.view)) return reply.code(400).send({ error: 'bad view' });

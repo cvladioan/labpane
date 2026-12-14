@@ -10,6 +10,7 @@ import { generate } from './generators.js';
 import { checkAnswer, answerText, expectedText } from './check.js';
 import { moduleStats, publicItem } from './engine.js';
 import { incidentDefs } from '../sim/labs.js';
+import './incidents.js'; // creates incident_runs
 import { rng } from './rng.js';
 import type { PracticeItem } from './types.js';
 
@@ -301,7 +302,7 @@ export function tutorGradeRun(sessionId: string, passed: boolean, feedback: stri
   const r = db.prepare("SELECT * FROM prove_runs WHERE session_id = ? AND status = 'tutor' ORDER BY started_at DESC LIMIT 1").get(sessionId) as unknown as RunRow | undefined;
   if (!r) throw new ProveError('No teach-back is waiting in this session');
   const res = JSON.parse(r.result ?? '{}');
-  const explain = (res.explain as { id: string; points: string[] }[]).map((e) => ({ ...e, ticks: e.points.map((_, k) => covered?.[e.id]?.[k] === true) }));
+  const explain = (res.explain as { id: string; points: string[] }[]).map((e) => ({ ...e, ticks: e.points.map((_, k) => (covered?.[e.id] ? covered[e.id][k] === true : passed)) }));
   const all = explain.flatMap((e) => (e as any).ticks as boolean[]);
   const score = covered && all.length ? all.filter(Boolean).length / all.length : passed ? 1 : 0;
   return finish(r.id, passed, { explain, explainScore: score, grader: 'tutor', feedback: feedback.slice(0, 2000) });

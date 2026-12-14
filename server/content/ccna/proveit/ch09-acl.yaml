@@ -52,16 +52,16 @@ items:
           20 deny tcp any host 10.9.9.9 eq 22
       ```
       What is the problem?
-    options: ['Line 10 matches every packet first, so line 20 is never reached', 'Line 20 needs the keyword established', 'The ACL is not applied outbound', 'Line 20 should use a wildcard instead of host']
+    options: ['Line 10 matches every packet, so line 20 is never reached', 'Line 20 needs the established keyword to match SSH', 'Line 20 is missing the log keyword, so it never matches', 'Line 20 should use a wildcard mask instead of host']
     answer: 0
-    notes: ['', 'established would limit it to replies and is not needed for blocking SSH.', 'The 341 matches show the ACL is applied and processing traffic.', 'host 10.9.9.9 is the same as 10.9.9.9 0.0.0.0, which is correct.']
+    notes: ['', 'established would limit it to replies and is not needed for blocking SSH.', 'log only adds logging; it has no effect on matching.', 'host 10.9.9.9 is the same as 10.9.9.9 0.0.0.0, which is correct.']
     explain: 'First match wins. permit ip any any catches everything, so the deny shows no hits. The deny must come before the broad permit (for example as line 5).'
   - id: p5
     type: order
     level: 3
     shape: build
     concept: acl-config
-    prompt: 'Put the steps in order to block the guest network 10.8.0.0/16 from 10.1.0.0/16 but permit all else, applied inbound on Gi0/2.'
+    prompt: 'Put the steps in order to block the guest network 10.8.0.0/16 from 10.1.0.0/16 but permit all else, applied inbound on Gi0/2. Build the whole ACL before going to the interface.'
     steps: [ip access-list extended GUEST, 10 deny ip 10.8.0.0 0.0.255.255 10.1.0.0 0.0.255.255, 20 permit ip any any, interface gi0/2, ip access-group GUEST in]
     explain: 'The specific deny must come before the permit any any, and the ACL is applied to the interface last.'
   - id: p6
@@ -88,7 +88,7 @@ items:
        transport input ssh
       ```
       Host 10.7.7.7 pings R1 and then tries to SSH to it. What happens?
-    options: ['The ping is answered but the SSH connection is refused', 'Both the ping and SSH are blocked', 'Both the ping and SSH succeed', 'The ping fails but SSH succeeds']
+    options: ['The ping is answered and the SSH connection is refused', 'Both are blocked: the ping times out and SSH is refused', 'Both succeed, because transport input allows SSH', 'The ping is dropped by the ACL but SSH connects']
     answer: 0
     notes: ['', 'access-class filters only sessions to the vty lines, not ICMP to the router.', 'The ACL does not permit 10.7.7.7 for the lines, so SSH is refused.', 'ICMP is not touched by the line ACL.']
     explain: 'access-class applies to vty sessions only. 10.7.7.7 is not in the permitted block so SSH is refused, while ping is unaffected.'
@@ -119,7 +119,7 @@ items:
     concept: acl-implicit-deny
     prompt: |
       After applying an inbound ACL on Gi0/0 that ends with `deny ip any any`, the OSPF neighbor on that link goes down. Type the ACL line, without a sequence number, that restores OSPF while keeping the rest of the ACL.
-    answer: ['permit ospf any any']
+    answer: ['permit ospf any any', 'permit 89 any any']
     explain: 'OSPF is IP protocol 89 and the hellos are blocked by the deny. `permit ospf any any` placed before the deny allows them.'
   - id: p10
     type: free
@@ -152,5 +152,5 @@ items:
     points:
       - 'Every ACL ends with an invisible deny any'
       - 'Traffic that matches neither deny line is dropped by that implicit deny'
-      - 'Add permit ip any any as the last line'
+      - 'Add a final permit (permit any, or permit ip any any in an extended list)'
     rubric: 'The implicit deny any at the end blocks all traffic not matched by a permit. With only denies, nothing is permitted. Adding a final permit ip any any keeps the two blocks and allows the rest.'

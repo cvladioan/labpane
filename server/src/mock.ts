@@ -42,6 +42,13 @@ export async function runMockTurn(tools: ToolDef[], userText: string, say: (t: s
     return;
   }
 
+  if (userText.startsWith('Prove it teach-back')) {
+    await stream('(Mock tutor.) Why does that happen at layer 2 and not layer 3? ');
+    await call('prove_it_result', { passed: true, feedback: '(Mock tutor.) Sound explanations; you named the mechanism, not just the result.' });
+    await stream('Good. Recorded as passed. Next: the incidents, then the re-check in two weeks.');
+    return;
+  }
+
   if (/whiteboard/i.test(userText)) {
     await call('whiteboard', {
       title: 'How a switch learns MAC addresses',
