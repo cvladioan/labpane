@@ -137,7 +137,7 @@ export function loadCourse(track: string): Course | undefined {
         generators: bank ? [] : gens,
         bankFrom: bank ? gens : undefined,
         items: [...(m.items ?? []), ...(bank ?? [])].flatMap((it: any) => expandParts({ ...it, id: `${m.id}/${it.id}` })).map(shuffleMcq),
-        proveit: readProveit(dir, m.id)?.map((it: any) => shuffleMcq({ ...it, id: `${m.id}/${it.id}` })),
+        proveit: readProveit(dir, m.id)?.map((it: any) => shuffleMcq({ ...it, id: `${m.id}/prove-${it.id}` })),
       };
       }),
     };

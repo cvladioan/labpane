@@ -1,0 +1,161 @@
+# Prove it: held-out items for ch08-nat. Never shown in practice, exams or flashcards.
+items:
+  - id: p1
+    type: mcq
+    level: 3
+    shape: predict
+    concept: nat-inbound
+    prompt: |
+      R1 does PAT only (`ip nat inside source list 1 interface g0/1 overload`) and has no static entries. The translation table is empty. A host on the Internet sends a TCP SYN to R1's outside address 203.0.113.5 port 8080. What happens?
+    options: ['No translation entry exists, so the packet is not forwarded to any inside host', 'R1 creates an entry and forwards it to the first inside host', 'R1 forwards it to the host with the lowest inside address', 'R1 translates it using the ACL list 1 and forwards it']
+    answer: 0
+    notes: ['', 'Entries are created only by traffic that starts on the inside.', 'PAT has no way to choose an inside host; there is nothing to match.', 'The ACL only says which inside sources may be translated outbound.']
+    explain: 'Dynamic NAT and PAT build entries from inside-initiated traffic. An unsolicited packet from outside matches nothing, so it never reaches an inside host unless a static entry exists.'
+  - id: p2
+    type: short
+    kind: ip
+    level: 3
+    shape: predict
+    concept: nat-terms
+    prompt: |
+      ```
+      R1# show ip nat translations
+      Pro  Inside global       Inside local        Outside local      Outside global
+      tcp  198.51.100.2:1024   10.0.0.5:1024       203.0.113.9:80     203.0.113.9:80
+      ```
+      Which source IP address does the web server 203.0.113.9 see for this connection?
+    answer: ['198.51.100.2']
+    explain: 'The server sees the inside global address, the public address the inside host is translated to. 10.0.0.5 is the inside local address and never leaves the LAN.'
+  - id: p3
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: nat-pool
+    prompt: |
+      Some users cannot reach the Internet at peak hours. Output on R1:
+
+      ```
+      R1# show ip nat statistics
+      Total active translations: 6 (0 static, 6 dynamic; 0 extended)
+      Outside interfaces: GigabitEthernet0/1
+      Inside interfaces: GigabitEthernet0/0
+      Hits: 412  Misses: 88
+      Dynamic mappings:
+      -- Inside Source
+      [Id: 1] access-list 1 pool PUB refcount 6
+       pool PUB: netmask 255.255.255.248
+              start 203.0.113.10 end 203.0.113.15
+              type generic, total addresses 6, allocated 6 (100%), misses 88
+      ```
+      What is wrong?
+    options: ['The pool has six addresses and no overload, so the seventh host cannot be translated', 'The inside and outside interfaces are reversed', 'Access list 1 matches no hosts', 'The pool netmask is wrong for the range']
+    answer: 0
+    notes: ['', 'The interfaces are listed correctly and translations are being created.', 'Hits and six active translations show that the ACL does match.', '255.255.255.248 fits a pool of .10 to .15, and the netmask is not the cause of misses.']
+    explain: 'Dynamic NAT without overload gives one public address per inside host. With 6 of 6 allocated, misses climb and further hosts have no translation until an entry times out. Adding overload lets all share addresses by port.'
+  - id: p4
+    type: short
+    kind: text
+    level: 4
+    shape: fix
+    concept: nat-overload
+    prompt: |
+      Following on from the pool problem above (ACL 1, pool PUB), type the one global command that replaces the mapping so the six public addresses can serve many hosts using ports.
+    answer: ['ip nat inside source list 1 pool PUB overload']
+    explain: 'Appending `overload` turns dynamic NAT into PAT, so each public address in the pool carries many conversations told apart by port number.'
+  - id: p5
+    type: order
+    level: 3
+    shape: build
+    concept: nat-config
+    prompt: 'Put the steps in order to configure PAT for 10.1.0.0/16 out of Gi0/1, with Gi0/0 as the LAN.'
+    steps: [access-list 1 permit 10.1.0.0 0.0.255.255, interface gi0/0, ip nat inside, interface gi0/1, ip nat outside, ip nat inside source list 1 interface gi0/1 overload]
+    explain: 'Define which hosts are translated, mark the LAN interface inside and the Internet interface outside, then tie the ACL to the outside interface address with overload.'
+  - id: p6
+    type: match
+    level: 4
+    shape: compare
+    concept: nat-terms
+    prompt: |
+      PC 10.2.2.20 reaches the server 192.0.2.80 and R1 translates the PC to 198.51.100.4. Match each NAT term to the address in this exchange.
+    pairs:
+      - ['Inside local', '10.2.2.20']
+      - ['Inside global', '198.51.100.4']
+      - ['Outside global', '192.0.2.80']
+    explain: 'Inside local is the inside host as the LAN knows it, inside global is the same host as the Internet sees it, and the outside global is the server''s real public address.'
+  - id: p7
+    type: multi
+    level: 3
+    shape: justify
+    concept: nat-requirements
+    prompt: 'R1 is configured for PAT but the translation table stays empty while users browse. Which two items must be right for translations to appear? (Choose two.)'
+    options: ['The LAN interface must carry ip nat inside and the Internet interface ip nat outside', 'The ACL used by the nat statement must permit the inside source addresses', 'The ACL must be applied to the LAN interface with ip access-group', 'An ip nat pool must exist even when PAT uses the interface address']
+    answer: [0, 1]
+    notes: ['', '', 'In a NAT statement the ACL only selects addresses to translate; no access-group is applied.', 'The pool is for pool-based NAT; interface overload uses the interface address directly.']
+    explain: 'NAT needs to know which side is inside and outside, and the list must match the sources. The ACL is a match list, not a filter on an interface.'
+  - id: p8
+    type: short
+    kind: text
+    level: 2
+    shape: recall
+    concept: nat-verify
+    prompt: Type the one command that clears all dynamic NAT translations so you can test a new configuration from a clean table.
+    answer: ['clear ip nat translation *', 'clear ip nat translations *']
+    explain: '`clear ip nat translation *` removes every dynamic entry; static entries stay.'
+  - id: p9
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: nat-interfaces
+    prompt: |
+      Users on 10.1.1.0/24 cannot reach the Internet and `show ip nat translations` is empty. Config:
+
+      ```
+      access-list 1 permit 10.1.1.0 0.0.0.255
+      ip nat inside source list 1 interface GigabitEthernet0/1 overload
+      !
+      interface GigabitEthernet0/0
+       ip address 10.1.1.1 255.255.255.0
+       ip nat outside
+      !
+      interface GigabitEthernet0/1
+       ip address 203.0.113.5 255.255.255.0
+       ip nat inside
+      ```
+      What is the fault?
+    options: ['The inside and outside roles are on the wrong interfaces', 'The ACL wildcard is wrong', 'The overload keyword cannot be used with an interface', 'Gi0/1 needs a pool address instead']
+    answer: 0
+    notes: ['', '0.0.0.255 correctly matches 10.1.1.0/24.', 'Interface overload is the standard PAT form.', 'The interface form uses the interface IP; no pool is required.']
+    explain: 'Gi0/0 faces the users and must be ip nat inside; Gi0/1 faces the Internet and must be ip nat outside. Swapped, no inside traffic is ever matched.'
+  - id: p10
+    type: free
+    level: 3
+    shape: explain
+    concept: nat-types
+    prompt: A pool holds 6 public addresses. Explain how many inside hosts can be online at once with dynamic NAT, how many with PAT, and why.
+    points:
+      - 'Dynamic NAT maps one inside host to one public address, so at most 6 at a time'
+      - 'PAT maps many hosts to one address by also rewriting port numbers'
+      - 'A pool address is shared across thousands of conversations in PAT, limited by ports'
+    rubric: 'Plain dynamic NAT is one-to-one, so the pool of 6 serves 6 hosts and the rest are not translated. With overload (PAT) each public address carries many conversations identified by source port, so the same pool serves thousands of hosts.'
+  - id: p11
+    type: free
+    level: 4
+    shape: explain
+    concept: pat-ports
+    prompt: Two inside PCs both open a connection from source port 50000 to the same web server through one PAT address. Explain how R1 keeps the two replies apart.
+    points:
+      - 'R1 keeps a translation table with an entry per conversation'
+      - 'For the second one it rewrites the source port to an unused one, e.g. 50001'
+      - 'A reply arriving at a given public address and port is matched to its entry and sent to the right inside host'
+    rubric: 'Each conversation gets a row in the table. If a source port is already taken for the shared public address, PAT picks a new port for the second host. A returning packet is matched on public address and port to the row, and R1 rewrites the destination to the correct inside local address and port.'
+  - id: p12
+    type: free
+    level: 4
+    shape: teach
+    concept: nat-static
+    prompt: A colleague asks why an Internet user can browse out from inside PCs but cannot connect in to an inside web server, and what to change. Explain.
+    points:
+      - 'Dynamic NAT and PAT entries are only created by traffic starting inside'
+      - 'Inbound packets with no matching entry are not forwarded to inside hosts'
+      - 'A static NAT or static PAT entry (port forwarding) creates a permanent mapping to the server'
+    rubric: 'Translations are created by outbound traffic, so an unsolicited inbound connection has no entry. For a published server configure static NAT (one-to-one) or static PAT, such as ip nat inside source static tcp 10.1.1.80 443 203.0.113.2 443, so the mapping exists permanently.'

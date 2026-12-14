@@ -1,0 +1,138 @@
+# Prove it: held-out items for ch03-slaac. Never shown in practice, exams or flashcards.
+items:
+  - id: p1
+    type: short
+    kind: ipv6
+    level: 4
+    shape: build
+    concept: eui64
+    prompt: 'A host has MAC 3c52.82a1.0b7e and receives an RA for 2001:db8:7:2::/64. What SLAAC address does it form with EUI-64?'
+    answer: ['2001:db8:7:2:3e52:82ff:fea1:b7e']
+    explain: Split the MAC as 3c5282 and a10b7e, insert fffe, giving 3c52:82ff:fea1:0b7e. Flip the 7th bit of 3c (00111100 becomes 00111110 = 3e).
+  - id: p2
+    type: mcq
+    level: 4
+    shape: predict
+    concept: eui64
+    prompt: 'A router interface with MAC a4bb.6d12.3456 uses `ipv6 address 2001:db8:9:9::/64 eui-64`. What interface ID does it get?'
+    options: ['a6bb:6dff:fe12:3456', 'a4bb:6dff:fe12:3456', 'a5bb:6dff:fe12:3456', 'a6bb:6d12:3456:fffe']
+    answer: 0
+    notes: ['', 'That skips the bit flip.', 'That flips the wrong bit (the lowest bit of the byte, not the 7th).', 'fffe goes in the middle, not at the end.']
+    explain: a4 = 10100100. Flipping the 7th bit gives 10100110 = a6. fffe is inserted between the two halves of the MAC.
+  - id: p3
+    type: mcq
+    level: 3
+    shape: diagnose
+    concept: ra-requirements
+    prompt: |
+      R1 has this configuration, but the PCs on that LAN show only fe80:: addresses.
+
+      ```
+      interface GigabitEthernet0/0
+       ipv6 address 2001:db8:acad:10::1/64
+       no shutdown
+      ```
+
+      No other IPv6 command is configured. What is missing?
+    options: ['ipv6 unicast-routing', 'ipv6 address autoconfig', 'ipv6 nd managed-config-flag', 'A /48 prefix on the interface']
+    answer: 0
+    notes: ['', 'Autoconfig makes the router itself a SLAAC client; it does not send RAs.', 'The M flag changes how hosts get addresses; it does not make the router send RAs.', 'SLAAC needs a /64; a /48 would break it.']
+    explain: Without `ipv6 unicast-routing` the router does not send RAs, so hosts never learn the prefix.
+  - id: p4
+    type: short
+    kind: text
+    level: 3
+    shape: recall
+    concept: ra-flags
+    prompt: Type the interface command that sets the M flag so hosts get their addresses from a DHCPv6 server.
+    answer: ['ipv6 nd managed-config-flag']
+    explain: '`ipv6 nd managed-config-flag` sets M=1 in the RAs. `ipv6 nd other-config-flag` sets the O flag.'
+  - id: p5
+    type: mcq
+    level: 3
+    shape: predict
+    concept: ra-flags
+    prompt: 'An RA arrives with M=0 and O=1. How does a host configure itself?'
+    options: ['Address by SLAAC, DNS and other options from DHCPv6', 'Address from a DHCPv6 server, gateway from the RA', 'Address by SLAAC, DNS from the RA only', 'Address and everything else from a static entry']
+    answer: 0
+    notes: ['', 'That is M=1 (stateful).', 'That is M=0 and O=0 (SLAAC only, with RDNSS).', 'RA flags do not mean static configuration.']
+    explain: M=0 keeps address creation with SLAAC and O=1 says to ask DHCPv6 for other information such as DNS (stateless DHCPv6).
+  - id: p6
+    type: match
+    level: 3
+    shape: compare
+    concept: ra-flags
+    prompt: Match each RA setting to its effect.
+    pairs:
+      - ['M=0, O=0', 'SLAAC only']
+      - ['M=0, O=1', 'SLAAC address plus DHCPv6 for DNS']
+      - ['M=1', 'Address from a DHCPv6 server']
+      - ['Router lifetime 0', 'Use the prefix but do not use this router as a gateway']
+    explain: The M flag moves address assignment to DHCPv6, O only adds other options, and a router lifetime of 0 says the router is not a default gateway.
+  - id: p7
+    type: order
+    level: 4
+    shape: order
+    concept: slaac-sequence
+    prompt: 'Put the steps in order for a host that boots and builds its global address with SLAAC.'
+    steps:
+      - 'Build a link-local address with the fe80::/64 prefix'
+      - 'Run DAD on the link-local address'
+      - 'Send a Router Solicitation to ff02::2'
+      - 'Receive an RA carrying a /64 prefix'
+      - 'Build the global address from the prefix plus an interface ID'
+      - 'Run DAD on the global address'
+    explain: The host needs a link-local to talk first, checks it with DAD, asks for an RA, then repeats DAD on the new global address.
+  - id: p8
+    type: multi
+    level: 4
+    shape: diagnose
+    concept: ra-requirements
+    prompt: 'Hosts on a VLAN show only fe80:: addresses. Which two could cause this? (Choose two.)'
+    options: ['`ipv6 nd ra suppress` is configured on the router interface', 'RA guard on the host port is dropping the router''s RAs', 'The O flag is set to 1 in the RA', 'The router has no `ipv6 route ::/0`']
+    answer: [0, 1]
+    notes: ['', '', 'The O flag leaves SLAAC working; it only asks for DHCPv6 options.', 'A default route is for routing out, not for hosts to build addresses.']
+    explain: Hosts need an RA to build a global address. Suppressing RAs or filtering them stops that.
+  - id: p9
+    type: mcq
+    level: 4
+    shape: justify
+    concept: rogue-ra
+    prompt: 'Users on one VLAN suddenly use an unknown fe80:: gateway that belongs to a PC running a rogue router. Which control stops this?'
+    options: ['RA guard on the host-facing switch ports', 'ipv6 nd ra suppress on all router interfaces', 'Setting M=1 on the real router', 'Using a /48 on the LAN']
+    answer: 0
+    notes: ['', 'That would stop the legitimate RAs and leave hosts without a prefix.', 'The flags do not stop hosts from accepting other RAs.', 'SLAAC needs /64; length does not authenticate routers.']
+    explain: Hosts accept RAs from every router on the link. RA guard on access ports drops RAs from hosts.
+  - id: p10
+    type: free
+    level: 3
+    shape: explain
+    concept: dad
+    prompt: Explain what DAD does when a host builds a SLAAC address and how it works without any server.
+    points:
+      - 'Before using the address the host sends a Neighbor Solicitation for its own new address'
+      - 'It uses the unspecified address :: as source and the solicited-node group as destination'
+      - 'If no Neighbor Advertisement comes back, the address is unique and can be used'
+    rubric: DAD checks for duplicates before an address is used. The host sends an NS for its own tentative address (source ::, destination its solicited-node group). If anyone answers with an NA, the address is taken and not used; silence means it is unique.
+  - id: p11
+    type: free
+    level: 3
+    shape: explain
+    concept: slaac-64
+    prompt: Explain why SLAAC only works on /64 subnets and why many hosts use random interface IDs instead of EUI-64.
+    points:
+      - 'The host builds a 64-bit interface ID itself, so the prefix from the RA must be 64 bits'
+      - 'EUI-64 embeds the MAC address in the address'
+      - 'A fixed MAC-based ID would let a device be tracked between networks, so random IDs are used for privacy'
+    rubric: SLAAC creates a 64-bit interface ID and joins it to the RA prefix, so the prefix has to be a /64. EUI-64 builds that ID from the MAC, which would stay the same on every network and allow tracking; random IDs avoid that.
+  - id: p12
+    type: free
+    level: 4
+    shape: teach
+    concept: ra-flags
+    prompt: Teach a colleague what the M and O flags in a Router Advertisement do, and why the default gateway never comes from DHCPv6.
+    points:
+      - 'M=1 tells hosts to get their address from a DHCPv6 server (stateful)'
+      - 'O=1 tells hosts to use SLAAC for the address but get other information such as DNS from DHCPv6 (stateless)'
+      - 'The default gateway always comes from the RA itself, as the router''s link-local source address'
+    rubric: M (managed) means ask DHCPv6 for the address. O (other) means build the address by SLAAC but ask DHCPv6 for options such as DNS. DHCPv6 does not carry a default gateway, so hosts always learn it from the RA, using the router's link-local address.

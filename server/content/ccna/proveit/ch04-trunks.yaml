@@ -1,0 +1,167 @@
+# Prove it: held-out items for ch04-trunks. Never shown in practice, exams or flashcards.
+items:
+  - id: p1
+    type: mcq
+    level: 4
+    shape: predict
+    concept: dtp-modes
+    prompt: |
+      SW1 Gi0/5 is configured with `switchport mode trunk` and `switchport nonegotiate`. SW2 Gi0/5, the other end of the cable, is left at `switchport mode dynamic auto`. What happens?
+    options: ['SW1 trunks, SW2 stays an access port, so tagged VLANs do not cross the link', 'Both ends trunk, because dynamic auto accepts a trunk from the trunk side', 'Neither end trunks, because nonegotiate blocks DTP on both sides', 'SW2 becomes a trunk after about 30 seconds when DTP times out']
+    answer: 0
+    notes: ['', 'Dynamic auto only changes mode when it receives a DTP frame, and nonegotiate stops SW1 from sending any.', 'Nonegotiate only stops this side from sending DTP; SW1 is still a trunk because it is hard-coded.', 'DTP has no such fallback; an auto port with silent neighbour stays access.']
+    explain: A hard-coded trunk with nonegotiate sends no DTP frames. A dynamic auto port never asks, so it never hears a request and stays access. The two ends disagree and only untagged traffic can work.
+  - id: p2
+    type: short
+    kind: number
+    level: 3
+    shape: predict
+    concept: allowed-vlans
+    prompt: |
+      On a trunk the admin types, in this order:
+
+      ```
+      switchport trunk allowed vlan 10,20,30
+      switchport trunk allowed vlan remove 20
+      switchport trunk allowed vlan add 40,50
+      ```
+
+      How many VLANs are now in the allowed list?
+    answer: ['4']
+    explain: The first command replaces the default list with 10, 20, 30. Remove takes out 20, add puts in 40 and 50. The list is 10, 30, 40, 50, which is four VLANs.
+  - id: p3
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: trunk-output
+    prompt: |
+      PCs in VLAN 30 on SW2 cannot reach their gateway on SW1. VLAN 10 and 20 work. On SW1:
+
+      ```
+      SW1# show interfaces trunk
+      Port        Mode         Encapsulation  Status        Native vlan
+      Gi0/2       on           802.1q         trunking      1
+
+      Port        Vlans allowed on trunk
+      Gi0/2       1-4094
+
+      Port        Vlans allowed and active in management domain
+      Gi0/2       1,10,20
+
+      Port        Vlans in spanning tree forwarding state and not pruned
+      Gi0/2       1,10,20
+      ```
+
+      What is the problem on SW1?
+    options: ['VLAN 30 does not exist in the VLAN database of SW1', 'VLAN 30 is missing from the allowed list of the trunk', 'Spanning tree is blocking VLAN 30 on Gi0/2', 'The native VLAN must be changed to 30']
+    answer: 0
+    notes: ['', 'The allowed list is 1-4094, so 30 is allowed; it just is not active.', 'The last section lists only VLANs that are allowed and active, so an STP block would show 30 in the second-last section but not the last.', 'The native VLAN only affects untagged frames and does not remove VLAN 30 from the active list.']
+    explain: Allowed and active means allowed on the trunk and present in this switch's VLAN database. VLAN 30 is allowed but not active, so SW1 does not have VLAN 30. Create it with `vlan 30`.
+  - id: p4
+    type: order
+    level: 3
+    shape: build
+    concept: trunk-config
+    prompt: Put the commands in order to build a hardened trunk on a switch that needs the encapsulation command first.
+    steps: [interface gi0/24, switchport trunk encapsulation dot1q, switchport mode trunk, switchport nonegotiate, switchport trunk native vlan 999, switchport trunk allowed vlan 10,20]
+    explain: On those switches the encapsulation must be set before the port can be a trunk, and `nonegotiate` is accepted only once the port is a static trunk (or access) port. The native VLAN and allowed list can follow.
+  - id: p5
+    type: multi
+    level: 4
+    shape: justify
+    concept: double-tagging
+    prompt: 'Which two changes reduce the risk of a double-tagging (VLAN hopping) attack from a user port? (Choose two.)'
+    options: ['Use an unused VLAN, with no hosts in it, as the native VLAN of every trunk', 'Tag the native VLAN with `vlan dot1q tag native`', 'Set every user port to `switchport mode dynamic desirable`', 'Leave the native VLAN at 1 and allow only VLAN 1 on the trunk']
+    answer: [0, 1]
+    notes: ['', '', 'Dynamic desirable lets the user port negotiate a trunk, which makes things worse.', 'Native VLAN 1 is where user ports usually sit, so the attacker is already in the native VLAN.']
+    explain: The attack needs the attacker to be in the native VLAN so that the first switch strips the outer tag. Either no host lives in the native VLAN or it is tagged, and the first switch does not strip anything.
+  - id: p6
+    type: short
+    kind: text
+    level: 3
+    shape: fix
+    concept: native-vlan
+    prompt: |
+      SW1 logs this message and the intended native VLAN is 99 on both ends:
+
+      ```
+      %CDP-4-NATIVE_VLAN_MISMATCH: Native VLAN mismatch discovered on GigabitEthernet0/2 (1), with SW3 GigabitEthernet0/24 (99).
+      ```
+
+      Type the one interface command to run on SW1 Gi0/2 to fix it.
+    answer: [switchport trunk native vlan 99]
+    explain: The local native VLAN is in brackets first (1), the neighbour's is second (99). SW1 must be changed to 99 to match the intended design.
+  - id: p7
+    type: match
+    level: 3
+    shape: compare
+    concept: trunk-symptoms
+    prompt: Match each observation to its most likely cause.
+    pairs:
+      - ['Both ends show Status not-trunking, one end dynamic auto, the other dynamic auto', 'Two auto ports never ask for a trunk']
+      - ['VLAN 40 is allowed on the trunk but not listed as allowed and active', 'VLAN 40 does not exist on this switch']
+      - ['Only VLAN 25 fails; all other VLANs pass', 'VLAN 25 was left out of an allowed list on one end']
+      - ['VLAN 50 is allowed and active but not in the forwarding section', 'Spanning tree is blocking VLAN 50 on this trunk']
+    explain: The four sections of `show interfaces trunk` narrow the fault. Mode and status come first, then allowed, then allowed and active, then STP forwarding.
+  - id: p8
+    type: mcq
+    level: 3
+    shape: compare
+    concept: allowed-vlans
+    prompt: |
+      Two switches are joined by one trunk. The configuration on each end:
+
+      ```
+      SW1 Gi0/1:  switchport trunk allowed vlan 10,20,30
+      SW2 Gi0/1:  switchport trunk allowed vlan 10,20
+      ```
+
+      All three VLANs exist on both switches, and the native VLAN is 1 on both. Which hosts can communicate across the trunk?
+    options: ['Those in VLAN 10 and VLAN 20 only', 'Those in VLAN 10, 20 and 30, because SW1 allows 30', 'None, because the lists must be identical for the trunk to work', 'Those in VLAN 10 and 20, plus VLAN 1 untagged']
+    answer: 0
+    notes: ['', 'A VLAN has to be allowed at both ends; SW2 drops tagged frames for VLAN 30.', 'The trunk stays up; mismatched allowed lists only remove the VLANs not present in both.', 'VLAN 1 is not in either list, so it is not carried even though it is the native VLAN.']
+    explain: Each end filters VLANs by its own allowed list. Only VLANs 10 and 20 are in both. VLAN 30 frames from SW1 are discarded by SW2, and VLAN 1 is carried only if it is in the allowed list.
+  - id: p9
+    type: short
+    kind: text
+    level: 2
+    shape: recall
+    concept: dot1q-tag
+    prompt: What hexadecimal value does the TPID field of an 802.1Q tag carry? (Give it as 0x followed by the digits.)
+    answer: ['0x8100', '8100']
+    explain: 'The 4-byte tag begins with the 2-byte TPID 0x8100, followed by 3 bits of priority, 1 bit of drop eligibility and the 12-bit VLAN ID.'
+  - id: p10
+    type: free
+    level: 4
+    shape: explain
+    concept: native-vlan
+    prompt: SW1 uses native VLAN 1 and SW2 uses native VLAN 99 on the trunk between them. Explain what the switches do with untagged frames, what that could mean for user traffic, and what you actually see on a Cisco network.
+    points:
+      - 'Native VLAN frames cross the trunk untagged, so each switch relies on its own native VLAN setting to place them'
+      - 'A frame sent untagged from SW1 VLAN 1 lands in VLAN 99 on SW2 (and the reverse), so two VLANs are joined together'
+      - 'CDP logs a native VLAN mismatch and PVST+ blocks the affected VLANs (PVID inconsistent), so in practice they stop working'
+      - 'The fix is the same native VLAN on both ends'
+    rubric: Untagged frames carry no VLAN number, so the receiver puts them in its own native VLAN. With a mismatch, traffic from SW1's VLAN 1 would leak into VLAN 99 on SW2 and back, which merges two broadcast domains. Cisco detects it with CDP messages and PVST+ blocks the VLANs as PVID inconsistent, so users see an outage instead of a leak. Configure the same native VLAN on both ends.
+  - id: p11
+    type: free
+    level: 3
+    shape: explain
+    concept: dtp-modes
+    prompt: A colleague says "just leave the uplinks on dynamic desirable, it saves typing". Explain why you hard-code the trunk and disable DTP instead, and what would happen to a link with dynamic auto on both ends.
+    points:
+      - 'Two dynamic auto ports never start negotiation, so the link stays access and no trunk forms'
+      - 'DTP lets a neighbour (or attacker on a user port) negotiate a trunk, so a hard-coded mode with nonegotiate is predictable and safer'
+      - 'With switchport mode trunk and nonegotiate, the result does not depend on what the other side does or sends'
+    rubric: Dynamic auto only answers a DTP request; two auto ends wait for each other forever and stay access. Desirable ports actively negotiate, so a device on the other end can talk its way into a trunk, which is a security weakness. Hard-coding switchport mode trunk with switchport nonegotiate makes the link behave the same every time.
+  - id: p12
+    type: free
+    level: 4
+    shape: teach
+    concept: double-tagging
+    prompt: A colleague says "VLANs are isolated, a PC in VLAN 5 can never send a frame into VLAN 100". Explain, as you would to them, how double tagging proves them wrong and what you would change.
+    points:
+      - 'The attacker sits in the native VLAN and sends a frame with two 802.1Q tags: outer = native VLAN, inner = victim VLAN'
+      - 'The first switch strips the outer tag because it matches the native VLAN, and sends the frame untagged onto the trunk with the inner tag still in place'
+      - 'The next switch reads the inner tag and puts the frame into the victim VLAN; it works one way only'
+      - 'Fix by moving the native VLAN to an unused VLAN with no hosts (and optionally tagging it with vlan dot1q tag native)'
+    rubric: The attacker uses a user port in the native VLAN and builds a frame with two tags, outer native and inner victim. The first switch treats the outer tag as the native VLAN and removes it, so the frame goes across the trunk still carrying the inner tag, and the second switch delivers it into the victim VLAN. Replies do not come back. Use an unused native VLAN with no hosts and consider vlan dot1q tag native.

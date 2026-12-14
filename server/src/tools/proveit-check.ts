@@ -34,10 +34,14 @@ for (const ch of course.chapters)
       const shapes = new Set(pv.map((it) => it.shape).filter(Boolean));
       if (shapes.size < 4) errs.push(`only ${shapes.size} shapes`);
       for (const it of pv) {
-        const local = it.id.slice(m.id.length + 1);
+        const local = it.id.slice(m.id.length + 1).replace(/^prove-/, '');
         if (!/^p\d+$/.test(local)) errs.push(`${local}: ids must be p1, p2, ...`);
         if (!it.shape) errs.push(`${local}: no shape`);
         if ((it.level ?? 0) < 2) errs.push(`${local}: level must be 2-4`);
+        if (it.type === 'mcq' && typeof it.answer === 'number') {
+          const L = it.options!.map((o) => o.length);
+          if (L.every((x, k) => k === it.answer || L[it.answer as number] > x * 1.3)) errs.push(`${local}: the right option is clearly the longest (a give-away)`);
+        }
         if (it.type !== 'free') {
           if (!it.explain) errs.push(`${local}: no explain`);
           const r = checkAnswer(it, modelAnswer(it));
