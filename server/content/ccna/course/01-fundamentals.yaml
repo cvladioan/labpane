@@ -785,6 +785,48 @@ modules:
       prompt: Once you redo the changes, which command makes them survive the next power cut?
       answer: [copy running-config startup-config, copy run start, write memory, wr]
       explain: copy running-config startup-config writes RAM to NVRAM. Check with show startup-config.
+  - id: wb1
+    type: lab
+    level: 2
+    lab: wu-basics
+    prompt: "Warm-up, first steps: name the switch SW-FLOOR1 and protect privileged mode with the enable secret Cl4ss!."
+    hints: ["`hostname SW-FLOOR1` and `enable secret Cl4ss!` in global configuration."]
+    checks:
+    - {node: "SW1", command: "show running-config", expect: "^hostname SW-FLOOR1$", label: "The switch is called SW-FLOOR1"}
+    - {node: "SW1", command: "show running-config | include enable", expect: "^enable secret 5 ", label: "An enable secret is set (stored as a hash)"}
+    explain: "The prompt changes as soon as you press Enter on hostname. `enable secret` is stored as a hash (type 5 here, 8 or 9 on newer images); the old `enable password` is stored in clear text and is ignored when a secret exists."
+  - id: wb2
+    type: lab
+    level: 2
+    lab: wu-basics
+    prompt: "Lock the console: password C0nsole, ask for it at login, log the session out after 10 idle minutes, and stop log messages from breaking up what you type."
+    hints: ["`line console 0`, then `password C0nsole` and `login`.", "`exec-timeout 10 0` and `logging synchronous` on the same line."]
+    checks:
+    - {node: "SW1", command: "show running-config | section line con", expect: "^ login$", label: "The console asks for a password"}
+    - {node: "SW1", command: "show running-config | section line con", expect: "^ exec-timeout 10 0$", label: "Idle timeout 10 minutes"}
+    - {node: "SW1", command: "show running-config | section line con", expect: "^ logging synchronous$", label: "logging synchronous is on"}
+    explain: "`password` alone does nothing until `login` tells the line to ask for it. exec-timeout takes minutes then seconds (0 0 means never, which is a bad habit outside a lab). logging synchronous reprints your half-typed line after a log message."
+  - id: wb3
+    type: lab
+    level: 3
+    lab: wu-basics
+    prompt: "Hide the console password in the configuration, then save your work so it survives a reload."
+    hints: ["`service password-encryption` scrambles the passwords that are still in clear text.", "`copy running-config startup-config` (or `write memory`)."]
+    checks:
+    - {node: "SW1", command: "show running-config | section line con", expect: "^ password 7 ", label: "The console password is shown as type 7"}
+    - {node: "SW1", command: "show startup-config", expect: "^hostname SW-FLOOR1$", label: "The startup configuration has the new name"}
+    explain: "Type 7 only stops someone reading over your shoulder: it can be reversed in seconds, so it is no substitute for secrets. Until you copy running-config to startup-config, everything you did lives in RAM and is gone after a reload."
+  - id: wb4
+    type: lab
+    level: 4
+    lab: wu-basics
+    prompt: "An auditor flags the console password: type 7 can be reversed. Change the console so no reversible password is left on it, using the local account netadmin (secret N3tadmin!) instead."
+    hints: ["A line password can only be stored as type 7. A `username ... secret` is a real hash.", "`username netadmin secret N3tadmin!`, then under `line console 0`: `no password` and `login local`."]
+    checks:
+    - {node: "SW1", command: "show running-config | section line con", expect: "^ login local$", label: "The console asks for a user name"}
+    - {node: "SW1", command: "show running-config | section line con", expect: "^ password ", absent: true, label: "No line password is left"}
+    - {node: "SW1", command: "show running-config | include username", expect: "^username netadmin secret ", label: "netadmin exists with a hashed secret"}
+    explain: "service password-encryption only hides clear-text passwords behind the weak type 7. Credentials that matter should be secrets (hashed), and the way to get a hash onto a line is a local username with login local, or AAA."
 - id: ch01-ethernet
   title: Ethernet frames and MAC addresses
   topology: ccna-reference
@@ -3539,6 +3581,28 @@ modules:
       prompt: Which 10G module type fits 2 km of single-mode? (two letters, 10GBASE-..)
       answer: [lr, 10gbase-lr]
       explain: 10GBASE-LR (long reach) uses single-mode fibre up to about 10 km.
+  - id: wp1
+    type: lab
+    level: 2
+    lab: wu-ports
+    prompt: "Warm-up, ports: describe SW1's Gi0/1 as Uplink to R1 and Fa0/1 as PC1 desk 12."
+    hints: ["`interface g0/1`, `description Uplink to R1`; the same idea on Fa0/1. Check with `show interfaces description`."]
+    checks:
+    - {node: "SW1", command: "show interfaces description", expect: "^Gi0/1\\s+up\\s+up\\s+Uplink to R1$", label: "Gi0/1 is described"}
+    - {node: "SW1", command: "show interfaces description", expect: "^Fa0/1\\s+up\\s+up\\s+PC1 desk 12$", label: "Fa0/1 is described"}
+    explain: "Descriptions cost nothing and turn `show interfaces status` into documentation that travels with the device. They also show up in SNMP, so monitoring tools pick them up."
+  - id: wp2
+    type: lab
+    level: 3
+    lab: wu-ports
+    prompt: "Shut every unused port on SW1 (Fa0/3 to Fa0/24 and Gi0/2) in as few commands as you can, without touching the ports in use."
+    hints: ["`interface range fa0/3 - 24 , g0/2`, then `shutdown`."]
+    checks:
+    - {node: "SW1", command: "show interfaces status", expect: "^Fa0/3\\s+disabled", label: "Fa0/3 is shut"}
+    - {node: "SW1", command: "show interfaces status", expect: "^Fa0/24\\s+disabled", label: "Fa0/24 is shut"}
+    - {node: "SW1", command: "show interfaces status", expect: "^Gi0/2\\s+disabled", label: "Gi0/2 is shut"}
+    - {node: "PC1", command: "ping 192.168.1.1", expect: "Reply from 192\\.168\\.1\\.1", label: "PC1 still reaches R1"}
+    explain: "An unused port that is up is an open door: anyone can plug in and land in VLAN 1. Status disabled is how `show interfaces status` calls an administratively down port. Many sites also move unused ports to a dead VLAN."
 - id: ch01-virtualization
   title: Hypervisors, VMs and containers
   topology: ccna-virtualization

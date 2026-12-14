@@ -1,5 +1,5 @@
 // IP services for the simulator: NAT/PAT, HSRP, NTP and syslog forwarding.
-import { findIface, ipToInt, intToIp, maskToLen, sameNet, type Device, type HsrpGroup, type Iface, type NatEntry, type SimState } from './model.js';
+import { findIface, ipToInt, intToIp, maskToLen, sameNet, type Device, type HsrpGroup, type Iface, type NatEntry, type SimState, type VrrpGroup } from './model.js';
 import { aclCheck } from './sec.js';
 import { emitLog, protoUp, probe, timestamp, isSw, type Pkt, type L3If } from './net.js';
 
@@ -144,6 +144,7 @@ const better = (a: Member, b: Member) => a.prio > b.prio || (a.prio === b.prio &
 
 /** Run the HSRP election (converged, but preempt-aware: a better router only takes over if it preempts). */
 export function hsrpUpdate(st: SimState, now: number) {
+  vrrpUpdate(st, now);
   for (const members of hsrpGroups(st).values()) {
     const vip = members.find((m) => m.g.ip)?.g.ip;
     const live = members.filter((m) => protoUp(st, m.d, m.f) && vip);
@@ -183,7 +184,76 @@ export function activeVips(d: Device, f: Iface): { ip: string; mac: string; grp:
     const vip = g.ip ?? groupVip(d, f, Number(k));
     if (vip) out.push({ ip: vip, mac: vmacOf(f, Number(k)), grp: Number(k) });
   }
+  for (const [k, g] of Object.entries(f.vrrp ?? {})) {
+    if (g.state === 'Master' && g.ip) out.push({ ip: g.ip, mac: vrrpMac(Number(k)), grp: Number(k) });
+  }
   return out;
+}
+
+// ---------- VRRP (RFC 5798 behaviour, IOS 15 commands: vrrp N ip / priority / preempt) ----------
+
+export const vrrpMac = (grp: number) => `0000.5e00.01${grp.toString(16).padStart(2, '0')}`;
+/** The owner of the virtual address (it is the interface's own address) always has priority 255. */
+export const vrrpPrio = (f: Iface, g: VrrpGroup) => (g.ip && g.ip === f.ip ? 255 : g.prio ?? 100);
+/** Master down interval in ms: 3 advertisements plus the skew time (256 - priority) / 256 s. */
+export const vrrpDownMs = (prio: number) => 3000 + Math.floor(((256 - prio) * 1000) / 256);
+
+interface VMember { d: Device; f: Iface; g: VrrpGroup; grp: number; prio: number; ip: string }
+function vrrpGroups(st: SimState) {
+  const groups = new Map<string, VMember[]>();
+  for (const d of Object.values(st.devices)) {
+    if (d.kind !== 'router' && d.kind !== 'l3switch') continue;
+    for (const f of d.ifaces) {
+      if (!f.vrrp || !f.ip || !f.mask) continue;
+      for (const [k, g] of Object.entries(f.vrrp)) {
+        const key = `${intToIp((ipToInt(f.ip) & ipToInt(f.mask)) >>> 0)}/${maskToLen(f.mask)}|${k}`;
+        const list = groups.get(key) ?? [];
+        list.push({ d, f, g, grp: Number(k), prio: vrrpPrio(f, g), ip: f.ip });
+        groups.set(key, list);
+      }
+    }
+  }
+  return groups;
+}
+const vBetter = (a: VMember, b: VMember) => a.prio > b.prio || (a.prio === b.prio && ipToInt(a.ip) > ipToInt(b.ip));
+
+/** The VRRP election: highest priority (then highest primary address) is Master; a better router preempts unless told not to. */
+export function vrrpUpdate(st: SimState, now: number) {
+  for (const members of vrrpGroups(st).values()) {
+    // a member only takes part when its interface is up and it knows the virtual address
+    const live = members.filter((m) => protoUp(st, m.d, m.f) && m.g.ip);
+    const set = (m: VMember, s: VrrpGroup['state']) => {
+      const was = m.g.state ?? 'Init';
+      if (was === s) return;
+      m.g.state = s;
+      m.g.changes = (m.g.changes ?? 0) + 1;
+      m.g.at = now;
+      emitLog(st, m.d.name, `*${timestamp(now)}: %VRRP-6-STATECHANGE: ${m.f.name.replace('GigabitEthernet', 'Gi').replace('FastEthernet', 'Fa').replace('Vlan', 'Vl')} Grp ${m.grp} state ${was} -> ${s}`);
+    };
+    for (const m of members) if (!live.includes(m)) set(m, 'Init');
+    if (!live.length) continue;
+    const sorted = [...live].sort((a, b) => (vBetter(a, b) ? -1 : 1));
+    const best = sorted[0];
+    let master = live.find((m) => m.g.state === 'Master');
+    // two routers with different virtual addresses do not agree on the group: each sees itself alone
+    if (!master || (best !== master && (best.g.preempt ?? true) && vBetter(best, master)) || best.prio === 255) master = best;
+    for (const m of live) if (m !== master && (m.g.state ?? 'Init') === 'Init') set(m, 'Backup');
+    for (const m of live) if (m !== master && m.g.state === 'Master') set(m, 'Backup');
+    if ((master.g.state ?? 'Init') === 'Init') set(master, 'Backup');
+    if (master.g.state !== 'Master') {
+      // the new master's gratuitous ARP moves the virtual MAC in every switch
+      const vm = vrrpMac(master.grp);
+      for (const d of Object.values(st.devices)) if (isSw(d)) d.mac = d.mac.filter((e) => e.mac !== vm);
+    }
+    set(master, 'Master');
+  }
+}
+
+/** Who is master in this interface's VRRP group, for show vrrp. */
+export function vrrpPeers(st: SimState, f: Iface, grp: number) {
+  const key = `${intToIp((ipToInt(f.ip!) & ipToInt(f.mask!)) >>> 0)}/${maskToLen(f.mask!)}|${grp}`;
+  const members = vrrpGroups(st).get(key) ?? [];
+  return { master: members.find((m) => m.g.state === 'Master'), members };
 }
 const groupVip = (d: Device, f: Iface, grp: number) => f.hsrp?.[String(grp)]?.ip;
 

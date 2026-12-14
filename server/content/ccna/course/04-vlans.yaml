@@ -560,6 +560,38 @@ modules:
       prompt: Type the interface command that fixes it.
       answer: [switchport access vlan 10]
       explain: Moving the port into VLAN 10 puts PC1 in the same broadcast domain as its gateway.
+  - id: wv1
+    type: lab
+    level: 2
+    lab: wu-vlans
+    prompt: "Warm-up, VLANs: create VLAN 10 named SALES and VLAN 20 named HR on SW1."
+    hints: ["`vlan 10`, `name SALES`, then `vlan 20`, `name HR`. Check with `show vlan brief`."]
+    checks:
+    - {node: "SW1", command: "show vlan brief", expect: "^10\\s+SALES\\s+active", label: "VLAN 10 SALES exists"}
+    - {node: "SW1", command: "show vlan brief", expect: "^20\\s+HR\\s+active", label: "VLAN 20 HR exists"}
+    explain: "A VLAN exists on a switch once it is in its VLAN database; naming it is optional but saves guesswork later. Creating it does not move any port: every port stays in VLAN 1 until you assign it."
+  - id: wv2
+    type: lab
+    level: 2
+    lab: wu-vlans
+    prompt: "Put PC1 and PC2 (Fa0/1-2) in SALES and PC3 and PC4 (Fa0/3-4) in HR. Then check who PC1 can still ping."
+    hints: ["`interface range fa0/1 - 2`, `switchport access vlan 10`; the same for fa0/3 - 4 with VLAN 20."]
+    checks:
+    - {node: "SW1", command: "show vlan brief", expect: "^10\\s+SALES\\s+active\\s+Fa0/1, Fa0/2$", label: "Fa0/1-2 are in SALES"}
+    - {node: "PC1", command: "ping 192.168.1.12", expect: "Reply from 192\\.168\\.1\\.12", label: "PC1 reaches PC2"}
+    - {node: "PC1", command: "ping 192.168.1.13", expect: "Reply from 192\\.168\\.1\\.13", absent: true, label: "PC1 no longer reaches PC3"}
+    explain: "Same subnet, different VLANs: PC1's ARP request for .13 is a broadcast that stays inside VLAN 10, so it never gets an answer. Reaching HR from SALES now needs a router, and in practice a different subnet per VLAN."
+  - id: wv3
+    type: lab
+    level: 3
+    lab: wu-vlans
+    prompt: "PC3 moves to the sales team. Change only what is needed so PC3 talks to PC1 and no longer to PC4."
+    hints: ["One port changes VLAN: Fa0/3."]
+    checks:
+    - {node: "PC1", command: "ping 192.168.1.13", expect: "Reply from 192\\.168\\.1\\.13", label: "PC1 reaches PC3"}
+    - {node: "PC3", command: "ping 192.168.1.14", expect: "Reply from 192\\.168\\.1\\.14", absent: true, label: "PC3 no longer reaches PC4"}
+    - {node: "SW1", command: "show vlan brief", expect: "^20\\s+HR\\s+active\\s+Fa0/4$", label: "Only Fa0/4 is left in HR"}
+    explain: "VLAN membership follows the switch port, not the PC: moving a person means changing their port's access VLAN (or patching them to a SALES port). Nothing changes on the PC itself."
 - id: ch04-trunks
   title: 802.1Q trunks and the native VLAN
   topology: ccna-reference
@@ -966,6 +998,39 @@ modules:
       prompt: Can the victim reply to the attacker this way? (yes or no)
       answer: ['no']
       explain: 'Double tagging is one-way: replies go back in VLAN 20 normally and never reach the attacker in VLAN 1.'
+  - id: wk1
+    type: lab
+    level: 2
+    lab: wu-trunk
+    prompt: "Warm-up, trunks: make Gi0/1 a trunk on both switches so PC1 reaches PC2 in VLAN 10."
+    hints: ["`interface g0/1`, `switchport mode trunk` on SW1 and SW2."]
+    checks:
+    - {node: "PC1", command: "ping 192.168.10.12", expect: "Reply from 192\\.168\\.10\\.12", label: "PC1 reaches PC2"}
+    - {node: "PC3", command: "ping 192.168.20.14", expect: "Reply from 192\\.168\\.20\\.14", label: "PC3 reaches PC4"}
+    - {node: "SW1", command: "show interfaces trunk", expect: "^Gi0/1\\s+on\\s+802\\.1q\\s+trunking\\s+1", label: "Gi0/1 is trunking"}
+    explain: "Two ports left in dynamic auto never form a trunk: both wait for the other to ask. A static trunk tags each frame with its VLAN (802.1Q), so one link carries all the VLANs."
+  - id: wk2
+    type: lab
+    level: 3
+    lab: wu-trunk
+    prompt: "Allow only VLANs 10 and 20 on the trunk, on both sides."
+    hints: ["`switchport trunk allowed vlan 10,20` on Gi0/1."]
+    checks:
+    - {node: "SW1", command: "show interfaces trunk", expect: "^Gi0/1\\s+10,20$", label: "SW1 allows 10,20"}
+    - {node: "SW2", command: "show interfaces trunk", expect: "^Gi0/1\\s+10,20$", label: "SW2 allows 10,20"}
+    - {node: "PC1", command: "ping 192.168.10.12", expect: "Reply from 192\\.168\\.10\\.12", label: "VLAN 10 still works"}
+    explain: "By default a trunk carries every VLAN, so a broadcast in any VLAN crosses every trunk. Pruning the allowed list keeps traffic where it belongs. Careful: `allowed vlan 30` replaces the list; `allowed vlan add 30` adds to it."
+  - id: wk3
+    type: lab
+    level: 3
+    lab: wu-trunk
+    prompt: "Move the native VLAN of the trunk off VLAN 1 to VLAN 99 on both switches, and keep VLANs 10 and 20 working."
+    hints: ["`switchport trunk native vlan 99` on both ends. Does 99 need to be allowed?"]
+    checks:
+    - {node: "SW1", command: "show interfaces trunk", expect: "^Gi0/1\\s+on\\s+802\\.1q\\s+trunking\\s+99", label: "SW1 native VLAN 99"}
+    - {node: "SW2", command: "show interfaces trunk", expect: "^Gi0/1\\s+on\\s+802\\.1q\\s+trunking\\s+99", label: "SW2 native VLAN 99"}
+    - {node: "PC3", command: "ping 192.168.20.14", expect: "Reply from 192\\.168\\.20\\.14", label: "VLAN 20 still works"}
+    explain: "Frames in the native VLAN cross the trunk untagged. Using an unused VLAN as native, the same on both ends, avoids VLAN hopping tricks and the CDP native VLAN mismatch warning. It does not need to be in the allowed list for the other VLANs to work."
 - id: ch04-intervlan
   title: Inter-VLAN routing (ROAS and SVIs)
   topology: ccna-reference
@@ -1803,3 +1868,53 @@ modules:
       prompt: Turned on per interface with "transmit" and "receive"
       answer: [lldp]
       explain: lldp transmit / lldp receive control LLDP per interface.
+  - id: wc1
+    type: lab
+    level: 2
+    lab: wu-cdp
+    prompt: "Warm-up, CDP: use CDP on SW1 to find which port leads to R1 and R1's IP address, then describe that port as R1."
+    hints: ["`show cdp neighbors` shows the local port; `show cdp neighbors detail` adds the IP address."]
+    checks:
+    - {node: "SW1", command: "show interfaces description", expect: "^Gi0/1\\s+up\\s+up\\s+.*R1", label: "The port to R1 is described"}
+    explain: "CDP is Cisco's layer 2 discovery protocol: every 60 seconds each device tells its neighbours its name, model, port and address. It works before any IP is configured, which is why it is the first tool for undocumented cabling."
+  - id: wc2
+    type: lab
+    level: 3
+    lab: wu-cdp
+    prompt: "CDP gives away the model and IOS version to anyone on an access port. Turn it off on SW1 Fa0/1 only, and keep it on the links between network devices."
+    hints: ["`interface fa0/1`, `no cdp enable`."]
+    checks:
+    - {node: "SW1", command: "show running-config interface fa0/1", expect: "^ no cdp enable$", label: "CDP is off on Fa0/1"}
+    - {node: "SW1", command: "show cdp neighbors", expect: "^R1\\s+Gig 0/1", label: "SW1 still sees R1"}
+    - {node: "SW1", command: "show cdp neighbors", expect: "^SW2\\s+Gig 0/2", label: "SW1 still sees SW2"}
+    explain: "`no cdp enable` works per interface, `no cdp run` turns CDP off for the whole device. Off on user ports and on toward the provider, on between your own devices, is the common compromise."
+  - id: wc3
+    type: lab
+    level: 3
+    lab: wu-cdp
+    prompt: "Turn CDP off for the whole of R1. What does SW1 see now?"
+    hints: ["`no cdp run` on R1, then `show cdp neighbors` on SW1."]
+    checks:
+    - {node: "SW1", command: "show cdp neighbors", expect: "^R1\\s", absent: true, label: "SW1 no longer lists R1"}
+    - {node: "R1", command: "show cdp neighbors", expect: "CDP is not enabled", label: "CDP is off on R1"}
+    explain: "With no cdp run, R1 neither sends nor listens. SW1 forgets R1 when its holdtime (180 seconds by default) runs out. IP phones and some tools depend on CDP, so turning it off globally has side effects."
+  - id: wy1
+    type: lab
+    level: 2
+    lab: wu-lldp
+    prompt: "Warm-up, LLDP: turn LLDP on for R1, SW1 and SW2, then list SW1's LLDP neighbours."
+    hints: ["`lldp run` in global configuration on each device; `show lldp neighbors` on SW1."]
+    checks:
+    - {node: "SW1", command: "show lldp neighbors", expect: "^R1\\s+Gi0/1\\s", label: "SW1 sees R1 on Gi0/1"}
+    - {node: "SW1", command: "show lldp neighbors", expect: "^SW2\\s+Gi0/2\\s", label: "SW1 sees SW2 on Gi0/2"}
+    explain: "LLDP (IEEE 802.1AB) does the job of CDP between devices of any vendor. On Cisco gear it is off by default and needs `lldp run`; then it sends every 30 seconds with a 120 second holdtime."
+  - id: wy2
+    type: lab
+    level: 3
+    lab: wu-lldp
+    prompt: "Stop SW1 from announcing itself to SW2 over Gi0/2, but keep listening there. Check both ends."
+    hints: ["LLDP can be turned off per direction: `no lldp transmit` on SW1 Gi0/2."]
+    checks:
+    - {node: "SW2", command: "show lldp neighbors", expect: "^SW1\\s", absent: true, label: "SW2 no longer sees SW1"}
+    - {node: "SW1", command: "show lldp neighbors", expect: "^SW2\\s+Gi0/2\\s", label: "SW1 still sees SW2"}
+    explain: "Unlike CDP, LLDP has separate transmit and receive switches per interface. That makes one-sided neighbour tables possible, a useful clue when one end of a link lists the other and not the reverse."

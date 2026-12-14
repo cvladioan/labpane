@@ -49,6 +49,8 @@ export interface Iface {
   ospf?: OspfIf;
   ospf6?: OspfIf; // OSPFv3 (ipv6 ospf ...)
   voiceVlan?: number; // switchport voice vlan
+  vrrp?: Record<string, VrrpGroup>; // by group number
+  raGuard?: string; // ipv6 nd raguard attach-policy <name> ('' = the default policy)
   extra?: string[]; // accepted interface lines we do not model, kept in running-config
 }
 
@@ -106,6 +108,25 @@ export interface HsrpGroup {
   changes?: number;
   at?: number;
 }
+
+export interface VrrpGroup {
+  ip?: string; // virtual IP
+  prio?: number;
+  preempt?: boolean; // undefined = on (VRRP preempts by default)
+  desc?: string;
+  state?: 'Init' | 'Backup' | 'Master';
+  changes?: number;
+  at?: number;
+}
+
+/** AAA servers and server groups (tacacs server NAME, radius server NAME, aaa group server). */
+export interface AaaConfig {
+  tacacs: Record<string, { ip?: string; key?: string; port?: number }>;
+  radius: Record<string, { ip?: string; key?: string; auth?: number; acct?: number }>;
+  groups: Record<string, { proto: 'tacacs+' | 'radius'; servers: string[] }>;
+}
+/** A SPAN session (monitor session N). */
+export interface SpanSession { src: { iface: string; dir: 'both' | 'rx' | 'tx' }[]; vlans: { vlan: number; dir: 'both' | 'rx' | 'tx' }[]; dst?: string }
 
 export interface NatEntry {
   proto: 'icmp' | 'tcp' | 'udp' | 'any';
@@ -209,6 +230,13 @@ export interface Device {
     wlc?: import('./apps.js').WlcState; // a wireless LAN controller (its console is the WLC CLI)
     ap?: { wlc: string }; // an access point and the controller address it joins
     dev?: import('./ansible.js').DevState; // an automation host: files, Ansible, Python (run in the browser)
+    files?: Record<string, string>; // files on this PC (or on a file server: what TFTP/SCP/SFTP serve and store)
+    users?: Record<string, string>; // SCP/SFTP accounts on a file server: user -> password
+    aaa?: { proto: 'tacacs+' | 'radius'; key: string; users: Record<string, string>; log?: string[] }; // an AAA server (ISE/ACS-like)
+    capture?: string[]; // frames this PC's NIC saw (Wireshark-style summary lines)
+    capN?: number; // frame counter for the capture
+    rogueRa?: string; // lab tool: this PC answers router solicitations with this /64 prefix, like a rogue router
+    storm?: boolean; // lab tool: this PC's NIC is sending a broadcast storm
   };
   arp: ArpEntry[];
   mac: MacEntry[];
@@ -230,6 +258,10 @@ export interface Device {
   logging?: { hosts: string[]; trap?: number; buffered?: number; console?: number };
   snmp?: { communities: Record<string, { mode: 'ro' | 'rw'; acl?: string }>; location?: string; contact?: string; hosts: { ip: string; community: string; ver: string }[] };
   ssh?: { on?: boolean; modulus?: number; ver?: 2; timeout?: number; retries?: number };
+  flash?: Record<string, string>; // files in flash: (besides the IOS image), e.g. a backup copy of the configuration
+  aaa?: AaaConfig;
+  span?: Record<string, SpanSession>;
+  raPolicies?: Record<string, { role: 'host' | 'router' }>; // ipv6 nd raguard policy
 }
 
 export interface Link {

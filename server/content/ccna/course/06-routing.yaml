@@ -679,6 +679,85 @@ modules:
       prompt: ip route 10.20.0.0 255.255.0.0 10.0.12.2 200
       answer: [floating, floating static]
       explain: 'The 200 at the end is a raised AD: a floating backup network route.'
+  - id: wl1
+    type: lab
+    level: 2
+    lab: wu-loopbacks
+    prompt: "Warm-up, loopbacks: give R1 Loopback0 1.1.1.1/32 and R2 Loopback0 2.2.2.2/32."
+    hints: ["`interface loopback 0`, `ip address 1.1.1.1 255.255.255.255`. A loopback is up as soon as it exists."]
+    checks:
+    - {node: "R1", command: "show ip interface brief", expect: "^Loopback0\\s+1\\.1\\.1\\.1\\s+YES", label: "R1 Loopback0 is 1.1.1.1"}
+    - {node: "R2", command: "show ip interface brief", expect: "^Loopback0\\s+2\\.2\\.2\\.2\\s+YES", label: "R2 Loopback0 is 2.2.2.2"}
+    explain: "A loopback never goes down with a cable, which makes it the address to manage a router by and the natural router ID. A /32 mask is usual: it is one address, not a network with hosts."
+  - id: wl2
+    type: lab
+    level: 2
+    lab: wu-loopbacks
+    prompt: "On R1 only, add a static route to R2's loopback and ping 2.2.2.2 from R1."
+    hints: ["`ip route 2.2.2.2 255.255.255.255 10.0.12.2`."]
+    checks:
+    - {node: "R1", command: "show ip route static", expect: "^S\\s+2\\.2\\.2\\.2(/32)? \\[1/0\\] via 10\\.0\\.12\\.2", label: "R1 has the static route"}
+    - {node: "R1", command: "ping 2.2.2.2", expect: "Success rate is (80|100) percent", label: "R1 pings 2.2.2.2"}
+    explain: "The ping works with a route on one side only because R1 sources it from G0/0 (10.0.12.1), a network R2 knows as connected. The reply needs no static route on R2."
+  - id: wl3
+    type: lab
+    level: 3
+    lab: wu-loopbacks
+    prompt: "Now ping 2.2.2.2 from R1 with source Loopback0. Explain why it fails, then fix it with one line on R2."
+    hints: ["`ping 2.2.2.2 source loopback0`. The echo arrives; where does the reply have to go?", "R2 needs `ip route 1.1.1.1 255.255.255.255 10.0.12.1`."]
+    checks:
+    - {node: "R1", command: "ping 2.2.2.2 source loopback0", expect: "Success rate is (80|100) percent", label: "The ping sourced from Loopback0 works"}
+    - {node: "R2", command: "show ip route static", expect: "^S\\s+1\\.1\\.1\\.1(/32)? \\[1/0\\] via 10\\.0\\.12\\.1", label: "R2 has the return route"}
+    explain: "Routing is per direction. With source 1.1.1.1, R2 must reply to 1.1.1.1 and had no route for it, so the requests arrived and the replies were dropped. Always test both directions, and remember the source address decides the return path."
+  - id: wf1
+    type: lab
+    level: 2
+    lab: wu-floating
+    prompt: "Warm-up, floating static: make R1 reach 192.168.30.0/24 through R2 (10.0.12.2)."
+    hints: ["`ip route 192.168.30.0 255.255.255.0 10.0.12.2`."]
+    checks:
+    - {node: "R1", command: "show ip route static", expect: "^S\\s+192\\.168\\.30\\.0/24 \\[1/0\\] via 10\\.0\\.12\\.2", label: "The route via R2 is installed"}
+    explain: "A static route with a next hop has administrative distance 1, so it beats any dynamic protocol for the same prefix. The [1/0] in the table is AD/metric."
+  - id: wf2
+    type: lab
+    level: 3
+    lab: wu-floating
+    prompt: "Add a backup route to 192.168.30.0/24 through R3 (10.0.13.2) that stays out of the routing table while the route via R2 works."
+    hints: ["Give the backup a higher administrative distance: add 200 at the end of the `ip route` line."]
+    checks:
+    - {node: "R1", command: "show running-config", expect: "^ip route 192\\.168\\.30\\.0 255\\.255\\.255\\.0 10\\.0\\.13\\.2 200$", label: "The backup route is configured with AD 200"}
+    - {node: "R1", command: "show ip route static", expect: "via 10\\.0\\.13\\.2", absent: true, label: "It is not in the table yet"}
+    - {node: "R1", command: "show ip route static", expect: "^S\\s+192\\.168\\.30\\.0/24 \\[1/0\\] via 10\\.0\\.12\\.2", label: "R2 is still the path"}
+    explain: "For the same prefix the router installs only the route with the lowest AD. The backup floats above it, configured but not installed, until the better route disappears."
+  - id: wf3
+    type: lab
+    level: 3
+    lab: wu-floating
+    prompt: "Test the backup: shut R1's G0/0 and check which route R1 uses now."
+    hints: ["`interface g0/0`, `shutdown` on R1, then `show ip route static`."]
+    checks:
+    - {node: "R1", command: "show ip route static", expect: "^S\\s+192\\.168\\.30\\.0/24 \\[200/0\\] via 10\\.0\\.13\\.2", label: "The floating route via R3 is installed"}
+    explain: "With G0/0 down, 10.0.12.2 is no longer reachable, so the primary route is withdrawn and the floating route takes its place. It only works this way because the failure is local: if the link stayed up but R2 died, a static route would stay in the table (that is where IP SLA tracking or a routing protocol helps)."
+  - id: wd1
+    type: lab
+    level: 2
+    lab: wu-default
+    prompt: "Warm-up, default route: let R1 send everything it has no route for to ISP (100.64.0.2). Check that PC1 reaches WEB (198.51.100.10)."
+    hints: ["`ip route 0.0.0.0 0.0.0.0 100.64.0.2`."]
+    checks:
+    - {node: "R1", command: "show ip route", expect: "^Gateway of last resort is 100\\.64\\.0\\.2 to network 0\\.0\\.0\\.0", label: "R1 has a gateway of last resort"}
+    - {node: "PC1", command: "ping 198.51.100.10", expect: "Reply from 198\\.51\\.100\\.10", label: "PC1 reaches WEB"}
+    explain: "0.0.0.0/0 matches every address with the shortest possible prefix, so it is used only when nothing more specific matches. It is the usual route at the edge toward one provider."
+  - id: wd2
+    type: lab
+    level: 3
+    lab: wu-default
+    prompt: "Give SW1 the management address 192.168.1.2/24 on VLAN 1 so it can reach WEB too (a layer 2 switch does not route)."
+    hints: ["`interface vlan 1`, `ip address 192.168.1.2 255.255.255.0`, `no shutdown`.", "A layer 2 switch needs `ip default-gateway 192.168.1.1`, not a route."]
+    checks:
+    - {node: "SW1", command: "ping 198.51.100.10", expect: "Success rate is (80|100) percent", label: "SW1 reaches WEB"}
+    - {node: "SW1", command: "show running-config", expect: "^ip default-gateway 192\\.168\\.1\\.1$", label: "SW1 uses R1 as its default gateway"}
+    explain: "The switch's own address lives on an SVI and is only for managing it. Like a PC, it needs a default gateway to talk beyond its subnet; `ip default-gateway` is what a switch with IP routing off uses."
 - id: ch06-path
   title: Packet walk across routers
   topology: ccna-routing-triangle
@@ -1319,3 +1398,33 @@ modules:
       prompt: In the capture, the server takes 4 s to answer each request with no retransmissions. Where is the problem? (server or network)
       answer: [server, the server, application, app]
       explain: 'Fast network, slow server response time: the application or server is the bottleneck.'
+  - id: span1
+    type: lab
+    level: 3
+    lab: span-lab
+    prompt: "SPAN lab: copy everything PC1 sends and receives (Fa0/1) to SNIFFER on Fa0/24. Then ping WEB (10.9.9.9) from PC1 and read the capture on SNIFFER."
+    hints: ["`monitor session 1 source interface fa0/1` and `monitor session 1 destination interface fa0/24`.", "On SNIFFER, `capture` prints what arrived."]
+    checks:
+    - {node: "SNIFFER", command: "capture", expect: "192\\.168\\.1\\.11\\s+10\\.9\\.9\\.9\\s+ICMP\\s+Echo \\(ping\\) request", label: "SNIFFER sees PC1's echo requests"}
+    - {node: "SW1", command: "show monitor session 1", expect: "Destination Ports\\s+: Fa0/24", label: "Fa0/24 is the destination"}
+    explain: "A switch normally sends unicast frames only to the port that leads to their destination, so a PC with Wireshark on another port sees broadcasts and nothing else. SPAN copies a port's traffic to the analyzer port. The destination port stops being a normal port: it only sends the copies."
+  - id: span2
+    type: lab
+    level: 3
+    lab: span-lab
+    prompt: "Add PC2's port to the session, but only the traffic PC2 sends (received on Fa0/2). Clear the capture, ping WEB from PC2 and check what SNIFFER shows."
+    hints: ["Direction keywords: `both`, `rx` (into the switch port), `tx` (out of it).", "`monitor session 1 source interface fa0/2 rx`, `capture clear` on SNIFFER, then the ping."]
+    checks:
+    - {node: "SNIFFER", command: "capture", expect: "192\\.168\\.1\\.12\\s+10\\.9\\.9\\.9\\s+ICMP\\s+Echo \\(ping\\) request", label: "PC2's requests are copied"}
+    - {node: "SNIFFER", command: "capture", expect: "10\\.9\\.9\\.9\\s+192\\.168\\.1\\.12\\s+ICMP", absent: true, label: "the replies to PC2 are not"}
+    explain: "rx means frames the switch receives on the source port, which for an access port is what the PC sends. The replies leave the switch through Fa0/2 (tx), so they are not copied. A capture that shows only one direction is the classic sign of a one-way SPAN source."
+  - id: span3
+    type: lab
+    level: 4
+    lab: span-lab
+    prompt: "From PC1, try `telnet 10.9.9.9` and then `curl http://10.9.9.9`. Find in SNIFFER's capture how WEB refused one connection and accepted the other."
+    hints: ["Look at the TCP flags in the Info column: SYN, then either RST or SYN, ACK."]
+    checks:
+    - {node: "SNIFFER", command: "capture", expect: "\\b23 → \\d+ \\[RST, ACK\\]", label: "The refused telnet: RST from port 23"}
+    - {node: "SNIFFER", command: "capture", expect: "\\d+ → 80 \\[ACK\\]", label: "The web connection completes the handshake"}
+    explain: "A closed port answers a SYN with RST, ACK: the host is there, nothing listens. An open port answers SYN, ACK and the client completes the three-way handshake with ACK. No answer at all would point to a firewall or ACL dropping the SYN, a different fault."

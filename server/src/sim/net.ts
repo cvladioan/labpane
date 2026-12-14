@@ -719,7 +719,7 @@ export function lookup6(table: Route6[], dst: bigint): Route6[] {
 
 // ---------- packets ----------
 
-interface Arp { op: 'req' | 'rep'; sip: string; smac: string; tip: string; tmac: string }
+export interface Arp { op: 'req' | 'rep'; sip: string; smac: string; tip: string; tmac: string }
 type IcmpType = 'echo' | 'echo-reply' | 'unreach' | 'ttl-exceeded';
 export interface Dhcp {
   op: 'discover' | 'offer' | 'request' | 'ack' | 'nak';
@@ -740,10 +740,11 @@ export interface Pkt {
   proto: 'icmp' | 'tcp' | 'udp' | 'gre';
   id: number;
   icmp?: { type: IcmpType; code?: number };
-  l4?: { sport: number; dport: number; flags?: 'S' | 'SA' | 'R' };
+  l4?: { sport: number; dport: number; flags?: 'S' | 'SA' | 'R' | 'A' };
   dhcp?: Dhcp;
   gre?: { inner?: Pkt; ospf?: OspfHello }; // GRE (IP protocol 47): the packet or OSPF hello carried in the tunnel
   dns?: { q: string; a?: string }; // a DNS query (UDP 53) and, in the reply, the answer ('' = no such name)
+  app?: 'req' | 'rep'; // a request to a UDP service (TFTP 69, RADIUS 1812) and its answer
 }
 export interface Pkt6 {
   src: string;
@@ -752,14 +753,14 @@ export interface Pkt6 {
   proto: 'icmp' | 'tcp';
   id: number;
   icmp?: { type: IcmpType | 'ns' | 'na' | 'rs' | 'ra'; code?: number };
-  nd?: { target?: string; mac?: string; prefixes?: { a: string; len: number }[] };
+  nd?: { target?: string; mac?: string; prefixes?: { a: string; len: number }[]; rogue?: boolean };
   oif?: string; // output interface for a link-local destination
 }
 export interface OspfHello { dev: string; iface: string; rid: string; ip: string; mask: string; area: string; hello: number; dead: number; prio: number; type: string; v6?: boolean }
-interface Frame { src: string; dst: string; vlan?: number; arp?: Arp; ip?: Pkt; ip6?: Pkt6; ospf?: OspfHello }
+export interface Frame { src: string; dst: string; vlan?: number; arp?: Arp; ip?: Pkt; ip6?: Pkt6; ospf?: OspfHello }
 interface Delivery { dev: string; iface: string; frame: Frame; hop?: number }
 
-export interface PingEvent { dev: string; id: number; type: IcmpType | 'syn-ack' | 'rst' | 'dhcp' | 'ra' | 'dns'; from: string; ttl: number; code?: number; dhcp?: Dhcp; dns?: { q: string; a?: string }; ra?: { prefixes: { a: string; len: number }[]; iface: string } }
+export interface PingEvent { dev: string; id: number; type: IcmpType | 'syn-ack' | 'rst' | 'dhcp' | 'ra' | 'dns' | 'udp'; from: string; ttl: number; code?: number; dhcp?: Dhcp; dns?: { q: string; a?: string }; ra?: { prefixes: { a: string; len: number }[]; iface: string; rogue?: boolean } }
 
 const isRouting = (d: Device) => d.kind === 'router' || (d.kind === 'l3switch' && d.ipRouting);
 export const isServerMsg = (op: Dhcp['op']) => op === 'offer' || op === 'ack' || op === 'nak';
@@ -840,6 +841,7 @@ export class DataPlane {
   }
 
   private wire(d: Device, f: Iface, frame: Frame) {
+    if (d.kind === 'host') capture(d, frame, this.now);
     const p = physUp(this.st, d, f) ? peerOf(this.st, d, f) : undefined;
     const hop = this.rec?.send(d.name, shortIf(f.name), frame, p ? [p[0].name, shortIf(p[1].name)] : undefined);
     if (p) this.queue.push({ dev: p[0].name, iface: p[1].name, frame, hop });
@@ -856,6 +858,7 @@ export class DataPlane {
     }
     if (f.kind === 'nic') {
       if (frame.vlan !== undefined) return;
+      capture(d, frame, this.now);
       if (frame.ip6) return this.at6(d, f, frame);
       return this.hostReceive(d, f, frame);
     }
@@ -878,6 +881,7 @@ export class DataPlane {
   private switchIngress(d: Device, port: Iface, frame: Frame, phys: Iface) {
     let vlan: number;
     const P = shortIf(port.name);
+    if (spanDst(d, phys) || spanDst(d, port)) return this.drop(d, `${d.name} drops it: ${P} is a SPAN destination port, and a monitoring port does not take traffic in.`);
     if (opMode(this.st, d, port) === 'access') {
       if (frame.vlan !== undefined) return this.drop(d, `${d.name} drops it: a frame tagged for VLAN ${frame.vlan} arrived on access port ${P}.`); // tagged frames are dropped on access ports
       vlan = port.accessVlan;
@@ -888,7 +892,9 @@ export class DataPlane {
     }
     if (!carries(this.st, d, port, vlan))
       return this.drop(d, !vlanExists(d, vlan) ? `${d.name} drops it: VLAN ${vlan} does not exist on ${d.name}.` : opMode(this.st, d, port) === 'trunk' ? `${d.name} drops it: VLAN ${vlan} is not in the allowed list of trunk ${P}.` : `${d.name} drops it: ${P} does not carry VLAN ${vlan}.`);
+    this.span(d, phys, port, vlan, frame, 'rx');
     if (!this.fwd(d, port, vlan)) return this.drop(d, `${d.name} drops it: spanning tree has ${P} blocking for VLAN ${vlan}, so frames coming in there are discarded.`);
+    if (frame.ip6?.icmp?.type === 'ra' && raGuarded(d, phys, port)) return this.drop(d, `${d.name} drops it: RA guard on ${P} (device-role host) does not let router advertisements in from this port.`);
     if (!this.portSecurity(d, port, frame.src, vlan)) return this.drop(d, `${d.name} drops it: port security on ${P} does not allow source MAC ${frame.src} (violation mode ${port.psec?.violation ?? 'shutdown'}${port.errDisabled ? ', the port is now err-disabled' : ''}).`);
     if (!this.snoop(d, port, vlan, frame)) return this.drop(d, `${d.name} drops it: DHCP snooping does not trust ${P}, and only trusted ports may send DHCP server messages.`);
     if (frame.arp && !this.dai(d, port, vlan, frame.arp)) return this.drop(d, `${d.name} drops it: Dynamic ARP Inspection found no DHCP snooping binding for ${frame.arp.sip} at ${frame.arp.smac}.`);
@@ -1005,7 +1011,7 @@ export class DataPlane {
   private flood(d: Device, vlan: number, frame: Frame, from: string) {
     let n = 0;
     for (const p of l2Ports(this.st, d))
-      if (p.name !== from && carries(this.st, d, p, vlan) && this.fwd(d, p, vlan)) {
+      if (p.name !== from && !spanDst(d, p) && carries(this.st, d, p, vlan) && this.fwd(d, p, vlan)) {
         n++;
         this.egress(d, p, vlan, frame);
       }
@@ -1015,6 +1021,7 @@ export class DataPlane {
   }
 
   private egress(d: Device, p: Iface, vlan: number, frame: Frame) {
+    this.span(d, p, p, vlan, frame, 'tx');
     const trunk = opMode(this.st, d, p) === 'trunk';
     const tagged = trunk && vlan !== p.nativeVlan;
     const out = { ...frame, vlan: tagged ? vlan : undefined };
@@ -1029,6 +1036,23 @@ export class DataPlane {
       return this.wire(d, ms[h % ms.length], out);
     }
     this.wire(d, p, out);
+  }
+
+  /** SPAN: copy a frame seen on a monitored port (or VLAN) to the session's destination port. */
+  private span(d: Device, phys: Iface, port: Iface, vlan: number, frame: Frame, dir: 'rx' | 'tx') {
+    for (const s of Object.values(d.span ?? {})) {
+      if (!s.dst) continue;
+      const hit =
+        s.src.some((x) => (x.iface === phys.name || x.iface === port.name) && (x.dir === 'both' || x.dir === dir)) ||
+        (dir === 'rx' && s.vlans.some((x) => x.vlan === vlan && x.dir !== 'tx')) ||
+        (dir === 'tx' && s.vlans.some((x) => x.vlan === vlan && x.dir !== 'rx'));
+      if (!hit) continue;
+      const out = findIface(d, s.dst);
+      if (!out || out.name === phys.name || !physUp(this.st, d, out)) continue;
+      const peer = peerOf(this.st, d, out);
+      if (peer && peer[0].kind === 'host') capture(peer[0], { ...frame, vlan: undefined }, this.now);
+      this.t(d, `${shortIf(port.name)} is a SPAN source (${dir}), so ${d.name} also sends a copy of the frame out ${shortIf(out.name)} to ${peer?.[0].name ?? 'the monitor port'}.`);
+    }
   }
 
   // --- end hosts ---
@@ -1072,7 +1096,7 @@ export class DataPlane {
     return {
       src: p.src, dst: p.dst, proto: p.proto,
       icmpType: p.icmp ? ({ echo: 'echo', 'echo-reply': 'echo-reply', unreach: 'unreachable', 'ttl-exceeded': 'time-exceeded' } as const)[p.icmp.type] : undefined,
-      sport: p.l4?.sport, dport: p.l4?.dport, ackOrRst: p.l4?.flags === 'SA' || p.l4?.flags === 'R',
+      sport: p.l4?.sport, dport: p.l4?.dport, ackOrRst: p.l4?.flags === 'SA' || p.l4?.flags === 'R' || p.l4?.flags === 'A',
     };
   }
 
@@ -1223,6 +1247,23 @@ export class DataPlane {
       this.sendIp(d, { src: pkt.dst, dst: pkt.src, ttl: ttl0, proto: 'udp', id: pkt.id, l4: { sport: 53, dport: pkt.l4!.sport }, dns: { q: pkt.dns.q, a: key ? recs[key] : '' } });
       return;
     }
+    if (pkt.proto === 'udp' && pkt.app && pkt.l4) {
+      const { sport, dport } = pkt.l4;
+      if (pkt.app === 'rep') {
+        this.drop(d, `The UDP answer from ${pkt.src} port ${sport} reaches ${d.name}.`, 'delivered');
+        this.events.push({ dev: d.name, id: pkt.id, type: 'udp', from: pkt.src, ttl: pkt.ttl });
+        return;
+      }
+      const serves = d.kind === 'host' && (d.host?.services ?? []).includes(dport);
+      if (!serves) {
+        this.t(d, `UDP to port ${dport}: nothing on ${d.name} listens there.`);
+        this.unreach(d, pkt.dst, pkt, 3);
+        return;
+      }
+      this.t(d, `UDP to port ${dport}: ${d.name} runs that service, so it answers.`);
+      this.sendIp(d, { src: pkt.dst, dst: pkt.src, ttl: ttl0, proto: 'udp', id: pkt.id, l4: { sport: dport, dport: sport }, app: 'rep' });
+      return;
+    }
     if (pkt.proto === 'tcp' && pkt.l4) {
       const { sport, dport, flags } = pkt.l4;
       if (flags === 'S') {
@@ -1232,6 +1273,8 @@ export class DataPlane {
         const allowed = d.kind === 'host' || (dport !== 23 && dport !== 22) || vtyAllows(d, pkt.src);
         this.t(d, listening && allowed ? `TCP SYN to port ${dport}: ${d.name} listens there, so it answers SYN-ACK.` : !listening ? `TCP SYN to port ${dport}: nothing on ${d.name} listens there, so it answers RST.` : `TCP SYN to port ${dport}: the VTY access-class on ${d.name} refuses ${pkt.src}, so it answers RST.`);
         this.sendIp(d, { src: pkt.dst, dst: pkt.src, ttl: ttl0, proto: 'tcp', id: pkt.id, l4: { sport: dport, dport: sport, flags: listening && allowed ? 'SA' : 'R' } });
+      } else if (flags === 'A') {
+        this.drop(d, `The ACK from ${pkt.src} reaches ${d.name}: the three-way handshake is complete.`, 'delivered');
       } else {
         this.drop(d, flags === 'SA' ? `The SYN-ACK from ${pkt.src} reaches ${d.name}: port ${sport} is open, the connection can start.` : `The RST from ${pkt.src} reaches ${d.name}: the connection is refused.`, 'delivered');
         this.events.push({ dev: d.name, id: pkt.id, type: flags === 'SA' ? 'syn-ack' : 'rst', from: pkt.src, ttl: pkt.ttl });
@@ -1383,7 +1426,7 @@ export class DataPlane {
     if (dst === undefined) return;
     const mineHere = [me.ll, ...me.addrs.map((a) => a.a)];
     if (isMulticast6(dst)) {
-      const joined = dst === ALL_NODES || (dst === ALL_ROUTERS && isRouting6(d)) || mineHere.some((a) => solicited(a) === dst);
+      const joined = dst === ALL_NODES || (dst === ALL_ROUTERS && (isRouting6(d) || !!d.host?.rogueRa)) || mineHere.some((a) => solicited(a) === dst);
       if (!joined) return;
     }
     const t = pkt.icmp?.type;
@@ -1398,6 +1441,11 @@ export class DataPlane {
       if (pkt.nd?.target && pkt.nd.mac) this.learnNd(d, pkt.nd.target, pkt.nd.mac, f.name);
       return;
     }
+    if (t === 'rs' && d.kind === 'host' && d.host?.rogueRa) {
+      // lab tool: a PC that answers like a router (a rogue RA), offering its own prefix and itself as the gateway
+      this.l3Send(d, f, { src: me.mac, dst: mcastMac(ALL_NODES), ip6: { src: fmt6(me.ll), dst: fmt6(ALL_NODES), hop: 255, proto: 'icmp', id: 0, icmp: { type: 'ra' }, nd: { mac: me.mac, prefixes: [{ a: d.host.rogueRa, len: 64 }], rogue: true } } });
+      return;
+    }
     if (t === 'rs') {
       if (!isRouting6(d)) return; // only routers (ipv6 unicast-routing) answer router solicitations
       if (f.extra?.some((x) => x.startsWith('ipv6 nd ra suppress'))) return; // RAs suppressed on this interface
@@ -1408,7 +1456,7 @@ export class DataPlane {
     }
     if (t === 'ra') {
       if (pkt.nd?.mac) this.learnNd(d, pkt.src, pkt.nd.mac, f.name);
-      this.events.push({ dev: d.name, id: 0, type: 'ra', from: pkt.src, ttl: pkt.hop, ra: { prefixes: pkt.nd?.prefixes ?? [], iface: f.name } });
+      this.events.push({ dev: d.name, id: 0, type: 'ra', from: pkt.src, ttl: pkt.hop, ra: { prefixes: pkt.nd?.prefixes ?? [], iface: f.name, rogue: pkt.nd?.rogue } });
       return;
     }
     if (isMulticast6(dst)) return;
@@ -1613,6 +1661,13 @@ export function tcpConnect(st: SimState, d: Device, dst: string, port: number, n
     if (r === 'no-route') return 'unreachable';
     dp.run();
     const ev = dp.events.find((e) => e.dev === d.name && e.id === id);
+    if (ev?.type === 'syn-ack') {
+      // the third segment of the handshake, so a capture shows SYN, SYN-ACK, ACK
+      const ack = new DataPlane(st, now);
+      ack.sendIp(d, { ...pkt, src: '', l4: { ...pkt.l4!, flags: 'A' } });
+      fixSource(st, d, ack, dst);
+      ack.run();
+    }
     if (ev) return ev.type === 'syn-ack' ? 'open' : ev.type === 'rst' ? 'refused' : 'unreachable';
   }
   return 'timeout';
@@ -1631,6 +1686,24 @@ export function dnsQuery(st: SimState, d: Device, server: string, name: string, 
     const ev = dp.events.find((e) => e.dev === d.name && e.id === id);
     if (!ev) continue;
     if (ev.type === 'dns') return ev.dns?.a ? { a: ev.dns.a } : 'nx';
+    return ev.code === 3 ? 'refused' : 'unreachable';
+  }
+  return 'timeout';
+}
+
+/** A request to a UDP service (TFTP 69, RADIUS 1812) through the data plane: 'open' when the service answers. */
+export function udpExchange(st: SimState, d: Device, dst: string, port: number, now = Date.now()): 'open' | 'refused' | 'timeout' | 'unreachable' {
+  const id = nextId();
+  const pkt: Pkt = { src: '', dst, ttl: d.kind === 'host' ? 128 : 255, proto: 'udp', id, l4: { sport: 49152 + (id % 16000), dport: port }, app: 'req' };
+  for (let i = 0; i < 3; i++) {
+    const dp = new DataPlane(st, now);
+    const r = dp.sendIp(d, { ...pkt, src: '' });
+    fixSource(st, d, dp, dst);
+    if (r === 'no-route') return 'unreachable';
+    dp.run();
+    const ev = dp.events.find((e) => e.dev === d.name && e.id === id);
+    if (!ev) continue;
+    if (ev.type === 'udp') return 'open';
     return ev.code === 3 ? 'refused' : 'unreachable';
   }
   return 'timeout';
@@ -1693,7 +1766,9 @@ export function solicitRouter(st: SimState, d: Device, f: Iface, now = Date.now(
   const dp = new DataPlane(st, now);
   dp.solicit(d, f);
   dp.run();
-  const ev = dp.events.find((e) => e.dev === d.name && e.type === 'ra' && e.ra?.iface === f.name && e.ra.prefixes.length);
+  const evs = dp.events.filter((e) => e.dev === d.name && e.type === 'ra' && e.ra?.iface === f.name && e.ra.prefixes.length);
+  // A host that hears a rogue RA uses it (the attack RA guard stops): the rogue answers too, and its RA is the one shown.
+  const ev = evs.find((e) => e.ra?.rogue) ?? evs[0];
   return ev ? { prefix: ev.ra!.prefixes[0], router: ev.from } : undefined;
 }
 
@@ -1719,3 +1794,62 @@ export function refreshSlaac(st: SimState, now = Date.now()) {
 
 export const fmtIfShort = shortIf;
 export { ipToInt };
+
+// ---------- SPAN, RA guard and packet capture ----------
+
+/** Is this port the destination of a SPAN session? (A monitoring port neither forwards nor takes in normal traffic.) */
+export function spanDst(d: Device, f: Iface): boolean {
+  return Object.values(d.span ?? {}).some((s) => s.dst === f.name);
+}
+/** RA guard: an attached policy with device-role host (the default) drops router advertisements arriving on the port. */
+function raGuarded(d: Device, phys: Iface, port: Iface): boolean {
+  const name = phys.raGuard ?? port.raGuard;
+  if (name === undefined) return false;
+  return (d.raPolicies?.[name]?.role ?? 'host') === 'host';
+}
+
+const PROTO_PORTS: Record<number, string> = { 22: 'SSH', 23: 'TELNET', 49: 'TACACS+', 53: 'DNS', 67: 'DHCP', 68: 'DHCP', 69: 'TFTP', 80: 'HTTP', 123: 'NTP', 161: 'SNMP', 443: 'TLS', 514: 'Syslog', 1812: 'RADIUS' };
+/** One Wireshark-style summary line for a frame: source, destination, protocol, info. */
+export function frameSummary(fr: Frame): { src: string; dst: string; proto: string; info: string } {
+  const tag = fr.vlan !== undefined ? ` [802.1Q VLAN ${fr.vlan}]` : '';
+  if (fr.arp) {
+    const a = fr.arp;
+    return { src: a.smac, dst: fr.dst === BCAST ? 'Broadcast' : fr.dst, proto: 'ARP', info: (a.op === 'req' ? `Who has ${a.tip}? Tell ${a.sip}` : `${a.sip} is at ${a.smac}`) + tag };
+  }
+  if (fr.ospf) return { src: fr.ospf.ip, dst: fr.ospf.v6 ? 'ff02::5' : '224.0.0.5', proto: fr.ospf.v6 ? 'OSPFv3' : 'OSPF', info: `Hello Packet (router ID ${fr.ospf.rid}, area ${fr.ospf.area})` + tag };
+  if (fr.ip6) {
+    const p = fr.ip6;
+    const ty = p.icmp?.type;
+    const info = ty === 'echo' ? 'Echo (ping) request' : ty === 'echo-reply' ? 'Echo (ping) reply' : ty === 'ns' ? `Neighbor Solicitation for ${p.nd?.target ?? ''}` : ty === 'na' ? `Neighbor Advertisement ${p.nd?.target ?? ''}` : ty === 'rs' ? 'Router Solicitation' : ty === 'ra' ? `Router Advertisement (prefix ${p.nd?.prefixes?.map((x) => `${x.a}/${x.len}`).join(', ') || 'none'})` : ty ?? 'IPv6';
+    return { src: p.src, dst: p.dst, proto: 'ICMPv6', info: info + tag };
+  }
+  const p = fr.ip;
+  if (!p) return { src: fr.src, dst: fr.dst, proto: 'Ethernet', info: tag.trim() };
+  if (p.dhcp) return { src: p.src, dst: p.dst, proto: 'DHCP', info: `DHCP ${p.dhcp.op[0].toUpperCase()}${p.dhcp.op.slice(1)} - Transaction ID 0x${(p.dhcp.xid >>> 0).toString(16)}` + tag };
+  if (p.proto === 'icmp') {
+    const ty = p.icmp?.type;
+    const info = ty === 'echo' ? `Echo (ping) request  id=0x${(p.id & 0xffff).toString(16).padStart(4, '0')}, ttl=${p.ttl}` : ty === 'echo-reply' ? `Echo (ping) reply    id=0x${(p.id & 0xffff).toString(16).padStart(4, '0')}, ttl=${p.ttl}` : ty === 'ttl-exceeded' ? 'Time-to-live exceeded (Time to live exceeded in transit)' : `Destination unreachable (${p.icmp?.code === 13 ? 'Communication administratively filtered' : p.icmp?.code === 3 ? 'Port unreachable' : p.icmp?.code === 1 ? 'Host unreachable' : 'Network unreachable'})`;
+    return { src: p.src, dst: p.dst, proto: 'ICMP', info: info + tag };
+  }
+  if (p.proto === 'gre') return { src: p.src, dst: p.dst, proto: 'GRE', info: (p.gre?.inner ? `Encapsulated ${p.gre.inner.src} → ${p.gre.inner.dst}` : 'Encapsulated OSPF Hello') + tag };
+  const l4 = p.l4!;
+  if (p.proto === 'udp') {
+    if (p.dns) return { src: p.src, dst: p.dst, proto: 'DNS', info: (p.dns.a === undefined ? `Standard query A ${p.dns.q}` : p.dns.a ? `Standard query response A ${p.dns.q} A ${p.dns.a}` : `Standard query response A ${p.dns.q} No such name`) + tag };
+    const svc = PROTO_PORTS[l4.dport] ?? PROTO_PORTS[l4.sport];
+    return { src: p.src, dst: p.dst, proto: svc ?? 'UDP', info: `${l4.sport} → ${l4.dport} Len=${svc === 'RADIUS' ? 64 : 32}${p.app === 'rep' ? ' (reply)' : ''}` + tag };
+  }
+  const flags = l4.flags === 'S' ? '[SYN]' : l4.flags === 'SA' ? '[SYN, ACK]' : l4.flags === 'R' ? '[RST, ACK]' : '[ACK]';
+  return { src: p.src, dst: p.dst, proto: 'TCP', info: `${l4.sport} → ${l4.dport} ${flags}${PROTO_PORTS[l4.dport] ? ` (${PROTO_PORTS[l4.dport]})` : ''}` + tag };
+}
+
+/** Record a frame in a PC's capture buffer (what Wireshark on that PC would list). */
+export function capture(d: Device, fr: Frame, now: number) {
+  const h = d.host;
+  if (!h || h.wlc || h.api || h.ap) return;
+  const s = frameSummary(fr);
+  const n = (h.capN = (h.capN ?? 0) + 1);
+  const t = new Date(now).toISOString().slice(11, 23);
+  const buf = (h.capture ??= []);
+  buf.push(`${String(n).padStart(4)}  ${t}  ${s.src.padEnd(17)} ${s.dst.padEnd(17)} ${s.proto.padEnd(8)} ${s.info}`);
+  if (buf.length > 300) buf.splice(0, buf.length - 300);
+}
