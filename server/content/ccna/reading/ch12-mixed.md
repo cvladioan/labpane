@@ -1,5 +1,5 @@
 ### How to use this module
-This is exam practice: questions from **every** chapter, mixed together, against the clock. Mixing topics is harder than practising one at a time, and that is the point: on the exam you never know what comes next.
+This is exam practice: questions from **every** chapter, mixed together, against the clock. Mixing topics is harder than practicing one at a time, and that is the point: on the exam you never know what comes next.
 
 ### Exam technique
 - **Read the last line first**: what is actually being asked?
