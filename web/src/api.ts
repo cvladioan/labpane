@@ -68,7 +68,65 @@ export interface CourseModule {
   labs: number;
   drills: number;
   stats: ModuleProgress;
+  proof?: 'proven' | 'retained';
+  proveit?: boolean;
   session?: string;
+}
+export interface ProveStatus {
+  module: string;
+  available: boolean;
+  canStart: boolean;
+  reason: string | null;
+  learned: boolean;
+  mastered: boolean;
+  passed: boolean;
+  passedAt: string | null;
+  incidents: { total: number; need: number; have: number; ok: boolean };
+  proven: boolean;
+  retained: boolean;
+  retainDue: string | null;
+  cooldownUntil: string | null;
+  openRun: string | null;
+  runs: { id: string; startedAt: string; finishedAt: string | null; status: string; passed: boolean | null; sureRight: number | null; total: number | null }[];
+  rule: { auto: number; pass: number; explainPass: number; retainDays: number; incidents: number; maxHints: number; cooldownHours: number };
+}
+export interface ProveExplain {
+  id: string;
+  prompt: string;
+  answer: string;
+  points: string[];
+  rubric: string;
+  ticks?: boolean[];
+}
+export interface ProveResult {
+  review: { id: string; type: string; prompt: string; given?: string; expected: string; correct: boolean; sure: boolean; verdict: 'proven' | 'guess' | 'misconception' | 'gap'; explain?: string }[];
+  sureRight: number;
+  correct: number;
+  total: number;
+  pass: number;
+  autoPassed: boolean;
+  explain: ProveExplain[];
+  explainScore: number | null;
+  grader: 'self' | 'tutor' | null;
+  feedback: string | null;
+}
+export interface ProveAnswers {
+  answers: Record<string, string | number>;
+  sure: Record<string, boolean>;
+  explain: Record<string, string>;
+}
+export interface ProveRun {
+  id: string;
+  module: string;
+  moduleTitle: string;
+  status: 'open' | 'explain' | 'tutor' | 'done';
+  passed: boolean | null;
+  startedAt: string;
+  finishedAt: string | null;
+  items: (PracticeItemView & { explainWhy: boolean })[];
+  saved: ProveAnswers;
+  result?: ProveResult;
+  rule: { auto: number; pass: number; explainPass: number };
 }
 export interface CourseSearchHit {
   module: string;
@@ -254,6 +312,14 @@ export const api = {
   devSave: (lab: string, node: string, name: string, content: string | null) =>
     fetch(`/api/labs/${encodeURIComponent(lab)}/nodes/${encodeURIComponent(node)}/files`, { method: 'PUT', ...json({ name, content }) }).then(j<{ files: { name: string; content: string }[] }>),
   incidents: (module: string) => fetch(`/api/course/modules/${encodeURIComponent(module)}/incidents`).then(j<{ incidents: IncidentInfo[] }>),
+  proveStatus: (module: string) => fetch(`/api/proveit/${encodeURIComponent(module)}`).then(j<ProveStatus>),
+  proveStart: (module: string) => fetch(`/api/proveit/${encodeURIComponent(module)}/start`, { method: 'POST', ...json({}) }).then(j<ProveRun>),
+  proveRun: (id: string) => fetch(`/api/proveit/runs/${id}`).then(j<ProveRun>),
+  proveSave: (id: string, a: ProveAnswers) => fetch(`/api/proveit/runs/${id}/answers`, { method: 'PUT', ...json(a) }).then(j<{ ok: boolean }>),
+  proveSubmit: (id: string, a: ProveAnswers) => fetch(`/api/proveit/runs/${id}/submit`, { method: 'POST', ...json(a) }).then(j<ProveRun>),
+  proveSelfGrade: (id: string, ticks: Record<string, boolean[]>) => fetch(`/api/proveit/runs/${id}/self-grade`, { method: 'POST', ...json({ ticks }) }).then(j<ProveRun>),
+  proveTeachback: (id: string) => fetch(`/api/proveit/runs/${id}/teachback`, { method: 'POST', ...json({}) }).then(j<{ sessionId: string }>),
+  proveSelfCheck: (id: string) => fetch(`/api/proveit/runs/${id}/self-check`, { method: 'POST', ...json({}) }).then(j<ProveRun>),
   incidentSummary: () => fetch('/api/incidents/summary').then(j<Record<string, { total: number; solved: number }>>),
   incident: (id: string, action: 'start' | 'check' | 'hint' | 'giveup' | 'close', incident?: string) =>
     fetch(`/api/sessions/${id}/incidents/${action}`, { method: 'POST', ...json(incident ? { incident } : {}) }).then(j<{ ok: boolean; incident: IncidentPane | null }>),

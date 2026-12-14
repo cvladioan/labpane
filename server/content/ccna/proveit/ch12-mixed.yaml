@@ -1,0 +1,196 @@
+# Prove it: held-out items for ch12-mixed. Never shown in practice, exams or flashcards.
+# Right option first (shuffled at load).
+items:
+  - id: p1
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: dhcp-trunk-vlan
+    prompt: |
+      New PCs in VLAN 40 on access switch SW2 get a 169.254.x.x address. PCs in VLAN 40 on SW1 (same router, same DHCP relay on the VLAN 40 SVI) work fine.
+
+      ```
+      SW2# show interfaces trunk
+
+      Port        Mode         Encapsulation  Status        Native vlan
+      Gi0/48      on           802.1q         trunking      1
+
+      Port        Vlans allowed on trunk
+      Gi0/48      10,20,30
+
+      Port        Vlans allowed and active in management domain
+      Gi0/48      10,20,30
+      ```
+      What is the cause?
+    options: ['VLAN 40 is not allowed on the uplink, so the DHCPDISCOVER never leaves SW2', 'The DHCP pool for VLAN 40 is exhausted', 'ip helper-address is missing on the VLAN 40 gateway', 'The native VLAN is 1 on this trunk, which blocks tagged VLANs']
+    answer: 0
+    notes: ['', 'SW1''s clients get addresses from the same pool, so it is not exhausted.', 'SW1''s VLAN 40 clients use the same gateway and work, so the relay is configured.', 'The native VLAN only decides which VLAN travels untagged; it does not stop tagged VLANs.']
+    explain: A trunk only carries the VLANs in its allowed list. The VLAN 40 broadcast stops at Gi0/48, so the clients fall back to an APIPA address. Fix with `switchport trunk allowed vlan add 40` on both ends.
+  - id: p2
+    type: short
+    kind: text
+    level: 4
+    shape: fix
+    concept: acl-ospf
+    prompt: |
+      After an admin applied this ACL inbound on R1's Gi0/0, the OSPF neighbor on that link dropped and will not come back.
+
+      ```
+      R1# show ip access-lists EDGE-IN
+      Extended IP access list EDGE-IN
+          10 permit tcp 10.8.0.0 0.0.255.255 any eq 443
+          20 permit icmp any any
+          30 deny ip any any log
+      ```
+      Type the one ACL line to add that lets OSPF packets in from any source to any destination, using the protocol keyword.
+    answer: ['permit ospf any any', 'permit 89 any any']
+    explain: OSPF is IP protocol 89, not TCP or UDP, so none of the lines match and the final deny drops the hellos (sent to 224.0.0.5). `permit ospf any any` placed before the deny (for example with sequence number 25) restores the adjacency.
+  - id: p3
+    type: mcq
+    level: 3
+    shape: predict
+    concept: pat-source
+    prompt: |
+      R1 does PAT on its internet link.
+
+      ```
+      interface GigabitEthernet0/1
+       ip address 203.0.113.2 255.255.255.252
+       ip nat outside
+      !
+      ip nat inside source list 1 interface GigabitEthernet0/1 overload
+      ```
+      An inside PC at 10.1.1.10 opens a web session to 198.51.100.7. What source IP address does the server at 198.51.100.7 see?
+    options: ['203.0.113.2', '10.1.1.10', '203.0.113.1', '198.51.100.7']
+    answer: 0
+    notes: ['', 'The private address is the inside local address; with NAT it never crosses the outside interface.', '203.0.113.1 would be the ISP side of the /30; PAT uses R1''s own interface address.', 'That is the destination, not the source.']
+    explain: With `interface Gi0/1 overload`, the inside global address is Gi0/1's own address, 203.0.113.2. The router tells sessions apart by the translated source port.
+  - id: p4
+    type: short
+    kind: ip
+    level: 4
+    shape: predict
+    concept: longest-prefix
+    prompt: |
+      ```
+      R5# show ip route
+      O     10.20.0.0/16 [110/20] via 172.16.1.1, 00:10:02, Gi0/1
+      S     10.20.4.0/22 [1/0] via 172.16.2.1
+      R     10.20.4.0/24 [120/2] via 172.16.3.1, 00:00:11, Gi0/3
+      S*    0.0.0.0/0 [1/0] via 172.16.4.1
+      ```
+      R5 receives a packet for 10.20.5.9. What next-hop address does it use?
+    answer: ['172.16.2.1']
+    explain: 10.20.4.0/24 covers only 10.20.4.0-10.20.4.255, so it does not match 10.20.5.9. The /22 covers 10.20.4.0-10.20.7.255 and is the longest matching prefix; AD and metric are only compared between routes to the same prefix.
+  - id: p5
+    type: multi
+    level: 3
+    shape: diagnose
+    concept: ospf-2way
+    prompt: |
+      On a shared Ethernet segment, R2 (priority 0, so a DROTHER) shows:
+
+      ```
+      R2# show ip ospf neighbor
+
+      Neighbor ID     Pri   State           Dead Time   Address         Interface
+      1.1.1.1           1   FULL/DR         00:00:33    10.0.0.1        Gi0/0
+      3.3.3.3           0   2WAY/DROTHER    00:00:35    10.0.0.3        Gi0/0
+      ```
+      The routing tables are complete and traffic works. Which two statements are correct? (Choose two.)
+    options: ['R1 is the DR on this segment', 'Two DROTHER routers stay in 2WAY with each other; this is normal', 'R2 and R3 have a hello timer mismatch', 'R3 must get a priority above 0 before routes can be exchanged']
+    answer: [0, 1]
+    notes: ['', '', 'A timer mismatch would prevent the neighbor from appearing at all.', 'R3 exchanges routes through the DR; priority 0 only means it cannot become DR or BDR.']
+    explain: On broadcast segments routers become FULL only with the DR and BDR; other pairs stay in 2WAY. R1 is the DR (shown as FULL/DR), and R3 with priority 0 can never be DR, which is fine.
+  - id: p6
+    type: order
+    level: 3
+    shape: order
+    concept: dhcp-relay
+    prompt: 'A PC in VLAN 30 gets its address from a DHCP server in another subnet through a relay on its gateway. Put the steps in order.'
+    steps: [The PC broadcasts a DHCPDISCOVER, "The gateway forwards it as a unicast to the server, with its own VLAN 30 address as giaddr", The server picks the pool that matches giaddr and replies with a DHCPOFFER, The PC broadcasts a DHCPREQUEST for the offered address, The server confirms with a DHCPACK]
+    explain: The relay turns the client's broadcast into a unicast and stamps giaddr so the server knows which subnet's pool to use. Offer, request and acknowledgement then follow, with the relay passing replies back to the client.
+  - id: p7
+    type: match
+    level: 3
+    shape: compare
+    concept: log-messages
+    prompt: Match each log or output line to the problem it points to.
+    pairs:
+      - ['GigabitEthernet0/2 is administratively down, line protocol is down', 'The interface was shut down by an admin']
+      - ['%PM-4-ERR_DISABLE: psecure-violation error detected on Gi0/5', 'A port-security violation put the port in err-disabled']
+      - ['%CDP-4-NATIVE_VLAN_MISMATCH: Native VLAN mismatch discovered on Gi0/48 (1), with R1 Gi0/0 (99)', 'The two ends of a trunk use different native VLANs']
+      - ['%OSPF-5-ADJCHG: Process 1, Nbr 2.2.2.2 on Gi0/0 from FULL to DOWN, Neighbor Down: Dead timer expired', 'Hellos from the neighbor stopped arriving']
+    explain: Each message is the device's own evidence for a different layer, from admin state to port security, trunk settings and OSPF hellos.
+  - id: p8
+    type: short
+    kind: text
+    level: 4
+    shape: fix
+    concept: nat-roles
+    prompt: |
+      Inside PCs cannot reach the internet, and the NAT translation table stays empty.
+
+      ```
+      R1# show ip nat statistics
+      Total active translations: 0 (0 static, 0 dynamic; 0 extended)
+      Outside interfaces:
+        GigabitEthernet0/1
+      Inside interfaces:
+
+      Hits: 0  Misses: 0
+      ```
+      The LAN is on GigabitEthernet0/0 and the NAT rule and ACL are correct. Type the one interface command to enter on Gi0/0.
+    answer: ['ip nat inside']
+    explain: NAT only translates traffic that crosses from an inside interface to an outside interface. No interface is marked inside, so nothing matches; `ip nat inside` on Gi0/0 fixes it.
+  - id: p9
+    type: mcq
+    level: 3
+    shape: predict
+    concept: ad-static-vs-ospf
+    prompt: |
+      R3 learns 10.9.0.0/24 through OSPF with metric 20. The admin also configures a backup static route:
+
+      ```
+      ip route 10.9.0.0 255.255.255.0 172.16.0.2 100
+      ```
+      Which route does R3 install in its routing table for 10.9.0.0/24?
+    options: ['The static route, because administrative distance 100 is lower than 110', 'The OSPF route, because dynamic routes always beat static ones', 'Both routes, load balanced', 'The OSPF route, because the static route has the higher metric']
+    answer: 0
+    notes: ['', 'Preference is by administrative distance, not by how the route was learned; the default static AD is 1 and OSPF is 110.', 'Load balancing needs equal AD and equal metric from the same source.', 'Metrics are compared only between routes of the same source; the AD decides first.']
+    explain: 'Different sources are ranked by AD first. 100 beats OSPF''s 110, so the backup actually takes over. A floating static must use an AD above the routing protocol''s (for example 130).'
+  - id: p10
+    type: free
+    level: 4
+    shape: teach
+    concept: troubleshoot-method
+    prompt: A user in VLAN 20 can ping the default gateway but cannot reach a server in another subnet, while a colleague next to them can. Walk a junior colleague through how you would narrow this down, and why in that order.
+    points:
+      - 'Start from what works: the gateway ping proves the host, its link, VLAN and ARP to the gateway are fine'
+      - 'Because the colleague works, shared infrastructure (VLAN, trunk, routes) is probably fine, so compare the host settings (IP, mask, gateway, DNS)'
+      - 'Use traceroute or follow the path hop by hop to find the first device where the packet stops'
+      - 'Check the routes in both directions, then filters (ACL) and NAT on that hop; change one thing and retest'
+    rubric: Gateway ping works, so layers 1-2 and the local subnet are fine. The colleague works, so compare the user's own settings first. If those match, traceroute to find the first hop where it stops, check that device's route and the return route, then ACLs or NAT, changing one thing at a time and retesting end to end.
+  - id: p11
+    type: free
+    level: 3
+    shape: explain
+    concept: pat-inbound
+    prompt: An office uses PAT with a single public address. Staff browse the web without trouble, but an outside server cannot start a connection to a staff PC. Explain why, and what you would configure if one internal web server had to be reachable.
+    points:
+      - 'PAT translations are created by outbound traffic from the inside, which adds a table entry with a unique port'
+      - 'An unsolicited inbound packet has no matching entry, so the router has nothing to translate it to and drops it'
+      - 'A static NAT entry (or static port forward) maps the public address and port to the inside server'
+    rubric: PAT builds its table entries when an inside host sends traffic out, and replies are matched to them. A new inbound connection has no entry and the private address is not routable anyway, so it is dropped. For the web server, add a static NAT or static PAT mapping from the public address and port 80/443 to the server's inside address.
+  - id: p12
+    type: free
+    level: 4
+    shape: explain
+    concept: ospf-no-neighbor
+    prompt: Two routers share a /30 link, both interfaces are up/up, and `show ip ospf neighbor` shows nothing. Explain which things must match for an adjacency to form and how you would find the one that does not.
+    points:
+      - 'The interfaces must be in the same subnet with the same mask'
+      - 'Hello and dead timers, area ID and authentication must match for a neighbor to appear'
+      - 'Check that the interface is in OSPF and not passive, and that no ACL blocks protocol 89 or 224.0.0.5'
+      - 'Use show ip ospf interface (or debug ip ospf hello / adj) to compare each side'
+    rubric: Hellos are only accepted when subnet and mask, hello/dead timers, area and authentication agree. First check IP addressing, then that OSPF is enabled on the interface and not passive and that no ACL drops protocol 89. Compare `show ip ospf interface` on both sides or use the OSPF debug to see which parameter is rejected.

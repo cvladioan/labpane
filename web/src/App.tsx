@@ -270,6 +270,20 @@ export default function App() {
     }
   };
 
+  // Prove it teach-back: the pane asks to open the tutor session it just started.
+  useEffect(() => {
+    const open = (e: Event) => {
+      const id = (e as CustomEvent<string>).detail;
+      refreshSessions().then(() => {
+        setChatPref(true);
+        setCurrent(id);
+        setView('session');
+      });
+    };
+    window.addEventListener('labpane:open-session', open);
+    return () => window.removeEventListener('labpane:open-session', open);
+  }, [refreshSessions]);
+
   const newSession = async () => {
     const s = await api.create(track);
     await refreshSessions();

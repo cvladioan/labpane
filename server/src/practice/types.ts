@@ -21,6 +21,7 @@ export interface PracticeItem {
   kind?: AnswerKind; // short: how to compare
   explain?: string; // shown after answering
   rubric?: string; // free: what a good answer contains (tutor grades)
+  points?: string[]; // free (Prove it): the key points a good explanation makes, ticked off when graded
   lab?: string; // lab: lab template id
   checks?: LabCheck[]; // lab: auto-checks
   start?: string; // lab: the device whose console opens first (default: guessed from the prompt)

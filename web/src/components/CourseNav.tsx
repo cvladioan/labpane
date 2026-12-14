@@ -176,6 +176,11 @@ export function CourseNav(props: {
                       <span className={`mastery ${m.stats.mastered ? 'mastered' : m.stats.attempts ? 'started' : ''}`} aria-hidden />
                       <span className="module-name">
                         {m.title}
+                        {m.proof && (
+                          <span className={`proof-tag ${m.proof}`} title={m.proof === 'retained' ? 'Proven, and passed again two weeks later' : 'Proven: passed the Prove it check and its incidents'}>
+                            ★
+                          </span>
+                        )}
                         {m.labs > 0 && <span className="lab-tag">lab</span>}
                         {m.optional && <span className="lab-tag v11-tag">v1.1</span>}
                       </span>

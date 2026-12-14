@@ -1,0 +1,156 @@
+# Prove it: held-out items for ch09-acl. Never shown in practice, exams or flashcards.
+items:
+  - id: p1
+    type: mcq
+    level: 4
+    shape: predict
+    concept: acl-wildcard-order
+    prompt: |
+      ```
+      ip access-list extended EDGE
+       10 deny   tcp 172.16.4.0 0.0.3.255 any eq 23
+       20 permit tcp 172.16.0.0 0.0.15.255 any
+       30 deny   ip any any log
+      ```
+      A TCP packet from 172.16.8.20 to 10.1.1.1 port 23 arrives inbound. What happens?
+    options: ['It is permitted by line 20', 'It is denied by line 10', 'It is denied by line 30', 'It is denied by the implicit deny']
+    answer: 0
+    notes: ['', 'Line 10 covers third octet 4 to 7 only, and 8 is outside that range.', 'Line 20 matches first, so line 30 is never reached.', 'There is no implicit-deny case: line 20 matches, and line 30 is an explicit deny anyway.']
+    explain: '0.0.3.255 on 172.16.4.0 matches third octets 4-7, so line 10 misses 172.16.8.20. Line 20 with 0.0.15.255 matches third octets 0-15, so it permits the packet.'
+  - id: p2
+    type: short
+    kind: number
+    level: 4
+    shape: predict
+    concept: wildcard-size
+    prompt: |
+      How many IPv4 addresses does `10.4.32.0 0.0.31.255` match?
+    answer: ['8192']
+    explain: 'The third octet may vary over 32 values (32 to 63) and the fourth over 256, so 32 x 256 = 8192.'
+  - id: p3
+    type: short
+    kind: ip
+    level: 3
+    shape: build
+    concept: wildcard-size
+    prompt: |
+      Give the wildcard mask that matches exactly the network 192.168.64.0/21.
+    answer: ['0.0.7.255']
+    explain: 'A /21 leaves 11 host bits, so the inverse of 255.255.248.0 is 0.0.7.255 and the block spans 192.168.64.0 to 192.168.71.255.'
+  - id: p4
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: acl-order
+    prompt: |
+      An admin added line 20 to block SSH to a server, but SSH still works.
+
+      ```
+      R1# show access-lists BLOCK
+      Extended IP access list BLOCK
+          10 permit ip any any (341 matches)
+          20 deny tcp any host 10.9.9.9 eq 22
+      ```
+      What is the problem?
+    options: ['Line 10 matches every packet, so line 20 is never reached', 'Line 20 needs the established keyword to match SSH', 'Line 20 is missing the log keyword, so it never matches', 'Line 20 should use a wildcard mask instead of host']
+    answer: 0
+    notes: ['', 'established would limit it to replies and is not needed for blocking SSH.', 'log only adds logging; it has no effect on matching.', 'host 10.9.9.9 is the same as 10.9.9.9 0.0.0.0, which is correct.']
+    explain: 'First match wins. permit ip any any catches everything, so the deny shows no hits. The deny must come before the broad permit (for example as line 5).'
+  - id: p5
+    type: order
+    level: 3
+    shape: build
+    concept: acl-config
+    prompt: 'Put the steps in order to block the guest network 10.8.0.0/16 from 10.1.0.0/16 but permit all else, applied inbound on Gi0/2. Build the whole ACL before going to the interface.'
+    steps: [ip access-list extended GUEST, 10 deny ip 10.8.0.0 0.0.255.255 10.1.0.0 0.0.255.255, 20 permit ip any any, interface gi0/2, ip access-group GUEST in]
+    explain: 'The specific deny must come before the permit any any, and the ACL is applied to the interface last.'
+  - id: p6
+    type: multi
+    level: 3
+    shape: justify
+    concept: standard-acl
+    prompt: |
+      `access-list 5 deny 10.1.1.0 0.0.0.255` is applied inbound on Gi0/1 and nothing else is in the list. Which two statements are true? (Choose two.)
+    options: ['Packets from all other sources are also dropped on Gi0/1', 'It can only match the source address of a packet', 'Packets from other sources are permitted by default', 'Adding eq 80 to the line would restrict it to web traffic']
+    answer: [0, 1]
+    notes: ['', '', 'The implicit deny any at the end drops everything not permitted.', 'Standard ACLs have no protocol or port fields, so eq 80 is a syntax error.']
+    explain: 'A list with only deny lines blocks everything because of the implicit deny. A standard ACL matches the source only.'
+  - id: p7
+    type: mcq
+    level: 4
+    shape: predict
+    concept: vty-acl
+    prompt: |
+      ```
+      access-list 10 permit 10.9.9.0 0.0.0.255
+      line vty 0 4
+       access-class 10 in
+       transport input ssh
+      ```
+      Host 10.7.7.7 pings R1 and then tries to SSH to it. What happens?
+    options: ['The ping is answered and the SSH connection is refused', 'Both are blocked: the ping times out and SSH is refused', 'Both succeed, because transport input allows SSH', 'The ping is dropped by the ACL but SSH connects']
+    answer: 0
+    notes: ['', 'access-class filters only sessions to the vty lines, not ICMP to the router.', 'The ACL does not permit 10.7.7.7 for the lines, so SSH is refused.', 'ICMP is not touched by the line ACL.']
+    explain: 'access-class applies to vty sessions only. 10.7.7.7 is not in the permitted block so SSH is refused, while ping is unaffected.'
+  - id: p8
+    type: match
+    level: 4
+    shape: predict
+    concept: acl-first-match
+    prompt: |
+      ```
+      ip access-list extended MIX
+       10 permit tcp 10.0.0.0 0.0.0.255 host 192.0.2.10 eq 80
+       20 deny   tcp any host 192.0.2.10
+       30 permit udp any any eq 53
+      ```
+      Match each packet to the line that decides its fate.
+    pairs:
+      - ['TCP 10.0.0.7 to 192.0.2.10 port 80', 'Line 10']
+      - ['TCP 10.0.0.7 to 192.0.2.10 port 443', 'Line 20']
+      - ['UDP 10.0.5.7 to 8.8.8.8 port 53', 'Line 30']
+      - ['ICMP 10.0.0.7 to 192.0.2.10', 'Implicit deny']
+    explain: 'Line 10 needs the 10.0.0.x source and port 80. Other TCP to the server hits line 20. DNS over UDP hits line 30. ICMP matches no line because lines 20 and 30 are TCP and UDP only.'
+  - id: p9
+    type: short
+    kind: text
+    level: 4
+    shape: fix
+    concept: acl-implicit-deny
+    prompt: |
+      After applying an inbound ACL on Gi0/0 that ends with `deny ip any any`, the OSPF neighbor on that link goes down. Type the ACL line, without a sequence number, that restores OSPF while keeping the rest of the ACL.
+    answer: ['permit ospf any any', 'permit 89 any any']
+    explain: 'OSPF is IP protocol 89 and the hellos are blocked by the deny. `permit ospf any any` placed before the deny allows them.'
+  - id: p10
+    type: free
+    level: 3
+    shape: explain
+    concept: acl-placement
+    prompt: A standard ACL must stop host 10.1.1.9 from reaching the server network 10.2.2.0/24 only. Explain why it belongs near the server network and not on the interface next to the host.
+    points:
+      - 'A standard ACL can only match the source address'
+      - 'Placed near the source it would block 10.1.1.9 from everything, not just 10.2.2.0/24'
+      - 'Near the destination it affects only traffic heading into that network'
+    rubric: 'A standard ACL cannot see the destination. Near the host, matching 10.1.1.9 would drop all of its traffic everywhere. Near the server network it filters only what is about to enter that network, so the host keeps access elsewhere. Extended ACLs can name the destination and sit near the source.'
+  - id: p11
+    type: free
+    level: 3
+    shape: explain
+    concept: acl-order
+    prompt: Explain why the order of lines in an ACL matters and why an extended ACL that begins with a broad permit and then lists denies does not work.
+    points:
+      - 'The packet is checked top down and the first match decides'
+      - 'A broad permit at the top matches everything'
+      - 'The later deny lines are never reached'
+    rubric: 'ACLs stop at the first matching line. A permit ip any any at the top matches every packet, so the denies below never match. Specific lines go first and broad ones last.'
+  - id: p12
+    type: free
+    level: 4
+    shape: teach
+    concept: acl-implicit-deny
+    prompt: A colleague applied an ACL with only two deny lines to block two hosts and now the whole subnet lost the network. Explain what happened and the fix.
+    points:
+      - 'Every ACL ends with an invisible deny any'
+      - 'Traffic that matches neither deny line is dropped by that implicit deny'
+      - 'Add a final permit (permit any, or permit ip any any in an extended list)'
+    rubric: 'The implicit deny any at the end blocks all traffic not matched by a permit. With only denies, nothing is permitted. Adding a final permit ip any any keeps the two blocks and allows the rest.'

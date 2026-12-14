@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, type ModuleProgressData } from '../api';
+import { api, type ModuleProgressData, type ProveStatus } from '../api';
 import type { PaneState } from '../types';
 
 const pct = (x: number | null | undefined) => (x === null || x === undefined ? '–' : `${Math.round(x * 100)}%`);
@@ -11,8 +11,10 @@ export function ModuleProgress(props: { sessionId: string; module: string; refre
   const { sessionId, module, refreshKey, onTab } = props;
   const [d, setD] = useState<ModuleProgressData | null>(null);
   const [err, setErr] = useState(false);
+  const [pv, setPv] = useState<ProveStatus | null>(null);
   useEffect(() => {
     api.moduleProgress(module).then(setD, () => setErr(true));
+    api.proveStatus(module).then(setPv, () => setPv(null));
   }, [module, refreshKey]);
   if (err) return null;
   if (!d) return <p className="muted small">Loading this module's progress…</p>;
@@ -73,7 +75,7 @@ export function ModuleProgress(props: { sessionId: string; module: string; refre
       </div>
 
       <h4>Path to mastery</h4>
-      <ol className="mp-path" aria-label="Three steps to master this module">
+      <ol className="mp-path" aria-label="Steps to master this module">
         {(() => {
           const today = new Date().toISOString().slice(0, 10);
           const c = s.check;
@@ -87,18 +89,42 @@ export function ModuleProgress(props: { sessionId: string; module: string; refre
               note: !c ? '–' : c.passed ? `passed (${pct(c.recent)})` : early ? `opens ${c.due}${s.attempts ? '' : ' (3 days after your first answer)'}` : `${c.done}/10 answers${c.recent !== null ? ` · ${pct(c.recent)}` : ''}`,
             },
           ];
-          return steps.map((st, k) => (
+          const shortDate = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString([], { day: 'numeric', month: 'short' }) : '');
+          const prove: { ok: boolean; title: string; note: string; go?: () => void }[] = pv?.available
+            ? [
+                {
+                  ok: pv.proven,
+                  title: 'Prove it: unseen questions, explain why, incidents',
+                  note: pv.retained
+                    ? 'proven and retained'
+                    : pv.proven
+                      ? `proven · re-check ${shortDate(pv.retainDue)}`
+                      : pv.passed
+                        ? 'test passed, incidents left'
+                        : s.mastered
+                          ? 'ready to take'
+                          : 'after the 3-day check',
+                  go: () => onTab('prove'),
+                },
+              ]
+            : [];
+          return [...steps, ...prove].map((st: { ok?: boolean; title: string; note: string; go?: () => void }, k) => (
             <li key={k} className={`mp-step ${st.ok ? 'ok' : ''}`}>
               <span className="mp-sn">{st.ok ? '✓' : k + 1}</span>
               <span>
                 {st.title}
                 <span className="muted small"> · {st.note}</span>
+                {st.go && (
+                  <button className="link-btn mp-go" onClick={st.go}>
+                    Open →
+                  </button>
+                )}
               </span>
             </li>
           ));
         })()}
       </ol>
-      <p className="muted small mp-why">The 3-day check is there because getting it right today is not the same as remembering it next week: answers from 3 or more days after you started this module count.</p>
+      <p className="muted small mp-why">The 3-day check is there because getting it right today is not the same as remembering it next week: answers from 3 or more days after you started this module count. Prove it then checks that you understand it: questions you have never seen, only sure answers count, and you explain why.</p>
 
       <h4>Level ladder</h4>
       <ol className="mp-ladder">

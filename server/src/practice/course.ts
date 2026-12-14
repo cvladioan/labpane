@@ -52,6 +52,7 @@ export interface ModuleDef {
   generators: { type: string; weight?: number }[];
   bankFrom?: { type: string; weight?: number }[]; // generators the fixed bank was frozen from
   items: PracticeItem[];
+  proveit?: PracticeItem[]; // held-out items for the module's Prove it check, never used in practice
 }
 export interface ChapterDef {
   id: string;
@@ -95,6 +96,12 @@ function readBank(courseDir: string, id: string): PracticeItem[] | undefined {
   return existsSync(f) ? ((parse(readFileSync(f, 'utf8')) ?? []) as PracticeItem[]) : undefined;
 }
 
+/** Prove it items: content/<track>/proveit/<module>.yaml, `items:` list. Never shown in practice or exams. */
+function readProveit(courseDir: string, id: string): PracticeItem[] | undefined {
+  const f = path.join(courseDir, '..', 'proveit', `${id}.yaml`);
+  return existsSync(f) ? ((parse(readFileSync(f, 'utf8'))?.items ?? []) as PracticeItem[]) : undefined;
+}
+
 function readLesson(courseDir: string, id: string): string | undefined {
   const f = path.join(courseDir, '..', 'reading', `${id}.md`);
   return existsSync(f) ? readFileSync(f, 'utf8').trim() : undefined;
@@ -130,6 +137,7 @@ export function loadCourse(track: string): Course | undefined {
         generators: bank ? [] : gens,
         bankFrom: bank ? gens : undefined,
         items: [...(m.items ?? []), ...(bank ?? [])].flatMap((it: any) => expandParts({ ...it, id: `${m.id}/${it.id}` })).map(shuffleMcq),
+        proveit: readProveit(dir, m.id)?.map((it: any) => shuffleMcq({ ...it, id: `${m.id}/prove-${it.id}` })),
       };
       }),
     };
@@ -156,19 +164,29 @@ export function validate(c: Course) {
       for (const g of m.generators) if (!generators[g.type]) throw new Error(`${m.id}: unknown generator ${g.type}`);
       if (m.topology && !builtinTopologies[m.topology]) throw new Error(`${m.id}: unknown topology ${m.topology}`);
       const itemIds = new Set<string>();
-      for (const it of m.items) {
+      for (const it of [...m.items, ...(m.proveit ?? [])]) {
         if (itemIds.has(it.id)) throw new Error(`${m.id}: duplicate item ${it.id}`);
         itemIds.add(it.id);
-        if (!it.prompt) throw new Error(`${it.id}: no prompt`);
-        if (it.topology && !builtinTopologies[it.topology]) throw new Error(`${it.id}: unknown topology ${it.topology}`);
-        if (it.type === 'mcq' && (!it.options?.length || typeof it.answer !== 'number' || it.answer >= it.options.length)) throw new Error(`${it.id}: bad mcq answer`);
-        if (it.type === 'short' && (it.answer === undefined || it.answer === '')) throw new Error(`${it.id}: short item needs answer`);
-        if (it.type === 'lab' && (!it.checks?.length || !(it.lab ?? m.lab))) throw new Error(`${it.id}: lab item needs lab and checks`);
-        if (it.type === 'free' && !it.rubric) throw new Error(`${it.id}: free item needs a rubric`);
-        if (it.type === 'multi' && (!it.options || !Array.isArray(it.answer) || (it.answer as number[]).length < 2 || (it.answer as number[]).some((i) => !(i >= 0 && i < it.options!.length)))) throw new Error(`${it.id}: bad multi answer`);
-        if (it.notes && (it.type === 'mcq' || it.type === 'multi') && it.notes.length !== it.options!.length) throw new Error(`${it.id}: notes must match options`);
-        if (it.type === 'order' && (!it.steps || it.steps.length < 3 || new Set(it.steps).size !== it.steps.length)) throw new Error(`${it.id}: order needs 3+ distinct steps`);
-        if (it.type === 'match' && (!it.pairs || it.pairs.length < 3 || new Set(it.pairs.map((p) => p[1])).size !== it.pairs.length)) throw new Error(`${it.id}: match needs 3+ pairs with distinct right sides`);
+        checkItem(m, it);
+      }
+      for (const it of m.proveit ?? []) {
+        if (!['mcq', 'short', 'multi', 'match', 'order', 'free'].includes(it.type)) throw new Error(`${it.id}: Prove it items must be auto-graded or free`);
+        if (it.type === 'free' && (!it.points || it.points.length < 2 || it.points.length > 4)) throw new Error(`${it.id}: Prove it explain items need 2-4 points`);
+        if (it.chain || it.parts) throw new Error(`${it.id}: Prove it items stand alone (no chains)`);
       }
     }
 }
+
+function checkItem(m: ModuleDef, it: PracticeItem) {
+  if (!it.prompt) throw new Error(`${it.id}: no prompt`);
+  if (it.topology && !builtinTopologies[it.topology]) throw new Error(`${it.id}: unknown topology ${it.topology}`);
+  if (it.type === 'mcq' && (!it.options?.length || typeof it.answer !== 'number' || it.answer >= it.options.length)) throw new Error(`${it.id}: bad mcq answer`);
+  if (it.type === 'short' && (it.answer === undefined || it.answer === '')) throw new Error(`${it.id}: short item needs answer`);
+  if (it.type === 'lab' && (!it.checks?.length || !(it.lab ?? m.lab))) throw new Error(`${it.id}: lab item needs lab and checks`);
+  if (it.type === 'free' && !it.rubric) throw new Error(`${it.id}: free item needs a rubric`);
+  if (it.type === 'multi' && (!it.options || !Array.isArray(it.answer) || (it.answer as number[]).length < 2 || (it.answer as number[]).some((i) => !(i >= 0 && i < it.options!.length)))) throw new Error(`${it.id}: bad multi answer`);
+  if (it.notes && (it.type === 'mcq' || it.type === 'multi') && it.notes.length !== it.options!.length) throw new Error(`${it.id}: notes must match options`);
+  if (it.type === 'order' && (!it.steps || it.steps.length < 3 || new Set(it.steps).size !== it.steps.length)) throw new Error(`${it.id}: order needs 3+ distinct steps`);
+  if (it.type === 'match' && (!it.pairs || it.pairs.length < 3 || new Set(it.pairs.map((p) => p[1])).size !== it.pairs.length)) throw new Error(`${it.id}: match needs 3+ pairs with distinct right sides`);
+}
+

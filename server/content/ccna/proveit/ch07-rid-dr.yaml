@@ -1,0 +1,148 @@
+# Prove it: held-out items for ch07-rid-dr. Never shown in practice, exams or flashcards.
+items:
+  - id: p1
+    type: short
+    kind: ip
+    level: 3
+    shape: predict
+    concept: router-id
+    prompt: |
+      R5 has no `router-id` command. It has Loopback0 10.0.0.1/32 and GigabitEthernet0/0 192.168.1.1/24, and OSPF started. Later someone creates Loopback9 172.16.99.1/32 and does nothing else. What router ID does `show ip ospf` show now?
+    answer: ['10.0.0.1']
+    explain: The router ID is picked when the process starts and does not change when higher addresses are added. The new loopback is used only after the process restarts (clear ip ospf process).
+  - id: p2
+    type: mcq
+    level: 3
+    shape: predict
+    concept: dr-election
+    prompt: |
+      Four routers boot together on one Ethernet segment.
+
+      | Router | Priority | Router ID |
+      |---|---|---|
+      | A | 20 | 1.1.1.1 |
+      | B | 20 | 9.9.9.9 |
+      | C | 1 | 200.0.0.1 |
+      | D | 0 | 8.8.8.8 |
+
+      Who becomes DR and BDR?
+    options: ['DR is B, BDR is A', 'DR is C, BDR is B', 'DR is D, BDR is B', 'DR is B, BDR is C']
+    answer: 0
+    notes: ['', 'Priority is compared before router ID, so C with priority 1 does not win.', 'Priority 0 means never DR or BDR.', 'A has priority 20, higher than C, so A gets the BDR role.']
+    explain: Highest priority first (A and B tie at 20), then highest router ID (B). A is next, and C becomes a DROTHER. D never takes part.
+  - id: p3
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: neighbour-states
+    prompt: |
+      ```
+      R1# show ip ospf neighbor
+
+      Neighbor ID     Pri   State           Dead Time   Address         Interface
+      10.1.1.2          1   FULL/DR         00:00:36    10.1.1.2        GigabitEthernet0/0
+      10.1.1.3          1   2WAY/DROTHER    00:00:38    10.1.1.3        GigabitEthernet0/0
+      10.1.1.4          1   FULL/BDR        00:00:33    10.1.1.4        GigabitEthernet0/0
+      ```
+      A junior thinks the 2WAY entry is a fault. What do you tell them?
+    options: ['Normal: R1 and 10.1.1.3 are both DROTHERs, so they stay 2WAY', 'Fault: an MTU mismatch keeps 10.1.1.3 from reaching FULL', 'Fault: the hello timers differ between R1 and 10.1.1.3', 'Normal for now: it moves to FULL after the dead interval']
+    answer: 0
+    notes: ['', 'An MTU mismatch causes EXSTART or EXCHANGE, not 2WAY.', 'A timer mismatch prevents a neighbour from appearing at all.', 'DROTHERs stay in 2WAY permanently, whatever the timers.']
+    explain: Two non-DR routers on a broadcast segment only form full adjacencies with the DR and BDR. R1 is FULL with the DR (10.1.1.2) and BDR (10.1.1.4) and 2WAY with the other DROTHER.
+  - id: p4
+    type: order
+    level: 3
+    shape: order
+    concept: no-preemption
+    prompt: 'R3 (priority 100) is DR, R2 is BDR, R1 is a DROTHER. Put what happens in order when R3 reloads and later returns.'
+    steps: ['R3 goes down', 'R2, the BDR, becomes DR', 'R1 is elected as the new BDR', 'R3 comes back and joins the segment', 'R3 becomes a DROTHER despite its priority']
+    explain: The BDR takes over immediately, a new BDR is elected, and the returning router does not pre-empt, so it does not take the DR role back.
+  - id: p5
+    type: multi
+    level: 3
+    shape: justify
+    concept: network-type
+    prompt: 'Two routers are joined by a direct Ethernet cable. Why does it help to configure ip ospf network point-to-point on both ends? (Choose two.)'
+    options: ['No DR and BDR election takes place on the link', 'The adjacency forms without waiting for an election', 'Hellos are sent as unicast to the neighbour', 'The link cost is halved']
+    answer: [0, 1]
+    notes: ['', '', 'Hellos still go to 224.0.0.5.', 'The network type does not change the cost.']
+    explain: A point-to-point link has only one possible neighbour, so there is nothing to elect and the adjacency reaches FULL sooner.
+  - id: p6
+    type: short
+    kind: text
+    level: 3
+    shape: fix
+    concept: dr-priority
+    prompt: |
+      R7 sits on a LAN with 12 other routers and must never become DR or BDR. Type the interface command.
+    answer: ['ip ospf priority 0']
+    explain: Priority 0 removes the router from the election, so it can only be a DROTHER.
+  - id: p7
+    type: match
+    level: 3
+    shape: compare
+    concept: dr-behaviour
+    prompt: Match each situation to its result on a broadcast segment.
+    pairs:
+      - ['The DR fails', 'The BDR becomes DR and a new BDR is elected']
+      - ['A router with higher priority joins later', 'It does not take over as DR']
+      - ['Interface priority is set to 0', 'The router is never DR or BDR']
+      - ['The router-id command is changed on a running process', 'It takes effect only after clear ip ospf process']
+    explain: Election is not pre-emptive, the BDR is the hot spare, priority 0 opts out, and the router ID is fixed until the process restarts.
+  - id: p8
+    type: short
+    kind: number
+    level: 4
+    shape: predict
+    concept: dr-scaling
+    prompt: |
+      Six OSPF routers share one Ethernet segment: one DR, one BDR and four DROTHERs. Counting the DR-BDR pair, how many FULL adjacencies exist on the segment?
+    answer: ['9']
+    explain: Each of the 4 DROTHERs is FULL with both the DR and the BDR, which is 8, and the DR and BDR are FULL with each other, for 9. Without a DR it would be 6 x 5 / 2 = 15.
+  - id: p9
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: duplicate-rid
+    prompt: |
+      ```
+      %OSPF-4-DUP_RTRID_NBR: OSPF detected duplicate router-id 1.1.1.1 from 10.0.12.2 on interface GigabitEthernet0/1
+      ```
+      What must you do?
+    options: ['Give one router a unique router ID and clear its OSPF process', 'Change the hello and dead timers so they match on both routers', 'Set the same MTU on both ends of the link between them', 'Move one of the two routers into a different OSPF area']
+    answer: 0
+    notes: ['', 'Timers are unrelated to the router ID.', 'MTU affects ExStart, not router ID conflicts.', 'The area plays no part in a duplicate router ID.']
+    explain: A router ID must be unique in the OSPF domain. After changing it with router-id, the process must be cleared for the new ID to be used.
+  - id: p10
+    type: free
+    level: 3
+    shape: explain
+    concept: no-preemption
+    prompt: Explain why OSPF does not let a router with a higher priority take over as DR when it joins later.
+    points:
+      - 'A new DR would mean new full adjacencies with every router on the segment'
+      - 'Changing the DR would disrupt flooding and could cause the adjacencies to be rebuilt each time a router joined'
+      - 'Stability is preferred; the election runs again only when the DR fails or the process restarts'
+    rubric: Replacing a working DR would force every router to re-form its adjacencies and refresh its databases, creating churn every time a better router appeared. OSPF keeps the current DR until it fails, or the process restarts.
+  - id: p11
+    type: free
+    level: 4
+    shape: explain
+    concept: dr-scaling
+    prompt: Explain why OSPF elects a DR and BDR on an Ethernet segment with many routers, and what the BDR is for.
+    points:
+      - 'Full adjacencies between every pair would need n(n-1)/2 relationships and repeated flooding'
+      - 'Routers become FULL only with the DR and BDR, send updates to them, and the DR floods to the rest'
+      - 'The BDR is a hot spare that takes over immediately if the DR fails'
+    rubric: With n routers, full meshes of adjacencies grow quickly and every update would be flooded many times. Using a DR as a hub, every router syncs with it and the DR redistributes updates. The BDR is already synchronised, so it steps in instantly if the DR fails.
+  - id: p12
+    type: free
+    level: 4
+    shape: teach
+    concept: dr-priority
+    prompt: A junior added a new router with ip ospf priority 200, but it is still a DROTHER. Explain why, and how to make it the DR.
+    points:
+      - 'The DR and BDR were already elected when the router joined and OSPF does not pre-empt'
+      - 'The priority matters only when an election happens'
+      - 'Restart OSPF on the routers (clear ip ospf process), or let the DR fail, so a new election runs'
+    rubric: Priority is used only during an election. The existing DR stays until it fails, regardless of a higher priority arriving later. To make the new router DR, the election has to run again, for example by clearing the OSPF process on the current DR/BDR and the new router.
