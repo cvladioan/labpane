@@ -1,4 +1,5 @@
 import { query, tool, createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
+import { tutorGradeRun } from './practice/proveit.js';
 import { tutorSettings, type Effort } from './settings.js';
 import { z } from 'zod';
 import { readFileSync, readdirSync, mkdirSync } from 'node:fs';
@@ -374,6 +375,23 @@ export function tutorTools(sessionId: string, track: string, emit: Emit) {
         if (!tutorSettings().classmate) return fail('The learner turned the classmate off. Carry on without Sam.');
         emit({ type: 'classmate', text, kind });
         return ok('Sam said it. Now hand it to the learner: ask them to answer or correct Sam.');
+      },
+    ),
+    tool(
+      'prove_it_result',
+      "Record your verdict on the learner's Prove it teach-back (only when the session holds one: the learner's message starts with \"Prove it teach-back\"). passed=true only if every explain-why answer was sound, including after your follow-ups. covered: per question id, one true/false per key point, in the order given.",
+      {
+        passed: z.boolean(),
+        feedback: z.string().describe('Two or three sentences for the learner: what was solid, what to revisit'),
+        covered: z.record(z.string(), z.array(z.boolean())).optional(),
+      },
+      async ({ passed, feedback, covered }) => {
+        try {
+          tutorGradeRun(sessionId, passed, feedback, covered);
+        } catch (e: any) {
+          return fail(String(e?.message ?? e));
+        }
+        return ok(passed ? 'Recorded as passed. Congratulate briefly and say what comes next (incidents, the 2-week re-check).' : 'Recorded as not yet. Tell them what to revisit; they can try again after a break.');
       },
     ),
     tool(

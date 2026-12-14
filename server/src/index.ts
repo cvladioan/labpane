@@ -17,6 +17,7 @@ import { searchCourse } from './practice/search.js';
 import { moduleProgress, studyRecord } from './practice/progress.js';
 import { goals, saveGoalSettings, studyCalendar } from './practice/goals.js';
 import { startExam, getExam, saveAnswers, submitExam, listExams, readiness } from './practice/exam.js';
+import { ProveError, proveStatus, proveBadges, startRun, getRun, saveRun, submitRun, selfGradeRun, startTeachback, cancelTeachback, type ProveAnswers } from './practice/proveit.js';
 import { studyQueue, gradeCard, previewIntervals, stats as flashStats, type FlashGrade } from './practice/flashcards.js';
 import { moduleStats, allItems } from './practice/engine.js';
 import { PracticeError, gradePractice, practiceNext, practiceAnswer, checkLabItem, refreshStats, showPracticeTopology, topologyFor, moduleLabTasks, pickItem, chooseLevel } from './practice/service.js';
@@ -281,6 +282,71 @@ app.post<{ Body: { track?: string; id?: string; grade?: FlashGrade } }>('/api/fl
   const res = req.body?.id && req.body.grade ? gradeCard(track, req.body.id, req.body.grade) : undefined;
   if (!res) return reply.code(400).send({ error: 'Unknown card or grade' });
   return { ...res, intervals: previewIntervals(track, res.id) };
+});
+
+// Prove it: the final per-module check (unseen questions, sure-only scoring, explain-why, incidents).
+const proveErr = (reply: any, e: any) => reply.code(e instanceof ProveError ? e.status : 400).send({ error: String(e?.message ?? e) });
+app.get<{ Params: { module: string }; Querystring: { track?: string } }>('/api/proveit/:module', async (req, reply) => {
+  try {
+    return proveStatus(req.query.track ?? 'ccna', req.params.module);
+  } catch (e) {
+    return proveErr(reply, e);
+  }
+});
+app.get<{ Querystring: { track?: string } }>('/api/proveit-badges', async (req) => {
+  const track = req.query.track ?? 'ccna';
+  return proveBadges(track, (loadCourse(track)?.chapters ?? []).flatMap((c) => c.modules.map((m) => m.id)));
+});
+app.post<{ Params: { module: string }; Body: { track?: string } }>('/api/proveit/:module/start', async (req, reply) => {
+  try {
+    return startRun(req.body?.track ?? 'ccna', req.params.module);
+  } catch (e) {
+    return proveErr(reply, e);
+  }
+});
+app.get<{ Params: { id: string } }>('/api/proveit/runs/:id', async (req, reply) => getRun(req.params.id) ?? reply.code(404).send({ error: 'Not found' }));
+app.put<{ Params: { id: string }; Body: ProveAnswers }>('/api/proveit/runs/:id/answers', async (req, reply) => {
+  try {
+    return saveRun(req.params.id, req.body) ? { ok: true } : reply.code(409).send({ error: 'Already handed in' });
+  } catch (e) {
+    return proveErr(reply, e);
+  }
+});
+app.post<{ Params: { id: string }; Body: ProveAnswers }>('/api/proveit/runs/:id/submit', async (req, reply) => {
+  try {
+    return submitRun(req.params.id, req.body);
+  } catch (e) {
+    return proveErr(reply, e);
+  }
+});
+app.post<{ Params: { id: string }; Body: { ticks?: Record<string, boolean[]> } }>('/api/proveit/runs/:id/self-grade', async (req, reply) => {
+  try {
+    return selfGradeRun(req.params.id, req.body?.ticks ?? {});
+  } catch (e) {
+    return proveErr(reply, e);
+  }
+});
+// Owner: the tutor checks the explanations in a teach-back session of its own.
+app.post<{ Params: { id: string } }>('/api/proveit/runs/:id/teachback', async (req, reply) => {
+  if (!tutorOnly(req, reply)) return reply;
+  const run = getRun(req.params.id);
+  if (!run) return reply.code(404).send({ error: 'Not found' });
+  const s = store.createSession(randomUUID(), `Prove it: ${run.moduleTitle}`, 'ccna');
+  try {
+    const prompt = startTeachback(run.id, s.id);
+    startTurn(s.id, prompt);
+  } catch (e) {
+    store.deleteSession(s.id);
+    return proveErr(reply, e);
+  }
+  return { sessionId: s.id };
+});
+app.post<{ Params: { id: string } }>('/api/proveit/runs/:id/self-check', async (req, reply) => {
+  try {
+    return cancelTeachback(req.params.id);
+  } catch (e) {
+    return proveErr(reply, e);
+  }
 });
 
 // Timed mock exams across the whole course.
