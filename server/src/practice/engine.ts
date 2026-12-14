@@ -103,7 +103,7 @@ export function ladder(m: ModuleDef, rows: { item_id: string; correct: number }[
 export function moduleStats(m: ModuleDef): ModuleStats {
   const rows = db.prepare('SELECT item_id, correct, created_at FROM practice_attempts WHERE module = ? ORDER BY id').all(m.id) as { item_id: string; correct: number; created_at: string }[];
   // Progress. A module with a fixed bank (no live generators) counts distinct items answered right,
-  // out of all its items: "Practise 37/100". Older generator-fed modules keep the per-day count, where
+  // out of all its items: "Practice 37/100". Older generator-fed modules keep the per-day count, where
   // a hand-written item answered right on another day (spaced repetition) also moves the bar.
   const fixed = !m.generators.length;
   const done = fixed

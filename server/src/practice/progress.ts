@@ -90,7 +90,7 @@ export function moduleProgress(track: string, moduleId: string, now = new Date()
   let next: { text: string; action: 'practice' | 'lab' | 'weak' | 'cards' | 'read' };
   // The first level that has questions: modules with no recall items start at level 2.
   const first = Math.min(...stats.levels.filter((l) => l.items > 0 || l.drills).map((l) => l.level), stats.level);
-  if (!rows.length) next = stats.level > first && cur ? { text: `Start practising at level ${cur.level}, ${cur.name.toLowerCase()}.`, action: 'practice' } : { text: `Read the lesson, then start practising at level ${cur?.level ?? 1}.`, action: 'read' };
+  if (!rows.length) next = stats.level > first && cur ? { text: `Start practicing at level ${cur.level}, ${cur.name.toLowerCase()}.`, action: 'practice' } : { text: `Read the lesson, then start practicing at level ${cur?.level ?? 1}.`, action: 'read' };
   else if (weak.some((w) => !w.lastCorrect) && weak.length >= 3) next = { text: `Retry the ${weak.filter((w) => !w.lastCorrect).length} items you got wrong last time.`, action: 'weak' };
   else if (stats.learned && !stats.check.passed)
     next = now.toISOString().slice(0, 10) < stats.check.due
@@ -98,7 +98,7 @@ export function moduleProgress(track: string, moduleId: string, now = new Date()
       : { text: `Mixed check: ${stats.check.done}/10 answers so far, 80% to master this module.`, action: 'practice' };
   else if (labs.total && labs.done < labs.total && stats.level >= 3) next = { text: `Do the next lab task (${labs.done}/${labs.total} done).`, action: 'lab' };
   else if (cards.due >= 5) next = { text: `Review ${cards.due} flashcards due in this module.`, action: 'cards' };
-  else next = { text: cur ? `Keep practising level ${cur.level}, ${cur.name.toLowerCase()}.` : 'Keep practising.', action: 'practice' };
+  else next = { text: cur ? `Keep practicing level ${cur.level}, ${cur.name.toLowerCase()}.` : 'Keep practicing.', action: 'practice' };
 
   return {
     module: m.id,
