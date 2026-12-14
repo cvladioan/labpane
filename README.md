@@ -28,7 +28,7 @@ Settings (environment in `compose.yaml`):
 |---|---|---|
 | `LABPANE_MODEL` | `sonnet` (the in-app Tutor menu overrides it) | e.g. `claude-opus-5-5` |
 | `LABPANE_EFFORT` | `low` (the in-app Tutor menu overrides it) | `low` to `max` |
-| `LABPANE_PASSWORD` | unset | one-time bootstrap of the login password if none is set (prefer `labpane-passwd`) |
+| `LABPANE_PASSWORD` | unset | one-time bootstrap of the owner account (username `LABPANE_ADMIN`, default `admin`) if no account exists (prefer `labpane-passwd`) |
 | `LABPANE_AUTH` | on | `off` disables login (local development only) |
 | `LABPANE_BIND` | `127.0.0.1` | compose: address the port is published on |
 | `LABPANE_MOCK` | unset | `1` replays a scripted lesson without calling Claude (for UI work) |
@@ -63,12 +63,16 @@ Add a lab: create `labs/<id>/` with `lab.clab.yml` (its `name:` must be `lp-<id>
 
 ## Login and LAN access
 
-Labpane always asks for a password (single user). Set or change it inside the container; changing it signs out every browser:
+Labpane has accounts: each signs in with a username and password and studies in its own database (`/data/users/u<id>.db`; the first, owner account keeps `/data/labpane.db`). There is no public sign-up: an admin creates accounts under the account menu, **Manage accounts**. Users change their own password under **Your account**.
+
+The AI tutor (chat, whiteboard, classmate) and the real router labs belong to the owner account only, because the tutor runs on the owner's Claude subscription and Anthropic does not allow apps to offer Claude subscription sign-in to other people. Other accounts get everything else: readings, practice (written answers are self-graded against the model answer), flashcards, drills, simulator labs, incidents and mock exams.
+
+Create the owner account, or reset any account's password, inside the container (a reset signs that account out everywhere):
 
 ```sh
 docker exec -it labpane labpane-passwd
 ```
 
-The password is stored as a scrypt hash in the data volume (`/data/auth.json`). Signing in sets an HttpOnly, SameSite=Strict session cookie valid for 30 days; "Sign out" ends it on the server. Five wrong passwords from one address lock that address out for 15 minutes. All API routes, the live-update socket and the lab terminals require the session; cross-site requests are refused.
+An install from before accounts keeps working: its single password becomes the owner account `admin`. Passwords are stored as scrypt hashes. Signing in sets an HttpOnly, SameSite=Strict session cookie valid for 30 days; "Sign out" ends it on the server. Five failed sign-ins from one address lock that address out for 15 minutes. All API routes, the live-update socket and the lab terminals require the session; cross-site requests are refused.
 
 By default the port is bound to 127.0.0.1 (SSH tunnel only). To open it on your LAN, create `.env` next to `compose.yaml` with `LABPANE_BIND=<server LAN IP>` and run `docker compose up -d`. It is plain HTTP, so use it only on a network you trust; put a TLS reverse proxy in front for anything wider.

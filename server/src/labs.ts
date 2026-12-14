@@ -1,5 +1,6 @@
 // Client for the host lab helper (helper/labpane_helper.py) over its Unix socket.
 // When the socket is missing, labs are reported as unavailable and nothing else changes.
+import { isOwner } from './db.js';
 import net from 'node:net';
 import { existsSync } from 'node:fs';
 import type { Topology } from './types.js';
@@ -23,12 +24,14 @@ export interface LabInfo {
   nodes: Record<string, string>; // node -> container state ("running", ...)
 }
 
-export const helperAvailable = () => existsSync(HELPER_SOCKET);
+// Real labs run on the server's containerlab, one lab at a time for the whole machine: owner account only.
+export const helperAvailable = () => isOwner() && existsSync(HELPER_SOCKET);
 /** Labs exist when the containerlab helper is installed or simulator labs are defined. */
 export const labsAvailable = () => helperAvailable() || simDefs().size > 0;
 
 /** One request, one JSON line back. */
 export function helperCall<T = any>(req: Record<string, unknown>, timeoutMs = 30_000): Promise<T> {
+  if (!isOwner()) return Promise.reject(new Error('Real router labs are only on the owner account. Simulator labs work for everyone.'));
   return new Promise((resolve, reject) => {
     if (!helperAvailable()) return reject(new Error('Real labs are not installed on this server (no lab helper socket).'));
     const sock = net.createConnection(HELPER_SOCKET);
@@ -96,6 +99,10 @@ export function openShell(
   on: { data: (b: Buffer) => void; exit: (info: { code?: number; error?: string }) => void },
 ): ShellStream {
   if (isSimLab(lab)) return simShell(lab, node, on);
+  if (!isOwner()) {
+    setTimeout(() => on.exit({ error: 'Real router labs are only on the owner account.' }));
+    return { write() {}, resize() {}, close() {} };
+  }
   const sock = net.createConnection(HELPER_SOCKET);
   let started = false;
   let ended = false;

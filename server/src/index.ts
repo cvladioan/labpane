@@ -19,23 +19,34 @@ import { goals, saveGoalSettings, studyCalendar } from './practice/goals.js';
 import { startExam, getExam, saveAnswers, submitExam, listExams, readiness } from './practice/exam.js';
 import { studyQueue, gradeCard, previewIntervals, stats as flashStats, type FlashGrade } from './practice/flashcards.js';
 import { moduleStats, allItems } from './practice/engine.js';
-import { PracticeError, practiceNext, practiceAnswer, checkLabItem, refreshStats, showPracticeTopology, topologyFor, moduleLabTasks, pickItem, chooseLevel } from './practice/service.js';
+import { PracticeError, gradePractice, practiceNext, practiceAnswer, checkLabItem, refreshStats, showPracticeTopology, topologyFor, moduleLabTasks, pickItem, chooseLevel } from './practice/service.js';
 import { labsAvailable, listLabs, getLab, deployLab, destroyLab, openShell } from './labs.js';
 import { drillsFor, drillById, drillMode, drillView, checkDrill, recordDrill, DEFAULT_TARGET, type Mode } from './practice/buildit.js';
 
 const app = Fastify({ logger: { level: process.env.LOG_LEVEL ?? 'info' } });
 await app.register(websocket);
 
-// ---- Login (single user, password hashed in the data volume, session cookies) ----
-if (!auth.authDisabled() && process.env.LABPANE_PASSWORD && !auth.hasPassword()) {
+// ---- Accounts and login (username + password, session cookies) ----
+// Each account studies in its own database (see db.ts); a request runs as its signed-in user.
+// Only the owner account (user 1, whose Claude subscription this is) gets the tutor and real labs.
+if (!auth.authDisabled() && process.env.LABPANE_PASSWORD && !auth.hasUsers()) {
   // One-time bootstrap from the environment; after that the variable can be removed.
-  auth.setPassword(process.env.LABPANE_PASSWORD);
-  app.log.warn('Password set from LABPANE_PASSWORD. Remove the variable; change it later with: docker exec -it labpane labpane-passwd');
+  auth.createUser(process.env.LABPANE_ADMIN ?? 'admin', process.env.LABPANE_PASSWORD, 'admin');
+  app.log.warn('Owner account created from LABPANE_PASSWORD. Remove the variable; manage accounts with: docker exec -it labpane labpane-passwd');
 }
 const PUBLIC_API = new Set(['GET /api/health', 'GET /api/auth/status', 'POST /api/auth/login', 'POST /api/auth/logout']);
 
-app.addHook('onRequest', async (req, reply) => {
-  if (auth.authDisabled()) return;
+declare module 'fastify' {
+  interface FastifyRequest {
+    user?: auth.User;
+  }
+}
+/** Without login (LABPANE_AUTH=off: local dev and tests) everything runs as the owner. */
+const devOwner = (): auth.User => ({ id: store.OWNER_ID, username: 'owner', displayName: 'Owner', role: 'admin', owner: true, createdAt: '' });
+const me = (req: { user?: auth.User }) => req.user ?? devOwner();
+
+app.addHook('onRequest', (req, reply, done) => {
+  if (auth.authDisabled()) return done();
   const url = req.url.split('?')[0];
   // Reject cross-site requests that change state or open sockets (defence in depth on top of SameSite=Strict).
   const origin = req.headers.origin;
@@ -45,35 +56,50 @@ app.addHook('onRequest', async (req, reply) => {
     try {
       ok = new URL(origin).host === req.headers.host;
     } catch {}
-    if (!ok) return reply.code(403).send({ error: 'Cross-site request refused' });
+    if (!ok) {
+      reply.code(403).send({ error: 'Cross-site request refused' });
+      return;
+    }
   }
-  if (!url.startsWith('/api/')) return; // the app shell and assets load, then show the login screen
-  if (PUBLIC_API.has(`${req.method} ${url}`)) return;
-  if (!auth.validSession(auth.readCookie(req.headers.cookie))) return reply.code(401).send({ error: 'Login required' });
+  if (!url.startsWith('/api/')) return done(); // the app shell and assets load, then show the login screen
+  const user = auth.sessionUser(auth.readCookie(req.headers.cookie));
+  if (!user && !PUBLIC_API.has(`${req.method} ${url}`)) {
+    reply.code(401).send({ error: 'Login required' });
+    return;
+  }
+  req.user = user;
+  // Everything this request does (and the tutor turn or socket it starts) reads and writes this user's data.
+  if (user) store.runAsUser(user.id, done);
+  else done();
 });
+
+const publicUser = (u: auth.User) => ({ id: u.id, username: u.username, displayName: u.displayName, role: u.role, owner: u.owner, tutor: u.owner });
 
 app.get('/api/auth/status', async (req) => ({
   required: !auth.authDisabled(),
-  configured: auth.hasPassword(),
-  authenticated: auth.authDisabled() || auth.validSession(auth.readCookie(req.headers.cookie)),
+  configured: auth.authDisabled() || auth.hasUsers(),
+  authenticated: auth.authDisabled() || !!req.user,
+  user: req.user || auth.authDisabled() ? publicUser(me(req)) : undefined,
 }));
 
-app.post<{ Body: { password?: string } }>('/api/auth/login', async (req, reply) => {
+app.post<{ Body: { username?: string; password?: string } }>('/api/auth/login', async (req, reply) => {
   if (auth.authDisabled()) return { ok: true };
-  if (!auth.hasPassword()) return reply.code(409).send({ error: 'No password set yet. On the server run: docker exec -it labpane labpane-passwd' });
+  if (!auth.hasUsers()) return reply.code(409).send({ error: 'No account yet. On the server run: docker exec -it labpane labpane-passwd' });
   const wait = auth.loginBlockedFor(req.ip);
   if (wait) return reply.code(429).header('Retry-After', String(wait)).send({ error: `Too many attempts. Try again in ${Math.ceil(wait / 60)} min.` });
+  const name = typeof req.body?.username === 'string' ? req.body.username.slice(0, 64) : '';
   const pw = typeof req.body?.password === 'string' ? req.body.password.slice(0, 1024) : '';
-  if (!pw || !auth.verifyPassword(pw)) {
+  const user = name && pw ? auth.verifyLogin(name, pw) : undefined;
+  if (!user) {
     auth.recordFailure(req.ip);
     app.log.warn({ ip: req.ip }, 'failed login');
     await new Promise((r) => setTimeout(r, 400));
-    return reply.code(401).send({ error: 'Wrong password' });
+    return reply.code(401).send({ error: 'Wrong username or password' });
   }
   auth.clearFailures(req.ip);
-  const token = auth.createSession(req.headers['user-agent']);
+  const token = auth.createSession(user.id, req.headers['user-agent']);
   reply.header('Set-Cookie', auth.sessionCookie(token, req.protocol === 'https'));
-  return { ok: true };
+  return { ok: true, user: publicUser(user) };
 });
 
 app.post('/api/auth/logout', async (req, reply) => {
@@ -81,6 +107,82 @@ app.post('/api/auth/logout', async (req, reply) => {
   reply.header('Set-Cookie', auth.clearCookie());
   return { ok: true };
 });
+
+// Your own account: name and password.
+app.put<{ Body: { displayName?: string; currentPassword?: string; newPassword?: string } }>('/api/account', async (req, reply) => {
+  if (auth.authDisabled()) return reply.code(400).send({ error: 'Accounts are off on this server.' });
+  const u = me(req);
+  try {
+    if (typeof req.body?.displayName === 'string') auth.updateUser(u.id, { displayName: req.body.displayName.slice(0, 60) });
+    if (typeof req.body?.newPassword === 'string') {
+      if (!auth.verifyUserPassword(u.id, String(req.body.currentPassword ?? ''))) return reply.code(403).send({ error: 'Your current password is not right.' });
+      auth.setPassword(u.id, req.body.newPassword);
+      // stay signed in on this browser
+      const token = auth.createSession(u.id, req.headers['user-agent']);
+      reply.header('Set-Cookie', auth.sessionCookie(token, req.protocol === 'https'));
+    }
+    return { user: publicUser(auth.getUser(u.id)!) };
+  } catch (e: any) {
+    return reply.code(400).send({ error: e.message });
+  }
+});
+
+// Admin: manage accounts. There is no public sign-up; an admin creates each account.
+const adminOnly = (req: { user?: auth.User }, reply: any) => {
+  if (me(req).role !== 'admin') {
+    reply.code(403).send({ error: 'Only an admin can manage accounts.' });
+    return false;
+  }
+  return true;
+};
+app.get('/api/admin/users', async (req, reply) => {
+  if (!adminOnly(req, reply)) return reply;
+  return { users: auth.listUsers().map((u) => ({ ...publicUser(u), createdAt: u.createdAt, lastLogin: u.lastLogin })) };
+});
+app.post<{ Body: { username?: string; password?: string; displayName?: string; role?: auth.Role } }>('/api/admin/users', async (req, reply) => {
+  if (!adminOnly(req, reply)) return reply;
+  const b = req.body ?? {};
+  try {
+    const u = auth.createUser(String(b.username ?? ''), String(b.password ?? ''), b.role === 'admin' ? 'admin' : 'user', b.displayName);
+    return { user: publicUser(u) };
+  } catch (e: any) {
+    return reply.code(400).send({ error: e.message });
+  }
+});
+app.put<{ Params: { id: string }; Body: { username?: string; displayName?: string; role?: auth.Role; password?: string } }>('/api/admin/users/:id', async (req, reply) => {
+  if (!adminOnly(req, reply)) return reply;
+  const id = Number(req.params.id);
+  const b = req.body ?? {};
+  try {
+    if (b.role !== undefined && b.role !== 'admin' && b.role !== 'user') throw new Error('Unknown role');
+    if (b.role === 'user' && id === me(req).id) throw new Error('You cannot remove your own admin role.');
+    const u = auth.updateUser(id, { username: b.username, displayName: b.displayName, role: b.role });
+    if (typeof b.password === 'string') auth.setPassword(id, b.password);
+    return { user: publicUser(u) };
+  } catch (e: any) {
+    return reply.code(400).send({ error: e.message });
+  }
+});
+app.delete<{ Params: { id: string } }>('/api/admin/users/:id', async (req, reply) => {
+  if (!adminOnly(req, reply)) return reply;
+  const id = Number(req.params.id);
+  if (id === me(req).id) return reply.code(400).send({ error: 'You cannot delete your own account.' });
+  try {
+    auth.deleteUser(id);
+    return { ok: true };
+  } catch (e: any) {
+    return reply.code(400).send({ error: e.message });
+  }
+});
+
+/** The tutor runs on the owner's Claude subscription, so it is the owner's alone. */
+const tutorOnly = (req: { user?: auth.User }, reply: any) => {
+  if (!me(req).owner) {
+    reply.code(403).send({ error: 'The AI tutor is only on the owner account. Everything else works without it.' });
+    return false;
+  }
+  return true;
+};
 
 // Browser subscribers per session.
 const subs = new Map<string, Set<WebSocket>>();
@@ -95,8 +197,12 @@ const TRACKS = ['ccna'];
 
 app.get('/api/health', async () => ({ ok: true }));
 
-app.get('/api/settings/tutor', async () => ({ ...tutorSettings(), models: MODELS, efforts: EFFORTS }));
+app.get('/api/settings/tutor', async (req, reply) => {
+  if (!tutorOnly(req, reply)) return reply;
+  return { ...tutorSettings(), models: MODELS, efforts: EFFORTS };
+});
 app.put<{ Body: Partial<TutorSettings> }>('/api/settings/tutor', async (req, reply) => {
+  if (!tutorOnly(req, reply)) return reply;
   try {
     return saveTutorSettings({ model: req.body?.model, effort: req.body?.effort, classmate: typeof req.body?.classmate === 'boolean' ? req.body.classmate : undefined });
   } catch (e: any) {
@@ -248,8 +354,15 @@ app.post<{ Params: { id: string } }>('/api/sessions/:id/practice/answer', practi
   const pending = store.getPane(id).practice?.item;
   if (pending?.type === 'free' && isRunning(id)) throw new PracticeError('The tutor is still replying. Send your answer when it is done.', 409);
   const r = practiceAnswer(id, body.itemId, body.answer, typeof body.sure === 'boolean' ? body.sure : undefined);
-  if (r.forward) startTurn(id, r.forward);
-  return r;
+  // Free-text answers go to the tutor; without one, the learner compares with the rubric and grades it.
+  if (r.forward && store.isOwner()) startTurn(id, r.forward);
+  return { pane: r.pane };
+}));
+app.post<{ Params: { id: string } }>('/api/sessions/:id/practice/self-grade', practiceRoute((id, body) => {
+  if (typeof body.itemId !== 'string' || typeof body.correct !== 'boolean') throw new PracticeError('itemId and correct are required');
+  const p = store.getPane(id).practice;
+  if (!p?.item || p.item.id !== body.itemId || p.item.type !== 'free') throw new PracticeError('Only free-text answers are self-graded.');
+  return gradePractice(id, body.itemId, body.correct, body.correct ? 'You marked this right against the model answer.' : 'You marked this as missed: read the model answer once more.');
 }));
 app.get<{ Params: { id: string } }>('/api/sessions/:id/practice/labs', async (req, reply) => {
   try {
@@ -312,6 +425,7 @@ app.post<{ Params: { id: string }; Body: { text: string } }>('/api/sessions/:id/
   const text = req.body?.text?.trim();
   if (!text) return reply.code(400).send({ error: 'Empty message' });
   if (!store.getSession(id)) return reply.code(404).send({ error: 'Not found' });
+  if (!tutorOnly(req, reply)) return reply;
   if (isRunning(id)) return reply.code(409).send({ error: 'A reply is already in progress' });
   startTurn(id, text);
   return reply.code(202).send({ ok: true });
@@ -331,7 +445,7 @@ app.post<{ Params: { id: string }; Body: { hop: number; guesses: Record<string, 
     pane.predictions = [...(pane.predictions ?? []).filter((p) => p.hop !== result.hop), result];
     store.savePane(id, pane);
     broadcast(id)({ type: 'pane', pane: publicPane(pane) });
-    if (!walk) startTurn(id, predictionMessage(pane, result, req.body.reasoning?.trim() ?? ''));
+    if (!walk && me(req).owner) startTurn(id, predictionMessage(pane, result, req.body.reasoning?.trim() ?? ''));
     return { result };
   },
 );
@@ -625,7 +739,7 @@ app.get<{ Params: { lab: string; node: string }; Querystring: { cols?: string; r
         }
       },
     });
-    socket.on('message', (m: Buffer, isBinary: boolean) => {
+    socket.on('message', store.bindUser((m: Buffer, isBinary: boolean) => {
       if (!isBinary) {
         const s = m.toString('utf8');
         if (s.startsWith('{"resize"')) {
@@ -637,7 +751,7 @@ app.get<{ Params: { lab: string; node: string }; Querystring: { cols?: string; r
         }
       }
       shell.write(m);
-    });
+    }));
     socket.on('close', () => shell.close());
   },
 );
@@ -647,6 +761,7 @@ app.get<{ Querystring: { track?: string } }>('/api/review', async (req) => store
 
 app.get<{ Params: { id: string } }>('/api/sessions/:id/events', { websocket: true }, (socket, req) => {
   const { id } = req.params;
+  if (!store.getSession(id)) return socket.close(4404, 'Not found'); // only your own sessions
   if (!subs.has(id)) subs.set(id, new Set());
   subs.get(id)!.add(socket);
   socket.on('close', () => subs.get(id)?.delete(socket));

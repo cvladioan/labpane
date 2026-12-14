@@ -4,6 +4,7 @@ import type { PaneState } from '../types';
 import type { View } from '../App';
 import { Readiness } from './Readiness';
 import { GoalsPanel } from './Goals';
+import { useTutor } from '../me';
 
 const DAY = 86_400_000;
 const readKey = (m: string) => `labpane:read:${m}`;
@@ -37,7 +38,7 @@ export function Home(props: {
   dailyDue: number;
   onOpenModule: (m: CourseModule, tab?: PaneState['activeTab']) => void;
   onShow: (v: Exclude<View, 'session'>) => void;
-  onFree: () => void;
+  onFree?: () => void;
 }) {
   const { chapters, sessions, cardsDue, dailyDue, onOpenModule, onShow, onFree } = props;
   const [profile, setProfile] = useState<StudyProfile | null>(null);
@@ -136,10 +137,12 @@ export function Home(props: {
           <b>⏱ Mock exam</b>
           <span>{lastExam ? `Last: ${Math.round((lastExam.score ?? 0) * 100)}% on ${lastExam.size} questions` : 'Not taken yet · 20, 50 or 100 questions'}</span>
         </button>
+        {onFree && (
         <button className="home-tool" onClick={onFree}>
           <b>💬 Ask the tutor</b>
           <span>Anything, outside a module</span>
         </button>
+        )}
       </div>
 
       <h3 className="home-h">Exam readiness</h3>
@@ -150,6 +153,7 @@ export function Home(props: {
 
 /** First run: two questions, then Home. */
 function Welcome({ onDone }: { onDone: (p: Partial<StudyProfile>) => void }) {
+  const tutor = useTutor();
   const [date, setDate] = useState('');
   const [exp, setExp] = useState<StudyProfile['experience']>('');
   const choices: { id: StudyProfile['experience']; label: string; note: string }[] = [
@@ -162,7 +166,7 @@ function Welcome({ onDone }: { onDone: (p: Partial<StudyProfile>) => void }) {
       <div className="eyebrow">Welcome to Labpane</div>
       <h2>Let's set up your CCNA study</h2>
       <p className="muted">
-        Each module is short: <b>read</b> a 3-minute lesson, <b>talk it over</b> with the tutor if you like, then <b>practise</b> from easy to hard, with labs that run right in your browser.
+        Each module is short: <b>read</b> a 3-minute lesson{tutor ? <>, <b>talk it over</b> with the tutor if you like,</> : ','} then <b>practise</b> from easy to hard, with labs that run right in your browser.
       </p>
       <label className="wf">
         <span>When is your exam?</span>
