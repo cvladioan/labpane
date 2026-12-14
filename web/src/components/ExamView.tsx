@@ -1,6 +1,7 @@
 import { MatchInput, MultiInput, OrderInput, parseIdx, pickCount } from './ItemInputs';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, type ExamResult, type ExamState, type ExamSummary } from '../api';
+import { userKey } from '../me';
 
 import { md, mdInline } from '../md';
 
@@ -24,8 +25,8 @@ export function ExamView(props: { onOpenModule: (moduleId: string) => void }) {
   useEffect(() => {
     loadHistory();
     // Resume an unfinished exam after a reload.
-    const open = localStorage.getItem('labpane.exam');
-    if (open) api.exam(open).then((e) => (e.result ? (setExam(e), setResult(e.result)) : setExam(e))).catch(() => localStorage.removeItem('labpane.exam'));
+    const open = localStorage.getItem(userKey('labpane.exam'));
+    if (open) api.exam(open).then((e) => (e.result ? (setExam(e), setResult(e.result)) : setExam(e))).catch(() => localStorage.removeItem(userKey('labpane.exam')));
   }, [loadHistory]);
 
   const start = async (n: number) => {
@@ -33,7 +34,7 @@ export function ExamView(props: { onOpenModule: (moduleId: string) => void }) {
     setErr(undefined);
     try {
       const e = await api.examStart(n);
-      localStorage.setItem('labpane.exam', e.id);
+      localStorage.setItem(userKey('labpane.exam'), e.id);
       setResult(null);
       setExam(e);
     } catch (e: any) {
@@ -47,7 +48,7 @@ export function ExamView(props: { onOpenModule: (moduleId: string) => void }) {
     setBusy(true);
     try {
       const r = await api.examSubmit(exam.id, answers);
-      localStorage.removeItem('labpane.exam');
+      localStorage.removeItem(userKey('labpane.exam'));
       setResult(r);
       loadHistory();
     } finally {
@@ -55,7 +56,7 @@ export function ExamView(props: { onOpenModule: (moduleId: string) => void }) {
     }
   };
   const close = () => {
-    localStorage.removeItem('labpane.exam');
+    localStorage.removeItem(userKey('labpane.exam'));
     setExam(null);
     setResult(null);
     loadHistory();

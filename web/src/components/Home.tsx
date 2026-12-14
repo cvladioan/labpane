@@ -4,10 +4,10 @@ import type { PaneState } from '../types';
 import type { View } from '../App';
 import { Readiness } from './Readiness';
 import { GoalsPanel } from './Goals';
-import { useTutor } from '../me';
+import { useTutor, userKey } from '../me';
 
 const DAY = 86_400_000;
-const readKey = (m: string) => `labpane:read:${m}`;
+const readKey = (m: string) => userKey(`labpane:read:${m}`);
 const fmtDate = (iso: string) => new Date(`${iso}T12:00:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 
 /** The module to continue: the latest one worked on that isn't mastered, else the first unmastered one in course order. */

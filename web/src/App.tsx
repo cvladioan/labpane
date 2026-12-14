@@ -17,7 +17,7 @@ import { Home } from './components/Home';
 import { REVIEW_PROMPT, STARTERS } from './prompts';
 import { useDismiss } from './useDismiss';
 import { AccountButton } from './components/Account';
-import { useTutor } from './me';
+import { useTutor, userKey } from './me';
 
 function useIsPhone() {
   const [phone, setPhone] = useState(() => window.matchMedia('(max-width: 900px)').matches);
@@ -42,7 +42,7 @@ export default function App() {
   // Which screen is in front: Home, a session (module or free chat), or one of the study tools.
   useStudyReminder();
   const [view, setView] = useState<View>(() => {
-    if (localStorage.getItem('labpane.exam')) return 'exam';
+    if (localStorage.getItem(userKey('labpane.exam'))) return 'exam';
     const h = location.hash.slice(1);
     if ((VIEWS as readonly string[]).includes(h)) return h as View;
     return h ? 'session' : 'home';
@@ -158,12 +158,20 @@ export default function App() {
     setStreaming('');
     setActivity([]);
     setError(undefined);
-    api.get(current).then((d) => {
-      if (cancelled) return;
-      setMessages(d.messages);
-      setPane(d.pane);
-      setRunning(d.running);
-    });
+    api.get(current).then(
+      (d) => {
+        if (cancelled) return;
+        setMessages(d.messages);
+        setPane(d.pane);
+        setRunning(d.running);
+      },
+      () => {
+        // Not this account's session (or deleted): go Home instead of a blank screen.
+        if (cancelled) return;
+        setCurrent(null);
+        setView('home');
+      },
+    );
     const onEvent = (ev: ServerEvent) => {
       switch (ev.type) {
         case 'turn_start':

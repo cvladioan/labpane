@@ -3,7 +3,7 @@ import remarkGfm from 'remark-gfm';
 import type { PaneState } from '../types';
 import { DISCUSS_PROMPT, StepBar, markRead } from './StepBar';
 import { BOARD_PROMPT } from './BoardView';
-import { useTutor } from '../me';
+import { useTutor, userKey } from '../me';
 import { ReadAloud } from './ReadAloud';
 import { useRef } from 'react';
 
@@ -20,7 +20,7 @@ export function ReadView(props: { pane: PaneState; busy: boolean; onAsk: (text: 
       onScroll={(e) => {
         // Scrolled to the end of the lesson: count it as read (Home's Continue then moves on to practice).
         const el = e.currentTarget;
-        if (el.scrollTop + el.clientHeight >= el.scrollHeight - 40 && !localStorage.getItem(`labpane:read:${p.module}`)) {
+        if (el.scrollTop + el.clientHeight >= el.scrollHeight - 40 && !localStorage.getItem(userKey(`labpane:read:${p.module}`))) {
           markRead(p.module);
           window.dispatchEvent(new Event('labpane:steps'));
         }
@@ -41,7 +41,7 @@ export function ReadView(props: { pane: PaneState; busy: boolean; onAsk: (text: 
           disabled={busy}
           onClick={() => {
             markRead(p.module);
-            localStorage.setItem(`labpane:disc:${p.module}`, '1');
+            localStorage.setItem(userKey(`labpane:disc:${p.module}`), '1');
             window.dispatchEvent(new Event('labpane:steps'));
             onAsk(DISCUSS_PROMPT);
           }}

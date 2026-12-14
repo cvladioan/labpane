@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import App from './App';
-import { MeContext, devMe, type Me } from './me';
+import { MeContext, devMe, setStorageUser, type Me } from './me';
 
 type Status = { required: boolean; configured: boolean; authenticated: boolean; user?: Me };
 
@@ -35,6 +35,7 @@ export function Gate() {
       if (!r.ok) throw new Error(body.error ?? r.statusText);
       setPw('');
       localStorage.setItem('labpane:last-user', name.trim());
+      history.replaceState(null, '', location.pathname); // start at Home, not at the last account's session
       await check();
     } catch (err: any) {
       setError(err.message);
@@ -44,12 +45,14 @@ export function Gate() {
   };
 
   if (!status) return <div className="login"><p className="muted">{error || 'Loading…'}</p></div>;
-  if (!status.required || status.authenticated)
+  if (!status.required || status.authenticated) {
+    setStorageUser((status.user ?? devMe).id);
     return (
       <MeContext.Provider value={status.user ?? devMe}>
         <App key={status.user?.id ?? 0} />
       </MeContext.Provider>
     );
+  }
   return (
     <div className="login">
       <form className="login-card" onSubmit={submit}>
