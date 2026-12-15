@@ -26,4 +26,24 @@ spec:
             cpu: 100m
 YAML
 wait_rollout hpa-pin deploy/batchui
-k -n hpa-pin autoscale deployment batchui --min=1 --max=4 --cpu-percent=60
+k apply -f - <<'YAML'
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: batchui
+  namespace: hpa-pin
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: batchui
+  minReplicas: 1
+  maxReplicas: 4
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 60
+YAML

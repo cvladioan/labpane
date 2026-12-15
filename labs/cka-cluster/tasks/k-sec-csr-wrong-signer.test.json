@@ -1,0 +1,39 @@
+{
+ "id": "k-sec-csr-wrong-signer",
+ "source": "incidents/c03-security.yaml k-sec-csr-wrong-signer",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl get csr bea -o jsonpath={.spec.signerName}",
+   "expect": "^kubernetes\\.io/kube-apiserver-client$",
+   "label": "request uses the client signer"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl get csr bea -o jsonpath='{.status.conditions[0].type}'",
+   "expect": "^Approved$",
+   "label": "request is approved"
+  },
+  {
+   "node": "controlplane",
+   "command": "openssl x509 -in /root/sec-i1/bea.crt -noout -subject",
+   "expect": "CN ?= ?bea",
+   "label": "saved certificate is for bea"
+  },
+  {
+   "node": "controlplane",
+   "command": "openssl x509 -in /root/sec-i1/bea.crt -noout -issuer",
+   "expect": "CN ?= ?kubernetes",
+   "label": "issued by the cluster CA"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "kubectl delete csr bea",
+   "cd /root/sec-i1 && cat <<EOF | kubectl apply -f -\napiVersion: certificates.k8s.io/v1\nkind: CertificateSigningRequest\nmetadata:\n  name: bea\nspec:\n  request: $(base64 -w0 bea.csr)\n  signerName: kubernetes.io/kube-apiserver-client\n  usages: [\"client auth\"]\nEOF\n",
+   "kubectl certificate approve bea",
+   "wait_for 30 bash -c '[ -n \"$(kubectl get csr bea -o jsonpath={.status.certificate})\" ]'",
+   "kubectl get csr bea -o jsonpath='{.status.certificate}' | base64 -d > /root/sec-i1/bea.crt"
+  ]
+ }
+}

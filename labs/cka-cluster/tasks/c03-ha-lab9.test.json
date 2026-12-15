@@ -1,0 +1,44 @@
+{
+ "id": "c03-ha-lab9",
+ "source": "items/c03-ha.yaml lab9",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n ha-elect get lease orders-ctl-lock -o jsonpath={.metadata.name}",
+   "expect": "^orders-ctl-lock$",
+   "label": "the Lease orders-ctl-lock exists"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl auth can-i update lease/orders-ctl-lock -n ha-elect --as=system:serviceaccount:ha-elect:orders-ctl",
+   "expect": "^yes$",
+   "label": "the controller can update its own Lease"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl auth can-i get lease/orders-ctl-lock -n ha-elect --as=system:serviceaccount:ha-elect:orders-ctl",
+   "expect": "^yes$",
+   "label": "the controller can get its own Lease"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl auth can-i update lease/other-lock -n ha-elect --as=system:serviceaccount:ha-elect:orders-ctl",
+   "expect": "^no$",
+   "label": "the controller cannot update the other Lease"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl auth can-i delete lease/orders-ctl-lock -n ha-elect --as=system:serviceaccount:ha-elect:orders-ctl",
+   "expect": "^no$",
+   "label": "the controller cannot delete its Lease"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n ha-elect create serviceaccount orders-ctl",
+   "k -n ha-elect apply -f - <<'YAML'\napiVersion: coordination.k8s.io/v1\nkind: Lease\nmetadata:\n  name: orders-ctl-lock\nspec:\n  holderIdentity: orders-ctl-0\n  leaseDurationSeconds: 15\nYAML\n",
+   "k -n ha-elect create role lease-elector --verb=get,update,patch --resource=leases.coordination.k8s.io --resource-name=orders-ctl-lock",
+   "k -n ha-elect create rolebinding lease-elector-binding --role=lease-elector --serviceaccount=ha-elect:orders-ctl"
+  ]
+ }
+}

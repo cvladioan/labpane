@@ -1,0 +1,38 @@
+{
+ "id": "c01-pods-lab16",
+ "source": "items/c01-pods.yaml lab16",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n pods-feed get pod feed -o jsonpath='{.status.containerStatuses[*].ready}'",
+   "expect": "^true true$",
+   "label": "both containers of feed are ready"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n pods-feed get endpointslices -l kubernetes.io/service-name=feed -o jsonpath='{.items[*].endpoints[*].targetRef.name}'",
+   "expect": "^feed$",
+   "label": "the Service feed has the Pod as endpoint"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n pods-feed exec client -- wget -qO- -T 3 http://feed/feed.log",
+   "expect": "UTC 20\\d\\d",
+   "label": "the client reads date lines through the Service"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n pods-feed get pod feed -o jsonpath='{.spec.volumes[*].emptyDir}'",
+   "expect": "^\\{\\}$",
+   "label": "the containers share an emptyDir"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n pods-feed apply -f - <<'YAML'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: feed\n  labels:\n    app: feed\nspec:\n  volumes:\n  - name: data\n    emptyDir: {}\n  containers:\n  - name: gen\n    image: busybox:1.37\n    command: [\"sh\", \"-c\", \"while true; do date >> /data/feed.log; sleep 2; done\"]\n    volumeMounts:\n    - {name: data, mountPath: /data}\n  - name: serve\n    image: nginx:1.27-alpine\n    volumeMounts:\n    - {name: data, mountPath: /usr/share/nginx/html}\nYAML\n",
+   "k -n pods-feed expose pod feed --port=80 --name=feed",
+   "k -n pods-feed wait --for=condition=Ready pod/feed --timeout=90s",
+   "wait_for 60 k -n pods-feed exec client -- wget -qO- -T 3 http://feed/feed.log"
+  ]
+ }
+}

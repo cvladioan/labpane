@@ -165,3 +165,60 @@ incidents:
       controlplane:
         - kubectl wait --for=condition=Ready node/cka-worker --timeout=180s
         - kubectl -n infra-toml rollout status deploy/ledger --timeout=180s
+
+  - id: k-infra-kubelet-dropin-config-path
+    title: Worker NotReady after a systemd override was added
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: worker
+    ticket: |
+      A colleague added a systemd override file for the kubelet on `cka-worker` to tidy the unit settings, restarted the kubelet and went home. The node has been NotReady since.
+      The `pager` Deployment in namespace `infra-dp` (2 replicas, pinned to this worker) must keep its Pods. Bring the worker back to Ready without reinstalling anything and without editing `/var/lib/kubelet/config.yaml`.
+    setup:
+      worker: |
+        mkdir -p /etc/systemd/system/kubelet.service.d
+        printf '[Service]\nEnvironment="KUBELET_CONFIG_ARGS=--config=/var/lib/kubelet/config.yml"\n' > /etc/systemd/system/kubelet.service.d/90-tidy.conf
+        systemctl daemon-reload
+        systemctl restart kubelet || true
+      controlplane: |
+        fresh_ns infra-dp
+        k -n infra-dp create deployment pager --image=nginx:1.27-alpine --replicas=2
+        k -n infra-dp patch deployment pager -p '{"spec":{"template":{"spec":{"nodeSelector":{"kubernetes.io/hostname":"cka-worker"}}}}}'
+        k -n infra-dp annotate deployment pager ticket=t-7714
+        wait_rollout infra-dp deploy/pager
+    checks:
+      - node: worker
+        command: systemctl cat kubelet
+        expect: 'config\.yml'
+        absent: true
+        label: no unit setting points at a missing kubelet config file
+      - node: worker
+        command: systemctl is-active kubelet
+        expect: '^active$'
+        label: the kubelet is running
+      - node: controlplane
+        command: kubectl get node cka-worker -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'
+        expect: '^True$'
+        label: cka-worker is Ready
+      - node: controlplane
+        command: kubectl -n infra-dp get deploy pager -o jsonpath={.status.readyReplicas}/{.metadata.annotations.ticket}
+        expect: '^2/t-7714$'
+        label: pager is the original Deployment and both replicas are ready
+    hints:
+      - On the worker, systemctl status kubelet and journalctl -u kubelet say what the failing process complains about.
+      - systemctl cat kubelet prints the unit with every drop-in file in the order systemd reads them.
+      - A drop-in that sorts after 10-kubeadm.conf wins. Fix or remove it, run systemctl daemon-reload and restart the kubelet.
+    cause: The drop-in `90-tidy.conf` overrides `KUBELET_CONFIG_ARGS` from `10-kubeadm.conf` and points `--config` at `/var/lib/kubelet/config.yml`, a file that does not exist (the real one ends in `.yaml`). The kubelet exits at start and keeps restarting.
+    find: |
+      journalctl -u kubelet --no-pager -n 20 shows the failure to read the kubelet config file with the misspelled name.
+      systemctl cat kubelet lists the drop-ins, and the later 90-tidy.conf redefines the variable. Remove or correct that file,
+      run systemctl daemon-reload, restart the kubelet, then wait for the node to turn Ready.
+    solution:
+      worker:
+        - rm -f /etc/systemd/system/kubelet.service.d/90-tidy.conf
+        - systemctl daemon-reload
+        - systemctl restart kubelet
+      controlplane:
+        - kubectl wait --for=condition=Ready node/cka-worker --timeout=180s
+        - kubectl -n infra-dp rollout status deploy/pager --timeout=180s

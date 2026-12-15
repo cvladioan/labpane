@@ -10,6 +10,8 @@ Kubernetes components talk to each other over versioned APIs, so each one may la
 | kube-proxy | same minor as the kubelet on its node: never newer than the API server, up to three minors older |
 | other API servers in an HA control plane | at most one minor apart during an upgrade |
 
+**Worked example.** The API server is v1.37.0, the nodes run kubelets v1.35.2 and v1.37.0, and a laptop has kubectl v1.38.1. Check each against the table: the v1.35 kubelet is two minors older, which is allowed; the v1.37 kubelet matches; kubectl v1.38 is one minor newer, which is allowed. Now someone proposes v1.37.0 to v1.39.0 in one go: refused, because you cannot skip v1.38. The path is v1.37.0, v1.38.x, v1.39.x.
+
 Two consequences matter on the exam. First, a kubelet must never be upgraded before the API server it reports to. Second, you cannot skip minors: to go from v1.35 to v1.37 you upgrade to v1.36 first, then to v1.37. Patch releases (v1.37.0 to v1.37.4) may be taken directly. In `kubectl get nodes` the `VERSION` column is the **kubelet** version, not the API server's. The server version comes from `kubectl version`.
 
 ### The upgrade order
@@ -19,6 +21,13 @@ Every kubeadm upgrade, patch or minor, follows the same sequence:
 1. Upgrade the **first control plane node**: kubeadm package, `kubeadm upgrade plan`, `kubeadm upgrade apply`, then kubelet and kubectl.
 2. Upgrade **each additional control plane node**: kubeadm package, `kubeadm upgrade node`, then kubelet and kubectl.
 3. Upgrade the **worker nodes**, one at a time (or a few at a time if capacity allows): drain, kubeadm package, `kubeadm upgrade node`, kubelet, uncordon.
+
+```text
+  cp1 (first)        cp2, cp3 (others)        worker1 ... workerN
+  plan + apply   ->  upgrade node         ->  drain, upgrade node,
+  kubelet            kubelet                  kubelet, uncordon
+  API server v+1     never ahead of cp1       one node at a time
+```
 
 Control plane first because the kubelets may be older than the API server but never newer. Workers one at a time because draining a node moves its Pods elsewhere, and you want spare capacity for them.
 
@@ -93,6 +102,8 @@ Drain refuses to continue when it meets something it would damage, and each refu
 
 Static (mirror) Pods are always skipped. Useful extras: `--timeout=60s` stops waiting, `--pod-selector=app=batch` evicts only matching Pods, `--disable-eviction` deletes instead of evicting (see the next section). On a cluster whose only other node is the tainted control plane, evicted Pods have nowhere to go and sit in `Pending` until you uncordon; that is expected in a small lab.
 
+**Worked example.** Drain `worker1`, which runs a Deployment Pod, a DaemonSet Pod and a bare Pod `scratch` with an `emptyDir`. A plain `k drain worker1` stops with an error naming the DaemonSet. Add `--ignore-daemonsets` and it stops again, now on `scratch`: it has no controller and holds emptyDir data. Only `--ignore-daemonsets --delete-emptydir-data --force` goes through, and `scratch` is gone for good, which is why `--force` is a decision, not a habit.
+
 ### PodDisruptionBudgets and stuck drains
 
 A **PodDisruptionBudget** (PDB) limits voluntary disruptions of a set of Pods chosen by a label selector. It sets either `minAvailable` or `maxUnavailable` (not both), as a number or a percentage. Drain uses the **eviction API**, which checks the PDB before each eviction.
@@ -122,6 +133,8 @@ web-pdb   2               N/A               0                     5m
 
 `ALLOWED DISRUPTIONS` 0 means no Pod of that set may be evicted right now. With 2 replicas and `minAvailable: 2` a drain prints `Cannot evict pod as it would violate the pod's disruption budget` and retries every five seconds, forever unless you pass `--timeout`. The fix is on the budget or the workload: add replicas, relax `minAvailable`, or lower the budget for the maintenance window. `--disable-eviction` bypasses the budget by deleting Pods, so use it only when the task allows it. A PDB only affects voluntary disruptions such as drains; it does not stop crashes or node failures.
 
+**Worked example.** `web` has 3 replicas and a PDB `minAvailable: 3`. `ALLOWED DISRUPTIONS` is 0, so the drain loops. Changing the budget to `minAvailable: 2` gives `ALLOWED DISRUPTIONS` 1: one Pod at a time is evicted, and the drain finishes once the replacement is Ready elsewhere.
+
 ### Exam traps
 
 - Skipping a minor version, or installing a kubelet newer than the API server.
@@ -135,6 +148,9 @@ web-pdb   2               N/A               0                     5m
 - A drain that hangs: read the last lines. A PDB with `ALLOWED DISRUPTIONS` 0 and a missing flag look different.
 
 ### Do it fast
+
+Order of work for a "upgrade node X" task: read the task for the target version and what to leave alone, snapshot etcd if it is a control plane, then follow the section above in order and finish with `k get nodes`.
+
 
 ```bash
 k get nodes ; k version

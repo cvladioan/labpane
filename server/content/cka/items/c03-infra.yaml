@@ -1712,97 +1712,170 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      A colleague drafted the sysctl drop-in for new nodes in `/opt/answers/k8s-sysctl.conf` but it is wrong in more than one place. Fix the file so that it sets all three keys that a node needs (bridged IPv4 and IPv6 traffic visible to iptables, and IPv4 forwarding) to 1, with valid key names. Do not apply it to the node.
+      The node-prep files for the next worker are drafted in `/opt/answers/node-prep/` (they are not installed on this machine) and a review found both wrong:
+      `modules.conf` is meant for `/etc/modules-load.d/` and `sysctl.conf` for `/etc/sysctl.d/`.
+      Repair them so that a booting node would load `overlay` and the module that makes bridged traffic visible to iptables, and would set the three keys a node needs
+      (bridged IPv4 and IPv6 traffic through iptables, and IPv4 forwarding) to 1, with valid key names. Then write the name of the missing module to `/opt/answers/node-prep/module.txt`.
+      Edit the files only: do not load a module, do not apply the sysctl file, and leave the settings of this running node alone.
     setup:
       controlplane: |
-        mkdir -p /opt/answers
-        printf 'net.bridge.bridge-nf-call-iptables = 0\nnet.ipv4.ipforward = 1\n' > /opt/answers/k8s-sysctl.conf
+        mkdir -p /opt/answers/node-prep
+        rm -f /opt/answers/node-prep/module.txt
+        printf 'net.bridge.bridge-nf-call-iptables = 0\nnet.ipv4.ipforward = 1\n' > /opt/answers/node-prep/sysctl.conf
+        printf 'overlay\n' > /opt/answers/node-prep/modules.conf
     solution:
       controlplane:
-        - printf 'net.bridge.bridge-nf-call-iptables = 1\nnet.bridge.bridge-nf-call-ip6tables = 1\nnet.ipv4.ip_forward = 1\n' > /opt/answers/k8s-sysctl.conf
+        - printf 'net.bridge.bridge-nf-call-iptables = 1\nnet.bridge.bridge-nf-call-ip6tables = 1\nnet.ipv4.ip_forward = 1\n' > /opt/answers/node-prep/sysctl.conf
+        - printf 'overlay\nbr_netfilter\n' > /opt/answers/node-prep/modules.conf
+        - echo br_netfilter > /opt/answers/node-prep/module.txt
     checks:
       - node: controlplane
-        command: grep -c -E '^net\.bridge\.bridge-nf-call-iptables *= *1 *$' /opt/answers/k8s-sysctl.conf
+        command: grep -c -E '^net\.bridge\.bridge-nf-call-iptables *= *1 *$' /opt/answers/node-prep/sysctl.conf
         expect: '^1$'
         label: bridge-nf-call-iptables is 1
       - node: controlplane
-        command: grep -c -E '^net\.bridge\.bridge-nf-call-ip6tables *= *1 *$' /opt/answers/k8s-sysctl.conf
+        command: grep -c -E '^net\.bridge\.bridge-nf-call-ip6tables *= *1 *$' /opt/answers/node-prep/sysctl.conf
         expect: '^1$'
         label: bridge-nf-call-ip6tables is 1
       - node: controlplane
-        command: grep -c -E '^net\.ipv4\.ip_forward *= *1 *$' /opt/answers/k8s-sysctl.conf
+        command: grep -c -E '^net\.ipv4\.ip_forward *= *1 *$' /opt/answers/node-prep/sysctl.conf
         expect: '^1$'
         label: ip_forward is 1
       - node: controlplane
-        command: grep -c -E '=\s*0|ipforward' /opt/answers/k8s-sysctl.conf
+        command: grep -c -E '=\s*0|ipforward' /opt/answers/node-prep/sysctl.conf
         expect: '^0$'
         label: no wrong value or misspelled key remains
+      - node: controlplane
+        command: grep -c -x -E 'overlay|br_netfilter' /opt/answers/node-prep/modules.conf
+        expect: '^2$'
+        label: both modules are listed, one per line
+      - node: controlplane
+        command: cat /opt/answers/node-prep/module.txt
+        expect: '^br_netfilter$'
+        label: the module name is recorded
     hints:
-      - There is a wrong value, a misspelled key and a missing key.
-      - The forwarding key has an underscore in ip_forward.
-    explain: A misspelled key is only a warning when applied, so a bad file can go unnoticed until Pod traffic fails.
+      - The sysctl file has a wrong value, a misspelled key and a missing key.
+      - The bridge keys only exist while the br_netfilter module is loaded, so it must be in the modules file.
+    explain: A misspelled sysctl key is only a warning when applied, and the bridge keys do not exist without br_netfilter. A node-prep pair is therefore a modules-load.d file plus a sysctl.d file, and both must be right.
 
   - id: lab4
     type: lab
-    level: 3
-    shape: predict
+    level: 4
+    shape: fix
     concept: ip-forward
     read: Kernel modules and sysctls
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Read the current value of the sysctl that lets this node route packets between its interfaces and the Pod network, and write only the value (a number) into `/opt/answers/ip-forward.txt`.
+      Two sysctl drop-ins are prepared for new nodes in `/opt/answers/node-prep-fwd/`: `90-k8s.conf` (from the cluster team) and `98-hardening.conf` (from the security team).
+      Installed together in `/etc/sysctl.d/`, a booting node would end up with IPv4 forwarding off and kubeadm preflight would fail.
+      Without changing the file names and without losing the hardening setting `net.ipv4.conf.all.rp_filter = 1`, fix the content so that forwarding ends up 1.
+      Write the name of the file that caused the problem into `/opt/answers/node-prep-fwd/culprit.txt`.
+      Do not install or apply either file: the running node must keep forwarding on.
     setup:
       controlplane: |
-        mkdir -p /opt/answers
-        rm -f /opt/answers/ip-forward.txt
+        mkdir -p /opt/answers/node-prep-fwd
+        rm -f /opt/answers/node-prep-fwd/culprit.txt
+        printf 'net.ipv4.ip_forward = 1\n' > /opt/answers/node-prep-fwd/90-k8s.conf
+        printf 'net.ipv4.conf.all.rp_filter = 1\nnet.ipv4.ip_forward = 0\n' > /opt/answers/node-prep-fwd/98-hardening.conf
     solution:
       controlplane:
-        - sysctl -n net.ipv4.ip_forward > /opt/answers/ip-forward.txt
+        - sed -i '/^net.ipv4.ip_forward/d' /opt/answers/node-prep-fwd/98-hardening.conf
+        - echo 98-hardening.conf > /opt/answers/node-prep-fwd/culprit.txt
     checks:
       - node: controlplane
-        command: cat /opt/answers/ip-forward.txt
+        command: cat /opt/answers/node-prep-fwd/culprit.txt
+        expect: '^98-hardening\.conf$'
+        label: the culprit file is named
+      - node: controlplane
+        command: grep -c -E '^net\.ipv4\.ip_forward *= *0' /opt/answers/node-prep-fwd/98-hardening.conf
+        expect: '^0$'
+        label: the hardening file no longer turns forwarding off
+      - node: controlplane
+        command: grep -c -E '^net\.ipv4\.conf\.all\.rp_filter *= *1 *$' /opt/answers/node-prep-fwd/98-hardening.conf
         expect: '^1$'
-        label: the file holds the value 1
+        label: the hardening setting is kept
+      - node: controlplane
+        command: grep -c -E '^net\.ipv4\.ip_forward *= *1 *$' /opt/answers/node-prep-fwd/90-k8s.conf
+        expect: '^1$'
+        label: the cluster file still enables forwarding
       - node: controlplane
         command: sysctl net.ipv4.ip_forward
         expect: '= 1$'
-        label: the node really has forwarding on
+        label: the running node still forwards
     hints:
-      - The key is net.ipv4.ip_forward.
-      - sysctl -n prints only the value.
-    explain: Kubernetes networking needs forwarding on every node; kubeadm preflight refuses to continue otherwise.
+      - sysctl applies the files of /etc/sysctl.d in sorted name order, and for one key the last value wins.
+      - Only one of the two files should still mention net.ipv4.ip_forward.
+    explain: Both files are valid on their own, but 98-hardening.conf sorts after 90-k8s.conf, so its forwarding 0 wins. Remove the key from the later file (or set it to 1 there) rather than renaming files.
 
   - id: lab5
     type: lab
-    level: 3
-    shape: build
+    level: 4
+    shape: diagnose
     concept: crictl-use
     read: crictl and the runtime endpoint
     lab: cka-cluster
-    start: controlplane
+    start: worker
     prompt: |
-      Use `crictl` on this control plane node (not kubectl) to find the containers of the four control plane components that run as static Pods. Write their container names, one per line, into `/opt/answers/cp-containers.txt`.
+      Pretend the API server is unreachable. Deployment `cr-beacon` (namespace `infra-cr5`) has one Pod on this worker with a container named `beacon` that printed a line starting with `token=` when it started.
+      Using only `crictl` on this worker, write that complete line on line 1 of `/opt/answers/beacon.txt`, and on line 2 the namespace of the Pod sandbox that owns the container, as `crictl pods` reports it.
     setup:
-      controlplane: |
+      worker: |
         mkdir -p /opt/answers
-        rm -f /opt/answers/cp-containers.txt
+        rm -f /opt/answers/beacon.txt
+      controlplane: |
+        fresh_ns infra-cr5
+        cat <<EOF | k apply -f -
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: cr-beacon
+          namespace: infra-cr5
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: cr-beacon
+          template:
+            metadata:
+              labels:
+                app: cr-beacon
+            spec:
+              nodeSelector:
+                kubernetes.io/hostname: cka-worker
+              containers:
+              - name: noise
+                image: busybox:1.37
+                command: ["sh", "-c", "while true; do echo heartbeat; sleep 5; done"]
+              - name: beacon
+                image: busybox:1.37
+                command: ["sh", "-c", "echo token=c03-7f3k-beacon; sleep 3600"]
+        EOF
+        wait_rollout infra-cr5 deploy/cr-beacon
     solution:
-      controlplane:
-        - for n in etcd kube-apiserver kube-controller-manager kube-scheduler; do crictl ps --name "^${n}\$" -q | grep -q . && echo $n; done > /opt/answers/cp-containers.txt
+      worker:
+        - |
+          cid=$(crictl ps --name '^beacon$' -q | head -n 1)
+          crictl logs "$cid" 2>&1 | grep -m1 '^token=' > /opt/answers/beacon.txt
+        - |
+          crictl pods --name cr-beacon -o json | grep -m1 -o '"namespace": *"[^"]*"' | cut -d'"' -f4 >> /opt/answers/beacon.txt
     checks:
-      - node: controlplane
-        command: grep -c -x -E 'etcd|kube-apiserver|kube-controller-manager|kube-scheduler' /opt/answers/cp-containers.txt
-        expect: '^4$'
-        label: all four component containers are listed
-      - node: controlplane
-        command: wc -l /opt/answers/cp-containers.txt
-        expect: '^4 '
-        label: exactly four lines
+      - node: worker
+        command: head -n 1 /opt/answers/beacon.txt
+        expect: '^token=c03-7f3k-beacon$'
+        label: line 1 is the token line from the container log
+      - node: worker
+        command: tail -n 1 /opt/answers/beacon.txt
+        expect: '^infra-cr5$'
+        label: line 2 is the Pod namespace
+      - node: worker
+        command: wc -l /opt/answers/beacon.txt
+        expect: '^2 '
+        label: exactly two lines
     hints:
-      - crictl ps lists running containers with a NAME column.
-      - The names are the component names, not the Pod names with a node suffix.
-    explain: crictl talks to the runtime directly, which is how you see control plane containers even when the API server is down.
+      - '`crictl ps --name` filters containers by name; `-q` prints only the ID.'
+      - '`crictl logs ID` prints the container log, and `crictl pods --name ... -o json` shows the sandbox metadata.'
+    explain: crictl reads the runtime directly, so you can find a container, read its log and map it to its Pod sandbox even when the API server is gone.
 
   - id: lab6
     type: lab
@@ -1939,3 +2012,140 @@ items:
       - The kubelet side is in /var/lib/kubelet/config.yaml; the runtime side in /etc/containerd/config.toml.
       - grep SystemdCgroup shows the runtime setting; containerd reads its file only when it starts.
     explain: The runc options must say `SystemdCgroup = true`, and containerd must be restarted to read the file. Both components then agree on who owns the cgroup tree.
+
+  - id: lab9
+    type: lab
+    level: 4
+    shape: diagnose
+    concept: runtime-class
+    read: Installing and configuring containerd
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      Deployment `rc-app` in namespace `infra-rc` (2 replicas, pinned to the worker) uses RuntimeClass `c03-sandboxed`, and its Pods sit in `ContainerCreating`.
+      Find out why from the Pod events, and find the runtime handler that containerd on the nodes really has configured (`/etc/containerd/config.toml`).
+      Repair the setup so both replicas run. The Deployment must keep using the RuntimeClass named `c03-sandboxed`. Write the handler name to `/opt/answers/handler.txt`.
+    setup:
+      controlplane: |
+        mkdir -p /opt/answers
+        rm -f /opt/answers/handler.txt
+        k delete runtimeclass c03-sandboxed --ignore-not-found
+        fresh_ns infra-rc
+        cat <<'EOF' | k apply -f -
+        apiVersion: node.k8s.io/v1
+        kind: RuntimeClass
+        metadata:
+          name: c03-sandboxed
+        handler: gvisor
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: rc-app
+          namespace: infra-rc
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: rc-app
+          template:
+            metadata:
+              labels:
+                app: rc-app
+            spec:
+              runtimeClassName: c03-sandboxed
+              nodeSelector:
+                kubernetes.io/hostname: cka-worker
+              containers:
+              - name: web
+                image: nginx:1.27-alpine
+        EOF
+    solution:
+      controlplane:
+        - grep -q 'runtimes.runc' /etc/containerd/config.toml
+        - echo runc > /opt/answers/handler.txt
+        - k delete runtimeclass c03-sandboxed
+        - |
+          cat <<'EOF' | k apply -f -
+          apiVersion: node.k8s.io/v1
+          kind: RuntimeClass
+          metadata:
+            name: c03-sandboxed
+          handler: runc
+          EOF
+        - k -n infra-rc rollout restart deploy/rc-app
+        - k -n infra-rc rollout status deploy/rc-app --timeout=120s
+    checks:
+      - node: controlplane
+        command: kubectl get runtimeclass c03-sandboxed -o jsonpath={.handler}
+        expect: '^runc$'
+        label: the RuntimeClass points at a handler containerd knows
+      - node: controlplane
+        command: kubectl -n infra-rc get deploy rc-app -o jsonpath={.spec.template.spec.runtimeClassName}
+        expect: '^c03-sandboxed$'
+        label: the Deployment still uses c03-sandboxed
+      - node: controlplane
+        command: kubectl -n infra-rc get deploy rc-app -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both replicas are ready
+      - node: controlplane
+        command: cat /opt/answers/handler.txt
+        expect: '^runc$'
+        label: the handler name is recorded
+    hints:
+      - '`kubectl -n infra-rc describe pod` shows a sandbox error that names the handler.'
+      - The handler of a RuntimeClass cannot be edited; the runtimes containerd offers are the `runtimes.NAME` tables in its config file.
+      - Delete and recreate the RuntimeClass with the same name, then let the Pods restart.
+    explain: A RuntimeClass only maps a name to a handler, and the handler must exist as a runtime table in containerd's config on the node. The handler field is immutable, so the fix is to recreate the RuntimeClass with `runc`.
+
+  - id: lab10
+    type: lab
+    level: 4
+    shape: build
+    concept: kubelet-max-pods
+    read: Swap, node identity and the cgroup driver
+    lab: cka-cluster
+    start: worker
+    prompt: |
+      Capacity planning wants `cka-worker` to accept at most 40 Pods. Set that limit in the kubelet configuration file on this worker and restart the kubelet.
+      Done means the node reports 40 allocatable Pods, stays Ready, and Deployment `ticker` in namespace `infra-mp` (2 replicas, pinned to this worker) is still ready.
+    setup:
+      worker: |
+        f=/var/lib/kubelet/config.yaml
+        sed -i '/^maxPods:/d' $f
+        systemctl restart kubelet
+      controlplane: |
+        fresh_ns infra-mp
+        k -n infra-mp create deployment ticker --image=nginx:1.27-alpine --replicas=2
+        k -n infra-mp patch deployment ticker -p '{"spec":{"template":{"spec":{"nodeSelector":{"kubernetes.io/hostname":"cka-worker"}}}}}'
+        wait_for 90 bash -c '[ "$(k get node cka-worker -o jsonpath={.status.allocatable.pods})" = 110 ]'
+        wait_rollout infra-mp deploy/ticker
+    solution:
+      worker:
+        - sed -i '/^maxPods:/d' /var/lib/kubelet/config.yaml
+        - "echo 'maxPods: 40' >> /var/lib/kubelet/config.yaml"
+        - systemctl restart kubelet
+      controlplane:
+        - wait_for 120 bash -c '[ "$(k get node cka-worker -o jsonpath={.status.allocatable.pods})" = 40 ]'
+        - k wait --for=condition=Ready node/cka-worker --timeout=120s
+    checks:
+      - node: controlplane
+        command: kubectl get node cka-worker -o jsonpath={.status.allocatable.pods}
+        expect: '^40$'
+        label: the node reports 40 allocatable Pods
+      - node: worker
+        command: "grep -c -E '^maxPods: 40 *$' /var/lib/kubelet/config.yaml"
+        expect: '^1$'
+        label: maxPods is set in the kubelet config file
+      - node: controlplane
+        command: kubectl get node cka-worker -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'
+        expect: '^True$'
+        label: the worker is Ready
+      - node: controlplane
+        command: kubectl -n infra-mp get deploy ticker -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: ticker is still ready
+    hints:
+      - The kubelet reads its settings from /var/lib/kubelet/config.yaml; the field is maxPods.
+      - The kubelet reads that file only at start, and the node's allocatable values update after it has registered again.
+    explain: '`maxPods` is a KubeletConfiguration field (default 110). After a kubelet restart the node reports the new `allocatable.pods`, which is what the scheduler uses.'

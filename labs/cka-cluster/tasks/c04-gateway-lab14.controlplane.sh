@@ -56,6 +56,7 @@ MANIFEST
 }
 app gw-tls blog
 mkgw gw-tls edge
+command -v openssl >/dev/null || { echo 'openssl missing'; exit 1; }
 rm -rf /opt/answers/tls
 mkdir -p /opt/answers/tls
 openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=blog.tls.test" -keyout /opt/answers/tls/blog.key -out /opt/answers/tls/blog.crt

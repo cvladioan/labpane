@@ -1607,21 +1607,19 @@ items:
 
   - id: lab3
     type: lab
-    level: 3
-    shape: build
+    level: 4
+    shape: diagnose
     concept: header-match
     read: Matches, filters and weights
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Namespace `gw-hdr` has a Gateway `edge`, Services `stable` and `beta` (port 80) and a Pod `client`.
-      Create HTTPRoute `app` attached to `edge` for hostname `app.hdr.test`:
+      Namespace `gw-hdr` has a Gateway `edge`, Services `stable` and `beta` (port 80), a Pod `client` and the HTTPRoute `app` for `app.hdr.test`.
+      Beta testers send the header `x-beta: on` and must reach `beta`; everybody else must reach `stable`. Today the testers still land on `stable`, and once they reach the route they would see an error instead of a page.
 
-      - requests that carry the header `x-beta` with the value `on` go to `beta`;
-      - all other requests go to `stable`.
+      Find every fault and fix it. Keep the existing route `app` (do not delete it).
     setup:
       controlplane: |
-        fresh_ns gw-hdr
         app() { # ns name [port]: nginx app that answers "NAME uri=PATH env=HEADER"
           sed "s/APPNAME/$2/g;s/SVCPORT/${3:-80}/g" <<'MANIFEST' | k -n "$1" apply -f -
         apiVersion: v1
@@ -1676,52 +1674,64 @@ items:
         MANIFEST
           kubectl -n "$1" wait --for=condition=Programmed gateway/"$2" --timeout=60s
         }
+
+        fresh_ns gw-hdr
         app gw-hdr stable
         app gw-hdr beta
         client gw-hdr
         mkgw gw-hdr edge
+        k -n gw-hdr patch svc beta -p '{"spec":{"selector":{"app":"beta-v2"}}}'
+        k -n gw-hdr apply -f - <<'YAML'
+        apiVersion: gateway.networking.k8s.io/v1
+        kind: HTTPRoute
+        metadata:
+          name: app
+          annotations:
+            labpane/ticket: h3
+        spec:
+          parentRefs:
+          - name: edge
+          hostnames: [app.hdr.test]
+          rules:
+          - matches:
+            - headers:
+              - name: x-beta
+                value: "yes"
+            backendRefs:
+            - name: beta
+              port: 80
+          - backendRefs:
+            - name: stable
+              port: 80
+        YAML
     solution:
       controlplane:
-        - |
-          k -n gw-hdr apply -f - <<'EOF'
-          apiVersion: gateway.networking.k8s.io/v1
-          kind: HTTPRoute
-          metadata:
-            name: app
-          spec:
-            parentRefs:
-            - name: edge
-            hostnames: [app.hdr.test]
-            rules:
-            - matches:
-              - headers:
-                - name: x-beta
-                  value: "on"
-              backendRefs:
-              - name: beta
-                port: 80
-            - backendRefs:
-              - name: stable
-                port: 80
-          EOF
-        - "wait_for 60 kubectl -n gw-hdr exec client -- wget -qO- -T 3 --header 'Host: app.hdr.test' --header 'x-beta: on' http://traefik.traefik.svc/"
+      - |
+        k -n gw-hdr patch httproute app --type=json -p '[{"op":"replace","path":"/spec/rules/0/matches/0/headers/0/value","value":"on"}]'
+        k -n gw-hdr patch svc beta -p '{"spec":{"selector":{"app":"beta"}}}'
+        wait_for 60 kubectl -n gw-hdr exec client -- wget -qO- -T 3 --header 'Host: app.hdr.test' --header 'x-beta: on' http://traefik.traefik.svc/
     checks:
-      - node: controlplane
-        command: kubectl -n gw-hdr get httproute app -o jsonpath='{.status.parents[*].conditions[?(@.type=="Accepted")].status}'
-        expect: '^True$'
-        label: route app is Accepted
-      - node: controlplane
-        command: 'kubectl -n gw-hdr exec client -- wget -qO- -T 3 --header "Host: app.hdr.test" --header "x-beta: on" http://traefik.traefik.svc/'
-        expect: '^beta uri=/'
-        label: requests with x-beta on reach beta
-      - node: controlplane
-        command: 'kubectl -n gw-hdr exec client -- wget -qO- -T 3 --header "Host: app.hdr.test" http://traefik.traefik.svc/'
-        expect: '^stable uri=/'
-        label: plain requests reach stable
+    - node: controlplane
+      command: kubectl -n gw-hdr get httproute app -o jsonpath={.metadata.annotations.labpane/ticket}
+      expect: ^h3$
+      label: the original route app was kept
+    - node: controlplane
+      command: 'kubectl -n gw-hdr exec client -- wget -qO- -T 3 --header "Host: app.hdr.test" --header "x-beta: on" http://traefik.traefik.svc/'
+      expect: ^beta uri=/
+      label: requests with x-beta on reach beta
+    - node: controlplane
+      command: 'kubectl -n gw-hdr exec client -- wget -qO- -T 3 --header "Host: app.hdr.test" http://traefik.traefik.svc/'
+      expect: ^stable uri=/
+      label: plain requests still reach stable
+    - node: controlplane
+      command: kubectl -n gw-hdr get endpointslices -l kubernetes.io/service-name=beta -o jsonpath='{.items[*].endpoints[*].conditions.ready}'
+      expect: 'true'
+      label: Service beta has a ready endpoint
     hints:
-      - Header matches live under `matches[].headers[]` with `name` and `value`.
-      - A second rule without matches catches everything else. Quote the value `"on"` in YAML.
-    explain: The header rule is more specific than the catch-all, so it wins only when the header is present with that value.
+    - Test both kinds of request from the client Pod and read what comes back, then read the route and the Services.
+    - 'Two separate faults: the value the route matches, and what sits behind the beta Service (look at its EndpointSlice).'
+    - Patch the header value to `on` and fix the Service selector so it matches the beta Pods again.
+    explain: 'The route matched the wrong header value, and after that the Service selector pointed at no Pod, so beta had no endpoints. Fix one layer at a time and test after each: the route first, then the endpoints behind it.'
 
   - id: lab4
     type: lab
@@ -1847,11 +1857,14 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Namespace `gw-redir` has a Gateway `edge`. The site moved from `old.redir.test` to `new.redir.test`.
-      Create HTTPRoute `legacy` attached to `edge` for hostname `old.redir.test`. Every request must be redirected permanently (status 301) to hostname `new.redir.test`. The route needs no backendRefs.
+      Namespace `gw-redir` has a Gateway `edge`, a Service `site` (port 80) and a Pod `client`. The site moved from `old.redir.test` to `new.redir.test`.
+
+      1. Create HTTPRoute `legacy` attached to `edge` for hostname `old.redir.test`. Every request must be redirected permanently (status 301) to hostname `new.redir.test`. This route needs no backendRefs.
+      2. Create HTTPRoute `site` attached to `edge` for hostname `new.redir.test` that sends all requests to Service `site` port 80.
+
+      Both routes must be Accepted and the new host must answer.
     setup:
       controlplane: |
-        fresh_ns gw-redir
         app() { # ns name [port]: nginx app that answers "NAME uri=PATH env=HEADER"
           sed "s/APPNAME/$2/g;s/SVCPORT/${3:-80}/g" <<'MANIFEST' | k -n "$1" apply -f -
         apiVersion: v1
@@ -1906,44 +1919,66 @@ items:
         MANIFEST
           kubectl -n "$1" wait --for=condition=Programmed gateway/"$2" --timeout=60s
         }
+
+        fresh_ns gw-redir
+        app gw-redir site
+        client gw-redir
         mkgw gw-redir edge
     solution:
       controlplane:
-        - |
-          k -n gw-redir apply -f - <<'EOF'
-          apiVersion: gateway.networking.k8s.io/v1
-          kind: HTTPRoute
-          metadata:
-            name: legacy
-          spec:
-            parentRefs:
-            - name: edge
-            hostnames: [old.redir.test]
-            rules:
-            - filters:
-              - type: RequestRedirect
-                requestRedirect:
-                  hostname: new.redir.test
-                  statusCode: 301
-          EOF
-        - kubectl -n gw-redir wait --for=jsonpath='{.status.parents[0].conditions[?(@.type=="Accepted")].status}'=True httproute/legacy --timeout=60s
+      - |
+        k -n gw-redir apply -f - <<'EOF'
+        apiVersion: gateway.networking.k8s.io/v1
+        kind: HTTPRoute
+        metadata:
+          name: legacy
+        spec:
+          parentRefs:
+          - name: edge
+          hostnames: [old.redir.test]
+          rules:
+          - filters:
+            - type: RequestRedirect
+              requestRedirect:
+                hostname: new.redir.test
+                statusCode: 301
+        ---
+        apiVersion: gateway.networking.k8s.io/v1
+        kind: HTTPRoute
+        metadata:
+          name: site
+        spec:
+          parentRefs:
+          - name: edge
+          hostnames: [new.redir.test]
+          rules:
+          - backendRefs:
+            - name: site
+              port: 80
+        EOF
+      - 'wait_for 60 kubectl -n gw-redir exec client -- wget -qO- -T 3 --header ''Host: new.redir.test'' http://traefik.traefik.svc/'
     checks:
-      - node: controlplane
-        command: kubectl -n gw-redir get httproute legacy -o jsonpath='{.spec.rules[*].filters[?(@.type=="RequestRedirect")].requestRedirect.hostname}'
-        expect: '^new\.redir\.test$'
-        label: the redirect targets new.redir.test
-      - node: controlplane
-        command: kubectl -n gw-redir get httproute legacy -o jsonpath='{.spec.rules[*].filters[?(@.type=="RequestRedirect")].requestRedirect.statusCode}'
-        expect: '^301$'
-        label: the redirect is permanent (301)
-      - node: controlplane
-        command: kubectl -n gw-redir get httproute legacy -o jsonpath='{.status.parents[*].conditions[?(@.type=="Accepted")].status}'
-        expect: '^True$'
-        label: route legacy is Accepted
+    - node: controlplane
+      command: kubectl -n gw-redir get httproute legacy -o jsonpath='{.spec.rules[*].filters[?(@.type=="RequestRedirect")].requestRedirect.hostname}'
+      expect: ^new\.redir\.test$
+      label: the redirect targets new.redir.test
+    - node: controlplane
+      command: kubectl -n gw-redir get httproute legacy -o jsonpath='{.spec.rules[*].filters[?(@.type=="RequestRedirect")].requestRedirect.statusCode}'
+      expect: ^301$
+      label: the redirect is permanent (301)
+    - node: controlplane
+      command: kubectl -n gw-redir get httproute legacy site -o jsonpath='{.items[*].status.parents[*].conditions[?(@.type=="Accepted")].status}'
+      expect: ^True True$
+      label: both routes are Accepted
+    - node: controlplane
+      command: 'kubectl -n gw-redir exec client -- wget -qO- -T 3 --header "Host: new.redir.test" http://traefik.traefik.svc/'
+      expect: ^site uri=/
+      label: the new host answers from Service site
     hints:
-      - A rule can have only filters, with no backendRefs, when the filter answers the request.
-      - 'The filter is `type: RequestRedirect` with a `requestRedirect` block holding `hostname` and `statusCode`.'
-    explain: RequestRedirect makes the gateway reply itself. The default code is 302, so a permanent move needs the explicit 301.
+    - A rule can have only filters, with no backendRefs, when the filter answers the request.
+    - 'The filter is `type: RequestRedirect` with a `requestRedirect` block holding `hostname` and `statusCode`.'
+    - The second route is an ordinary route with hostnames and one backendRef.
+    explain: RequestRedirect makes the gateway reply itself (default code 302, so 301 must be explicit), while the new hostname needs its own route to a backend. Redirect plus destination is the real migration shape.
 
   - id: lab6
     type: lab
@@ -1955,10 +1990,12 @@ items:
     start: controlplane
     prompt: |
       Namespace `gw-hmod` has a Gateway `edge`, a Service `echo` (port 80) that reports the request header `x-env` back in its answer, and a Pod `client`.
-      Create HTTPRoute `echo` attached to `edge` for hostname `echo.hmod.test` that sends everything to `echo` and adds the request header `x-env` with value `staging` before the request reaches the backend.
+      Create HTTPRoute `echo` attached to `edge` for hostname `echo.hmod.test` that sends everything to `echo`, with these rules:
+
+      - paths under `/staging` must reach the backend with the request header `x-env` equal to `staging`;
+      - paths under `/prod` must reach the backend with `x-env` equal to `prod`, even when the client sends its own `x-env` value (the client's value must be overwritten, not appended to).
     setup:
       controlplane: |
-        fresh_ns gw-hmod
         app() { # ns name [port]: nginx app that answers "NAME uri=PATH env=HEADER"
           sed "s/APPNAME/$2/g;s/SVCPORT/${3:-80}/g" <<'MANIFEST' | k -n "$1" apply -f -
         apiVersion: v1
@@ -2013,50 +2050,62 @@ items:
         MANIFEST
           kubectl -n "$1" wait --for=condition=Programmed gateway/"$2" --timeout=60s
         }
+
+        fresh_ns gw-hmod
         app gw-hmod echo
         client gw-hmod
         mkgw gw-hmod edge
     solution:
       controlplane:
-        - |
-          k -n gw-hmod apply -f - <<'EOF'
-          apiVersion: gateway.networking.k8s.io/v1
-          kind: HTTPRoute
-          metadata:
-            name: echo
-          spec:
-            parentRefs:
-            - name: edge
-            hostnames: [echo.hmod.test]
-            rules:
-            - filters:
-              - type: RequestHeaderModifier
-                requestHeaderModifier:
-                  add:
-                  - name: x-env
-                    value: staging
-              backendRefs:
-              - name: echo
-                port: 80
-          EOF
-        - "wait_for 60 kubectl -n gw-hmod exec client -- wget -qO- -T 3 --header 'Host: echo.hmod.test' http://traefik.traefik.svc/"
+      - |
+        k -n gw-hmod apply -f - <<'EOF'
+        apiVersion: gateway.networking.k8s.io/v1
+        kind: HTTPRoute
+        metadata:
+          name: echo
+        spec:
+          parentRefs:
+          - name: edge
+          hostnames: [echo.hmod.test]
+          rules:
+          - matches:
+            - path: {type: PathPrefix, value: /staging}
+            filters:
+            - type: RequestHeaderModifier
+              requestHeaderModifier:
+                set: [{name: x-env, value: staging}]
+            backendRefs:
+            - name: echo
+              port: 80
+          - matches:
+            - path: {type: PathPrefix, value: /prod}
+            filters:
+            - type: RequestHeaderModifier
+              requestHeaderModifier:
+                set: [{name: x-env, value: prod}]
+            backendRefs:
+            - name: echo
+              port: 80
+        EOF
+      - 'wait_for 60 kubectl -n gw-hmod exec client -- wget -qO- -T 3 --header ''Host: echo.hmod.test'' http://traefik.traefik.svc/staging'
     checks:
-      - node: controlplane
-        command: kubectl -n gw-hmod get httproute echo -o jsonpath='{.status.parents[*].conditions[?(@.type=="Accepted")].status}'
-        expect: '^True$'
-        label: route echo is Accepted
-      - node: controlplane
-        command: kubectl -n gw-hmod get httproute echo -o jsonpath='{.spec.rules[*].filters[*].type}'
-        expect: 'RequestHeaderModifier'
-        label: the route uses a RequestHeaderModifier filter
-      - node: controlplane
-        command: 'kubectl -n gw-hmod exec client -- wget -qO- -T 3 --header "Host: echo.hmod.test" http://traefik.traefik.svc/'
-        expect: 'env=staging'
-        label: the backend sees x-env staging
+    - node: controlplane
+      command: kubectl -n gw-hmod get httproute echo -o jsonpath='{.status.parents[*].conditions[?(@.type=="Accepted")].status}'
+      expect: ^True$
+      label: route echo is Accepted
+    - node: controlplane
+      command: 'kubectl -n gw-hmod exec client -- wget -qO- -T 3 --header "Host: echo.hmod.test" http://traefik.traefik.svc/staging'
+      expect: env=staging$
+      label: /staging reaches the backend with x-env staging
+    - node: controlplane
+      command: 'kubectl -n gw-hmod exec client -- wget -qO- -T 3 --header "Host: echo.hmod.test" --header "x-env: hacked" http://traefik.traefik.svc/prod'
+      expect: uri=/prod env=prod$
+      label: /prod overwrites a client-supplied x-env
     hints:
-      - The filter goes inside the rule, next to backendRefs.
-      - '`requestHeaderModifier` accepts `set`, `add` and `remove` lists of name/value pairs.'
-    explain: A RequestHeaderModifier edits the request on its way to the backend; the backend's echo shows the result.
+    - Each path gets its own rule with its own filter, next to its backendRefs.
+    - '`requestHeaderModifier` has `set` (overwrite), `add` (append) and `remove`.'
+    - 'Send a request with `--header ''x-env: hacked''` to see whether the client value survives.'
+    explain: '`set` replaces a header value while `add` appends to it, so a client-supplied value would stay visible. One route can carry several rules, each with its own match and filter.'
 
   - id: lab7
     type: lab
@@ -2986,6 +3035,7 @@ items:
         }
         app gw-tls blog
         mkgw gw-tls edge
+        command -v openssl >/dev/null || { echo 'openssl missing'; exit 1; }
         rm -rf /opt/answers/tls
         mkdir -p /opt/answers/tls
         openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=blog.tls.test" -keyout /opt/answers/tls/blog.key -out /opt/answers/tls/blog.crt
@@ -3026,6 +3076,14 @@ items:
         command: kubectl -n gw-tls get httproute blog -o jsonpath='{.spec.parentRefs[0].name} {.spec.hostnames[0]} {.spec.rules[0].backendRefs[0].name}'
         expect: '^edge blog\.tls\.test blog$'
         label: route blog sends blog.tls.test to Service blog
+      - node: controlplane
+        command: kubectl -n gw-tls get gateway edge -o jsonpath='{.status.listeners[?(@.name=="secure")].conditions[?(@.type=="Programmed")].status}'
+        expect: '^True$'
+        label: listener secure is Programmed
+      - node: controlplane
+        command: kubectl -n gw-tls get httproute blog -o jsonpath='{.status.parents[*].conditions[?(@.type=="Accepted")].status}'
+        expect: '^True$'
+        label: route blog is Accepted
     hints:
       - '`kubectl create secret tls NAME --cert=FILE --key=FILE` builds the Secret.'
       - 'A listener has `protocol: HTTPS` and a `tls` block with `mode: Terminate` and `certificateRefs`.'
@@ -3189,3 +3247,247 @@ items:
       - 'Set v1 0, v2 100 once v2 handles all traffic well'
       - 'Delete the v1 Deployment later'
     explain: Weights make the rollout reversible at every step; the old version stays available until you are sure.
+
+  # ---------------- Round 3: combined labs ----------------
+  - id: lab15
+    type: lab
+    level: 4
+    shape: build
+    concept: helm-gateway
+    read: 'HTTPRoute: attaching and routing'
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      Namespace `gw-helm` has a Gateway `edge` and a Pod `client`. Publish the local chart `/opt/charts/webapp` through it:
+
+      1. Install the chart as Helm release `docs` in namespace `gw-helm` with 2 replicas and Service port 8080 (use the chart's values `replicaCount` and `service.port`).
+      2. Create HTTPRoute `docs` attached to `edge` for hostname `docs.helm.test`, sending all requests to the release's Service on port 8080.
+
+      Done when both replicas are ready, the route is Accepted and the site answers through the Gateway.
+    setup:
+      controlplane: |
+        app() { # ns name [port]: nginx app that answers "NAME uri=PATH env=HEADER"
+          sed "s/APPNAME/$2/g;s/SVCPORT/${3:-80}/g" <<'MANIFEST' | k -n "$1" apply -f -
+        apiVersion: v1
+        kind: ConfigMap
+        metadata:
+          name: APPNAME
+        data:
+          default.conf: |
+            server { listen 80; default_type text/plain; location / { return 200 "APPNAME uri=$uri env=$http_x_env"; } }
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: APPNAME
+        spec:
+          replicas: 1
+          selector:
+            matchLabels: {app: APPNAME}
+          template:
+            metadata:
+              labels: {app: APPNAME}
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+                volumeMounts: [{name: conf, mountPath: /etc/nginx/conf.d}]
+              volumes: [{name: conf, configMap: {name: APPNAME}}]
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: APPNAME
+        spec:
+          selector: {app: APPNAME}
+          ports: [{port: SVCPORT, targetPort: 80}]
+        MANIFEST
+          wait_rollout "$1" deploy/"$2"
+        }
+        client() { k -n "$1" run client --image=busybox:1.37 --command -- sleep 7200; wait_pod "$1" client; }
+        mkgw() { # ns name: Gateway with one HTTP listener on 8000
+          k -n "$1" apply -f - <<MANIFEST
+        apiVersion: gateway.networking.k8s.io/v1
+        kind: Gateway
+        metadata:
+          name: $2
+        spec:
+          gatewayClassName: traefik
+          listeners:
+          - name: web
+            protocol: HTTP
+            port: 8000
+        MANIFEST
+          kubectl -n "$1" wait --for=condition=Programmed gateway/"$2" --timeout=60s
+        }
+
+        fresh_ns gw-helm
+        client gw-helm
+        mkgw gw-helm edge
+    solution:
+      controlplane:
+      - |
+        helm -n gw-helm install docs /opt/charts/webapp --set replicaCount=2 --set service.port=8080
+        wait_rollout gw-helm deploy/docs
+        k -n gw-helm apply -f - <<'EOF'
+        apiVersion: gateway.networking.k8s.io/v1
+        kind: HTTPRoute
+        metadata:
+          name: docs
+        spec:
+          parentRefs:
+          - name: edge
+          hostnames: [docs.helm.test]
+          rules:
+          - backendRefs:
+            - name: docs
+              port: 8080
+        EOF
+      - 'wait_for 60 kubectl -n gw-helm exec client -- wget -qO- -T 3 --header ''Host: docs.helm.test'' http://traefik.traefik.svc/'
+    checks:
+    - node: controlplane
+      command: kubectl -n gw-helm get secret -l owner=helm,name=docs,status=deployed -o name
+      expect: release
+      label: release docs is deployed in gw-helm
+    - node: controlplane
+      command: kubectl -n gw-helm get deploy docs -o jsonpath={.status.readyReplicas}
+      expect: ^2$
+      label: two replicas of the release are ready
+    - node: controlplane
+      command: kubectl -n gw-helm get httproute docs -o jsonpath='{.spec.rules[0].backendRefs[0].name} {.spec.rules[0].backendRefs[0].port} {.status.parents[*].conditions[?(@.type=="Accepted")].status}'
+      expect: ^docs 8080 True$
+      label: route docs points at Service docs port 8080 and is Accepted
+    - node: controlplane
+      command: 'kubectl -n gw-helm exec client -- wget -qO- -T 3 --header "Host: docs.helm.test" http://traefik.traefik.svc/'
+      expect: Welcome to nginx
+      label: the chart answers through the Gateway
+    hints:
+    - '`helm install NAME CHART --set key=value` sets chart values; the Service is named after the release.'
+    - Check the Service with `kubectl -n gw-helm get svc` before you write the backendRef.
+    - The route needs hostnames, parentRefs and a backendRef with the Service port you set, 8080.
+    explain: Helm names the Service after the release, so the backendRef must use that name and the port you passed with --set. Install first, read the objects, then wire the route.
+
+  - id: lab16
+    type: lab
+    level: 4
+    shape: build
+    concept: rbac-route
+    read: 'HTTPRoute: attaching and routing'
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      Namespace `gw-rbac` has a Gateway `edge`, a Service `shop` (port 80) and a Pod `client`. The developer identity is ServiceAccount `route-dev` in `gw-rbac`, which does not exist yet.
+
+      1. Create the ServiceAccount, and a Role `route-editor` plus a RoleBinding that let `route-dev` get, list, watch, create, update, patch and delete HTTPRoutes in `gw-rbac`, and nothing else.
+      2. Acting as that ServiceAccount (`--as system:serviceaccount:gw-rbac:route-dev`), create HTTPRoute `shop` attached to `edge` for hostname `shop.rbac.test`, sending all requests to Service `shop` port 80.
+
+      `route-dev` must not be able to change the Gateway.
+    setup:
+      controlplane: |
+        app() { # ns name [port]: nginx app that answers "NAME uri=PATH env=HEADER"
+          sed "s/APPNAME/$2/g;s/SVCPORT/${3:-80}/g" <<'MANIFEST' | k -n "$1" apply -f -
+        apiVersion: v1
+        kind: ConfigMap
+        metadata:
+          name: APPNAME
+        data:
+          default.conf: |
+            server { listen 80; default_type text/plain; location / { return 200 "APPNAME uri=$uri env=$http_x_env"; } }
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: APPNAME
+        spec:
+          replicas: 1
+          selector:
+            matchLabels: {app: APPNAME}
+          template:
+            metadata:
+              labels: {app: APPNAME}
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+                volumeMounts: [{name: conf, mountPath: /etc/nginx/conf.d}]
+              volumes: [{name: conf, configMap: {name: APPNAME}}]
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: APPNAME
+        spec:
+          selector: {app: APPNAME}
+          ports: [{port: SVCPORT, targetPort: 80}]
+        MANIFEST
+          wait_rollout "$1" deploy/"$2"
+        }
+        client() { k -n "$1" run client --image=busybox:1.37 --command -- sleep 7200; wait_pod "$1" client; }
+        mkgw() { # ns name: Gateway with one HTTP listener on 8000
+          k -n "$1" apply -f - <<MANIFEST
+        apiVersion: gateway.networking.k8s.io/v1
+        kind: Gateway
+        metadata:
+          name: $2
+        spec:
+          gatewayClassName: traefik
+          listeners:
+          - name: web
+            protocol: HTTP
+            port: 8000
+        MANIFEST
+          kubectl -n "$1" wait --for=condition=Programmed gateway/"$2" --timeout=60s
+        }
+
+        fresh_ns gw-rbac
+        app gw-rbac shop
+        client gw-rbac
+        mkgw gw-rbac edge
+    solution:
+      controlplane:
+      - |
+        k -n gw-rbac create serviceaccount route-dev
+        k -n gw-rbac create role route-editor --verb=get,list,watch,create,update,patch,delete --resource=httproutes.gateway.networking.k8s.io
+        k -n gw-rbac create rolebinding route-editor --role=route-editor --serviceaccount=gw-rbac:route-dev
+        wait_for 30 kubectl auth can-i create httproutes.gateway.networking.k8s.io -n gw-rbac --as system:serviceaccount:gw-rbac:route-dev
+        k -n gw-rbac --as system:serviceaccount:gw-rbac:route-dev apply -f - <<'EOF'
+        apiVersion: gateway.networking.k8s.io/v1
+        kind: HTTPRoute
+        metadata:
+          name: shop
+        spec:
+          parentRefs:
+          - name: edge
+          hostnames: [shop.rbac.test]
+          rules:
+          - backendRefs:
+            - name: shop
+              port: 80
+        EOF
+      - 'wait_for 60 kubectl -n gw-rbac exec client -- wget -qO- -T 3 --header ''Host: shop.rbac.test'' http://traefik.traefik.svc/'
+    checks:
+    - node: controlplane
+      command: kubectl auth can-i create httproutes.gateway.networking.k8s.io -n gw-rbac --as system:serviceaccount:gw-rbac:route-dev
+      expect: ^yes$
+      label: route-dev can create HTTPRoutes
+    - node: controlplane
+      command: kubectl auth can-i patch gateways.gateway.networking.k8s.io -n gw-rbac --as system:serviceaccount:gw-rbac:route-dev
+      expect: ^no$
+      label: route-dev cannot change Gateways
+    - node: controlplane
+      command: kubectl auth can-i list services -n gw-rbac --as system:serviceaccount:gw-rbac:route-dev
+      expect: ^no$
+      label: route-dev has no other rights
+    - node: controlplane
+      command: kubectl -n gw-rbac get httproute shop -o jsonpath='{.status.parents[*].conditions[?(@.type=="Accepted")].status}'
+      expect: ^True$
+      label: route shop is Accepted
+    - node: controlplane
+      command: 'kubectl -n gw-rbac exec client -- wget -qO- -T 3 --header "Host: shop.rbac.test" http://traefik.traefik.svc/'
+      expect: ^shop uri=/
+      label: the shop answers through the Gateway
+    hints:
+    - '`kubectl create role --resource=` needs the full `resource.group` form for custom APIs.'
+    - Test with `kubectl auth can-i ... --as system:serviceaccount:NS:NAME` before you create the route.
+    - '`kubectl apply --as system:serviceaccount:gw-rbac:route-dev -f -` creates the route with that identity.'
+    explain: 'Gateway API kinds are ordinary API resources for RBAC: grant httproutes in the team namespace and the developer can change routing without touching the Gateway. --as proves the grant.'

@@ -1,0 +1,38 @@
+{
+ "id": "c05-volumes-l16",
+ "source": "items/c05-volumes.yaml l16",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n volseed get job seeder -o jsonpath={.status.succeeded}",
+   "expect": "^1$",
+   "label": "the Job completed"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n volseed get pvc seed-data -o jsonpath={.status.phase}",
+   "expect": "^Bound$",
+   "label": "the claim is Bound"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n volseed logs checker",
+   "expect": "^seeded-by-job$",
+   "label": "checker reads what the Job wrote"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n volseed get pod checker -o jsonpath={.spec.containers[0].volumeMounts[0].readOnly}",
+   "expect": "^true$",
+   "label": "checker mounts the claim read-only"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k apply -f - <<'EOF'\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: seed-data\n  namespace: volseed\nspec:\n  accessModes: [\"ReadWriteOnce\"]\n  resources:\n    requests:\n      storage: 100Mi\n---\napiVersion: batch/v1\nkind: Job\nmetadata:\n  name: seeder\n  namespace: volseed\nspec:\n  template:\n    spec:\n      restartPolicy: Never\n      containers:\n      - name: main\n        image: busybox:1.37\n        command: [\"sh\", \"-c\", \"echo seeded-by-job > /seed/ready\"]\n        volumeMounts:\n        - {name: seed, mountPath: /seed}\n      volumes:\n      - name: seed\n        persistentVolumeClaim: {claimName: seed-data}\nEOF\n",
+   "k -n volseed wait --for=condition=complete job/seeder --timeout=150s",
+   "k apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: checker\n  namespace: volseed\nspec:\n  containers:\n  - name: main\n    image: busybox:1.37\n    command: [\"sh\", \"-c\", \"cat /seed/ready; sleep 3600\"]\n    volumeMounts:\n    - {name: seed, mountPath: /seed, readOnly: true}\n  volumes:\n  - name: seed\n    persistentVolumeClaim: {claimName: seed-data}\nEOF\n",
+   "wait_for 90 k -n volseed logs checker"
+  ]
+ }
+}

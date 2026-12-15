@@ -9,6 +9,15 @@ Each failure has its own fingerprint. Learn them and you can name the broken par
 - **kube-scheduler down**: new Pods stay `Pending` with `NODE <none>` and **no events at all**. If you see a `FailedScheduling` event, the scheduler is alive and has a real reason (taint, resources, affinity), which is a different lesson.
 - **kube-controller-manager down**: `kubectl create deployment` succeeds, but the Deployment shows `0/3` and `kubectl get rs` is empty, or a ReplicaSet exists with no Pods. The Deployment and ReplicaSet controllers both live in the manager. Pods that already run are untouched.
 
+```
+kubectl --> kube-apiserver --> etcd              (state)
+              ^   ^
+ scheduler ---+   +--- controller-manager        (both only talk to the API server)
+ kubelet watches /etc/kubernetes/manifests and runs all four as static Pods
+```
+
+Worked example. You create a Deployment with 2 replicas and `k get deploy` shows `0/2` for a minute. `k get rs` returns nothing. A ReplicaSet that does not exist means the Deployment controller is not running, so you check `k -n kube-system get pods` and see `kube-controller-manager-cka-control-plane` in `CrashLoopBackOff`. `logs --previous` ends with `unknown flag: --cluster-signing-cert`. You fix the flag in the manifest, wait for the Pod to be `Running`, and the ReplicaSet appears without any other action.
+
 ### First moves: read the symptom, then the Pod
 
 When the API answers, start from the Pods of the failing part. Static Pod names end with the node name, so on the lab cluster they are `kube-apiserver-cka-control-plane`, `kube-scheduler-cka-control-plane`, `kube-controller-manager-cka-control-plane` and `etcd-cka-control-plane`.
@@ -113,6 +122,8 @@ openssl x509 -in /etc/kubernetes/pki/apiserver.crt -noout -dates
 ```
 
 `endpoint health` answers `is healthy` when the cluster can commit a write. `kubeadm certs check-expiration` lists every certificate kubeadm manages with its expiry and the days left; `openssl x509 -noout -dates` reads one file. An expired API server or etcd certificate shows in the component log as an `x509` error, and the repair is renewal (`kubeadm certs renew`) followed by letting the kubelet recreate the static Pods, never an edit of the data directory. Never touch `--data-dir` contents while you hunt a certificate problem.
+
+Worked example with the API server down. `k get nodes` answers `connection refused`. You switch to the node: `crictl ps -a --name kube-apiserver` shows `Exited` with ATTEMPT 6, `crictl logs --tail 5 <id>` says `open /etc/kubernetes/pki/apiserver.cert: no such file or directory`. `ls /etc/kubernetes/pki` shows the file is called `apiserver.crt`. You copy the manifest to `/root`, change `--tls-cert-file` back to the real name, and loop `until k get nodes; do sleep 3; done`. The fix was in the manifest, and the certificate files stayed untouched.
 
 ### Exam traps
 

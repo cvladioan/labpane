@@ -11,3 +11,5 @@ k -n nw-find create service clusterip orders --tcp=80:80
 wait_rollout nw-find deploy/billing
 wait_rollout nw-find deploy/shipping
 wait_rollout nw-find deploy/order
+k -n nw-find run tester --image=busybox:1.37 --command -- sleep 7200
+wait_pod nw-find tester

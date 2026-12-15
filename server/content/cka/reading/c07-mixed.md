@@ -39,6 +39,16 @@ k get deploy web -n shop ; cat /opt/answers/web-ip.txt
 
 If something is truly ambiguous, such as an unnamed Service type, take the plainest reading the wording supports (inside the cluster means ClusterIP) and do not invent extras.
 
+A second worked example, this time diagnose-then-fix. The task says: "In namespace `shop`, `http://web` times out from Pod `client`. Repair it without recreating the Pods of Deployment `web`, and prove it by saving the response to `/opt/answers/web.txt`." Read the layers from the cheap end:
+
+```text
+k -n shop get pods --show-labels      -> web Pods 1/1 Running, label app=web
+k -n shop get endpointslices -l kubernetes.io/service-name=web   -> ENDPOINTS <unset>
+k -n shop get svc web -o jsonpath='{.spec.selector}'              -> {"app":"webapp"}
+```
+
+The selector is wrong, so patch the Service (the Pods must stay), then read the result back from inside: `k -n shop exec client -- wget -qO- -T 3 http://web > /opt/answers/web.txt`. The clause "without recreating" told you which object to change.
+
 ### Context and namespace first
 
 Every task starts with its own `kubectl config use-context` line, copied from the task text, because tasks run against different clusters. Running the right command in the wrong cluster is the most expensive mistake on the exam. After switching, `k config current-context` confirms it, and the first `k get ns` or `k get nodes` shows you are where you think you are.

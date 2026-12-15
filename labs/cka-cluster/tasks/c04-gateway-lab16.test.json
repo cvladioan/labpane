@@ -1,0 +1,42 @@
+{
+ "id": "c04-gateway-lab16",
+ "source": "items/c04-gateway.yaml lab16",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl auth can-i create httproutes.gateway.networking.k8s.io -n gw-rbac --as system:serviceaccount:gw-rbac:route-dev",
+   "expect": "^yes$",
+   "label": "route-dev can create HTTPRoutes"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl auth can-i patch gateways.gateway.networking.k8s.io -n gw-rbac --as system:serviceaccount:gw-rbac:route-dev",
+   "expect": "^no$",
+   "label": "route-dev cannot change Gateways"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl auth can-i list services -n gw-rbac --as system:serviceaccount:gw-rbac:route-dev",
+   "expect": "^no$",
+   "label": "route-dev has no other rights"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n gw-rbac get httproute shop -o jsonpath='{.status.parents[*].conditions[?(@.type==\"Accepted\")].status}'",
+   "expect": "^True$",
+   "label": "route shop is Accepted"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n gw-rbac exec client -- wget -qO- -T 3 --header \"Host: shop.rbac.test\" http://traefik.traefik.svc/",
+   "expect": "^shop uri=/",
+   "label": "the shop answers through the Gateway"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n gw-rbac create serviceaccount route-dev\nk -n gw-rbac create role route-editor --verb=get,list,watch,create,update,patch,delete --resource=httproutes.gateway.networking.k8s.io\nk -n gw-rbac create rolebinding route-editor --role=route-editor --serviceaccount=gw-rbac:route-dev\nwait_for 30 kubectl auth can-i create httproutes.gateway.networking.k8s.io -n gw-rbac --as system:serviceaccount:gw-rbac:route-dev\nk -n gw-rbac --as system:serviceaccount:gw-rbac:route-dev apply -f - <<'EOF'\napiVersion: gateway.networking.k8s.io/v1\nkind: HTTPRoute\nmetadata:\n  name: shop\nspec:\n  parentRefs:\n  - name: edge\n  hostnames: [shop.rbac.test]\n  rules:\n  - backendRefs:\n    - name: shop\n      port: 80\nEOF\n",
+   "wait_for 60 kubectl -n gw-rbac exec client -- wget -qO- -T 3 --header 'Host: shop.rbac.test' http://traefik.traefik.svc/"
+  ]
+ }
+}

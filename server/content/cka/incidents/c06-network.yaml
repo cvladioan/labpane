@@ -280,61 +280,65 @@ incidents:
         - wait_for 60 kubectl -n net-inc4-apps exec api -- wget -qO- -T 3 http://ledgerdb.net-inc4-db
         - sleep 3
 
-  - id: k-net-dnspolicy-default
-    title: Reporter Pods cannot find the CMS
+  - id: k-net-ingress-backend-typo
+    title: The catalog page returns an error through the entry point
     level: medium
     minutes: 15
     lab: cka-cluster
     start: controlplane
     ticket: |
-      The Deployment `reporter` in namespace `net-inc5` calls `http://cms` and fails with "bad address". Other Pods in the same namespace resolve `cms` without trouble, and CoreDNS is healthy.
-      Make the `reporter` Pods able to call `http://cms`. Keep the Deployment (it carries the change ticket in its annotations).
+      Requests for host `catalog.inc.test` through the Traefik entry point (`http://traefik.traefik.svc/` with that Host header) return an error page instead of the catalog since the Ingress `catalog` in namespace `net-inc5` was rewritten. The Deployment and Service of the catalog are healthy and must not be touched.
+      Make the page load again. Keep the Ingress object (it carries the change ticket in its annotations).
     setup:
       controlplane: |
         fresh_ns net-inc5
-        k -n net-inc5 create deployment cms --image=nginx:1.27-alpine
-        k -n net-inc5 expose deployment cms --port=80
-        wait_rollout net-inc5 deploy/cms
+        k -n net-inc5 create deployment catalog --image=nginx:1.27-alpine
+        k -n net-inc5 expose deployment catalog --port=80
+        wait_rollout net-inc5 deploy/catalog
+        k -n net-inc5 run client --image=busybox:1.37 --command -- sleep 7200
         k -n net-inc5 apply -f - <<'EOF2'
-        apiVersion: apps/v1
-        kind: Deployment
+        apiVersion: networking.k8s.io/v1
+        kind: Ingress
         metadata:
-          name: reporter
+          name: catalog
           annotations:
             ticket: t-6105
         spec:
-          replicas: 1
-          selector:
-            matchLabels: {app: reporter}
-          template:
-            metadata:
-              labels: {app: reporter}
-            spec:
-              dnsPolicy: Default
-              containers:
-              - name: busybox
-                image: busybox:1.37
-                command: ["sleep", "7200"]
+          ingressClassName: traefik
+          rules:
+          - host: catalog.inc.test
+            http:
+              paths:
+              - path: /
+                pathType: Prefix
+                backend:
+                  service:
+                    name: catalogue
+                    port:
+                      number: 80
         EOF2
-        wait_rollout net-inc5 deploy/reporter
+        wait_pod net-inc5 client
     checks:
       - node: controlplane
-        command: kubectl -n net-inc5 exec deploy/reporter -- wget -qO- -T 3 http://cms
+        command: 'kubectl -n net-inc5 exec client -- wget -qO- -T 3 --header "Host: catalog.inc.test" http://traefik.traefik.svc/'
         expect: 'Welcome to nginx'
-        label: reporter reaches cms by name
+        label: the catalog loads through the entry point
       - node: controlplane
-        command: kubectl -n net-inc5 get deploy reporter -o jsonpath={.metadata.annotations.ticket}
+        command: kubectl -n net-inc5 get ingress catalog -o jsonpath={.metadata.annotations.ticket}
         expect: '^t-6105$'
-        label: the original Deployment was kept
+        label: the original Ingress was kept
+      - node: controlplane
+        command: kubectl -n net-inc5 get svc catalog -o jsonpath={.spec.ports[0].port}
+        expect: '^80$'
+        label: the Service was left alone
     hints:
-      - Look at `cat /etc/resolv.conf` inside a reporter Pod and compare it with a healthy Pod.
-      - The nameserver is not the kube-dns Service IP, and the cluster search domains are missing.
-      - Check `spec.template.spec.dnsPolicy` of the Deployment.
-    cause: "The Pod template sets `dnsPolicy: Default`, which copies the node's resolver configuration. That resolver knows nothing about cluster names, so `cms` is not found."
+      - 'Compare `kubectl describe ingress catalog -n net-inc5` with `kubectl get svc -n net-inc5`.'
+      - The Backends column of the describe output reports a Service that cannot be found.
+      - The Ingress names a Service that does not exist; the real one is shorter by two letters.
+    cause: The rewritten Ingress points its backend at a Service named `catalogue`, but the Service is `catalog`. The controller finds no backend and answers with an error.
     find: |
-      `kubectl -n net-inc5 exec deploy/reporter -- cat /etc/resolv.conf` shows the node's nameserver and no `svc.cluster.local` search domains. `kubectl -n net-inc5 get deploy reporter -o jsonpath='{.spec.template.spec.dnsPolicy}'` prints `Default`. Set it to `ClusterFirst` and wait for the rollout.
+      `kubectl -n net-inc5 describe ingress catalog` lists the backend with an error such as `services "catalogue" not found`. `kubectl -n net-inc5 get svc` shows only `catalog`. Patching the backend service name repairs it, and the request through Traefik proves it.
     solution:
       controlplane:
-        - k -n net-inc5 patch deploy reporter -p '{"spec":{"template":{"spec":{"dnsPolicy":"ClusterFirst"}}}}'
-        - k -n net-inc5 rollout status deploy/reporter --timeout=90s
-        - wait_for 60 kubectl -n net-inc5 exec deploy/reporter -- wget -qO- -T 3 http://cms
+        - k -n net-inc5 patch ingress catalog --type=json -p '[{"op":"replace","path":"/spec/rules/0/http/paths/0/backend/service/name","value":"catalog"}]'
+        - 'wait_for 60 kubectl -n net-inc5 exec client -- wget -qO- -T 3 --header "Host: catalog.inc.test" http://traefik.traefik.svc/'

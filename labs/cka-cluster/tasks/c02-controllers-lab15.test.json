@@ -1,0 +1,38 @@
+{
+ "id": "c02-controllers-lab15",
+ "source": "items/c02-controllers.yaml lab15",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n ctl-lab15 get job report -o jsonpath={.status.succeeded}",
+   "expect": "^1$",
+   "label": "the Job completed"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n ctl-lab15 logs job/report",
+   "expect": "^Q3:s3cr3t\\s*$",
+   "label": "the run printed title and token"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n ctl-lab15 get pvc report-out -o jsonpath='{.status.phase} {.spec.resources.requests.storage}'",
+   "expect": "^Bound 50Mi$",
+   "label": "the claim is Bound with 50Mi"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n ctl-lab15 get job report -o jsonpath='{.spec.template.spec.volumes[*].persistentVolumeClaim.claimName} {.spec.template.spec.volumes[*].secret.secretName}'",
+   "expect": "^report-out report-key$",
+   "label": "the Job mounts the claim and the Secret"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "kubectl -n ctl-lab15 create configmap report-conf --from-literal=title=Q3",
+   "kubectl -n ctl-lab15 create secret generic report-key --from-literal=token=s3cr3t",
+   "kubectl -n ctl-lab15 apply -f - <<'EOF'\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: report-out\nspec:\n  accessModes: [\"ReadWriteOnce\"]\n  resources:\n    requests:\n      storage: 50Mi\n---\napiVersion: batch/v1\nkind: Job\nmetadata:\n  name: report\nspec:\n  template:\n    spec:\n      restartPolicy: Never\n      containers:\n      - name: report\n        image: busybox:1.37\n        command: [\"sh\", \"-c\", \"echo \\\"$TITLE:$(cat /etc/report/token)\\\" | tee /out/report.txt\"]\n        env:\n        - name: TITLE\n          valueFrom:\n            configMapKeyRef:\n              name: report-conf\n              key: title\n        volumeMounts:\n        - name: key\n          mountPath: /etc/report\n        - name: out\n          mountPath: /out\n      volumes:\n      - name: key\n        secret:\n          secretName: report-key\n      - name: out\n        persistentVolumeClaim:\n          claimName: report-out\nEOF\n",
+   "kubectl -n ctl-lab15 wait --for=condition=complete job/report --timeout=120s"
+  ]
+ }
+}

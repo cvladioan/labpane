@@ -18,6 +18,14 @@ kubeadm supports two topologies.
 
 **External etcd**: etcd runs as its own cluster on separate hosts. The control plane nodes only run Kubernetes components, and every API server is given the full list of etcd endpoints plus client certificates. You need roughly twice as many machines, but a lost control plane node no longer touches the data store, and etcd can be sized and backed up separately. In `ClusterConfiguration` this is the `etcd.external` block: `endpoints`, `caFile`, `certFile`, `keyFile`. The default `etcd.local` means stacked.
 
+```text
+  stacked                               external
+  cp1: apiserver + etcd                 cp1: apiserver  \
+  cp2: apiserver + etcd                 cp2: apiserver   >--> etcd1, etcd2, etcd3
+  cp3: apiserver + etcd                 cp3: apiserver  /     (own hosts)
+  lose a node = lose both roles         lose a node = lose only an API server
+```
+
 Ports to remember: etcd **2379** for clients (the API server) and **2380** for peer traffic between members; the API server on **6443**.
 
 ### Quorum and failure tolerance
@@ -35,6 +43,8 @@ etcd uses the Raft consensus algorithm. A write is accepted only when a majority
 | 7 | 4 | 3 |
 
 Read the table for the two rules the exam loves. First, **use an odd number**: 4 members tolerate no more failures than 3, and 6 no more than 5, so the extra member adds cost and write latency with no safety. Second, **two members are worse than one**: either one failing breaks quorum, so you have doubled the chance of an outage. Tolerance is `n - quorum`. More members also make every write slower, so 3 or 5 is the normal choice; the members should sit on a fast, low-latency network.
+
+**Worked example.** You run 5 members and 2 of them fail: quorum is 3, 3 are alive, so the cluster still writes. A third failure leaves 2 alive, below quorum, and writes stop. If you grow from 5 to 6 members, quorum becomes 4, and you still tolerate only 2 failures: the sixth member bought nothing.
 
 With stacked etcd, "three control plane nodes" is the smallest HA setup and survives the loss of any one node.
 
@@ -89,7 +99,9 @@ controlPlane:
   certificateKey: <key>
   localAPIEndpoint:
     advertiseAddress: 10.0.0.12
-``` A token older than 24 hours fails at discovery with a message about a missing JWS signature or an unknown token; an expired Secret fails later with `Secret "kubeadm-certs" was not found`. Regenerate both on an existing control plane node:
+```
+
+A token older than 24 hours fails at discovery with a message about a missing JWS signature or an unknown token; an expired Secret fails later with `Secret "kubeadm-certs" was not found`. Regenerate both on an existing control plane node:
 
 ```bash
 kubeadm init phase upload-certs --upload-certs     # prints a new certificate key

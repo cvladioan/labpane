@@ -43,4 +43,5 @@ client() {
   wait_pod "$1" client
 }
 app ing-docs docs
+app ing-docs status
 client ing-docs

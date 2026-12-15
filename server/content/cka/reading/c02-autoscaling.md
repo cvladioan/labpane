@@ -108,7 +108,7 @@ Scaling the target to 0 switches autoscaling off for it (the HPA reports `Scalin
 
 ### VPA, in-place resize and the Cluster Autoscaler
 
-This section is lighter on the exam than the HPA, so learn the concepts and the one command.
+Also on the exam, but lighter than the HPA: learn the concepts and the one `resize` command.
 
 The **VerticalPodAutoscaler** is an add-on from the kubernetes/autoscaler project with a CRD (`autoscaling.k8s.io/v1`, kind `VerticalPodAutoscaler`). It watches usage and proposes better **requests**. Its `updatePolicy.updateMode` decides what happens: `Off` only records recommendations, `Initial` applies them to new Pods, `Recreate` evicts running Pods so replacements get the new values, and `Auto` lets VPA choose the mechanism. The available modes differ a little between VPA releases, so read the CRD with `k explain` when it matters. Never let an HPA and a VPA both act on the same CPU or memory metric.
 

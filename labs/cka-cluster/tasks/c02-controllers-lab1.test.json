@@ -4,21 +4,34 @@
  "checks": [
   {
    "node": "controlplane",
-   "command": "kubectl -n ctl-lab1 get ds node-agent -o jsonpath={.status.desiredNumberScheduled}",
-   "expect": "^2$",
-   "label": "the DaemonSet targets both nodes"
+   "command": "kubectl -n ctl-lab1 get ds node-agent -o jsonpath={.status.desiredNumberScheduled}/{.status.numberReady}",
+   "expect": "^2/2$",
+   "label": "the DaemonSet targets both nodes and both Pods are Ready"
   },
   {
    "node": "controlplane",
-   "command": "kubectl -n ctl-lab1 get ds node-agent -o jsonpath={.status.numberReady}",
-   "expect": "^2$",
-   "label": "both Pods are Ready"
+   "command": "kubectl -n ctl-lab1 get pods -l app=node-agent -o jsonpath='{.items[*].spec.nodeName}'",
+   "expect": "^(cka-control-plane cka-worker|cka-worker cka-control-plane)$",
+   "label": "one Pod per node"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n ctl-lab1 get configmap agent-conf -o jsonpath={.data.level}",
+   "expect": "^debug$",
+   "label": "agent-conf holds level=debug"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n ctl-lab1 logs -l app=node-agent --tail=1",
+   "expect": "^level=debug$",
+   "label": "the agents print the value from the ConfigMap"
   }
  ],
  "solution": {
   "controlplane": [
-   "kubectl apply -f - <<'EOF'\napiVersion: apps/v1\nkind: DaemonSet\nmetadata:\n  name: node-agent\n  namespace: ctl-lab1\nspec:\n  selector:\n    matchLabels:\n      app: node-agent\n  template:\n    metadata:\n      labels:\n        app: node-agent\n    spec:\n      tolerations:\n      - key: node-role.kubernetes.io/control-plane\n        operator: Exists\n        effect: NoSchedule\n      containers:\n      - name: agent\n        image: busybox:1.37\n        command: [\"sh\", \"-c\", \"while true; do sleep 3600; done\"]\nEOF\n",
-   "kubectl -n ctl-lab1 rollout status ds/node-agent --timeout=90s"
+   "k -n ctl-lab1 create configmap agent-conf --from-literal=level=debug",
+   "k -n ctl-lab1 patch ds node-agent -p '{\"spec\":{\"template\":{\"spec\":{\"tolerations\":[{\"key\":\"node-role.kubernetes.io/control-plane\",\"operator\":\"Exists\",\"effect\":\"NoSchedule\"}]}}}}'\n",
+   "k -n ctl-lab1 rollout status ds/node-agent --timeout=120s"
   ]
  }
 }

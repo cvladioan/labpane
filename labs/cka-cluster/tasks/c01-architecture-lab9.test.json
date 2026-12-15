@@ -1,0 +1,35 @@
+{
+ "id": "c01-architecture-lab9",
+ "source": "items/c01-architecture.yaml lab9",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n arch-mirror get pod mirror-web-cka-worker -o jsonpath='{.metadata.ownerReferences[0].kind} {.status.phase}'",
+   "expect": "^Node Running$",
+   "label": "the mirror Pod of the static Pod runs"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n arch-mirror get endpointslices -l kubernetes.io/service-name=mirror-web -o jsonpath='{.items[*].endpoints[*].addresses[*]}'",
+   "expect": "^\\d+\\.\\d+\\.\\d+\\.\\d+$",
+   "label": "the Service has exactly one endpoint"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n arch-mirror exec client -- wget -qO- -T 3 http://mirror-web",
+   "expect": "Welcome to nginx",
+   "label": "the client reaches the static Pod through the Service"
+  }
+ ],
+ "solution": {
+  "worker": [
+   "cat > /etc/kubernetes/manifests/arch-mirror.yaml <<'YAML'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: mirror-web\n  namespace: arch-mirror\n  labels:\n    app: mirror-web\nspec:\n  containers:\n  - name: web\n    image: nginx:1.27-alpine\nYAML\n"
+  ],
+  "controlplane": [
+   "wait_for 120 k -n arch-mirror get pod mirror-web-cka-worker",
+   "k -n arch-mirror wait --for=condition=Ready pod/mirror-web-cka-worker --timeout=90s",
+   "k -n arch-mirror create service clusterip mirror-web --tcp=80:80",
+   "wait_for 60 k -n arch-mirror exec client -- wget -qO- -T 3 http://mirror-web"
+  ]
+ }
+}

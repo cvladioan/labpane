@@ -1,0 +1,37 @@
+{
+ "id": "c06-network-lab14",
+ "source": "items/c06-network.yaml lab14",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n nw-door exec client -- wget -qO- -T 3 --header \"Host: site.nw.test\" http://traefik.traefik.svc/",
+   "expect": "Welcome to nginx",
+   "label": "the entry point serves the site"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n nw-door get endpointslices -l kubernetes.io/service-name=site -o jsonpath={.items[*].endpoints[*].addresses[*]}",
+   "expect": "\\d+\\.\\d+\\.\\d+\\.\\d+ \\d+\\.\\d+\\.\\d+\\.\\d+",
+   "label": "the Service has two endpoints"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n nw-door get ingress site -o jsonpath={.spec.rules[0].host}",
+   "expect": "^site\\.nw\\.test$",
+   "label": "the host was kept"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n nw-door get deploy site -o jsonpath={.metadata.generation}",
+   "expect": "^1$",
+   "label": "the Deployment was not edited"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n nw-door set selector svc site app=site",
+   "k -n nw-door patch ingress site --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/rules/0/http/paths/0/backend/service/port/number\",\"value\":80}]'",
+   "wait_for 60 kubectl -n nw-door exec client -- wget -qO- -T 3 --header \"Host: site.nw.test\" http://traefik.traefik.svc/"
+  ]
+ }
+}

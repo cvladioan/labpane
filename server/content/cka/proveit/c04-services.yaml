@@ -70,14 +70,14 @@ items:
     type: free
     level: 4
     shape: explain
-    concept: loadbalancer-pending
-    read: The Service types
-    prompt: A teammate creates a `LoadBalancer` Service on a cluster without a cloud provider and says the Service is broken because `EXTERNAL-IP` stays `<pending>`. Explain what is going on and how you would test the Service anyway.
+    concept: endpointslice
+    read: Endpoints and EndpointSlices
+    prompt: A rolling update of a Deployment behind a Service finishes, yet for about a minute a few clients got "connection refused" even though old Pods were healthy. Explain how readiness, EndpointSlices and kube-proxy interact to cause or prevent such a gap, and what you would configure to avoid it.
     points:
-      - A LoadBalancer Service is a NodePort Service plus a request to a cloud controller; with no controller nothing fills the external IP.
-      - The ClusterIP and the node port are allocated and work, so nothing is broken.
-      - Test from a client Pod against the Service name or ClusterIP, or from outside against a node IP and the node port.
-      - Do not delete the Service; an external load balancer or a different type is a separate decision.
+      - A new Pod joins the EndpointSlice only after its readiness probe passes; without a probe it counts as ready as soon as the container starts.
+      - kube-proxy updates rules asynchronously on every node, so removal and addition are not instantaneous.
+      - A probe that checks the real application port, plus `maxUnavailable` 0 and sensible termination handling, keeps old Pods serving until new ones are endpoints.
+      - Check with `kubectl get endpointslices` while the rollout runs.
 
   - id: p4
     type: multi
@@ -202,19 +202,20 @@ items:
     shape: justify
     concept: external-traffic-policy
     read: Readiness, affinity and traffic policies
-    prompt: An application behind a NodePort Service logs only node IP addresses as the client address. The security team needs real client IPs. What do you change?
+    prompt: |
+      An external load balancer health-checks a NodePort Service whose `externalTrafficPolicy` is `Local`. The check passes on two nodes and fails on the third, which runs none of the Service's Pods. An engineer wants to "fix" it by reverting to `Cluster`. What is the right assessment?
     options:
-      - 'Set `externalTrafficPolicy: Local` on it'
-      - 'Set `internalTrafficPolicy: Local` on the Service'
-      - Change the Service type to ClusterIP instead
-      - 'Set `sessionAffinity: ClientIP` on the Service'
+      - The check is correct; the node should stay out of rotation
+      - It is a kube-proxy bug; flush the iptables rules on that node
+      - A node without Pods drops every Service's traffic, so drain it
+      - 'Add `sessionAffinity: ClientIP` so every node gets a Pod'
     answer: 0
     notes:
       - ''
-      - That policy governs traffic from inside the cluster, not external clients.
-      - ClusterIP is not reachable from outside the cluster at all.
-      - Affinity uses the source IP the Service sees; it does not preserve it.
-    explain: With `Cluster`, traffic may be forwarded to another node with source NAT. `Local` avoids the hop and keeps the client IP.
+      - Rules are installed correctly; the node deliberately has no local endpoint to send traffic to.
+      - Only Services with a `Local` policy and no local endpoint are affected.
+      - Affinity does not schedule Pods anywhere.
+    explain: With `Local`, a node without local endpoints should not receive external traffic, and the health check expresses exactly that. Reverting to `Cluster` brings an extra hop and loses the client IP.
 
   - id: p12
     type: multi

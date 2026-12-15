@@ -6,9 +6,14 @@ Kubernetes does not ship a container runtime, a Pod network or a storage backend
 - **CNI** (Container Network Interface): the runtime calls a network plugin whenever it creates or removes a Pod sandbox. This is how a Pod gets its IP and its route.
 - **CSI** (Container Storage Interface): the kubelet and a set of controllers call a storage driver to create, attach and mount volumes.
 
-The fourth topic is different in kind. **CustomResourceDefinitions** (CRDs) extend the *API server itself* with new object types, and an **operator** is a CRD plus a controller that acts on those objects. CNI, CSI and CRI change what a node can do; CRDs change what you can ask the cluster for.
+```text
+kubelet --CRI--> containerd --CNI--> network plugin (IP, routes)
+kubelet --CSI--> storage driver (attach, mount)        kubectl --> API server + CRDs
+```
 
-On the exam these show up as small, concrete tasks: find a socket path, read a CNI file, list CSI drivers, create a CRD and an object from it, install an operator's manifest and use its resources.
+The fourth topic differs: **CustomResourceDefinitions** (CRDs) extend the *API server itself* with new object types, and an **operator** is a CRD plus a controller that acts on those objects. CNI, CSI and CRI change what a node can do; CRDs change what you can ask the cluster for.
+
+On the exam these are small tasks: find a socket path, read a CNI file, list CSI drivers, create a CRD and an object, install an operator's manifest.
 
 ### CRI: how the kubelet reaches the runtime
 
@@ -148,7 +153,7 @@ spec:
   keepDays: 14
 ```
 
-`k get backups -n shop`, `k get bk -A`, `k describe backup nightly` all work, and RBAC uses the group and plural: `apiGroups: ["stash.example.com"]`, `resources: ["backups"]`. A custom resource of a cluster-scoped CRD cannot be granted by a namespaced Role; use a ClusterRole with a ClusterRoleBinding. On its own a custom resource does nothing. It is stored data. An **operator** adds the behaviour: a controller (normally a Deployment) that watches the custom resources and creates or fixes ordinary objects such as Pods, Services and Secrets until reality matches `spec`, then reports in `status`. Operators bring their own CRDs, a ServiceAccount, a ClusterRole and binding, and the controller Deployment.
+`k get backups -n shop`, `k get bk -A`, `k describe backup nightly` all work, and RBAC uses the group and plural: `apiGroups: ["stash.example.com"]`, `resources: ["backups"]`. A custom resource of a cluster-scoped CRD cannot be granted by a namespaced Role; use a ClusterRole with a ClusterRoleBinding. Worked example, letting ServiceAccount `bot` read `Backup` objects: `k create role backup-reader -n shop --verb=get,list --resource=backups.stash.example.com`, bind it with `k create rolebinding backup-reader -n shop --role=backup-reader --serviceaccount=shop:bot`, and prove it with `k auth can-i list backups.stash.example.com -n shop --as system:serviceaccount:shop:bot`. On its own a custom resource does nothing. It is stored data. An **operator** adds the behaviour: a controller (normally a Deployment) that watches the custom resources and creates or fixes ordinary objects such as Pods, Services and Secrets until reality matches `spec`, then reports in `status`. Operators bring their own CRDs, a ServiceAccount, a ClusterRole and binding, and the controller Deployment.
 
 If the controller is gone but a custom resource carries a **finalizer**, deleting the object hangs in `Terminating`: nobody is left to remove the finalizer. The break-glass fix is `k patch NAME -p '{"metadata":{"finalizers":null}}' --type=merge`.
 

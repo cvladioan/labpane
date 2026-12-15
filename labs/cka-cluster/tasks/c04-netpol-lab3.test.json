@@ -6,7 +6,7 @@
    "node": "controlplane",
    "command": "kubectl -n np-app exec client -- wget -qO- -T 2 http://db.np-data",
    "expect": "Welcome to nginx",
-   "label": "np-app can reach the database"
+   "label": "np-app can reach the database by name"
   },
   {
    "node": "controlplane",
@@ -17,20 +17,26 @@
   },
   {
    "node": "controlplane",
+   "command": "kubectl -n np-app get netpol app-egress -o name",
+   "expect": "app-egress",
+   "label": "the DNS-only egress policy was kept"
+  },
+  {
+   "node": "controlplane",
    "command": "kubectl get ns np-app -o jsonpath={.metadata.labels}",
    "expect": "^\\{\"kubernetes\\.io/metadata\\.name\":\"np-app\",\"labpane/task\":\"1\"\\}$",
    "label": "np-app carries no added label"
   },
   {
    "node": "controlplane",
-   "command": "kubectl get ns np-batch -o jsonpath={.metadata.labels}",
-   "expect": "^\\{\"kubernetes\\.io/metadata\\.name\":\"np-batch\",\"labpane/task\":\"1\"\\}$",
-   "label": "np-batch carries no added label"
+   "command": "kubectl get ns np-data -o jsonpath={.metadata.labels}",
+   "expect": "^\\{\"kubernetes\\.io/metadata.name\":\"np-data\",\"labpane/task\":\"1\"\\}$",
+   "label": "np-data carries no added label"
   }
  ],
  "solution": {
   "controlplane": [
-   "k apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: allow-from-app\n  namespace: np-data\nspec:\n  podSelector:\n    matchLabels:\n      app: db\n  policyTypes: [Ingress]\n  ingress:\n  - from:\n    - namespaceSelector:\n        matchLabels:\n          kubernetes.io/metadata.name: np-app\nEOF\n",
+   "k apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: allow-from-app\n  namespace: np-data\nspec:\n  podSelector:\n    matchLabels:\n      app: db\n  policyTypes: [Ingress]\n  ingress:\n  - from:\n    - namespaceSelector:\n        matchLabels:\n          kubernetes.io/metadata.name: np-app\n---\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: app-to-db\n  namespace: np-app\nspec:\n  podSelector: {}\n  policyTypes: [Egress]\n  egress:\n  - to:\n    - namespaceSelector:\n        matchLabels:\n          kubernetes.io/metadata.name: np-data\n      podSelector:\n        matchLabels:\n          app: db\n    ports:\n    - protocol: TCP\n      port: 80\nEOF\n",
    "wait_for 30 kubectl -n np-app exec client -- wget -qO- -T 2 http://db.np-data",
    "wait_for 30 bash -c '! kubectl -n np-batch exec client -- wget -qO- -T 2 http://db.np-data'"
   ]

@@ -19,12 +19,19 @@
    "command": "kubectl get node cka-control-plane -o jsonpath={.spec.taints[*].key}",
    "expect": "node-role\\.kubernetes\\.io/control-plane",
    "label": "the control-plane taint is still in place"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl exec deploy/cpprobe -n sched-cp -- wget -qO- -T 3 http://cpprobe",
+   "expect": "Welcome to nginx",
+   "label": "the Service answers"
   }
  ],
  "solution": {
   "controlplane": [
-   "k -n sched-cp apply -f - <<'YAML'\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: cpprobe\nspec:\n  replicas: 2\n  selector:\n    matchLabels:\n      app: cpprobe\n  template:\n    metadata:\n      labels:\n        app: cpprobe\n    spec:\n      nodeSelector:\n        node-role.kubernetes.io/control-plane: \"\"\n      tolerations:\n      - key: node-role.kubernetes.io/control-plane\n        operator: Exists\n        effect: NoSchedule\n      containers:\n      - name: probe\n        image: busybox:1.37\n        command: [\"sleep\", \"3600\"]\nYAML\n",
-   "k -n sched-cp rollout status deploy/cpprobe --timeout=90s"
+   "k -n sched-cp patch deploy cpprobe -p '{\"spec\":{\"template\":{\"spec\":{\"tolerations\":[{\"key\":\"node-role.kubernetes.io/control-plane\",\"operator\":\"Exists\",\"effect\":\"NoSchedule\"}]}}}}'\n",
+   "k -n sched-cp expose deploy cpprobe --port=80",
+   "k -n sched-cp rollout status deploy/cpprobe --timeout=120s"
   ]
  }
 }

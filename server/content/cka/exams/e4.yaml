@@ -1,0 +1,1363 @@
+exam: e4
+title: Hands-on mock exam 4
+minutes: 120
+tasks:
+  - id: t1
+    domain: troubleshooting
+    weight: 6
+    title: The report job that never fires
+    task: |
+      Namespace `e4-t1-batch` holds a CronJob named `report`. The team expects a new Job every minute, but
+      `kubectl get jobs` has been empty since the CronJob was created.
+
+      Make `report` create a Job every minute. Do not delete and recreate the CronJob.
+      Leave it in a state where at least one Job created by it has completed successfully.
+    setup:
+      controlplane: |
+        fresh_ns e4-t1-batch
+        k -n e4-t1-batch apply -f - <<'YAML'
+        apiVersion: batch/v1
+        kind: CronJob
+        metadata:
+          name: report
+        spec:
+          schedule: "15 3 * * *"
+          suspend: true
+          jobTemplate:
+            spec:
+              template:
+                spec:
+                  restartPolicy: Never
+                  containers:
+                    - name: report
+                      image: busybox:1.37
+                      command: ["sh", "-c", "echo report done"]
+        YAML
+    solution:
+      controlplane:
+        - k -n e4-t1-batch patch cronjob report -p '{"spec":{"suspend":false,"schedule":"*/1 * * * *"}}'
+        - 'for i in $(seq 1 45); do s=$(k -n e4-t1-batch get jobs -o jsonpath="{.items[*].status.succeeded}"); case "$s" in *1*) break;; esac; sleep 3; done'
+    checks:
+      - node: controlplane
+        command: kubectl -n e4-t1-batch get cronjob report -o jsonpath={.spec.suspend}
+        expect: '^false$'
+        label: CronJob is not suspended
+      - node: controlplane
+        command: kubectl -n e4-t1-batch get cronjob report -o jsonpath={.spec.schedule}
+        expect: '^(\*|\*/1) \* \* \* \*$'
+        label: schedule fires every minute
+      - node: controlplane
+        command: kubectl -n e4-t1-batch get jobs -o jsonpath={.items[*].status.succeeded}
+        expect: '\b1\b'
+        label: a Job of the CronJob has succeeded
+        points: 2
+    explain: |
+      Two independent faults: `spec.suspend: true` and a schedule that only fires at 03:15 daily. Either one alone
+      keeps the Job list empty. `k -n e4-t1-batch get cronjob report` shows SUSPEND and SCHEDULE side by side.
+      Patch both (`k patch cronjob report -p '{"spec":{"suspend":false,"schedule":"*/1 * * * *"}}'`) and wait up to a
+      minute for the first Job. Checking only the suspend flag is the common miss.
+
+  - id: t2
+    domain: troubleshooting
+    weight: 6
+    title: Service answers nobody on port 80
+    task: |
+      In namespace `e4-t2-web`, Deployment `site` (2 replicas) is fronted by Service `site` on port 80. From the
+      Pod `client` in the same namespace, `wget -qO- http://site` hangs and then fails.
+
+      Repair the setup so that `wget -qO- http://site` run inside Pod `client` returns the nginx welcome page.
+      Service `site` must keep serving port 80.
+    setup:
+      controlplane: |
+        fresh_ns e4-t2-web
+        k -n e4-t2-web apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: site
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: site
+          template:
+            metadata:
+              labels:
+                app: site
+            spec:
+              containers:
+                - name: nginx
+                  image: nginx:1.27-alpine
+                  ports:
+                    - name: http
+                      containerPort: 80
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: site
+        spec:
+          selector:
+            app: site
+          ports:
+            - name: web
+              port: 80
+              targetPort: web
+        ---
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: client
+        spec:
+          containers:
+            - name: client
+              image: busybox:1.37
+              command: ["sleep", "3600"]
+        YAML
+        wait_rollout e4-t2-web deploy/site
+        wait_pod e4-t2-web client
+    solution:
+      controlplane:
+        - k -n e4-t2-web patch svc site --type=json -p '[{"op":"replace","path":"/spec/ports/0/targetPort","value":"http"}]'
+    checks:
+      - node: controlplane
+        command: kubectl -n e4-t2-web get endpoints site -o jsonpath={.subsets[*].addresses[*].ip}
+        expect: '\d+\.\d+\.\d+\.\d+ \d+\.\d+\.\d+\.\d+'
+        label: Service has both Pod endpoints
+      - node: controlplane
+        command: kubectl exec client -n e4-t2-web -- wget -qO- -T 3 http://site
+        expect: 'Welcome to nginx'
+        label: client reaches the site through the Service
+        points: 2
+      - node: controlplane
+        command: kubectl -n e4-t2-web get svc site -o jsonpath={.spec.ports[*].port}
+        expect: '^80$'
+        label: Service still exposes port 80
+    explain: |
+      `k -n e4-t2-web get endpoints site` is empty: the Service's `targetPort: web` is a port NAME and the container
+      port is named `http`. Named targetPorts are resolved against the Pod's `containerPort.name`. Fix by pointing
+      the Service at `http` (or at 80), or by renaming the container port to `web`; any of them works.
+
+  - id: t3
+    domain: troubleshooting
+    weight: 6
+    title: Cruncher keeps restarting
+    task: |
+      Deployment `cruncher` in namespace `e4-t3-mem` (1 replica) never becomes ready; its Pod restarts again and
+      again. The workload really needs to load a 60 MB blob into its in-memory scratch volume at start.
+
+      1. Find out why the container is being killed and write the termination reason (one word, exactly as
+         Kubernetes reports it) into `/opt/answers/e4-t3-reason.txt` on controlplane.
+      2. Fix the Deployment so it becomes ready and stays running without restarts. Keep the memory limit
+         below 257Mi and do not change the command or the volume.
+    setup:
+      controlplane: |
+        fresh_ns e4-t3-mem
+        rm -f /opt/answers/e4-t3-reason.txt
+        k -n e4-t3-mem apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: cruncher
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: cruncher
+          template:
+            metadata:
+              labels:
+                app: cruncher
+            spec:
+              containers:
+                - name: cruncher
+                  image: busybox:1.37
+                  command: ["sh", "-c", "dd if=/dev/zero of=/scratch/blob bs=1M count=60 && echo loaded && sleep 3600"]
+                  resources:
+                    requests:
+                      memory: 32Mi
+                    limits:
+                      memory: 48Mi
+                  volumeMounts:
+                    - name: scratch
+                      mountPath: /scratch
+              volumes:
+                - name: scratch
+                  emptyDir:
+                    medium: Memory
+        YAML
+    solution:
+      controlplane:
+        - echo OOMKilled > /opt/answers/e4-t3-reason.txt
+        - k -n e4-t3-mem patch deploy cruncher --type=json -p '[{"op":"replace","path":"/spec/template/spec/containers/0/resources/limits/memory","value":"160Mi"}]'
+        - k -n e4-t3-mem rollout status deploy/cruncher --timeout=90s
+    checks:
+      - node: controlplane
+        command: cat /opt/answers/e4-t3-reason.txt
+        expect: '^OOMKilled\s*$'
+        label: reason file says OOMKilled
+      - node: controlplane
+        command: kubectl -n e4-t3-mem get deploy cruncher -o jsonpath={.status.readyReplicas}
+        expect: '^1$'
+        label: Deployment is ready
+      - node: controlplane
+        command: kubectl -n e4-t3-mem get deploy cruncher -o jsonpath={.spec.template.spec.containers[0].resources.limits.memory}
+        expect: '^(9[6-9]|1\d\d|2[0-4]\d|25[0-6])Mi$'
+        label: memory limit between 96Mi and 256Mi
+      - node: controlplane
+        command: kubectl -n e4-t3-mem get pods -l app=cruncher -o jsonpath={.items[*].status.containerStatuses[0].restartCount}
+        expect: '^0$'
+        label: running Pod has not restarted
+    explain: |
+      `k -n e4-t3-mem describe pod` shows Last State Terminated, Reason OOMKilled, exit code 137. A `medium: Memory`
+      emptyDir counts against the container's memory limit, so 60 MB of data does not fit in 48Mi. Raise
+      `resources.limits.memory` (96Mi to 256Mi all work; remember requests must not exceed the limit). Do not shrink
+      the blob or drop the volume: the task forbids it.
+
+  - id: t4
+    domain: troubleshooting
+    weight: 6
+    title: Frontend blocked from the api
+    task: |
+      Namespace `e4-t4-shop` runs Deployment `api` (Service `api`, port 8080) and two client Pods: `frontend`
+      (label `role=frontend`) and `intruder` (label `role=other`). A NetworkPolicy named `api-ingress` was added
+      to protect the api, and now the frontend cannot reach it either.
+
+      Fix things so `frontend` can reach `http://api:8080/hostname` while `intruder` still cannot.
+      Keep a NetworkPolicy in place; do not delete `api-ingress` and leave the api open to everyone.
+    setup:
+      controlplane: |
+        fresh_ns e4-t4-shop
+        k -n e4-t4-shop apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: api
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: api
+          template:
+            metadata:
+              labels:
+                app: api
+            spec:
+              containers:
+                - name: api
+                  image: registry.k8s.io/e2e-test-images/agnhost:2.53
+                  args: ["netexec", "--http-port=8080"]
+                  ports:
+                    - containerPort: 8080
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: api
+        spec:
+          selector:
+            app: api
+          ports:
+            - port: 8080
+              targetPort: 8080
+        ---
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: frontend
+          labels:
+            role: frontend
+        spec:
+          containers:
+            - name: c
+              image: busybox:1.37
+              command: ["sleep", "3600"]
+        ---
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: intruder
+          labels:
+            role: other
+        spec:
+          containers:
+            - name: c
+              image: busybox:1.37
+              command: ["sleep", "3600"]
+        ---
+        apiVersion: networking.k8s.io/v1
+        kind: NetworkPolicy
+        metadata:
+          name: api-ingress
+        spec:
+          podSelector:
+            matchLabels:
+              app: api
+          policyTypes: ["Ingress"]
+          ingress:
+            - from:
+                - podSelector:
+                    matchLabels:
+                      role: frontend
+              ports:
+                - protocol: TCP
+                  port: 80
+        YAML
+        wait_rollout e4-t4-shop deploy/api
+        wait_pod e4-t4-shop frontend
+        wait_pod e4-t4-shop intruder
+    solution:
+      controlplane:
+        - k -n e4-t4-shop patch networkpolicy api-ingress --type=json -p '[{"op":"replace","path":"/spec/ingress/0/ports/0/port","value":8080}]'
+    checks:
+      - node: controlplane
+        command: kubectl exec frontend -n e4-t4-shop -- wget -qO- -T 3 http://api:8080/hostname
+        expect: '^api-'
+        label: frontend reaches the api
+        points: 2
+      - node: controlplane
+        command: kubectl exec intruder -n e4-t4-shop -- wget -qO- -T 3 http://api:8080/hostname
+        expect: '^api-'
+        absent: true
+        label: intruder is still blocked
+      - node: controlplane
+        command: kubectl -n e4-t4-shop get networkpolicy -o name
+        expect: 'networkpolicy'
+        label: a NetworkPolicy still exists
+    explain: |
+      The policy allows the right source but the wrong destination port: it lists 80, while the api container listens
+      on 8080 (NetworkPolicy ports refer to the Pod's port, after the Service translation). Change
+      `ingress[0].ports[0].port` to 8080. Deleting the policy would let `intruder` in and fail the guard check.
+
+  - id: t5
+    domain: troubleshooting
+    weight: 6
+    title: Ledger Pods stuck before start
+    task: |
+      Deployment `ledger` (2 replicas) in namespace `e4-t5-vault` has Pods that never start. `kubectl get pods`
+      lists them with a status that is neither Pending nor CrashLoopBackOff.
+
+      Get both replicas Running and Ready. The Secret `ledger-db` is the only source of credentials for the app;
+      the application manifests may be changed, but do not delete the Secret.
+    setup:
+      controlplane: |
+        fresh_ns e4-t5-vault
+        k -n e4-t5-vault create secret generic ledger-db --from-literal=username=ledger --from-literal=pass=s3cret
+        k -n e4-t5-vault apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: ledger
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: ledger
+          template:
+            metadata:
+              labels:
+                app: ledger
+            spec:
+              containers:
+                - name: ledger
+                  image: nginx:1.27-alpine
+                  env:
+                    - name: DB_USER
+                      valueFrom:
+                        secretKeyRef:
+                          name: ledger-db
+                          key: username
+                    - name: DB_PASSWORD
+                      valueFrom:
+                        secretKeyRef:
+                          name: ledger-db
+                          key: password
+        YAML
+    solution:
+      controlplane:
+        - k -n e4-t5-vault patch deploy ledger --type=json -p '[{"op":"replace","path":"/spec/template/spec/containers/0/env/1/valueFrom/secretKeyRef/key","value":"pass"}]'
+        - k -n e4-t5-vault rollout status deploy/ledger --timeout=90s
+    checks:
+      - node: controlplane
+        command: kubectl -n e4-t5-vault get deploy ledger -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both replicas ready
+        points: 2
+      - node: controlplane
+        command: kubectl -n e4-t5-vault get pods -l app=ledger -o jsonpath={.items[*].status.phase}
+        expect: '^Running( Running)*$'
+        label: all ledger Pods Running
+      - node: controlplane
+        command: kubectl -n e4-t5-vault get secret ledger-db -o jsonpath={.data.username}
+        expect: '^bGVkZ2Vy$'
+        label: Secret ledger-db still exists
+    explain: |
+      `k -n e4-t5-vault describe pod` shows `CreateContainerConfigError: couldn't find key password in Secret
+      e4-t5-vault/ledger-db`. The Secret holds `username` and `pass`. Either point `DB_PASSWORD` at key `pass`, or add a
+      `password` key to the Secret (`k patch secret` or recreate it with both keys). Existing Pods retry on their own
+      once the key exists; a changed Deployment triggers a rollout.
+
+  - id: t6
+    domain: cluster
+    weight: 6
+    title: Portal config through Kustomize
+    task: |
+      Directory `/opt/e4-t6/app` on controlplane contains a Kustomize base with `deployment.yaml` (Deployment
+      `portal`, which mounts a ConfigMap named `portal-config` as a volume) and a `kustomization.yaml`
+      that lists only the Deployment. The ConfigMap does not exist yet.
+
+      Edit `/opt/e4-t6/app/kustomization.yaml` and deploy with Kustomize into namespace `e4-t6-kust` so that:
+      - a ConfigMap `portal-config` is generated from the literal `GREETING=hello exam` (Kustomize adds its
+        hash suffix and updates the Deployment reference);
+      - the Deployment runs 2 replicas;
+      - everything is created by `kubectl apply -k /opt/e4-t6/app` (no hand-made objects).
+    setup:
+      controlplane: |
+        fresh_ns e4-t6-kust
+        rm -rf /opt/e4-t6
+        mkdir -p /opt/e4-t6/app
+        cat > /opt/e4-t6/app/deployment.yaml <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: portal
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: portal
+          template:
+            metadata:
+              labels:
+                app: portal
+            spec:
+              containers:
+                - name: portal
+                  image: nginx:1.27-alpine
+                  volumeMounts:
+                    - name: cfg
+                      mountPath: /etc/portal
+              volumes:
+                - name: cfg
+                  configMap:
+                    name: portal-config
+        YAML
+        cat > /opt/e4-t6/app/kustomization.yaml <<'YAML'
+        resources:
+          - deployment.yaml
+        YAML
+    solution:
+      controlplane:
+        - |
+          cat >> /opt/e4-t6/app/kustomization.yaml <<'YAML'
+          namespace: e4-t6-kust
+          replicas:
+            - name: portal
+              count: 2
+          configMapGenerator:
+            - name: portal-config
+              literals:
+                - GREETING=hello exam
+          YAML
+        - k apply -k /opt/e4-t6/app
+        - k -n e4-t6-kust rollout status deploy/portal --timeout=90s
+    checks:
+      - node: controlplane
+        command: kubectl -n e4-t6-kust get configmap -o jsonpath={.items[*].metadata.name}
+        expect: 'portal-config-[a-z0-9]{10}'
+        label: hashed ConfigMap exists
+      - node: controlplane
+        command: kubectl -n e4-t6-kust get deploy portal -o jsonpath={.spec.template.spec.volumes[0].configMap.name}
+        expect: '^portal-config-[a-z0-9]{10}$'
+        label: Deployment references the hashed name
+        points: 2
+      - node: controlplane
+        command: kubectl -n e4-t6-kust get configmap -o jsonpath={.items[*].data.GREETING}
+        expect: 'hello exam'
+        label: ConfigMap holds GREETING
+      - node: controlplane
+        command: kubectl -n e4-t6-kust get deploy portal -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: two replicas ready
+    explain: |
+      Add `namespace: e4-t6-kust`, `replicas: [{name: portal, count: 2}]` and a `configMapGenerator` with
+      `literals: [GREETING=hello exam]` to the kustomization, preview with `k kustomize /opt/e4-t6/app`, then
+      `k apply -k /opt/e4-t6/app`. The generator appends a content hash and rewrites the volume reference in the
+      Deployment; a hand-made `portal-config` would leave the Pod stuck in ContainerCreating.
+
+  - id: t7
+    domain: cluster
+    weight: 6
+    title: Render the webapp chart to a file
+    task: |
+      On controlplane, use the local chart `/opt/charts/webapp`. The file `/opt/e4-t7/values.yaml` already sets
+      the replica count and the Service settings for the `edge` release.
+
+      1. Render the chart (do not install it) with release name `edge`, namespace `e4-t7-helm`, the values file
+         above and the extra override `image.tag=1.28-alpine`. Save the rendered manifests to
+         `/opt/answers/e4-t7-rendered.yaml`.
+      2. Create the objects from that file in namespace `e4-t7-helm`.
+    setup:
+      controlplane: |
+        fresh_ns e4-t7-helm
+        rm -rf /opt/e4-t7
+        rm -f /opt/answers/e4-t7-rendered.yaml
+        mkdir -p /opt/e4-t7
+        cat > /opt/e4-t7/values.yaml <<'YAML'
+        replicaCount: 3
+        service:
+          type: NodePort
+          port: 8081
+        YAML
+    solution:
+      controlplane:
+        - helm template edge /opt/charts/webapp --namespace e4-t7-helm -f /opt/e4-t7/values.yaml --set image.tag=1.28-alpine > /opt/answers/e4-t7-rendered.yaml
+        - k apply -n e4-t7-helm -f /opt/answers/e4-t7-rendered.yaml
+        - k -n e4-t7-helm wait --for=condition=Available deploy --all --timeout=90s
+    checks:
+      - node: controlplane
+        command: 'grep -c "replicas: 3" /opt/answers/e4-t7-rendered.yaml'
+        expect: '^[1-9]'
+        label: rendered file has 3 replicas
+      - node: controlplane
+        command: grep -c "1.28-alpine" /opt/answers/e4-t7-rendered.yaml
+        expect: '^[1-9]'
+        label: rendered file uses the 1.28-alpine tag
+      - node: controlplane
+        command: kubectl -n e4-t7-helm get svc -o jsonpath={.items[*].spec.type}
+        expect: 'NodePort'
+        label: NodePort Service created from the file
+      - node: controlplane
+        command: kubectl -n e4-t7-helm get deploy -o jsonpath={.items[*].status.readyReplicas}
+        expect: '^3$'
+        label: Deployment has 3 ready replicas
+        points: 2
+    explain: |
+      `helm template edge /opt/charts/webapp -n e4-t7-helm -f /opt/e4-t7/values.yaml --set image.tag=1.28-alpine >
+      /opt/answers/e4-t7-rendered.yaml`, then `k apply -n e4-t7-helm -f` on that file. `--set` wins over `-f`, and
+      `helm template` only prints manifests, so `helm list` stays empty. Inspect the chart with `helm show values`
+      if you do not remember the keys.
+
+  - id: t8
+    domain: cluster
+    weight: 6
+    title: Inspect and restore an etcd snapshot
+    task: |
+      A snapshot of the cluster's etcd was saved to `/opt/e4-t8/cluster.db` on controlplane.
+
+      1. Write the snapshot status in table format to `/opt/answers/e4-t8-status.txt`.
+      2. Write only the number of keys in the snapshot to `/opt/answers/e4-t8-keys.txt`.
+      3. Restore the snapshot into the new data directory `/opt/e4-t8/restored`. Do not touch the running etcd.
+    setup:
+      controlplane: |
+        rm -rf /opt/e4-t8
+        mkdir -p /opt/e4-t8
+        rm -f /opt/answers/e4-t8-status.txt /opt/answers/e4-t8-keys.txt
+        ETCDCTL_API=3 etcdctl --endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/server.crt --key=/etc/kubernetes/pki/etcd/server.key snapshot save /opt/e4-t8/cluster.db
+    solution:
+      controlplane:
+        - etcdutl snapshot status /opt/e4-t8/cluster.db -w table > /opt/answers/e4-t8-status.txt
+        - etcdutl snapshot status /opt/e4-t8/cluster.db -w json | sed -E 's/.*"totalKey":([0-9]+).*/\1/' > /opt/answers/e4-t8-keys.txt
+        - etcdutl snapshot restore /opt/e4-t8/cluster.db --data-dir /opt/e4-t8/restored
+    checks:
+      - node: controlplane
+        command: cat /opt/answers/e4-t8-status.txt
+        expect: 'HASH\s*\|\s*REVISION\s*\|\s*TOTAL KEYS|"hash"'
+        label: status file is a table with HASH, REVISION, TOTAL KEYS
+      - node: controlplane
+        command: cat /opt/answers/e4-t8-status.txt
+        expect: '\|\s*[0-9a-f]{6,}\s*\|\s*\d+\s*\|\s*\d+\s*\||"revision":\s*\d+'
+        label: status file holds the snapshot's values
+      - node: controlplane
+        command: cat /opt/answers/e4-t8-keys.txt
+        expect: '^[1-9]\d{2,}\s*$'
+        label: key count written as a bare number
+      - node: controlplane
+        command: ls /opt/e4-t8/restored/member/snap
+        expect: '^db$'
+        label: snapshot restored into /opt/e4-t8/restored
+        points: 2
+    explain: |
+      `etcdutl snapshot status /opt/e4-t8/cluster.db -w table` prints HASH, REVISION, TOTAL KEYS, TOTAL SIZE; the
+      third column is the key count. Restore with `etcdutl snapshot restore /opt/e4-t8/cluster.db --data-dir
+      /opt/e4-t8/restored`; no flags for the live cluster are needed because the data directory is new. Offline
+      commands use `etcdutl` (no endpoint, no certificates); `etcdctl snapshot status` is deprecated.
+
+  - id: t9
+    domain: cluster
+    weight: 7
+    title: Monitor role built by aggregation
+    task: |
+      The ClusterRole `e4-t9-monitor` already exists, but it has no rules of its own: it is an aggregated role.
+      ServiceAccount `watcher` lives in namespace `e4-t9-rbac`.
+
+      1. Create ClusterRole `e4-t9-read-pods` (get, list, watch on pods) and ClusterRole `e4-t9-read-nodes`
+         (get, list on nodes) so that both become part of `e4-t9-monitor` automatically.
+      2. Grant `e4-t9-monitor` to ServiceAccount `watcher` cluster-wide with a ClusterRoleBinding named
+         `e4-t9-monitor-binding`.
+      The watcher must not gain any other permission.
+    setup:
+      controlplane: |
+        fresh_ns e4-t9-rbac
+        k delete clusterrolebinding e4-t9-monitor-binding --ignore-not-found
+        k delete clusterrole e4-t9-monitor e4-t9-read-pods e4-t9-read-nodes --ignore-not-found
+        k -n e4-t9-rbac create serviceaccount watcher
+        k apply -f - <<'YAML'
+        apiVersion: rbac.authorization.k8s.io/v1
+        kind: ClusterRole
+        metadata:
+          name: e4-t9-monitor
+        aggregationRule:
+          clusterRoleSelectors:
+            - matchLabels:
+                e4-t9.example.com/aggregate-to-monitor: "true"
+        rules: []
+        YAML
+    solution:
+      controlplane:
+        - |
+          k apply -f - <<'YAML'
+          apiVersion: rbac.authorization.k8s.io/v1
+          kind: ClusterRole
+          metadata:
+            name: e4-t9-read-pods
+            labels:
+              e4-t9.example.com/aggregate-to-monitor: "true"
+          rules:
+            - apiGroups: [""]
+              resources: ["pods"]
+              verbs: ["get", "list", "watch"]
+          ---
+          apiVersion: rbac.authorization.k8s.io/v1
+          kind: ClusterRole
+          metadata:
+            name: e4-t9-read-nodes
+            labels:
+              e4-t9.example.com/aggregate-to-monitor: "true"
+          rules:
+            - apiGroups: [""]
+              resources: ["nodes"]
+              verbs: ["get", "list"]
+          YAML
+        - k create clusterrolebinding e4-t9-monitor-binding --clusterrole=e4-t9-monitor --serviceaccount=e4-t9-rbac:watcher
+        - sleep 5
+    checks:
+      - node: controlplane
+        command: kubectl get clusterrole e4-t9-monitor -o jsonpath={.rules[*].resources}
+        expect: 'pods'
+        label: monitor role has aggregated the pods rule
+      - node: controlplane
+        command: kubectl auth can-i list pods --all-namespaces --as system:serviceaccount:e4-t9-rbac:watcher
+        expect: '^yes$'
+        label: watcher can list pods in all namespaces
+      - node: controlplane
+        command: kubectl auth can-i get nodes --as system:serviceaccount:e4-t9-rbac:watcher
+        expect: '^yes$'
+        label: watcher can get nodes
+      - node: controlplane
+        command: kubectl auth can-i delete pods -n e4-t9-rbac --as system:serviceaccount:e4-t9-rbac:watcher
+        expect: '^no$'
+        label: watcher cannot delete pods
+      - node: controlplane
+        command: kubectl auth can-i get secrets --all-namespaces --as system:serviceaccount:e4-t9-rbac:watcher
+        expect: '^no$'
+        label: watcher cannot read secrets
+    explain: |
+      `k get clusterrole e4-t9-monitor -o yaml` shows the `aggregationRule` selector
+      `e4-t9.example.com/aggregate-to-monitor: "true"`. Any ClusterRole carrying that label has its rules merged into
+      the monitor role by the controller; do not write rules into the aggregated role by hand (they are overwritten).
+      Then `k create clusterrolebinding e4-t9-monitor-binding --clusterrole=e4-t9-monitor
+      --serviceaccount=e4-t9-rbac:watcher`. Verify with `k auth can-i ... --as system:serviceaccount:...`.
+
+  - id: t10
+    domain: networking
+    weight: 5
+    title: One Gateway, two hostnames
+    task: |
+      Namespace `e4-t10-gw` contains Deployments and Services `blue-svc` and `green-svc` (both port 80). The
+      GatewayClass is `traefik`; plain HTTP listeners use port 8000.
+
+      1. Create Gateway `edge` in `e4-t10-gw` with two HTTP listeners on port 8000: listener `blue` for hostname
+         `blue.exam.test` and listener `green` for hostname `green.exam.test`. Routes may only attach from the
+         same namespace.
+      2. Create HTTPRoute `blue-route` (attached only to listener `blue`, backend `blue-svc` port 80) and
+         HTTPRoute `green-route` (attached only to listener `green`, backend `green-svc` port 80), each with its
+         listener's hostname.
+    setup:
+      controlplane: |
+        fresh_ns e4-t10-gw
+        k -n e4-t10-gw create deployment blue --image=nginx:1.27-alpine --port=80
+        k -n e4-t10-gw create deployment green --image=httpd:2.4-alpine --port=80
+        k -n e4-t10-gw expose deployment blue --name=blue-svc --port=80
+        k -n e4-t10-gw expose deployment green --name=green-svc --port=80
+    solution:
+      controlplane:
+        - |
+          k -n e4-t10-gw apply -f - <<'YAML'
+          apiVersion: gateway.networking.k8s.io/v1
+          kind: Gateway
+          metadata:
+            name: edge
+          spec:
+            gatewayClassName: traefik
+            listeners:
+              - name: blue
+                port: 8000
+                protocol: HTTP
+                hostname: blue.exam.test
+                allowedRoutes:
+                  namespaces:
+                    from: Same
+              - name: green
+                port: 8000
+                protocol: HTTP
+                hostname: green.exam.test
+                allowedRoutes:
+                  namespaces:
+                    from: Same
+          ---
+          apiVersion: gateway.networking.k8s.io/v1
+          kind: HTTPRoute
+          metadata:
+            name: blue-route
+          spec:
+            parentRefs:
+              - name: edge
+                sectionName: blue
+            hostnames: ["blue.exam.test"]
+            rules:
+              - backendRefs:
+                  - name: blue-svc
+                    port: 80
+          ---
+          apiVersion: gateway.networking.k8s.io/v1
+          kind: HTTPRoute
+          metadata:
+            name: green-route
+          spec:
+            parentRefs:
+              - name: edge
+                sectionName: green
+            hostnames: ["green.exam.test"]
+            rules:
+              - backendRefs:
+                  - name: green-svc
+                    port: 80
+          YAML
+        - sleep 10
+    checks:
+      - node: controlplane
+        command: kubectl -n e4-t10-gw get gateway edge -o jsonpath={.spec.listeners[*].hostname}
+        expect: 'blue\.exam\.test.*green\.exam\.test|green\.exam\.test.*blue\.exam\.test'
+        label: Gateway has both hostnames
+      - node: controlplane
+        command: kubectl -n e4-t10-gw get gateway edge -o jsonpath={.spec.listeners[*].port}
+        expect: '^8000 8000$'
+        label: both listeners use port 8000
+      - node: controlplane
+        command: kubectl -n e4-t10-gw get gateway edge -o jsonpath='{.status.listeners[?(@.name=="blue")].attachedRoutes}'
+        expect: '^1$'
+        label: one route attached to listener blue
+      - node: controlplane
+        command: kubectl -n e4-t10-gw get gateway edge -o jsonpath='{.status.listeners[?(@.name=="green")].attachedRoutes}'
+        expect: '^1$'
+        label: one route attached to listener green
+      - node: controlplane
+        command: kubectl -n e4-t10-gw get httproute -o jsonpath='{.items[*].status.parents[*].conditions[?(@.type=="Accepted")].status}'
+        expect: '^True True$'
+        label: both routes accepted by the Gateway
+        points: 2
+    explain: |
+      Two listeners on the same port are fine as long as their hostnames differ. Each HTTPRoute uses
+      `parentRefs: [{name: edge, sectionName: <listener>}]` so it binds to one listener only; check
+      `k -n e4-t10-gw describe gateway edge` for `AttachedRoutes` and the route's `status.parents` for Accepted=True.
+      Without `sectionName` a route would attach to both listeners.
+
+  - id: t11
+    domain: networking
+    weight: 5
+    title: Database open to one team only
+    task: |
+      Namespace `e4-t11-data` runs Deployment `db` (label `app=db`, listening on 8080, Service `db`).
+      Namespace `e4-t11-apps` has Pods `web` (label `role=web`) and `batch` (label `role=batch`); namespace
+      `e4-t11-other` has a Pod `web` that also carries `role=web`.
+
+      Create NetworkPolicy `db-ingress` in `e4-t11-data` so that the db Pods accept TCP 8080 only from Pods
+      labelled `role=web` that live in namespace `e4-t11-apps`. Every other source must be denied.
+      A Pod labelled `role=web` in any other namespace must not get through.
+    setup:
+      controlplane: |
+        fresh_ns e4-t11-data e4-t11-apps e4-t11-other
+        k label ns e4-t11-apps team=apps
+        k label ns e4-t11-other team=other
+        k -n e4-t11-data apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: db
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: db
+          template:
+            metadata:
+              labels:
+                app: db
+            spec:
+              containers:
+                - name: db
+                  image: registry.k8s.io/e2e-test-images/agnhost:2.53
+                  args: ["netexec", "--http-port=8080"]
+                  ports:
+                    - containerPort: 8080
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: db
+        spec:
+          selector:
+            app: db
+          ports:
+            - port: 8080
+              targetPort: 8080
+        YAML
+        k -n e4-t11-apps run web --image=busybox:1.37 --labels=role=web -- sleep 3600
+        k -n e4-t11-apps run batch --image=busybox:1.37 --labels=role=batch -- sleep 3600
+        k -n e4-t11-other run web --image=busybox:1.37 --labels=role=web -- sleep 3600
+        wait_rollout e4-t11-data deploy/db
+        wait_pod e4-t11-apps web
+        wait_pod e4-t11-apps batch
+        wait_pod e4-t11-other web
+    solution:
+      controlplane:
+        - |
+          k -n e4-t11-data apply -f - <<'YAML'
+          apiVersion: networking.k8s.io/v1
+          kind: NetworkPolicy
+          metadata:
+            name: db-ingress
+          spec:
+            podSelector:
+              matchLabels:
+                app: db
+            policyTypes: ["Ingress"]
+            ingress:
+              - from:
+                  - namespaceSelector:
+                      matchLabels:
+                        kubernetes.io/metadata.name: e4-t11-apps
+                    podSelector:
+                      matchLabels:
+                        role: web
+                ports:
+                  - protocol: TCP
+                    port: 8080
+          YAML
+    checks:
+      - node: controlplane
+        command: kubectl exec web -n e4-t11-apps -- wget -qO- -T 3 http://db.e4-t11-data:8080/hostname
+        expect: '^db-'
+        label: web in e4-t11-apps reaches the db
+      - node: controlplane
+        command: kubectl exec batch -n e4-t11-apps -- wget -qO- -T 3 http://db.e4-t11-data:8080/hostname
+        expect: '^db-'
+        absent: true
+        label: batch in e4-t11-apps is denied
+      - node: controlplane
+        command: kubectl exec web -n e4-t11-other -- wget -qO- -T 3 http://db.e4-t11-data:8080/hostname
+        expect: '^db-'
+        absent: true
+        label: web in e4-t11-other is denied
+      - node: controlplane
+        command: kubectl -n e4-t11-data get networkpolicy db-ingress -o jsonpath={.spec.policyTypes[*]}
+        expect: 'Ingress'
+        label: policy db-ingress exists and covers Ingress
+    explain: |
+      Put `namespaceSelector` and `podSelector` in the SAME `from` entry (one list item with both keys) to require
+      both. Two separate entries would be an OR and would also admit `batch` and every Pod in the apps namespace.
+      Select the namespace with `team: apps` or with the automatic label `kubernetes.io/metadata.name`.
+
+  - id: t12
+    domain: networking
+    weight: 5
+    title: Stable DNS names for the kv Pods
+    task: |
+      In namespace `e4-t12-dns`, StatefulSet `kv` (3 replicas) was created with `serviceName: kv-hl`. Pod `probe`
+      is available for tests. Nothing can resolve `kv-1.kv-hl.e4-t12-dns.svc.cluster.local`.
+
+      1. Make each kv Pod resolvable by its own name under Service `kv-hl` (for example
+         `kv-1.kv-hl.e4-t12-dns.svc.cluster.local`) and keep the Service port 6379.
+      2. Write the fully qualified DNS name of Pod `kv-2` into `/opt/answers/e4-t12-fqdn.txt`.
+      Do not delete the StatefulSet or its Pods.
+    setup:
+      controlplane: |
+        fresh_ns e4-t12-dns
+        rm -f /opt/answers/e4-t12-fqdn.txt
+        k -n e4-t12-dns apply -f - <<'YAML'
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: kv-hl
+        spec:
+          selector:
+            app: kv
+          ports:
+            - port: 6379
+              targetPort: 6379
+        ---
+        apiVersion: apps/v1
+        kind: StatefulSet
+        metadata:
+          name: kv
+        spec:
+          serviceName: kv-hl
+          replicas: 3
+          podManagementPolicy: Parallel
+          selector:
+            matchLabels:
+              app: kv
+          template:
+            metadata:
+              labels:
+                app: kv
+            spec:
+              containers:
+                - name: redis
+                  image: redis:7-alpine
+                  ports:
+                    - containerPort: 6379
+        ---
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: probe
+        spec:
+          containers:
+            - name: probe
+              image: busybox:1.37
+              command: ["sleep", "3600"]
+        YAML
+        k -n e4-t12-dns rollout status sts/kv --timeout=50s
+        wait_pod e4-t12-dns probe
+    solution:
+      controlplane:
+        - k -n e4-t12-dns delete svc kv-hl
+        - |
+          k -n e4-t12-dns apply -f - <<'YAML'
+          apiVersion: v1
+          kind: Service
+          metadata:
+            name: kv-hl
+          spec:
+            clusterIP: None
+            selector:
+              app: kv
+            ports:
+              - port: 6379
+                targetPort: 6379
+          YAML
+        - echo kv-2.kv-hl.e4-t12-dns.svc.cluster.local > /opt/answers/e4-t12-fqdn.txt
+        - sleep 5
+    checks:
+      - node: controlplane
+        command: kubectl -n e4-t12-dns get svc kv-hl -o jsonpath={.spec.clusterIP}
+        expect: '^None$'
+        label: Service kv-hl is headless
+      - node: controlplane
+        command: kubectl exec probe -n e4-t12-dns -- nslookup kv-1.kv-hl.e4-t12-dns.svc.cluster.local
+        expect: 'Name:\s+kv-1\.kv-hl\.e4-t12-dns\.svc\.cluster\.local'
+        label: kv-1 resolves from the probe Pod
+        points: 2
+      - node: controlplane
+        command: kubectl -n e4-t12-dns get svc kv-hl -o jsonpath={.spec.ports[0].port}
+        expect: '^6379$'
+        label: Service keeps port 6379
+      - node: controlplane
+        command: cat /opt/answers/e4-t12-fqdn.txt
+        expect: '^kv-2\.kv-hl\.e4-t12-dns\.svc\.cluster\.local\.?\s*$'
+        label: FQDN of kv-2 written
+    explain: |
+      Per-Pod DNS records exist only for a headless Service (`clusterIP: None`) whose name equals the StatefulSet's
+      `serviceName`. `spec.clusterIP` is immutable, so delete and recreate the Service (the Pods stay). The name
+      pattern is `<pod>.<service>.<namespace>.svc.cluster.local`. Test with `k exec probe -- nslookup ...`.
+
+  - id: t13
+    domain: networking
+    weight: 5
+    title: Ingress with exact status path and fallback
+    task: |
+      Namespace `e4-t13-ing` has Services `main-svc`, `status-svc` and `fallback-svc` (all port 80). Create an
+      Ingress named `site` there, class `traefik`, for host `site.exam.test`:
+      - path `/status` must match exactly (not `/status/x`) and go to `status-svc`;
+      - every other path under the host (prefix `/`) goes to `main-svc`;
+      - requests that match no rule at all go to `fallback-svc` (the Ingress default backend).
+    setup:
+      controlplane: |
+        fresh_ns e4-t13-ing
+        k -n e4-t13-ing create deployment main --image=nginx:1.27-alpine --port=80
+        k -n e4-t13-ing create deployment status --image=nginx:1.28-alpine --port=80
+        k -n e4-t13-ing create deployment fallback --image=httpd:2.4-alpine --port=80
+        k -n e4-t13-ing expose deployment main --name=main-svc --port=80
+        k -n e4-t13-ing expose deployment status --name=status-svc --port=80
+        k -n e4-t13-ing expose deployment fallback --name=fallback-svc --port=80
+    solution:
+      controlplane:
+        - |
+          k -n e4-t13-ing apply -f - <<'YAML'
+          apiVersion: networking.k8s.io/v1
+          kind: Ingress
+          metadata:
+            name: site
+          spec:
+            ingressClassName: traefik
+            defaultBackend:
+              service:
+                name: fallback-svc
+                port:
+                  number: 80
+            rules:
+              - host: site.exam.test
+                http:
+                  paths:
+                    - path: /status
+                      pathType: Exact
+                      backend:
+                        service:
+                          name: status-svc
+                          port:
+                            number: 80
+                    - path: /
+                      pathType: Prefix
+                      backend:
+                        service:
+                          name: main-svc
+                          port:
+                            number: 80
+          YAML
+    checks:
+      - node: controlplane
+        command: kubectl -n e4-t13-ing get ingress site -o jsonpath={.spec.ingressClassName}
+        expect: '^traefik$'
+        label: Ingress uses class traefik
+      - node: controlplane
+        command: kubectl -n e4-t13-ing get ingress site -o jsonpath={.spec.defaultBackend.service.name}
+        expect: '^fallback-svc$'
+        label: default backend is fallback-svc
+      - node: controlplane
+        command: kubectl -n e4-t13-ing get ingress site -o jsonpath='{.spec.rules[*].http.paths[?(@.path=="/status")].pathType}'
+        expect: '^Exact$'
+        label: /status is an Exact path
+      - node: controlplane
+        command: kubectl -n e4-t13-ing get ingress site -o jsonpath='{.spec.rules[*].http.paths[?(@.path=="/status")].backend.service.name}'
+        expect: '^status-svc$'
+        label: /status goes to status-svc
+      - node: controlplane
+        command: kubectl -n e4-t13-ing get ingress site -o jsonpath='{.spec.rules[*].http.paths[?(@.path=="/")].backend.service.name}'
+        expect: '^main-svc$'
+        label: / goes to main-svc
+    explain: |
+      `k create ingress site --class=traefik --default-backend=fallback-svc:80
+      --rule="site.exam.test/status=status-svc:80" --rule="site.exam.test/*=main-svc:80"` is a quick start; the `=`
+      rule form yields Prefix, so switch `/status` to `pathType: Exact` afterwards (the generated trailing-`*` rule
+      is the Prefix one). `spec.defaultBackend` sits beside `rules`, not inside it.
+
+  - id: t14
+    domain: workloads
+    weight: 8
+    title: Grow the web StatefulSet and stage a rollout
+    task: |
+      Namespace `e4-t14-sts` runs StatefulSet `web` (2 replicas, container `web`, image `nginx:1.27-alpine`) behind
+      the headless Service `web`. Its update strategy currently never replaces Pods on its own.
+
+      Change it so that:
+      - the StatefulSet has 4 replicas;
+      - it uses the `RollingUpdate` strategy with a partition of 2;
+      - the image is `nginx:1.28-alpine`, but only the Pods with ordinal 2 and higher end up on the new image.
+      Pods `web-0` and `web-1` must keep running `nginx:1.27-alpine` without being deleted.
+    setup:
+      controlplane: |
+        fresh_ns e4-t14-sts
+        k -n e4-t14-sts apply -f - <<'YAML'
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: web
+        spec:
+          clusterIP: None
+          selector:
+            app: web
+          ports:
+            - port: 80
+        ---
+        apiVersion: apps/v1
+        kind: StatefulSet
+        metadata:
+          name: web
+        spec:
+          serviceName: web
+          replicas: 2
+          podManagementPolicy: Parallel
+          updateStrategy:
+            type: OnDelete
+          selector:
+            matchLabels:
+              app: web
+          template:
+            metadata:
+              labels:
+                app: web
+            spec:
+              containers:
+                - name: web
+                  image: nginx:1.27-alpine
+        YAML
+        k -n e4-t14-sts rollout status sts/web --timeout=50s
+        k -n e4-t14-sts annotate pod web-0 web-1 exam/marker=keep
+    solution:
+      controlplane:
+        - k -n e4-t14-sts scale sts web --replicas=4
+        - k -n e4-t14-sts patch sts web -p '{"spec":{"updateStrategy":{"type":"RollingUpdate","rollingUpdate":{"partition":2}}}}'
+        - k -n e4-t14-sts set image sts/web web=nginx:1.28-alpine
+        - k -n e4-t14-sts wait --for=jsonpath='{.status.readyReplicas}'=4 sts/web --timeout=90s
+    checks:
+      - node: controlplane
+        command: kubectl -n e4-t14-sts get sts web -o jsonpath={.spec.replicas}
+        expect: '^4$'
+        label: 4 replicas requested
+      - node: controlplane
+        command: kubectl -n e4-t14-sts get sts web -o jsonpath={.spec.updateStrategy.type}/{.spec.updateStrategy.rollingUpdate.partition}
+        expect: '^RollingUpdate/2$'
+        label: RollingUpdate with partition 2
+        points: 2
+      - node: controlplane
+        command: kubectl -n e4-t14-sts get pods web-2 web-3 -o jsonpath={.items[*].spec.containers[0].image}
+        expect: '^nginx:1\.28-alpine nginx:1\.28-alpine$'
+        label: web-2 and web-3 run nginx 1.28
+      - node: controlplane
+        command: kubectl -n e4-t14-sts get pods web-0 web-1 -o jsonpath={.items[*].spec.containers[0].image}
+        expect: '^nginx:1\.27-alpine nginx:1\.27-alpine$'
+        label: web-0 and web-1 stay on nginx 1.27
+      - node: controlplane
+        command: kubectl -n e4-t14-sts get pods web-0 web-1 -o jsonpath={.items[*].metadata.annotations.exam/marker}
+        expect: '^keep keep$'
+        label: web-0 and web-1 were not replaced
+    explain: |
+      `k scale sts web --replicas=4`, then patch `spec.updateStrategy` to `{type: RollingUpdate, rollingUpdate:
+      {partition: 2}}` and `k set image sts/web web=nginx:1.28-alpine`. With a partition, only ordinals greater than
+      or equal to it are updated; lower ordinals stay on the old revision. Under `OnDelete` nothing is replaced
+      until you delete Pods by hand, which the task forbids.
+
+  - id: t15
+    domain: workloads
+    weight: 7
+    title: Default resources through a LimitRange
+    task: |
+      Namespace `e4-t15-quota` runs Deployment `worker` (2 replicas, nginx) with no resource requests or limits.
+
+      Make every container in this namespace get these defaults when it declares none: requests cpu `100m` and
+      memory `64Mi`, limits cpu `200m` and memory `128Mi`. Use a LimitRange named `defaults`.
+      Then make sure the running `worker` Pods carry those values (without editing the Deployment's resources
+      yourself).
+    setup:
+      controlplane: |
+        fresh_ns e4-t15-quota
+        k -n e4-t15-quota create deployment worker --image=nginx:1.27-alpine --replicas=2
+        wait_rollout e4-t15-quota deploy/worker
+    solution:
+      controlplane:
+        - |
+          k -n e4-t15-quota apply -f - <<'YAML'
+          apiVersion: v1
+          kind: LimitRange
+          metadata:
+            name: defaults
+          spec:
+            limits:
+              - type: Container
+                default:
+                  cpu: 200m
+                  memory: 128Mi
+                defaultRequest:
+                  cpu: 100m
+                  memory: 64Mi
+          YAML
+        - k -n e4-t15-quota rollout restart deploy/worker
+        - k -n e4-t15-quota rollout status deploy/worker --timeout=90s
+    checks:
+      - node: controlplane
+        command: kubectl -n e4-t15-quota get limitrange defaults -o jsonpath={.spec.limits[0].type}/{.spec.limits[0].default.memory}/{.spec.limits[0].defaultRequest.cpu}
+        expect: '^Container/128Mi/100m$'
+        label: LimitRange defaults has the right values
+      - node: controlplane
+        command: kubectl -n e4-t15-quota get pods -l app=worker -o jsonpath={.items[*].spec.containers[0].resources.limits.memory}
+        expect: '^128Mi( 128Mi)*$'
+        label: worker Pods carry the memory limit
+        points: 2
+      - node: controlplane
+        command: kubectl -n e4-t15-quota get pods -l app=worker -o jsonpath={.items[*].spec.containers[0].resources.requests.cpu}
+        expect: '^100m( 100m)*$'
+        label: worker Pods carry the cpu request
+      - node: controlplane
+        command: kubectl -n e4-t15-quota get deploy worker -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: worker still has 2 ready replicas
+    explain: |
+      A LimitRange only affects Pods admitted after it exists, so the running Pods stay unchanged until they are
+      recreated: `k -n e4-t15-quota rollout restart deploy/worker`. The Deployment's own template stays without
+      resources; the defaults are written onto each Pod at admission. Verify with
+      `k get pod -o jsonpath='{.items[0].spec.containers[0].resources}'`.
+
+  - id: t16
+    domain: storage
+    weight: 5
+    title: Single-writer claim for the ledger
+    task: |
+      In namespace `e4-t16-rwop` create:
+      - PersistentVolumeClaim `ledger-data`, 500Mi, default StorageClass, access mode that allows only ONE Pod in
+        the whole cluster to use it at a time (not merely one node);
+      - Pod `writer` (image `busybox:1.37`) that mounts the claim at `/data`, writes the text `saved` to
+        `/data/state.txt` on start and then stays running (`sleep 3600`).
+      The claim must end up Bound and the Pod Running.
+    setup:
+      controlplane: |
+        fresh_ns e4-t16-rwop
+    solution:
+      controlplane:
+        - |
+          k -n e4-t16-rwop apply -f - <<'YAML'
+          apiVersion: v1
+          kind: PersistentVolumeClaim
+          metadata:
+            name: ledger-data
+          spec:
+            accessModes: ["ReadWriteOncePod"]
+            resources:
+              requests:
+                storage: 500Mi
+          ---
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: writer
+          spec:
+            containers:
+              - name: writer
+                image: busybox:1.37
+                command: ["sh", "-c", "echo saved > /data/state.txt && sleep 3600"]
+                volumeMounts:
+                  - name: data
+                    mountPath: /data
+            volumes:
+              - name: data
+                persistentVolumeClaim:
+                  claimName: ledger-data
+          YAML
+        - k -n e4-t16-rwop wait --for=condition=Ready pod/writer --timeout=60s
+    checks:
+      - node: controlplane
+        command: kubectl -n e4-t16-rwop get pvc ledger-data -o jsonpath={.spec.accessModes[*]}
+        expect: '^ReadWriteOncePod$'
+        label: claim uses ReadWriteOncePod
+      - node: controlplane
+        command: kubectl -n e4-t16-rwop get pvc ledger-data -o jsonpath={.spec.resources.requests.storage}/{.status.phase}
+        expect: '^500Mi/Bound$'
+        label: claim is 500Mi and Bound
+        points: 2
+      - node: controlplane
+        command: kubectl exec writer -n e4-t16-rwop -- cat /data/state.txt
+        expect: '^saved$'
+        label: writer stored its file on the volume
+    explain: |
+      `ReadWriteOncePod` restricts a claim to a single Pod, unlike ReadWriteOnce which allows many Pods on one node.
+      The default class `standard` binds only when the first Pod using the claim is scheduled
+      (WaitForFirstConsumer), so the PVC stays Pending until `writer` exists; that is expected.
+
+  - id: t17
+    domain: storage
+    weight: 5
+    title: Shelf StatefulSet with its own disks
+    task: |
+      In namespace `e4-t17-vct`, the headless Service `shelf` already exists. Create StatefulSet `shelf` with
+      2 replicas of `nginx:1.27-alpine` using that Service. Each Pod must get its own PersistentVolumeClaim
+      from a volumeClaimTemplate named `data` (300Mi, ReadWriteOnce, default StorageClass) mounted at
+      `/usr/share/nginx/html`.
+
+      On start, each Pod must write its own hostname into `/usr/share/nginx/html/index.html` and then run
+      nginx in the foreground. Both Pods must end up Ready.
+    setup:
+      controlplane: |
+        fresh_ns e4-t17-vct
+        k -n e4-t17-vct apply -f - <<'YAML'
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: shelf
+        spec:
+          clusterIP: None
+          selector:
+            app: shelf
+          ports:
+            - port: 80
+        YAML
+    solution:
+      controlplane:
+        - |
+          k -n e4-t17-vct apply -f - <<'YAML'
+          apiVersion: apps/v1
+          kind: StatefulSet
+          metadata:
+            name: shelf
+          spec:
+            serviceName: shelf
+            replicas: 2
+            podManagementPolicy: Parallel
+            selector:
+              matchLabels:
+                app: shelf
+            template:
+              metadata:
+                labels:
+                  app: shelf
+              spec:
+                containers:
+                  - name: nginx
+                    image: nginx:1.27-alpine
+                    command: ["sh", "-c", "hostname > /usr/share/nginx/html/index.html && exec nginx -g 'daemon off;'"]
+                    volumeMounts:
+                      - name: data
+                        mountPath: /usr/share/nginx/html
+            volumeClaimTemplates:
+              - metadata:
+                  name: data
+                spec:
+                  accessModes: ["ReadWriteOnce"]
+                  resources:
+                    requests:
+                      storage: 300Mi
+          YAML
+        - k -n e4-t17-vct rollout status sts/shelf --timeout=90s
+    checks:
+      - node: controlplane
+        command: kubectl -n e4-t17-vct get sts shelf -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both shelf Pods ready
+      - node: controlplane
+        command: kubectl -n e4-t17-vct get sts shelf -o jsonpath={.spec.volumeClaimTemplates[0].metadata.name}/{.spec.volumeClaimTemplates[0].spec.resources.requests.storage}
+        expect: '^data/300Mi$'
+        label: claim template data requests 300Mi
+        points: 2
+      - node: controlplane
+        command: kubectl -n e4-t17-vct get pvc data-shelf-0 data-shelf-1 -o jsonpath={.items[*].status.phase}
+        expect: '^Bound Bound$'
+        label: one Bound claim per Pod
+      - node: controlplane
+        command: kubectl exec shelf-1 -n e4-t17-vct -- cat /usr/share/nginx/html/index.html
+        expect: '^shelf-1\s*$'
+        label: shelf-1 serves its own hostname
+    explain: |
+      `volumeClaimTemplates` creates one PVC per ordinal named `<template>-<sts>-<n>` (`data-shelf-0`,
+      `data-shelf-1`). Mount the template name in `volumeMounts`, not a separate `volumes` entry. The mounted empty
+      volume hides the image's default page, so the start command must write `index.html` before launching nginx
+      with `daemon off;`.

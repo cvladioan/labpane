@@ -13,11 +13,33 @@
    "command": "cat /opt/answers/kctl-nodes.txt",
    "expect": "^cka-worker \\d+\\.\\d+\\.\\d+\\.\\d+",
    "label": "the worker line has its IPv4 address"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n kctl-node get pods -l app=beacon -o jsonpath='{.items[*].spec.nodeName} {.items[*].status.phase}'",
+   "expect": "^cka-worker Running$",
+   "label": "the beacon Pod runs on the worker"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n kctl-node get deploy beacon -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name==\"NODE_IP\")].value}'",
+   "expect": "^\\d+\\.\\d+\\.\\d+\\.\\d+$",
+   "label": "NODE_IP holds an IPv4 address"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n kctl-node get deploy beacon -o jsonpath='{.spec.template.spec.containers[0].command}'",
+   "expect": "sleep",
+   "label": "beacon sleeps as asked"
   }
  ],
  "solution": {
   "controlplane": [
-   "k get nodes -o jsonpath='{range .items[*]}{.metadata.name} {.status.addresses[?(@.type==\"InternalIP\")].address}{\"\\n\"}{end}' > /opt/answers/kctl-nodes.txt"
+   "k get nodes -o jsonpath='{range .items[*]}{.metadata.name} {.status.addresses[?(@.type==\"InternalIP\")].address}{\"\\n\"}{end}' > /opt/answers/kctl-nodes.txt",
+   "k -n kctl-node create deployment beacon --image=busybox:1.37 --replicas=1 -- sleep 3600",
+   "k -n kctl-node patch deploy beacon -p '{\"spec\":{\"template\":{\"spec\":{\"nodeSelector\":{\"kubernetes.io/hostname\":\"cka-worker\"}}}}}'",
+   "IP=$(k get node cka-worker -o jsonpath='{.status.addresses[?(@.type==\"InternalIP\")].address}'); k -n kctl-node set env deploy/beacon NODE_IP=$IP",
+   "k -n kctl-node rollout status deploy/beacon --timeout=120s"
   ]
  }
 }

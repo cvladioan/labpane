@@ -1,0 +1,37 @@
+{
+ "id": "c02-controllers-lab18",
+ "source": "items/c02-controllers.yaml lab18",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl exec reader -n ctl-lab18 -- cat /data/daily.txt",
+   "expect": "^exported$",
+   "label": "the file written by the Job is visible in the reader Pod"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n ctl-lab18 get cronjob exporter -o jsonpath='{.spec.schedule} {.spec.concurrencyPolicy}'",
+   "expect": "^\\*/30 \\* \\* \\* \\* Forbid$",
+   "label": "schedule and concurrencyPolicy are right"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n ctl-lab18 get job exporter-now -o jsonpath='{.status.succeeded} {.metadata.ownerReferences[0].name}'",
+   "expect": "^1 exporter$",
+   "label": "exporter-now succeeded from the CronJob template"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n ctl-lab18 get cronjob exporter -o jsonpath={.spec.jobTemplate.spec.template.spec.containers[0]}",
+   "expect": "export-conf",
+   "label": "the container takes its file name from export-conf"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "kubectl apply -f - <<'EOF'\napiVersion: batch/v1\nkind: CronJob\nmetadata:\n  name: exporter\n  namespace: ctl-lab18\nspec:\n  schedule: \"*/30 * * * *\"\n  concurrencyPolicy: Forbid\n  jobTemplate:\n    spec:\n      template:\n        spec:\n          restartPolicy: Never\n          containers:\n          - name: export\n            image: busybox:1.37\n            command: [\"sh\", \"-c\", \"echo exported > /data/$FNAME\"]\n            env:\n            - name: FNAME\n              valueFrom:\n                configMapKeyRef:\n                  name: export-conf\n                  key: fname\n            volumeMounts:\n            - name: d\n              mountPath: /data\n          volumes:\n          - name: d\n            persistentVolumeClaim:\n              claimName: export-data\nEOF\n",
+   "kubectl -n ctl-lab18 create job exporter-now --from=cronjob/exporter",
+   "kubectl -n ctl-lab18 wait --for=condition=complete job/exporter-now --timeout=120s"
+  ]
+ }
+}

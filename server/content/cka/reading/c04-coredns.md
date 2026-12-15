@@ -2,6 +2,12 @@
 
 Pods and Service IPs change; names do not. Inside a cluster every Service gets a DNS name, and the program that answers those queries is **CoreDNS**. It runs as an ordinary Deployment called `coredns` in `kube-system` (two replicas by default), reached through a Service that is still named `kube-dns` for historical reasons. In this cluster that Service has the ClusterIP `10.96.0.10`, the tenth address of the Service CIDR `10.96.0.0/16`, and the cluster domain is `cluster.local`.
 
+```
+Pod (resolv.conf: nameserver 10.96.0.10) --> Service kube-dns --> CoreDNS Pods
+   cluster.local names  -> answered from the API (Services, EndpointSlices)
+   anything else        -> forwarded to the node's upstream resolver
+```
+
 The wiring is done by the kubelet, not by CoreDNS. When a Pod starts with the default policy, the kubelet writes `/etc/resolv.conf` into it: the `nameserver` is the kube-dns ClusterIP (the kubelet knows it from `clusterDNS` in `/var/lib/kubelet/config.yaml`), plus a search list and an `ndots` option. From then on every lookup in the container goes to CoreDNS. CoreDNS watches the API for Services, EndpointSlices and Pods and answers from that live data; everything outside the cluster domain is forwarded to the upstream resolver it inherited from the node.
 
 ### Which names exist
@@ -88,6 +94,14 @@ corp.example:53 {
     cache 30
     forward . 10.96.40.7
 }
+```
+
+Worked example: make `legacy-db.example.internal` resolve to 192.0.2.50 for every Pod. Add the `hosts` block above inside `.:53`, restart, and prove both halves still work:
+
+```bash
+k -n kube-system rollout restart deploy coredns && k -n kube-system rollout status deploy coredns
+k exec dnscheck -- nslookup legacy-db.example.internal            # the new record
+k exec dnscheck -- nslookup kubernetes.default.svc.cluster.local  # still fine: fallthrough did its job
 ```
 
 A syntax error in the Corefile makes new CoreDNS Pods crash (`Unknown directive` or a parse error in `kubectl logs`); running Pods keep the old config. So after every edit, check that the rollout finished and `kubectl logs -n kube-system -l k8s-app=kube-dns` shows no errors. Also remember that `loop` halts CoreDNS when the node's resolver points back at the Pod itself (typically 127.0.0.53); the fix is to forward to real upstream addresses.

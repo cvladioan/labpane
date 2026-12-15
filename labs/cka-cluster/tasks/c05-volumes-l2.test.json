@@ -4,27 +4,33 @@
  "checks": [
   {
    "node": "controlplane",
-   "command": "kubectl -n volmem get pod cache -o jsonpath={.spec.volumes[0].emptyDir.medium}",
-   "expect": "^Memory$",
-   "label": "the emptyDir medium is Memory"
+   "command": "kubectl -n volmem get pod cache -o jsonpath='{.spec.volumes[?(@.name==\"ramdisk\")].emptyDir.medium} {.spec.volumes[?(@.name==\"ramdisk\")].emptyDir.sizeLimit}'",
+   "expect": "^Memory 64Mi$",
+   "label": "ramdisk is a Memory emptyDir with sizeLimit 64Mi"
   },
   {
    "node": "controlplane",
-   "command": "kubectl -n volmem get pod cache -o jsonpath={.spec.volumes[0].emptyDir.sizeLimit}",
-   "expect": "^64Mi$",
-   "label": "the sizeLimit is 64Mi"
-  },
-  {
-   "node": "controlplane",
-   "command": "kubectl -n volmem exec cache -- cat /proc/mounts",
+   "command": "kubectl -n volmem exec cache -c main -- cat /proc/mounts",
    "expect": "tmpfs /cache tmpfs",
-   "label": "/cache is a tmpfs mount in the container"
+   "label": "/cache is a tmpfs mount in main"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n volmem exec cache -c main -- cat /etc/cache/limits.conf",
+   "expect": "^max=64$",
+   "label": "the ConfigMap key is mounted as a single file"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n volmem exec cache -c watcher -- cat /proc/mounts",
+   "expect": "tmpfs /watch tmpfs ro[ ,]",
+   "label": "watcher sees the same tmpfs read-only"
   }
  ],
  "solution": {
   "controlplane": [
-   "k apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: cache\n  namespace: volmem\nspec:\n  containers:\n  - name: main\n    image: busybox:1.37\n    command: [\"sleep\", \"3600\"]\n    volumeMounts:\n    - name: ramdisk\n      mountPath: /cache\n  volumes:\n  - name: ramdisk\n    emptyDir:\n      medium: Memory\n      sizeLimit: 64Mi\nEOF\n",
-   "wait_for 90 k -n volmem exec cache -- cat /proc/mounts"
+   "k apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: cache\n  namespace: volmem\nspec:\n  containers:\n  - name: main\n    image: busybox:1.37\n    command: [\"sleep\", \"3600\"]\n    volumeMounts:\n    - name: ramdisk\n      mountPath: /cache\n    - name: conf\n      mountPath: /etc/cache/limits.conf\n      subPath: limits.conf\n  - name: watcher\n    image: busybox:1.37\n    command: [\"sleep\", \"3600\"]\n    volumeMounts:\n    - name: ramdisk\n      mountPath: /watch\n      readOnly: true\n  volumes:\n  - name: ramdisk\n    emptyDir:\n      medium: Memory\n      sizeLimit: 64Mi\n  - name: conf\n    configMap:\n      name: cache-conf\nEOF\n",
+   "wait_for 90 k -n volmem exec cache -c main -- cat /etc/cache/limits.conf"
   ]
  }
 }

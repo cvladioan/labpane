@@ -4,7 +4,7 @@ The kube-scheduler watches for Pods whose `spec.nodeName` is empty. For each one
 
 If filtering leaves nothing, the Pod stays `Pending` and the scheduler writes a `FailedScheduling` event; it retries whenever the cluster changes (a label added, a taint removed, a Pod deleted). Placement is a decision taken once. Nothing here moves a Pod that is already running, which is why every rule below carries the words `IgnoredDuringExecution` or is a taint effect you choose deliberately.
 
-Two related fields. `spec.nodeName` set by hand skips the scheduler entirely (and with it the filters), so it is a debugging trick, not a placement tool. `spec.schedulerName` defaults to `default-scheduler`; a Pod that names another scheduler is ignored by the default one, and if that scheduler does not exist the Pod sits in `Pending` with no events at all. Extra schedulers are just more scheduler processes, configured with a `KubeSchedulerConfiguration` file; the exam wants you to recognise the field, not to build one.
+Two related fields. `spec.nodeName` set by hand skips the scheduler entirely (and with it the filters), so it is a debugging trick, not a placement tool. `spec.schedulerName` defaults to `default-scheduler`; a Pod that names another scheduler is ignored by the default one, and if that scheduler does not exist the Pod sits in `Pending` with no events at all. Extra schedulers are just more scheduler processes (or more profiles in one process), configured with a `KubeSchedulerConfiguration` file; see the section on a second scheduler below.
 
 ### Node labels, nodeName and nodeSelector
 
@@ -153,6 +153,23 @@ Warning  FailedScheduling  default-scheduler  0/2 nodes are available: 1 node(s)
 
 Phrases: `Insufficient cpu` / `Insufficient memory` (requests too big), `had untolerated taint {key: value}`, `didn't match Pod's node affinity/selector`, `didn't match pod anti-affinity rules`, `didn't match pod affinity rules`, `didn't match pod topology spread constraints`, `were unschedulable` (cordoned). The line after `preemption:` says whether evicting someone would help. `k get events -n NS --field-selector reason=FailedScheduling` lists them.
 
+### A second scheduler and scheduler profiles
+
+One kube-scheduler process can behave as several schedulers. Its `KubeSchedulerConfiguration` file has a `profiles` list, and every profile has its own `schedulerName` and its own plugin settings (say one profile that packs Pods tightly and another that spreads them). A Pod picks a profile with `spec.schedulerName`; without the field it gets `default-scheduler`. A "second scheduler" is therefore either one more profile in the same file or a separate scheduler process with another name.
+
+A separate process is an ordinary workload. You need a ConfigMap holding the configuration, a ServiceAccount, a Deployment that runs `kube-scheduler --config=/path` with the same image as the control plane's static Pod, and RBAC: bind the ServiceAccount to the ClusterRole `system:kube-scheduler` (and `system:volume-scheduler` if volumes are involved). With a single replica switch leader election off.
+
+```yaml
+apiVersion: kubescheduler.config.k8s.io/v1
+kind: KubeSchedulerConfiguration
+leaderElection:
+  leaderElect: false
+profiles:
+- schedulerName: lab-sched
+```
+
+Check the result in `kubectl describe pod`: the `Scheduled` event shows the scheduler's name in the `From` column. Two failures look alike. A Pod that names a scheduler which does not exist stays `Pending` with no events at all. A scheduler that is running but lacks RBAC does the same, and its logs say `forbidden`. Pods that name the default scheduler are never touched by the second one, so a broken extra scheduler harms only the Pods that chose it.
+
 ### Exam traps
 
 - A toleration does not pull a Pod to a node; it only removes a barrier.
@@ -161,6 +178,7 @@ Phrases: `Insufficient cpu` / `Insufficient memory` (requests too big), `had unt
 - `matchLabels` in a Pod affinity selects other Pods' labels, not node labels, and the `topologyKey` must be a node label.
 - Required anti-affinity with more replicas than nodes leaves Pods Pending forever; use `preferred`.
 - `schedulerName` and `nodeName` cannot be changed on an existing Pod; delete and recreate it.
+- A running second scheduler that gets no Pod usually lacks the `system:kube-scheduler` binding; read its logs.
 - A label change on a node never moves running Pods.
 - A tainted control plane still counts as a spread domain unless you tolerate it or use `nodeTaintsPolicy: Honor`.
 

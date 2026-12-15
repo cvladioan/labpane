@@ -80,6 +80,8 @@ helm install blog /opt/charts/webapp --dry-run               # render and simula
 helm rollback blog 2 -n web        # go back to revision 2
 ```
 
+To read an older revision, add `--revision N` to `helm get values` or `helm get manifest`. If an upgrade is killed halfway, the last revision stays in `pending-upgrade` and every later upgrade fails with "another operation is in progress": roll back to the last `deployed` revision to clear it.
+
 A rollback does not rewind time: it creates a **new** revision that reuses the manifest and values of the old one. If you are at revision 4 and roll back to 2, history shows revision 5 with the description `Rollback to 2`. Without a revision number, `helm rollback` goes to the previous revision. `helm get values` answers "what did someone override?", `helm get manifest` answers "what is really deployed?", and `helm template` answers "what would this produce?" without touching the cluster.
 
 ### Kustomize bases, overlays and apply -k

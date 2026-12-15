@@ -184,6 +184,7 @@ items:
     explain: '`wget -qO- -T 3 URL` gives up after three seconds and prints "download timed out".'
 
   # ---------- Level 2: apply ----------
+
   - id: b1
     type: order
     level: 2
@@ -707,6 +708,7 @@ items:
     explain: With zero replicas the `kube-dns` Service has no endpoints and every lookup times out.
 
   # ---------- Level 3: read and build ----------
+
   - id: c1
     type: mcq
     level: 3
@@ -1267,6 +1269,55 @@ items:
     explain: Each symptom has one owner; fix that owner rather than the object that merely shows the symptom.
 
   # ---------- Level 4: troubleshoot ----------
+
+  - id: e1
+    type: mcq
+    level: 3
+    shape: diagnose
+    concept: front-door
+    read: When the front door fails
+    prompt: |
+      Requests through the Traefik entry point for host `shop.example.test` return `404 page not found` for `/` and `/cart`. `kubectl get pods -n shop` shows every Pod Ready. What does the 404 tell you first?
+    options:
+      - No rule matched the host and path, so look at the rule, not the Pods
+      - A rule matched but its backend Service has no Ready endpoints at all
+      - The application returned 404 because its Pods are crashing in a loop
+      - A NetworkPolicy dropped the packets between Traefik and the Pods
+    answer: 0
+    notes:
+      - ''
+      - That symptom is a 503 from the controller, not a 404.
+      - Crashing Pods would not be Ready, and a crash looks like a 502 or 503.
+      - A dropped packet times out; it does not return a clean 404.
+    explain: A 404 from the controller means routing found no matching rule (host, path, class or Gateway attachment). A matching rule with a bad backend gives 502 or 503.
+
+  - id: e2
+    type: short
+    level: 3
+    shape: recall
+    concept: front-door
+    read: When the front door fails
+    prompt: |
+      An HTTPRoute lists a `backendRefs` name that does not exist as a Service. Which condition type under `status.parents[].conditions` reports `False` for this? Answer with the condition type.
+    kind: text
+    answer:
+      - ResolvedRefs
+    explain: "`ResolvedRefs` is False with reason `BackendNotFound` when a backend reference cannot be resolved. `Accepted` is about the attachment to the Gateway."
+
+  - id: e3
+    type: short
+    level: 3
+    shape: build
+    concept: front-door
+    read: When the front door fails
+    prompt: |
+      Ingress `site` in namespace `shop` answers 503. Write the one command that shows its rules together with the backend Services and their endpoints.
+    kind: kubectl
+    answer:
+      - kubectl describe ingress site -n shop
+      - kubectl describe ing site -n shop
+    explain: "`describe ingress` lists each rule with its backend and flags a missing Service, such as `<error: services \"x\" not found>`."
+
   - id: d1
     level: 4
     shape: diagnose
@@ -1471,6 +1522,7 @@ items:
     explain: A hostNetwork Pod with plain ClusterFirst falls back to the node's resolver. ClusterFirstWithHostNet restores the cluster resolver.
 
   # ---------- Lab tasks ----------
+
   - id: lab1
     type: lab
     level: 4
@@ -1873,8 +1925,10 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Namespace `nw-find` runs three small applications, each behind a Service of the same name: `billing`, `orders` and `shipping`. Exactly one Service has no working backends.
-      Find it, using a test Pod or the endpoint objects, and write only its name into `/opt/answers/nw-find.txt` on this node. Do not change anything in the namespace.
+      Namespace `nw-find` runs three small applications, each behind a Service of the same name: `billing`, `orders` and `shipping`. Exactly one Service has no working backends. The Pod `tester` in the namespace is available for name tests.
+
+      1. Find the broken Service and write only its name into `/opt/answers/nw-find.txt` on this node.
+      2. Repair it so that `http://orders` answers from `tester`. Do not edit or recreate any Deployment, and do not touch the two healthy Services.
     setup:
       controlplane: |
         fresh_ns nw-find
@@ -1889,6 +1943,8 @@ items:
         wait_rollout nw-find deploy/billing
         wait_rollout nw-find deploy/shipping
         wait_rollout nw-find deploy/order
+        k -n nw-find run tester --image=busybox:1.37 --command -- sleep 7200
+        wait_pod nw-find tester
     solution:
       controlplane:
         - |
@@ -1897,20 +1953,30 @@ items:
             [ -z "$n" ] && echo "$s" > /opt/answers/nw-find.txt
           done
           true
+        - k -n nw-find patch svc orders -p '{"spec":{"selector":{"app":"order"}}}'
+        - wait_for 60 kubectl -n nw-find exec tester -- wget -qO- -T 3 http://orders
     checks:
       - node: controlplane
         command: cat /opt/answers/nw-find.txt
         expect: '^orders$'
         label: the answer file names the broken Service
       - node: controlplane
-        command: kubectl -n nw-find get svc orders -o jsonpath={.spec.selector.app}
-        expect: '^orders$'
-        label: nothing was changed
+        command: kubectl -n nw-find exec tester -- wget -qO- -T 3 http://orders
+        expect: 'Welcome to nginx'
+        label: orders answers from the test Pod
+      - node: controlplane
+        command: kubectl -n nw-find get deploy order -o jsonpath={.spec.template.metadata.labels.app}
+        expect: '^order$'
+        label: the Deployment was not changed
+      - node: controlplane
+        command: kubectl -n nw-find get svc billing shipping -o jsonpath='{.items[*].spec.selector.app}'
+        expect: '^billing shipping$'
+        label: the healthy Services were left alone
     hints:
       - 'Try `kubectl get endpointslices -n nw-find` and look for an empty ENDPOINTS column.'
-      - Or run `wget -T 3` against each Service name from a busybox Pod.
-      - Only one Service has a selector that no Pod label matches.
-    explain: The Service `orders` selects `app=orders`, but the Deployment is `order`, so its Pods carry `app=order`. Three layers of checking (Pods, endpoints, name test) point at it.
+      - Or run `wget -T 3` against each Service name from the `tester` Pod.
+      - 'Compare the Service selector with `kubectl get pods -n nw-find --show-labels`; the Deployment name and the Service name differ by one letter.'
+    explain: The Service `orders` selects `app=orders`, but the Deployment is `order`, so its Pods carry `app=order`. Changing the Service selector, not the workload, repairs it, and the name test from inside proves the result.
 
   - id: lab8
     type: lab
@@ -1985,8 +2051,10 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      The application in namespace `nw-name-a` reads its backend address from the ConfigMap `client-cfg` (key `BACKEND`, now `http://data`). The backend is the Service `data` in namespace `nw-name-b`, and the short name does not resolve from `nw-name-a`.
-      Change `BACKEND` to the shortest name that works across namespaces, with the `http://` prefix (for example `http://name.namespace`). Do not move the Service.
+      The Deployment `client` in namespace `nw-name-a` reads its backend address from the ConfigMap `client-cfg` (key `BACKEND`, now `http://data`) and logs `backend ok` or `backend failed` every few seconds. The backend is the Service `data` in namespace `nw-name-b`, and the short name does not resolve from `nw-name-a`.
+
+      1. Change `BACKEND` to the shortest name that works across namespaces, with the `http://` prefix. Do not move the Service.
+      2. Make the running `client` Pod pick up the change; its newest log line must read `backend ok`.
     setup:
       controlplane: |
         fresh_ns nw-name-a nw-name-b
@@ -1994,25 +2062,62 @@ items:
         k -n nw-name-b expose deployment data --port=80
         wait_rollout nw-name-b deploy/data
         k -n nw-name-a create configmap client-cfg --from-literal=BACKEND=http://data
-        k -n nw-name-a run client --image=busybox:1.37 --command -- sleep 7200
-        wait_pod nw-name-a client
+        k -n nw-name-a apply -f - <<'EOF2'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: client
+        spec:
+          replicas: 1
+          selector:
+            matchLabels: {app: client}
+          template:
+            metadata:
+              labels: {app: client}
+            spec:
+              containers:
+              - name: caller
+                image: busybox:1.37
+                env:
+                - name: BACKEND
+                  valueFrom:
+                    configMapKeyRef:
+                      name: client-cfg
+                      key: BACKEND
+                command: ["sh", "-c"]
+                args:
+                - |
+                  while true; do
+                    if wget -q -T 2 -O /dev/null "$BACKEND"; then echo "backend ok"; else echo "backend failed"; fi
+                    sleep 3
+                  done
+        EOF2
+        wait_rollout nw-name-a deploy/client
+        wait_for 40 sh -c "k -n nw-name-a logs deploy/client --tail=1 | grep -q failed"
     solution:
       controlplane:
         - k -n nw-name-a patch configmap client-cfg -p '{"data":{"BACKEND":"http://data.nw-name-b"}}'
+        - k -n nw-name-a rollout restart deploy/client
+        - wait_rollout nw-name-a deploy/client
+        - wait_for 40 sh -c "k -n nw-name-a logs deploy/client --tail=1 | grep -q ok"
     checks:
       - node: controlplane
         command: kubectl -n nw-name-a get configmap client-cfg -o jsonpath={.data.BACKEND}
         expect: '^http://data\.nw-name-b(\.svc(\.cluster\.local)?)?/?$'
         label: BACKEND names the Service in nw-name-b
       - node: controlplane
-        command: kubectl -n nw-name-a exec client -- wget -qO- -T 3 http://data.nw-name-b
-        expect: 'Welcome to nginx'
-        label: the cross-namespace name resolves from nw-name-a
+        command: kubectl -n nw-name-a logs deploy/client --tail=1
+        expect: '^backend ok$'
+        label: the running client reaches the backend
+      - node: controlplane
+        command: kubectl -n nw-name-b get svc data -o jsonpath={.spec.ports[0].port}
+        expect: '^80$'
+        label: the Service was not moved
     hints:
       - The search path of a Pod starts with its own namespace.
-      - Add the namespace of the Service to the name.
       - The shortest form is `service.namespace`.
-    explain: From another namespace `data` is not found. `data.nw-name-b` is expanded with `svc.cluster.local` by the search path.
+      - Environment variables are read at container start; restart the Deployment after changing the ConfigMap.
+    explain: From another namespace `data` is not found. `data.nw-name-b` is expanded with `svc.cluster.local` by the search path. The container only sees the new value after a restart.
 
   - id: lab10
     type: lab
@@ -2209,54 +2314,6 @@ items:
       - The container listens on 8080; set `targetPort` accordingly.
     explain: "Two faults hide behind each other. The selector `app=ech0` matched nothing; once corrected, `targetPort: 80` pointed at a port where agnhost does not listen."
 
-  - id: e1
-    type: mcq
-    level: 3
-    shape: diagnose
-    concept: front-door
-    read: When the front door fails
-    prompt: |
-      Requests through the Traefik entry point for host `shop.example.test` return `404 page not found` for `/` and `/cart`. `kubectl get pods -n shop` shows every Pod Ready. What does the 404 tell you first?
-    options:
-      - No rule matched the host and path, so look at the rule, not the Pods
-      - A rule matched but its backend Service has no Ready endpoints at all
-      - The application returned 404 because its Pods are crashing in a loop
-      - A NetworkPolicy dropped the packets between Traefik and the Pods
-    answer: 0
-    notes:
-      - ''
-      - That symptom is a 503 from the controller, not a 404.
-      - Crashing Pods would not be Ready, and a crash looks like a 502 or 503.
-      - A dropped packet times out; it does not return a clean 404.
-    explain: A 404 from the controller means routing found no matching rule (host, path, class or Gateway attachment). A matching rule with a bad backend gives 502 or 503.
-
-  - id: e2
-    type: short
-    level: 3
-    shape: recall
-    concept: front-door
-    read: When the front door fails
-    prompt: |
-      An HTTPRoute lists a `backendRefs` name that does not exist as a Service. Which condition type under `status.parents[].conditions` reports `False` for this? Answer with the condition type.
-    kind: text
-    answer:
-      - ResolvedRefs
-    explain: "`ResolvedRefs` is False with reason `BackendNotFound` when a backend reference cannot be resolved. `Accepted` is about the attachment to the Gateway."
-
-  - id: e3
-    type: short
-    level: 3
-    shape: build
-    concept: front-door
-    read: When the front door fails
-    prompt: |
-      Ingress `site` in namespace `shop` answers 503. Write the one command that shows its rules together with the backend Services and their endpoints.
-    kind: kubectl
-    answer:
-      - kubectl describe ingress site -n shop
-      - kubectl describe ing site -n shop
-    explain: "`describe ingress` lists each rule with its backend and flags a missing Service, such as `<error: services \"x\" not found>`."
-
   - id: lab13
     type: lab
     level: 4
@@ -2266,13 +2323,16 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      In namespace `nw-gw`, the HTTPRoute `shopfront` is attached to Gateway `edge` and should send host `shop.gw.test` to the Service `shop-web` on port 80. The route reports that it cannot resolve its backend and requests fail.
-      Repair the HTTPRoute so that it points at the existing Service. Do not change the Service or the Deployment.
+      In namespace `nw-gw`, the HTTPRoute `shopfront` is attached to Gateway `edge` and should send host `shop.gw.test` to the Service `shop-web` on its Service port. Requests through the route fail, and the route reports problems with its backend.
+
+      1. Repair the HTTPRoute so that its backend is the existing Service on the port the Service really exposes. There is more than one fault in the route. Do not change the Service or the Deployment.
+      2. Write the Service port you used to `/opt/answers/nw-gw-port.txt`.
     setup:
       controlplane: |
+        rm -f /opt/answers/nw-gw-port.txt
         fresh_ns nw-gw
         k -n nw-gw create deployment shop-web --image=nginx:1.27-alpine
-        k -n nw-gw expose deployment shop-web --port=80
+        k -n nw-gw expose deployment shop-web --port=8080 --target-port=80
         wait_rollout nw-gw deploy/shop-web
         k -n nw-gw apply -f - <<'EOF2'
         apiVersion: gateway.networking.k8s.io/v1
@@ -2302,7 +2362,8 @@ items:
         EOF2
     solution:
       controlplane:
-        - k -n nw-gw patch httproute shopfront --type=json -p '[{"op":"replace","path":"/spec/rules/0/backendRefs/0/name","value":"shop-web"}]'
+        - k -n nw-gw patch httproute shopfront --type=json -p '[{"op":"replace","path":"/spec/rules/0/backendRefs/0/name","value":"shop-web"},{"op":"replace","path":"/spec/rules/0/backendRefs/0/port","value":8080}]'
+        - echo 8080 > /opt/answers/nw-gw-port.txt
     checks:
       - node: controlplane
         command: kubectl -n nw-gw get httproute shopfront -o jsonpath={.spec.rules[0].backendRefs[0].name}
@@ -2310,14 +2371,162 @@ items:
         label: the route points at Service shop-web
       - node: controlplane
         command: kubectl -n nw-gw get httproute shopfront -o jsonpath={.spec.rules[0].backendRefs[0].port}
-        expect: '^80$'
-        label: the backend port is 80
+        expect: '^8080$'
+        label: the backend port is the Service port
       - node: controlplane
-        command: kubectl -n nw-gw get svc shop-web -o jsonpath={.spec.selector.app}
-        expect: '^shop-web$'
+        command: cat /opt/answers/nw-gw-port.txt
+        expect: '^8080$'
+        label: the port is in the answer file
+      - node: controlplane
+        command: kubectl -n nw-gw get svc shop-web -o jsonpath={.spec.ports[0].port}
+        expect: '^8080$'
         label: the Service is unchanged
     hints:
       - Look at the route's status conditions with `get httproute shopfront -o yaml`.
-      - ResolvedRefs is False because the backend name matches no Service in the namespace.
-      - Compare `backendRefs[0].name` with `kubectl get svc -n nw-gw`.
-    explain: The backend name was misspelled (`shopweb`), so the controller could not resolve the Service and had nothing to send traffic to. Correcting the name resolves the reference.
+      - 'Compare `backendRefs[0].name` and `port` with `kubectl get svc -n nw-gw`.'
+      - A backendRef names the Service port (not the container port), so read it from the Service.
+    explain: The backend name was misspelled (`shopweb`) and the port was the container port, not the Service port 8080. A backendRef must match an existing Service and one of its ports, or the reference cannot be resolved.
+
+  - id: lab14
+    type: lab
+    level: 4
+    shape: diagnose
+    concept: front-door
+    read: When the front door fails
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `nw-door`, Ingress `site` (class `traefik`, host `site.nw.test`) should publish the Service `site` in front of Deployment `site` (2 replicas of nginx). A request through the Traefik entry point with that Host header fails, and the Pod `client` exists for testing.
+
+      1. Make this command print the nginx welcome page: `wget -qO- -T 3 --header "Host: site.nw.test" http://traefik.traefik.svc/` run inside `client`.
+      2. There is more than one fault, in two different objects. Do not edit or recreate the Deployment, and keep the host and the class of the Ingress.
+    setup:
+      controlplane: |
+        fresh_ns nw-door
+        k -n nw-door create deployment site --image=nginx:1.27-alpine --replicas=2
+        wait_rollout nw-door deploy/site
+        k -n nw-door run client --image=busybox:1.37 --command -- sleep 7200
+        k -n nw-door apply -f - <<'EOF2'
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: site
+        spec:
+          selector:
+            app: sites
+          ports:
+          - port: 80
+            targetPort: 80
+        ---
+        apiVersion: networking.k8s.io/v1
+        kind: Ingress
+        metadata:
+          name: site
+        spec:
+          ingressClassName: traefik
+          rules:
+          - host: site.nw.test
+            http:
+              paths:
+              - path: /
+                pathType: Prefix
+                backend:
+                  service:
+                    name: site
+                    port:
+                      number: 8080
+        EOF2
+        wait_pod nw-door client
+    solution:
+      controlplane:
+        - k -n nw-door set selector svc site app=site
+        - k -n nw-door patch ingress site --type=json -p '[{"op":"replace","path":"/spec/rules/0/http/paths/0/backend/service/port/number","value":80}]'
+        - 'wait_for 60 kubectl -n nw-door exec client -- wget -qO- -T 3 --header "Host: site.nw.test" http://traefik.traefik.svc/'
+    checks:
+      - node: controlplane
+        command: 'kubectl -n nw-door exec client -- wget -qO- -T 3 --header "Host: site.nw.test" http://traefik.traefik.svc/'
+        expect: 'Welcome to nginx'
+        label: the entry point serves the site
+      - node: controlplane
+        command: kubectl -n nw-door get endpointslices -l kubernetes.io/service-name=site -o jsonpath={.items[*].endpoints[*].addresses[*]}
+        expect: '\d+\.\d+\.\d+\.\d+ \d+\.\d+\.\d+\.\d+'
+        label: the Service has two endpoints
+      - node: controlplane
+        command: kubectl -n nw-door get ingress site -o jsonpath={.spec.rules[0].host}
+        expect: '^site\.nw\.test$'
+        label: the host was kept
+      - node: controlplane
+        command: kubectl -n nw-door get deploy site -o jsonpath={.metadata.generation}
+        expect: '^1$'
+        label: the Deployment was not edited
+    hints:
+      - Start at the cheap end. `kubectl get endpointslices -n nw-door` shows whether the Service reaches any Pod.
+      - After the Service works, `kubectl describe ingress site -n nw-door` shows which Service port the rule points at.
+      - Compare the Ingress backend port with `kubectl get svc site -n nw-door`.
+    explain: Two layers were broken. The Service selected `app=sites`, so its slice was empty, and the Ingress pointed at port 8080 while the Service only exposes 80. Fixing the Service selector and the backend port number repairs the whole path; the request through Traefik proves both.
+
+  - id: lab15
+    type: lab
+    level: 4
+    shape: diagnose
+    concept: netpol-selectors
+    read: NetworkPolicy, the silent culprit
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      Namespace `nw-x-b` runs the Service `api` (nginx, port 80) behind the NetworkPolicy `api-in`. Pod `client` in namespace `nw-x-a` must fetch it, and today the request hangs.
+
+      1. Make `wget -qO- -T 3 http://api.nw-x-b` succeed from `client`.
+      2. Write the name of the label that decides who is let in to `/opt/answers/nw-x-label.txt` (key only).
+
+      Do not edit the policy, the Service or the Deployment.
+    setup:
+      controlplane: |
+        rm -f /opt/answers/nw-x-label.txt
+        fresh_ns nw-x-a nw-x-b
+        k -n nw-x-b create deployment api --image=nginx:1.27-alpine
+        k -n nw-x-b expose deployment api --port=80
+        wait_rollout nw-x-b deploy/api
+        k -n nw-x-b apply -f - <<'EOF2'
+        apiVersion: networking.k8s.io/v1
+        kind: NetworkPolicy
+        metadata:
+          name: api-in
+        spec:
+          podSelector:
+            matchLabels:
+              app: api
+          policyTypes: [Ingress]
+          ingress:
+          - from:
+            - namespaceSelector:
+                matchLabels:
+                  team: front
+            ports:
+            - port: 80
+        EOF2
+        k -n nw-x-a run client --image=busybox:1.37 --command -- sleep 7200
+        wait_pod nw-x-a client
+    solution:
+      controlplane:
+        - k label namespace nw-x-a team=front
+        - echo team > /opt/answers/nw-x-label.txt
+        - wait_for 60 kubectl -n nw-x-a exec client -- wget -qO- -T 3 http://api.nw-x-b
+    checks:
+      - node: controlplane
+        command: kubectl -n nw-x-a exec client -- wget -qO- -T 3 http://api.nw-x-b
+        expect: 'Welcome to nginx'
+        label: the API answers the client
+      - node: controlplane
+        command: cat /opt/answers/nw-x-label.txt
+        expect: '^team$'
+        label: the deciding label key is recorded
+      - node: controlplane
+        command: kubectl -n nw-x-b get networkpolicy api-in -o jsonpath={.spec.ingress[0].from[0].namespaceSelector.matchLabels.team}
+        expect: '^front$'
+        label: the policy was not changed
+    hints:
+      - The name resolves, so DNS is fine; a silent timeout points at a policy.
+      - '`kubectl describe netpol api-in -n nw-x-b` shows which namespaces are allowed.'
+      - Namespaces carry labels too; compare with `kubectl get ns --show-labels`.
+    explain: The policy admits only namespaces labelled `team=front`, and `nw-x-a` has no such label, so packets are dropped silently. Labelling the client's namespace satisfies the rule without touching the policy.

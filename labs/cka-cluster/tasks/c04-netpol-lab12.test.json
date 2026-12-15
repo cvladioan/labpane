@@ -23,6 +23,13 @@
   },
   {
    "node": "controlplane",
+   "command": "kubectl -n np-envs exec c-canary -- wget -qO- -T 2 http://web",
+   "expect": "Welcome to nginx",
+   "absent": true,
+   "label": "the canary Pod is blocked although env=prod"
+  },
+  {
+   "node": "controlplane",
    "command": "kubectl -n np-envs get netpol -o jsonpath={.items[*].spec.ingress[*].from[*].podSelector.matchExpressions[*].operator}",
    "expect": "In",
    "label": "the rule uses matchExpressions with In"
@@ -30,7 +37,7 @@
  ],
  "solution": {
   "controlplane": [
-   "k apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: web-from-envs\n  namespace: np-envs\nspec:\n  podSelector:\n    matchLabels:\n      app: web\n  policyTypes: [Ingress]\n  ingress:\n  - from:\n    - podSelector:\n        matchExpressions:\n        - key: env\n          operator: In\n          values: [prod, stage]\nEOF\n",
+   "k apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: web-from-envs\n  namespace: np-envs\nspec:\n  podSelector:\n    matchLabels:\n      app: web\n  policyTypes: [Ingress]\n  ingress:\n  - from:\n    - podSelector:\n        matchExpressions:\n        - key: env\n          operator: In\n          values: [prod, stage]\n        - key: canary\n          operator: DoesNotExist\nEOF\n",
    "wait_for 30 kubectl -n np-envs exec c-prod -- wget -qO- -T 2 http://web",
    "wait_for 30 kubectl -n np-envs exec c-stage -- wget -qO- -T 2 http://web",
    "wait_for 30 bash -c '! kubectl -n np-envs exec c-dev -- wget -qO- -T 2 http://web'"

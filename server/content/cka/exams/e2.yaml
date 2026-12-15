@@ -1,0 +1,1445 @@
+exam: e2
+title: Hands-on mock exam 2
+minutes: 120
+tasks:
+  - id: t1
+    domain: troubleshooting
+    weight: 6
+    title: Ledger Pods keep restarting
+    task: |
+      Namespace `e2-t1-billing` runs the Deployment `ledger` (2 replicas, image `busybox:1.37`).
+      Its Pods never stay up: they restart again and again.
+
+      Make both replicas `Running` and `Ready`. Do not change the image or the container command, and keep
+      the Deployment name. The application reads its settings from the ConfigMap `ledger-config`.
+    setup:
+      controlplane: |
+        fresh_ns e2-t1-billing
+        k -n e2-t1-billing apply -f - <<'YAML'
+        apiVersion: v1
+        kind: ConfigMap
+        metadata:
+          name: ledger-config
+        data:
+          DB_HOSTNAME: pg.billing.svc
+          LOG_LEVEL: info
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: ledger
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: ledger
+          template:
+            metadata:
+              labels:
+                app: ledger
+            spec:
+              containers:
+                - name: ledger
+                  image: busybox:1.37
+                  envFrom:
+                    - configMapRef:
+                        name: ledger-config
+                  command:
+                    - sh
+                    - -c
+                    - |
+                      if [ -z "$DB_HOST" ]; then echo "fatal: DB_HOST is empty" >&2; exit 1; fi
+                      touch /tmp/ready
+                      sleep 3600
+                  readinessProbe:
+                    exec:
+                      command: ["test", "-f", "/tmp/ready"]
+                    periodSeconds: 2
+        YAML
+    solution:
+      controlplane:
+        - k -n e2-t1-billing patch configmap ledger-config --type merge -p '{"data":{"DB_HOST":"pg.billing.svc"}}'
+        - k -n e2-t1-billing rollout restart deploy/ledger
+        - k -n e2-t1-billing rollout status deploy/ledger --timeout=90s
+    checks:
+      - node: controlplane
+        command: kubectl -n e2-t1-billing get deploy ledger -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both ledger replicas are ready
+        points: 3
+      - node: controlplane
+        command: kubectl -n e2-t1-billing exec deploy/ledger -- printenv DB_HOST
+        expect: '\S+'
+        label: DB_HOST is set inside the container
+      - node: controlplane
+        command: kubectl -n e2-t1-billing get deploy ledger -o jsonpath={.spec.template.spec.containers[0].image}
+        expect: '^busybox:1\.37$'
+        label: image is unchanged
+      - node: controlplane
+        command: kubectl -n e2-t1-billing get deploy ledger -o jsonpath={.spec.template.spec.containers[0].command[2]}
+        expect: 'fatal: DB_HOST is empty'
+        label: the container command was left alone
+    explain: |
+      `kubectl -n e2-t1-billing logs deploy/ledger` shows `fatal: DB_HOST is empty`, and `kubectl describe cm ledger-config`
+      shows the ConfigMap holds `DB_HOSTNAME` instead of `DB_HOST` (a misspelled key). `envFrom` turns each key into an
+      environment variable with exactly that name. Add the key `DB_HOST` to the ConfigMap, then restart the Deployment
+      (`rollout restart`), because environment variables are read only when a container starts.
+      Changing the ConfigMap alone does not fix running Pods.
+
+  - id: t2
+    domain: troubleshooting
+    weight: 6
+    title: Report job never completes
+    task: |
+      In namespace `e2-t2-batch` the Job `report-gen` gave up after its Pod failed. It should run once and finish.
+
+      Get the Job to `Complete` under the same name `report-gen`. Its container uses `busybox:1.37` and must print the
+      single line `report ready` and exit with status 0. The Job may retry a failed Pod at most 3 times
+      (`backoffLimit: 3`).
+    setup:
+      controlplane: |
+        fresh_ns e2-t2-batch
+        k -n e2-t2-batch apply -f - <<'YAML'
+        apiVersion: batch/v1
+        kind: Job
+        metadata:
+          name: report-gen
+        spec:
+          backoffLimit: 1
+          template:
+            spec:
+              restartPolicy: Never
+              containers:
+                - name: gen
+                  image: busybox:1.37
+                  command: ["sh", "-c", "reportgen --format csv && echo report ready"]
+        YAML
+    solution:
+      controlplane:
+        - k -n e2-t2-batch delete job report-gen --wait=true
+        - |
+          k -n e2-t2-batch apply -f - <<'YAML'
+          apiVersion: batch/v1
+          kind: Job
+          metadata:
+            name: report-gen
+          spec:
+            backoffLimit: 3
+            template:
+              spec:
+                restartPolicy: Never
+                containers:
+                  - name: gen
+                    image: busybox:1.37
+                    command: ["sh", "-c", "echo report ready"]
+          YAML
+        - k -n e2-t2-batch wait --for=condition=complete job/report-gen --timeout=90s
+    checks:
+      - node: controlplane
+        command: kubectl -n e2-t2-batch get job report-gen -o jsonpath={.status.succeeded}
+        expect: '^1$'
+        label: the Job completed once
+        points: 2
+      - node: controlplane
+        command: kubectl -n e2-t2-batch logs job/report-gen
+        expect: '^report ready$'
+        label: the Pod printed "report ready"
+      - node: controlplane
+        command: kubectl -n e2-t2-batch get job report-gen -o jsonpath={.spec.backoffLimit}
+        expect: '^3$'
+        label: backoffLimit is 3
+    explain: |
+      `kubectl -n e2-t2-batch describe job report-gen` shows `BackoffLimitExceeded` and the Pod log says
+      `reportgen: not found` (exit code 127). The command runs a program that does not exist in busybox.
+      A Job's Pod template cannot be edited, so delete the Job and create it again with a working command
+      (`echo report ready`) and `backoffLimit: 3`.
+
+  - id: t3
+    domain: troubleshooting
+    weight: 6
+    title: Client cannot resolve backend
+    task: |
+      In namespace `e2-t3-portal`, the Deployment `client` calls the Service `backend` by name, but
+      `wget -qO- http://backend` from a `client` Pod fails. The NetworkPolicy `lockdown` was written to restrict
+      what `client` Pods may reach.
+
+      Make `http://backend` work from the `client` Pods. Keep the NetworkPolicy `lockdown` in place and keep it
+      restrictive: `client` Pods must still be unable to reach the Service `other` in the same namespace.
+    setup:
+      controlplane: |
+        fresh_ns e2-t3-portal
+        k -n e2-t3-portal apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: backend
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: backend
+          template:
+                metadata:
+                  labels:
+                    app: backend
+                spec:
+                  containers:
+                    - name: web
+                      image: nginx:1.27-alpine
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: backend
+        spec:
+          selector:
+            app: backend
+          ports:
+            - port: 80
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: other
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: other
+          template:
+            metadata:
+              labels:
+                app: other
+            spec:
+              containers:
+                - name: web
+                  image: nginx:1.27-alpine
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: other
+        spec:
+          selector:
+            app: other
+          ports:
+            - port: 80
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: client
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: client
+          template:
+            metadata:
+              labels:
+                app: client
+            spec:
+              containers:
+                - name: tools
+                  image: busybox:1.37
+                  command: ["sleep", "3600"]
+        ---
+        apiVersion: networking.k8s.io/v1
+        kind: NetworkPolicy
+        metadata:
+          name: lockdown
+        spec:
+          podSelector:
+            matchLabels:
+              app: client
+          policyTypes:
+            - Egress
+          egress:
+            - to:
+                - podSelector:
+                    matchLabels:
+                      app: backend
+              ports:
+                - protocol: TCP
+                  port: 80
+        YAML
+        wait_rollout e2-t3-portal deploy/backend
+        wait_rollout e2-t3-portal deploy/other
+        wait_rollout e2-t3-portal deploy/client
+    solution:
+      controlplane:
+        - |
+          k -n e2-t3-portal apply -f - <<'YAML'
+          apiVersion: networking.k8s.io/v1
+          kind: NetworkPolicy
+          metadata:
+            name: lockdown
+          spec:
+            podSelector:
+              matchLabels:
+                app: client
+            policyTypes:
+              - Egress
+            egress:
+              - to:
+                  - podSelector:
+                      matchLabels:
+                        app: backend
+                ports:
+                  - protocol: TCP
+                    port: 80
+              - to:
+                  - namespaceSelector:
+                      matchLabels:
+                        kubernetes.io/metadata.name: kube-system
+                ports:
+                  - protocol: UDP
+                    port: 53
+                  - protocol: TCP
+                    port: 53
+          YAML
+    checks:
+      - node: controlplane
+        command: kubectl -n e2-t3-portal exec deploy/client -- wget -qO- -T 3 http://backend
+        expect: 'Welcome to nginx'
+        label: client reaches backend by name
+        points: 3
+      - node: controlplane
+        command: kubectl -n e2-t3-portal exec deploy/client -- wget -qO- -T 3 http://other
+        expect: 'Welcome to nginx'
+        absent: true
+        label: client still cannot reach the Service other
+      - node: controlplane
+        command: kubectl -n e2-t3-portal get networkpolicy lockdown -o jsonpath={.spec.policyTypes[*]}
+        expect: '^Egress$'
+        label: NetworkPolicy lockdown still limits egress
+    explain: |
+      From a client Pod, `nslookup backend` times out: the policy only allows egress to the backend Pods, so DNS queries
+      to CoreDNS (port 53, UDP and TCP, in `kube-system`) are dropped. Add a second egress rule with a
+      `namespaceSelector` for `kubernetes.io/metadata.name: kube-system` and ports 53/UDP and 53/TCP. Do not delete the policy
+      or allow all egress: `other` must stay unreachable.
+
+  - id: t4
+    domain: troubleshooting
+    weight: 6
+    title: Static cache Pod on the worker
+    task: |
+      On node `worker`, a static Pod `cache` should run in namespace `e2-t4-static`. Its manifest is
+      `/etc/kubernetes/manifests/e2-t4-cache.yaml`. The Pod never starts.
+
+      Fix it from the node (`ssh worker`) so the Pod is `Running` and `Ready`, using the image `redis:7-alpine`.
+      Keep the manifest at its current path and do not delete the file.
+    setup:
+      worker: |
+        cat > /etc/kubernetes/manifests/e2-t4-cache.yaml <<'YAML'
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: cache
+          namespace: e2-t4-static
+        spec:
+          containers:
+            - name: redis
+              image: redis:7-alpne
+              ports:
+                - containerPort: 6379
+        YAML
+      controlplane: |
+        fresh_ns e2-t4-static
+    solution:
+      worker:
+        - 'sed -i ''s#image: redis:7-alpne#image: redis:7-alpine#'' /etc/kubernetes/manifests/e2-t4-cache.yaml'
+        - for i in $(seq 40); do crictl ps | grep -q redis && break; sleep 3; done
+      controlplane:
+        - sleep 15
+    checks:
+      - node: controlplane
+        command: kubectl -n e2-t4-static get pod cache-cka-worker -o jsonpath={.status.phase}
+        expect: '^Running$'
+        label: the static Pod is Running
+        points: 2
+      - node: controlplane
+        command: kubectl -n e2-t4-static get pod cache-cka-worker -o jsonpath={.spec.containers[0].image}
+        expect: '^redis:7-alpine$'
+        label: the Pod uses redis:7-alpine
+      - node: worker
+        command: ls /etc/kubernetes/manifests/e2-t4-cache.yaml
+        expect: 'e2-t4-cache\.yaml'
+        label: the manifest file is still in place
+    explain: |
+      `kubectl -n e2-t4-static get pods` shows `cache-cka-worker` in `ErrImagePull` / `ImagePullBackOff`; describing it shows
+      the tag `redis:7-alpne` does not exist (typo). The mirror Pod is read-only, so deleting it does nothing. On the worker,
+      edit the manifest (`sed -i` or an editor); the kubelet notices the file change and recreates the Pod
+      within a minute. `crictl ps` on the worker confirms the container started.
+
+  - id: t5
+    domain: troubleshooting
+    weight: 6
+    title: Service web has no endpoints
+    task: |
+      In namespace `e2-t5-shop`, the Deployment `web` (2 Pods, nginx on port 80) is healthy, yet requests to the
+      Service `web` from the Deployment `tester` fail: `wget -qO- http://web` gives no answer.
+
+      Repair the Service `web` (do not recreate the Deployment) so that it has two endpoints and answers on
+      port 80.
+    setup:
+      controlplane: |
+        fresh_ns e2-t5-shop
+        k -n e2-t5-shop apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: web
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: web
+          template:
+            metadata:
+              labels:
+                app: web
+            spec:
+              containers:
+                - name: nginx
+                  image: nginx:1.27-alpine
+                  ports:
+                    - containerPort: 80
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: web
+        spec:
+          selector:
+            app: wbe
+          ports:
+            - port: 80
+              targetPort: 8080
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: tester
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: tester
+          template:
+            metadata:
+              labels:
+                app: tester
+            spec:
+              containers:
+                - name: tools
+                  image: busybox:1.37
+                  command: ["sleep", "3600"]
+        YAML
+        wait_rollout e2-t5-shop deploy/web
+        wait_rollout e2-t5-shop deploy/tester
+    solution:
+      controlplane:
+        - k -n e2-t5-shop patch svc web --type merge -p '{"spec":{"selector":{"app":"web"},"ports":[{"port":80,"targetPort":80}]}}'
+        - sleep 3
+    checks:
+      - node: controlplane
+        command: kubectl -n e2-t5-shop get endpointslices -l kubernetes.io/service-name=web -o jsonpath={.items[*].endpoints[*].addresses[*]}
+        expect: '^\d+\.\d+\.\d+\.\d+ \d+\.\d+\.\d+\.\d+$'
+        label: the Service has two endpoints
+      - node: controlplane
+        command: kubectl -n e2-t5-shop exec deploy/tester -- wget -qO- -T 3 http://web
+        expect: 'Welcome to nginx'
+        label: tester gets the nginx page through the Service
+        points: 2
+    explain: |
+      `kubectl -n e2-t5-shop get endpoints web` is empty. Compare `kubectl get svc web -o wide` (selector `app=wbe`) with
+      `kubectl get pods --show-labels` (`app=web`): the selector has a typo. Fixing it creates endpoints, but the Service
+      still fails because `targetPort` is 8080 while nginx listens on 80. Patch both the selector and `targetPort`.
+
+  - id: t6
+    domain: cluster
+    weight: 7
+    title: Kustomize prod overlay
+    task: |
+      The directory `/opt/e2-t6/base` holds a Kustomize base with a Deployment `site` (1 replica,
+      `nginx:1.27-alpine`) and a Service `site`.
+
+      Create an overlay in `/opt/e2-t6/overlay` that uses the base and: puts all objects in namespace
+      `e2-t6-kust`, prefixes every object name with `prod-`, and uses a patch to set 3 replicas and the image
+      `nginx:1.28-alpine` on the Deployment. Apply the overlay with `kubectl apply -k`. Do not edit the base.
+    setup:
+      controlplane: |
+        fresh_ns e2-t6-kust
+        rm -rf /opt/e2-t6
+        mkdir -p /opt/e2-t6/base
+        cat > /opt/e2-t6/base/kustomization.yaml <<'YAML'
+        apiVersion: kustomize.config.k8s.io/v1beta1
+        kind: Kustomization
+        resources:
+          - deployment.yaml
+          - service.yaml
+        YAML
+        cat > /opt/e2-t6/base/deployment.yaml <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: site
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: site
+          template:
+            metadata:
+              labels:
+                app: site
+            spec:
+              containers:
+                - name: nginx
+                  image: nginx:1.27-alpine
+        YAML
+        cat > /opt/e2-t6/base/service.yaml <<'YAML'
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: site
+        spec:
+          selector:
+            app: site
+          ports:
+            - port: 80
+        YAML
+    solution:
+      controlplane:
+        - mkdir -p /opt/e2-t6/overlay
+        - |
+          cat > /opt/e2-t6/overlay/kustomization.yaml <<'YAML'
+          apiVersion: kustomize.config.k8s.io/v1beta1
+          kind: Kustomization
+          namespace: e2-t6-kust
+          namePrefix: prod-
+          resources:
+            - ../base
+          patches:
+            - target:
+                kind: Deployment
+                name: site
+              patch: |-
+                - op: replace
+                  path: /spec/replicas
+                  value: 3
+                - op: replace
+                  path: /spec/template/spec/containers/0/image
+                  value: nginx:1.28-alpine
+          YAML
+        - kubectl apply -k /opt/e2-t6/overlay
+        - k -n e2-t6-kust rollout status deploy/prod-site --timeout=90s
+    checks:
+      - node: controlplane
+        command: kubectl -n e2-t6-kust get deploy prod-site -o jsonpath={.status.readyReplicas}
+        expect: '^3$'
+        label: prod-site runs 3 ready replicas
+        points: 2
+      - node: controlplane
+        command: kubectl -n e2-t6-kust get deploy prod-site -o jsonpath={.spec.template.spec.containers[0].image}
+        expect: '^nginx:1\.28-alpine$'
+        label: prod-site uses nginx:1.28-alpine
+      - node: controlplane
+        command: kubectl -n e2-t6-kust get svc prod-site -o jsonpath={.metadata.name}
+        expect: '^prod-site$'
+        label: the Service got the prefix too
+      - node: controlplane
+        command: grep -c -E "^(patches|patchesStrategicMerge|patchesJson6902):" /opt/e2-t6/overlay/kustomization.yaml
+        expect: '^1$'
+        label: the overlay uses a patch
+      - node: controlplane
+        command: 'grep -c "replicas: 1" /opt/e2-t6/base/deployment.yaml'
+        expect: '^1$'
+        label: the base is untouched
+    explain: |
+      Write `/opt/e2-t6/overlay/kustomization.yaml` with `resources: [../base]`, `namespace`, `namePrefix: prod-` and a
+      `patches:` entry (a JSON patch with a `target`, or a strategic merge patch). Check with
+      `kubectl kustomize /opt/e2-t6/overlay`, then `kubectl apply -k /opt/e2-t6/overlay`.
+      The base stays untouched.
+
+  - id: t7
+    domain: cluster
+    weight: 6
+    title: Helm upgrade and rollback
+    task: |
+      In namespace `e2-t7-helm` the Helm release `docs` was installed from the local chart
+      `/opt/charts/webapp-1.0.0.tgz` (2 replicas).
+
+      1. Upgrade the release to `/opt/charts/webapp-1.1.0.tgz`, keeping the values it already has.
+      2. The new version turns out to be unwanted: roll the release back to revision 1.
+      3. Save the release history (`helm history`) of `docs` to `/opt/answers/e2-t7-history.txt`.
+    setup:
+      controlplane: |
+        fresh_ns e2-t7-helm
+        rm -f /opt/answers/e2-t7-history.txt
+        helm install docs /opt/charts/webapp-1.0.0.tgz -n e2-t7-helm --set replicaCount=2 --wait --timeout 50s
+    solution:
+      controlplane:
+        - helm upgrade docs /opt/charts/webapp-1.1.0.tgz -n e2-t7-helm --reuse-values --wait --timeout 50s
+        - helm rollback docs 1 -n e2-t7-helm --wait --timeout 50s
+        - helm history docs -n e2-t7-helm > /opt/answers/e2-t7-history.txt
+    checks:
+      - node: controlplane
+        command: helm history docs -n e2-t7-helm
+        expect: 'webapp-1\.1\.0'
+        label: the release was upgraded to chart 1.1.0 at some point
+      - node: controlplane
+        command: helm list -n e2-t7-helm
+        expect: '^docs\s+e2-t7-helm\s+3\s.*deployed\s+webapp-1\.0\.0'
+        label: revision 3 is deployed with chart 1.0.0
+        points: 2
+      - node: controlplane
+        command: grep -c "Rollback to 1" /opt/answers/e2-t7-history.txt
+        expect: '^[1-9]'
+        label: the history file records the rollback
+    explain: |
+      `helm upgrade docs /opt/charts/webapp-1.1.0.tgz -n e2-t7-helm --reuse-values` creates revision 2 (a plain upgrade without
+      `--reuse-values` would reset `replicaCount` to the chart default). `helm rollback docs 1 -n e2-t7-helm` creates revision 3,
+      a copy of revision 1, it does not delete revision 2. `helm history docs -n e2-t7-helm > /opt/answers/e2-t7-history.txt`
+      saves the result.
+
+  - id: t8
+    domain: cluster
+    weight: 6
+    title: Node reader role for auditors
+    task: |
+      Members of the group `e2-t8-auditors` must be able to read nodes (`get`, `list`, `watch`), and nothing
+      more. Create the ClusterRole `e2-t8-node-reader` and the ClusterRoleBinding `e2-t8-node-readers`
+      for that group.
+
+      Verify with `kubectl auth can-i list nodes --as ann --as-group e2-t8-auditors` and save its output in
+      `/opt/answers/e2-t8-can-i.txt`.
+    setup:
+      controlplane: |
+        fresh_ns e2-t8-audit
+        k delete clusterrolebinding e2-t8-node-readers --ignore-not-found
+        k delete clusterrole e2-t8-node-reader --ignore-not-found
+        rm -f /opt/answers/e2-t8-can-i.txt
+    solution:
+      controlplane:
+        - k create clusterrole e2-t8-node-reader --verb=get,list,watch --resource=nodes
+        - k create clusterrolebinding e2-t8-node-readers --clusterrole=e2-t8-node-reader --group=e2-t8-auditors
+        - k auth can-i list nodes --as ann --as-group e2-t8-auditors > /opt/answers/e2-t8-can-i.txt
+    checks:
+      - node: controlplane
+        command: kubectl auth can-i list nodes --as ann --as-group e2-t8-auditors
+        expect: '^yes$'
+        label: the group can list nodes
+        points: 2
+      - node: controlplane
+        command: kubectl auth can-i get nodes --as ann --as-group e2-t8-auditors
+        expect: '^yes$'
+        label: the group can get nodes
+      - node: controlplane
+        command: kubectl auth can-i delete nodes --as ann --as-group e2-t8-auditors
+        expect: '^no$'
+        label: the group cannot delete nodes
+      - node: controlplane
+        command: kubectl auth can-i list pods --all-namespaces --as ann --as-group e2-t8-auditors
+        expect: '^no$'
+        label: the group cannot list Pods
+      - node: controlplane
+        command: cat /opt/answers/e2-t8-can-i.txt
+        expect: '^yes$'
+        label: the answer file holds the can-i result
+    explain: |
+      Nodes are cluster-scoped, so you need a ClusterRole and a ClusterRoleBinding (a Role cannot grant it):
+      `k create clusterrole e2-t8-node-reader --verb=get,list,watch --resource=nodes` and
+      `k create clusterrolebinding e2-t8-node-readers --clusterrole=e2-t8-node-reader --group=e2-t8-auditors`.
+      `--as-group` is only honoured together with `--as`.
+
+  - id: t9
+    domain: cluster
+    weight: 6
+    title: API server certificate expiry
+    task: |
+      On `controlplane`, the API server serves the certificate `/etc/kubernetes/pki/apiserver.crt`.
+
+      1. Write its expiry date, in the exact form `openssl x509 -enddate` prints it (`notAfter=...`), to
+         `/opt/answers/e2-t9-expiry.txt`.
+      2. Write the common name (CN) of its issuer, nothing else, to `/opt/answers/e2-t9-issuer.txt`.
+
+      Do not modify anything under `/etc/kubernetes/pki`.
+    setup:
+      controlplane: |
+        mkdir -p /opt/answers
+        rm -f /opt/answers/e2-t9-expiry.txt /opt/answers/e2-t9-issuer.txt
+    solution:
+      controlplane:
+        - openssl x509 -in /etc/kubernetes/pki/apiserver.crt -noout -enddate > /opt/answers/e2-t9-expiry.txt
+        - openssl x509 -in /etc/kubernetes/pki/apiserver.crt -noout -issuer | sed 's/.*CN *= *//' > /opt/answers/e2-t9-issuer.txt
+    checks:
+      - node: controlplane
+        command: cat /opt/answers/e2-t9-expiry.txt
+        expect: '^notAfter=[A-Z][a-z]{2} +\d+ \d\d:\d\d:\d\d \d{4} GMT$'
+        label: expiry file holds the notAfter line
+        points: 2
+      - node: controlplane
+        command: cat /opt/answers/e2-t9-issuer.txt
+        expect: '^kubernetes$'
+        label: issuer file holds the CA common name
+    explain: |
+      `openssl x509 -in /etc/kubernetes/pki/apiserver.crt -noout -enddate` prints `notAfter=...`;
+      `-noout -issuer` prints the issuer, whose CN is the cluster CA (`kubernetes`). `kubeadm certs check-expiration`
+      shows the same expiry as `EXPIRES` with the residual time.
+
+  - id: t10
+    domain: networking
+    weight: 5
+    title: Move shop from Ingress to Gateway
+    task: |
+      In namespace `e2-t10-gw` the Deployment `shop` is exposed through the Service `shop` (port 80) and the Ingress
+      `shop` (class `traefik`, host `shop.e2.example.com`).
+
+      Migrate it to the Gateway API: create a Gateway `shop-gw` (GatewayClass `traefik`, HTTP listener on port 8000)
+      and an HTTPRoute `shop` attached to it that sends host `shop.e2.example.com` to the Service `shop`
+      on port 80. When done, delete the Ingress `shop`.
+    setup:
+      controlplane: |
+        fresh_ns e2-t10-gw
+        k -n e2-t10-gw apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: shop
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: shop
+          template:
+            metadata:
+              labels:
+                app: shop
+            spec:
+              containers:
+                - name: nginx
+                  image: nginx:1.27-alpine
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: shop
+        spec:
+          selector:
+            app: shop
+          ports:
+            - port: 80
+        ---
+        apiVersion: networking.k8s.io/v1
+        kind: Ingress
+        metadata:
+          name: shop
+        spec:
+          ingressClassName: traefik
+          rules:
+            - host: shop.e2.example.com
+              http:
+                paths:
+                  - path: /
+                    pathType: Prefix
+                    backend:
+                      service:
+                        name: shop
+                        port:
+                          number: 80
+        YAML
+        wait_rollout e2-t10-gw deploy/shop
+    solution:
+      controlplane:
+        - |
+          k -n e2-t10-gw apply -f - <<'YAML'
+          apiVersion: gateway.networking.k8s.io/v1
+          kind: Gateway
+          metadata:
+            name: shop-gw
+          spec:
+            gatewayClassName: traefik
+            listeners:
+              - name: web
+                port: 8000
+                protocol: HTTP
+          ---
+          apiVersion: gateway.networking.k8s.io/v1
+          kind: HTTPRoute
+          metadata:
+            name: shop
+          spec:
+            parentRefs:
+              - name: shop-gw
+            hostnames:
+              - shop.e2.example.com
+            rules:
+              - backendRefs:
+                  - name: shop
+                    port: 80
+          YAML
+        - k -n e2-t10-gw delete ingress shop
+        - sleep 15
+    checks:
+      - node: controlplane
+        command: kubectl -n e2-t10-gw get gateway shop-gw -o jsonpath={.spec.gatewayClassName}-{.spec.listeners[0].port}
+        expect: '^traefik-8000$'
+        label: Gateway shop-gw uses class traefik on port 8000
+      - node: controlplane
+        command: kubectl -n e2-t10-gw get httproute shop -o jsonpath={.spec.hostnames[0]}-{.spec.rules[0].backendRefs[0].name}-{.spec.rules[0].backendRefs[0].port}
+        expect: '^shop\.e2\.example\.com-shop-80$'
+        label: HTTPRoute sends the host to Service shop port 80
+      - node: controlplane
+        command: kubectl -n e2-t10-gw get httproute shop -o jsonpath='{.status.parents[0].conditions[?(@.type=="Accepted")].status}'
+        expect: '^True$'
+        label: the HTTPRoute is accepted by its Gateway
+      - node: controlplane
+        command: kubectl -n e2-t10-gw get ingress -o jsonpath={.items[*].metadata.name}
+        expect: '^$'
+        label: the Ingress is gone
+    explain: |
+      The Gateway needs `gatewayClassName: traefik` and a listener on port 8000 (the Traefik web entrypoint). The
+      HTTPRoute references it in `parentRefs` and carries the host in `hostnames` and the Service in `backendRefs`
+      (`name: shop`, `port: 80`). Check `kubectl -n e2-t10-gw get gateway,httproute`: the route must report
+      `Accepted=True`. Finally `kubectl -n e2-t10-gw delete ingress shop`.
+
+  - id: t11
+    domain: networking
+    weight: 5
+    title: Egress only to the database
+    task: |
+      In namespace `e2-t11-ring` the Pod `app` talks to the Service `db` on port 8080 and must keep doing so. Nothing
+      restricts it yet.
+
+      Create a NetworkPolicy `app-egress` that selects the Pod `app` (label `role=app`) and limits its egress to
+      the Pods labelled `role=db` plus DNS. Afterwards `wget -qO- http://db:8080` from `app` still works and
+      `wget -qO- http://cache:8080` from `app` no longer does.
+    setup:
+      controlplane: |
+        fresh_ns e2-t11-ring
+        k -n e2-t11-ring apply -f - <<'YAML'
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: db
+          labels:
+            role: db
+        spec:
+          containers:
+            - name: web
+              image: nginx:1.27-alpine
+        ---
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: cache
+          labels:
+            role: cache
+        spec:
+          containers:
+            - name: web
+              image: nginx:1.27-alpine
+        ---
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: app
+          labels:
+            role: app
+        spec:
+          containers:
+            - name: tools
+              image: busybox:1.37
+              command: ["sleep", "3600"]
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: db
+        spec:
+          selector:
+            role: db
+          ports:
+            - port: 8080
+              targetPort: 80
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: cache
+        spec:
+          selector:
+            role: cache
+          ports:
+            - port: 8080
+              targetPort: 80
+        YAML
+        wait_pod e2-t11-ring db
+        wait_pod e2-t11-ring cache
+        wait_pod e2-t11-ring app
+    solution:
+      controlplane:
+        - |
+          k -n e2-t11-ring apply -f - <<'YAML'
+          apiVersion: networking.k8s.io/v1
+          kind: NetworkPolicy
+          metadata:
+            name: app-egress
+          spec:
+            podSelector:
+              matchLabels:
+                role: app
+            policyTypes:
+              - Egress
+            egress:
+              - to:
+                  - podSelector:
+                      matchLabels:
+                        role: db
+                ports:
+                  - protocol: TCP
+                    port: 80
+              - to:
+                  - namespaceSelector:
+                      matchLabels:
+                        kubernetes.io/metadata.name: kube-system
+                ports:
+                  - protocol: UDP
+                    port: 53
+                  - protocol: TCP
+                    port: 53
+          YAML
+    checks:
+      - node: controlplane
+        command: kubectl -n e2-t11-ring get networkpolicy app-egress -o jsonpath={.spec.podSelector.matchLabels.role}
+        expect: '^app$'
+        label: policy app-egress selects role=app
+      - node: controlplane
+        command: kubectl -n e2-t11-ring exec app -- wget -qO- -T 3 http://db:8080
+        expect: 'Welcome to nginx'
+        label: app still reaches db on 8080
+        points: 2
+      - node: controlplane
+        command: kubectl -n e2-t11-ring exec app -- wget -qO- -T 3 http://cache:8080
+        expect: 'Welcome to nginx'
+        absent: true
+        label: app can no longer reach cache
+        points: 2
+    explain: |
+      A NetworkPolicy with `policyTypes: [Egress]` selecting `role=app` needs two rules: one to Pods `role=db`, and
+      one to CoreDNS (`kube-system`, 53 UDP and TCP). The Service port 8080 is translated to the container port 80 before
+      the policy is evaluated, so the policy must allow port 80, not 8080. Without the DNS rule names no longer resolve.
+
+  - id: t12
+    domain: networking
+    weight: 5
+    title: Per-Pod DNS for the kv StatefulSet
+    task: |
+      In namespace `e2-t12-sts` the StatefulSet `kv` (2 replicas) names `kv-peers` as its governing Service, but that
+      Service does not exist.
+
+      Create a headless Service `kv-peers` for the Pods (label `app=kv`, port 80). Then write the fully qualified
+      DNS name of the Pod `kv-1`, as it resolves through that Service, to `/opt/answers/e2-t12-pod-dns.txt`
+      (one line, only the name).
+    setup:
+      controlplane: |
+        fresh_ns e2-t12-sts
+        rm -f /opt/answers/e2-t12-pod-dns.txt
+        k -n e2-t12-sts apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: StatefulSet
+        metadata:
+          name: kv
+        spec:
+          serviceName: kv-peers
+          replicas: 2
+          selector:
+            matchLabels:
+              app: kv
+          template:
+            metadata:
+              labels:
+                app: kv
+            spec:
+              containers:
+                - name: web
+                  image: nginx:1.27-alpine
+                  ports:
+                    - containerPort: 80
+        ---
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: probe
+        spec:
+          containers:
+            - name: tools
+              image: busybox:1.37
+              command: ["sleep", "3600"]
+        YAML
+        wait_for 50 k -n e2-t12-sts get pod kv-1
+        wait_pod e2-t12-sts probe
+    solution:
+      controlplane:
+        - |
+          k -n e2-t12-sts apply -f - <<'YAML'
+          apiVersion: v1
+          kind: Service
+          metadata:
+            name: kv-peers
+          spec:
+            clusterIP: None
+            selector:
+              app: kv
+            ports:
+              - port: 80
+          YAML
+        - echo kv-1.kv-peers.e2-t12-sts.svc.cluster.local > /opt/answers/e2-t12-pod-dns.txt
+        - sleep 5
+    checks:
+      - node: controlplane
+        command: kubectl -n e2-t12-sts get svc kv-peers -o jsonpath={.spec.clusterIP}
+        expect: '^None$'
+        label: kv-peers is headless
+      - node: controlplane
+        command: kubectl -n e2-t12-sts exec probe -- nslookup kv-1.kv-peers.e2-t12-sts.svc.cluster.local
+        expect: 'Address:? +\d+\.\d+\.\d+\.\d+\s*$'
+        label: the per-Pod name resolves from the probe Pod
+        points: 2
+      - node: controlplane
+        command: cat /opt/answers/e2-t12-pod-dns.txt
+        expect: '^kv-1\.kv-peers\.e2-t12-sts\.svc\.cluster\.local\.?$'
+        label: the answer file has the kv-1 name
+    explain: |
+      A headless Service (`clusterIP: None`) whose name equals the StatefulSet's `serviceName` gives every Pod a stable
+      record `POD.SERVICE.NAMESPACE.svc.cluster.local`, here `kv-1.kv-peers.e2-t12-sts.svc.cluster.local`. Test with
+      `kubectl -n e2-t12-sts exec probe -- nslookup kv-1.kv-peers.e2-t12-sts.svc.cluster.local`.
+
+  - id: t13
+    domain: networking
+    weight: 5
+    title: Resolve the api Service name
+    task: |
+      In namespace `e2-t13-dns` run lookups from the Pod `lookup`.
+
+      1. Run `nslookup` for the fully qualified name of the Service `api` from inside the Pod `lookup` and save
+         the complete output to `/opt/answers/e2-t13-nslookup.txt`.
+      2. Write the ClusterIP of the Service `api` (only the address) to `/opt/answers/e2-t13-ip.txt`.
+    setup:
+      controlplane: |
+        fresh_ns e2-t13-dns
+        rm -f /opt/answers/e2-t13-nslookup.txt /opt/answers/e2-t13-ip.txt
+        k -n e2-t13-dns apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: api
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: api
+          template:
+            metadata:
+              labels:
+                app: api
+            spec:
+              containers:
+                - name: nginx
+                  image: nginx:1.27-alpine
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: api
+        spec:
+          selector:
+            app: api
+          ports:
+            - port: 80
+        ---
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: lookup
+        spec:
+          containers:
+            - name: tools
+              image: busybox:1.37
+              command: ["sleep", "3600"]
+        YAML
+        wait_rollout e2-t13-dns deploy/api
+        wait_pod e2-t13-dns lookup
+    solution:
+      controlplane:
+        - k -n e2-t13-dns exec lookup -- nslookup api.e2-t13-dns.svc.cluster.local > /opt/answers/e2-t13-nslookup.txt
+        - k -n e2-t13-dns get svc api -o jsonpath='{.spec.clusterIP}' > /opt/answers/e2-t13-ip.txt
+    checks:
+      - node: controlplane
+        command: grep -c "api.e2-t13-dns.svc.cluster.local" /opt/answers/e2-t13-nslookup.txt
+        expect: '^[1-9]'
+        label: lookup file names the Service FQDN
+      - node: controlplane
+        command: grep -c "Address" /opt/answers/e2-t13-nslookup.txt
+        expect: '^([2-9]|\d\d)'
+        label: lookup file holds a real answer with the DNS server and the address
+      - node: controlplane
+        command: cat /opt/answers/e2-t13-ip.txt
+        expect: '^\d+\.\d+\.\d+\.\d+$'
+        label: the ClusterIP file holds one address
+    explain: |
+      `kubectl -n e2-t13-dns exec lookup -- nslookup api.e2-t13-dns.svc.cluster.local > /opt/answers/e2-t13-nslookup.txt`
+      runs the lookup inside the Pod (the redirect happens in your shell). The address in the answer is the Service
+      ClusterIP: `kubectl -n e2-t13-dns get svc api -o jsonpath='{.spec.clusterIP}'`.
+
+  - id: t14
+    domain: workloads
+    weight: 7
+    title: Autoscale the web Deployment
+    task: |
+      In namespace `e2-t14-scale` the Deployment `web` (nginx) runs 1 replica and has no resource settings.
+
+      Write an `autoscaling/v2` HorizontalPodAutoscaler manifest to `/opt/e2-t14/hpa.yaml` and apply it. The HPA is
+      named `web-hpa`, targets the Deployment `web`, keeps between 2 and 6 replicas, aims at 60% average CPU
+      utilization, and waits 120 seconds before scaling down (`stabilizationWindowSeconds`). Make sure the HPA can
+      actually read the CPU utilization of the Pods (it must not show `<unknown>`): give the container a CPU request of
+      `100m`.
+    setup:
+      controlplane: |
+        fresh_ns e2-t14-scale
+        mkdir -p /opt/e2-t14
+        rm -f /opt/e2-t14/hpa.yaml
+        k -n e2-t14-scale create deployment web --image=nginx:1.27-alpine --replicas=1
+        wait_rollout e2-t14-scale deploy/web
+    solution:
+      controlplane:
+        - k -n e2-t14-scale set resources deploy/web --requests=cpu=100m
+        - |
+          cat > /opt/e2-t14/hpa.yaml <<'YAML'
+          apiVersion: autoscaling/v2
+          kind: HorizontalPodAutoscaler
+          metadata:
+            name: web-hpa
+            namespace: e2-t14-scale
+          spec:
+            scaleTargetRef:
+              apiVersion: apps/v1
+              kind: Deployment
+              name: web
+            minReplicas: 2
+            maxReplicas: 6
+            metrics:
+              - type: Resource
+                resource:
+                  name: cpu
+                  target:
+                    type: Utilization
+                    averageUtilization: 60
+            behavior:
+              scaleDown:
+                stabilizationWindowSeconds: 120
+          YAML
+        - kubectl apply -f /opt/e2-t14/hpa.yaml
+        - for i in $(seq 50); do kubectl -n e2-t14-scale get hpa web-hpa -o jsonpath='{.status.currentMetrics[0].resource.current.averageUtilization}' | grep -q '^[0-9]' && break; sleep 3; done
+    checks:
+      - node: controlplane
+        command: grep -c "autoscaling/v2" /opt/e2-t14/hpa.yaml
+        expect: '^1$'
+        label: the manifest file is an autoscaling/v2 object
+      - node: controlplane
+        command: kubectl -n e2-t14-scale get hpa web-hpa -o jsonpath={.spec.scaleTargetRef.name}-{.spec.minReplicas}-{.spec.maxReplicas}
+        expect: '^web-2-6$'
+        label: web-hpa targets web with min 2 and max 6
+      - node: controlplane
+        command: kubectl -n e2-t14-scale get hpa web-hpa -o jsonpath={.spec.metrics[0].resource.name}-{.spec.metrics[0].resource.target.averageUtilization}
+        expect: '^cpu-60$'
+        label: target is 60% CPU
+      - node: controlplane
+        command: kubectl -n e2-t14-scale get hpa web-hpa -o jsonpath={.spec.behavior.scaleDown.stabilizationWindowSeconds}
+        expect: '^120$'
+        label: scale-down stabilization is 120 seconds
+      - node: controlplane
+        command: kubectl -n e2-t14-scale get deploy web -o jsonpath={.spec.template.spec.containers[0].resources.requests.cpu}
+        expect: '^100m$'
+        label: the container requests 100m CPU
+      - node: controlplane
+        command: kubectl -n e2-t14-scale get hpa web-hpa -o jsonpath={.status.currentMetrics[0].resource.current.averageUtilization}
+        expect: '^\d+$'
+        label: the HPA reads real CPU utilization
+    explain: |
+      The `behavior` block only exists in `autoscaling/v2`. Utilization is a percentage of the CPU
+      *request*, so a Deployment without requests leaves the HPA at `<unknown>`: add them with
+      `kubectl set resources deploy/web --requests=cpu=100m`. Apply the manifest and check
+      `kubectl -n e2-t14-scale get hpa`; the HPA scales the Deployment to its minimum of 2.
+
+  - id: t15
+    domain: workloads
+    weight: 8
+    title: Place two agent Pods
+    task: |
+      In namespace `e2-t15-sched` create two Pods using `nginx:1.27-alpine`. Do not change any node (no labels,
+      taints or cordons); use the labels and taints the nodes already have, and do not use `nodeName` or `nodeSelector`.
+
+      1. Pod `cp-agent` must run on the control plane node. Use required node affinity on the control plane
+         role label and add the toleration it needs.
+      2. Pod `wk-agent` must run on the worker node, using required node affinity (on a label the nodes already
+         carry) so it can never land on the control plane.
+
+      Both Pods must be `Running`.
+    setup:
+      controlplane: |
+        fresh_ns e2-t15-sched
+    solution:
+      controlplane:
+        - |
+          k -n e2-t15-sched apply -f - <<'YAML'
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: cp-agent
+          spec:
+            affinity:
+              nodeAffinity:
+                requiredDuringSchedulingIgnoredDuringExecution:
+                  nodeSelectorTerms:
+                    - matchExpressions:
+                        - key: node-role.kubernetes.io/control-plane
+                          operator: Exists
+            tolerations:
+              - key: node-role.kubernetes.io/control-plane
+                operator: Exists
+                effect: NoSchedule
+            containers:
+              - name: web
+                image: nginx:1.27-alpine
+          ---
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: wk-agent
+          spec:
+            affinity:
+              nodeAffinity:
+                requiredDuringSchedulingIgnoredDuringExecution:
+                  nodeSelectorTerms:
+                    - matchExpressions:
+                        - key: kubernetes.io/hostname
+                          operator: In
+                          values:
+                            - cka-worker
+            containers:
+              - name: web
+                image: nginx:1.27-alpine
+          YAML
+        - k -n e2-t15-sched wait --for=condition=Ready pod/cp-agent pod/wk-agent --timeout=90s
+    checks:
+      - node: controlplane
+        command: kubectl -n e2-t15-sched get pod cp-agent -o jsonpath={.spec.nodeName}-{.status.phase}
+        expect: '^cka-control-plane-Running$'
+        label: cp-agent runs on the control plane node
+        points: 2
+      - node: controlplane
+        command: kubectl -n e2-t15-sched get pod cp-agent -o jsonpath={.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[*].matchExpressions[*].key}
+        expect: '\S'
+        label: cp-agent uses required node affinity
+      - node: controlplane
+        command: kubectl -n e2-t15-sched get pod cp-agent -o jsonpath={.spec.tolerations[*].key}
+        expect: 'node-role\.kubernetes\.io/control-plane'
+        label: cp-agent tolerates the control plane taint
+      - node: controlplane
+        command: kubectl -n e2-t15-sched get pod wk-agent -o jsonpath={.spec.nodeName}-{.status.phase}
+        expect: '^cka-worker-Running$'
+        label: wk-agent runs on the worker
+        points: 2
+      - node: controlplane
+        command: kubectl -n e2-t15-sched get pod wk-agent -o jsonpath={.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[*].matchExpressions[*].key}
+        expect: '\S'
+        label: wk-agent uses required node affinity
+    explain: |
+      The control plane node carries the label `node-role.kubernetes.io/control-plane` and the taint
+      `node-role.kubernetes.io/control-plane:NoSchedule`. Affinity only attracts a Pod; the toleration is what lets it
+      past the taint. For the worker, use `kubernetes.io/hostname In [cka-worker]` or `node-role.kubernetes.io/control-plane
+      DoesNotExist`. Look at `kubectl get nodes --show-labels` and `kubectl describe node` first.
+
+  - id: t16
+    domain: storage
+    weight: 5
+    title: Late-binding StorageClass for data
+    task: |
+      1. Create the StorageClass `e2-t16-late` with the provisioner of the default class `standard`
+         (look it up), `volumeBindingMode: WaitForFirstConsumer` and `reclaimPolicy: Delete`. It must not become
+         the default class.
+      2. In namespace `e2-t16-store` create the PVC `data` (`ReadWriteOnce`, `200Mi`) using that class.
+      3. Create the Pod `writer` (`busybox:1.37`) that mounts the claim at `/data`, writes the text `stored`
+         to `/data/status.txt` and keeps running.
+
+      The claim must end up `Bound` and the Pod `Running`.
+    setup:
+      controlplane: |
+        fresh_ns e2-t16-store
+        k delete storageclass e2-t16-late --ignore-not-found
+    solution:
+      controlplane:
+        - |
+          k apply -f - <<'YAML'
+          apiVersion: storage.k8s.io/v1
+          kind: StorageClass
+          metadata:
+            name: e2-t16-late
+          provisioner: rancher.io/local-path
+          volumeBindingMode: WaitForFirstConsumer
+          reclaimPolicy: Delete
+          YAML
+        - |
+          k -n e2-t16-store apply -f - <<'YAML'
+          apiVersion: v1
+          kind: PersistentVolumeClaim
+          metadata:
+            name: data
+          spec:
+            accessModes: ["ReadWriteOnce"]
+            storageClassName: e2-t16-late
+            resources:
+              requests:
+                storage: 200Mi
+          ---
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: writer
+          spec:
+            containers:
+              - name: writer
+                image: busybox:1.37
+                command: ["sh", "-c", "echo stored > /data/status.txt; sleep 3600"]
+                volumeMounts:
+                  - name: data
+                    mountPath: /data
+            volumes:
+              - name: data
+                persistentVolumeClaim:
+                  claimName: data
+          YAML
+        - k -n e2-t16-store wait --for=condition=Ready pod/writer --timeout=90s
+    checks:
+      - node: controlplane
+        command: kubectl get storageclass e2-t16-late -o jsonpath={.volumeBindingMode}-{.reclaimPolicy}
+        expect: '^WaitForFirstConsumer-Delete$'
+        label: StorageClass e2-t16-late binds late and deletes volumes
+      - node: controlplane
+        command: kubectl -n e2-t16-store get pvc data -o jsonpath={.spec.storageClassName}-{.status.phase}
+        expect: '^e2-t16-late-Bound$'
+        label: the claim is Bound through the new class
+        points: 2
+      - node: controlplane
+        command: kubectl -n e2-t16-store exec writer -- cat /data/status.txt
+        expect: '^stored$'
+        label: the Pod wrote stored to the volume
+    explain: |
+      Copy the provisioner (`rancher.io/local-path`) from `kubectl get sc standard -o yaml`, but do not copy its default-class
+      annotation. With `WaitForFirstConsumer` the claim stays `Pending` until a Pod that uses it is scheduled; that is
+      expected, not an error. The Pod mounts the claim at `/data`.
+
+  - id: t17
+    domain: storage
+    weight: 5
+    title: Log sidecar shares an emptyDir
+    task: |
+      In namespace `e2-t17-logs` the Deployment `shipper` (1 replica) has one container `app` that appends a line
+      to `/var/log/app/app.log` every two seconds.
+
+      Add a second container `tail` (`busybox:1.37`) that shows the log: it must run `tail -F /var/log/app/app.log`.
+      Both containers must share the same `emptyDir` volume named `logs`, mounted at `/var/log/app`.
+      `kubectl -n e2-t17-logs logs deploy/shipper -c tail` has to show the lines written by `app`.
+    setup:
+      controlplane: |
+        fresh_ns e2-t17-logs
+        k -n e2-t17-logs apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: shipper
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: shipper
+          template:
+            metadata:
+              labels:
+                app: shipper
+            spec:
+              containers:
+                - name: app
+                  image: busybox:1.37
+                  command:
+                    - sh
+                    - -c
+                    - |
+                      mkdir -p /var/log/app
+                      while true; do echo "tick $(date +%s)" >> /var/log/app/app.log; sleep 2; done
+        YAML
+        wait_rollout e2-t17-logs deploy/shipper
+    solution:
+      controlplane:
+        - |
+          k -n e2-t17-logs apply -f - <<'YAML'
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: shipper
+          spec:
+            replicas: 1
+            selector:
+              matchLabels:
+                app: shipper
+            template:
+              metadata:
+                labels:
+                  app: shipper
+              spec:
+                volumes:
+                  - name: logs
+                    emptyDir: {}
+                containers:
+                  - name: app
+                    image: busybox:1.37
+                    command:
+                      - sh
+                      - -c
+                      - |
+                        mkdir -p /var/log/app
+                        while true; do echo "tick $(date +%s)" >> /var/log/app/app.log; sleep 2; done
+                    volumeMounts:
+                      - name: logs
+                        mountPath: /var/log/app
+                  - name: tail
+                    image: busybox:1.37
+                    command: ["tail", "-F", "/var/log/app/app.log"]
+                    volumeMounts:
+                      - name: logs
+                        mountPath: /var/log/app
+          YAML
+        - k -n e2-t17-logs rollout status deploy/shipper --timeout=90s
+        - sleep 6
+    checks:
+      - node: controlplane
+        command: kubectl -n e2-t17-logs get deploy shipper -o jsonpath={.spec.template.spec.containers[*].name}
+        expect: '^app tail$|^tail app$'
+        label: the Pod template has the containers app and tail
+      - node: controlplane
+        command: kubectl -n e2-t17-logs get deploy shipper -o jsonpath='{.spec.template.spec.volumes[?(@.name=="logs")].emptyDir}'
+        expect: '^\{.*\}$'
+        label: volume logs is an emptyDir
+      - node: controlplane
+        command: kubectl -n e2-t17-logs logs deploy/shipper -c tail
+        expect: '^tick \d+'
+        label: tail shows the lines written by app
+        points: 2
+    explain: |
+      Both containers mount the same `emptyDir` volume at `/var/log/app`, so what `app` writes is visible to `tail`.
+      Add `volumes: [{name: logs, emptyDir: {}}]` and a `volumeMounts` entry to both containers, plus the new
+      container, in the Deployment's Pod template (`kubectl edit`, or `kubectl apply` of the full manifest).
+      The Pods are replaced by a rollout.

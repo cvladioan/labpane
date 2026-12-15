@@ -7,6 +7,8 @@ kind: Pod
 metadata:
   name: cfgmiss
   namespace: mon-warn
+  annotations:
+    ticket: t-8841
 spec:
   containers:
   - name: main

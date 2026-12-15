@@ -1,0 +1,38 @@
+{
+ "id": "c04-services-lab18",
+ "source": "items/c04-services.yaml lab18",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n svc-l18 exec client -- wget -qO- -T 3 http://orders",
+   "expect": "Welcome to nginx",
+   "label": "the Service answers"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n svc-l18 get svc orders -o jsonpath={.metadata.annotations.ticket}",
+   "expect": "^t-1818$",
+   "label": "the original Service was repaired, not recreated"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n svc-l18 get deploy orders -o jsonpath={.metadata.generation}",
+   "expect": "^1$",
+   "label": "the Deployment was not changed"
+  },
+  {
+   "node": "controlplane",
+   "command": "cat /opt/answers/svc-l18-ready.txt",
+   "expect": "^\\s*2\\s*$",
+   "label": "the answer file says 2 ready endpoints"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n svc-l18 patch svc orders --type=merge -p '{\"spec\":{\"selector\":{\"tier\":\"back\"}}}'",
+   "k -n svc-l18 patch svc orders --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/ports/0/targetPort\",\"value\":\"http\"}]'",
+   "wait_for 60 k -n svc-l18 exec client -- wget -qO- -T 3 http://orders",
+   "k -n svc-l18 get endpointslices -l kubernetes.io/service-name=orders -o jsonpath='{.items[*].endpoints[*].conditions.ready}' | wc -w > /opt/answers/svc-l18-ready.txt"
+  ]
+ }
+}

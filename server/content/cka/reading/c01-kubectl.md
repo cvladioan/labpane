@@ -166,6 +166,8 @@ Several tasks are solved with one command that this lesson has not shown yet:
 k create secret generic db --from-literal=user=app --from-literal=pass=s3cret
 k create configmap site --from-file=index.html
 k create serviceaccount builder
+k set serviceaccount deployment/api builder
+k set env deployment/api --from=configmap/site
 k create role reader --verb=get,list --resource=pods
 k create rolebinding reader-bind --role=reader --serviceaccount=blue:builder
 k auth can-i list pods -n blue --as=system:serviceaccount:blue:builder
@@ -179,7 +181,7 @@ k diff -f web.yaml
 k run tmp --rm -it --image=busybox:1.37 --restart=Never -n blue -- wget -qO- http://web
 ```
 
-`--from-literal` and `--from-file` can repeat; `create secret generic` stores the values base64 encoded for you. `auth can-i` answers `yes` or `no` and `--as` tests another identity without switching users. `rollout undo` returns to the previous revision. The last line is the throwaway client Pod: `--rm` deletes it after the command ends, `-it` attaches your terminal and `--restart=Never` makes it a Pod instead of a Deployment. It is how you test a Service from inside the cluster. Everything after `--` runs in the container, not in your shell. The vim settings that make YAML editing painless (`set expandtab tabstop=2 shiftwidth=2`) belong in your first minute of every exam; c07-exam-skills covers them.
+`--from-literal` and `--from-file` can repeat; `create secret generic` stores the values base64 encoded for you. `auth can-i` answers `yes` or `no` and `--as` tests another identity without switching users. `set env --from` imports every key of a ConfigMap or Secret as environment variables, and `set serviceaccount` changes the identity of a workload. `rollout undo` returns to the previous revision. The last line is the throwaway client Pod: `--rm` deletes it after the command ends, `-it` attaches your terminal and `--restart=Never` makes it a Pod instead of a Deployment. It is how you test a Service from inside the cluster. Everything after `--` runs in the container, not in your shell. The vim settings that make YAML editing painless (`set expandtab tabstop=2 shiftwidth=2`) belong in your first minute of every exam; c07-exam-skills covers them.
 
 ### Exam traps
 

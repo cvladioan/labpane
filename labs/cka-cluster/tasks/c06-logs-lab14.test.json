@@ -1,0 +1,41 @@
+{
+ "id": "c06-logs-lab14",
+ "source": "items/c06-logs.yaml lab14",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n logs-lab14 get deploy ingest -o jsonpath={.status.readyReplicas}",
+   "expect": "^1$",
+   "label": "ingest has one Ready replica"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n logs-lab14 get pvc ingest-data -o jsonpath={.status.phase}",
+   "expect": "^Bound$",
+   "label": "the claim is Bound"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n logs-lab14 get secret ingest-auth -o jsonpath={.data.api-token}",
+   "expect": "^czNjcjN0a2V5$",
+   "label": "the existing Secret key still holds its value"
+  },
+  {
+   "node": "controlplane",
+   "command": "grep -c '^ingest ok stored=[0-9]' /opt/answers/logs-lab14-line.txt",
+   "expect": "^1$",
+   "label": "the log line is in the answer file"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n logs-lab14 scale deploy ingest --replicas=0",
+   "k -n logs-lab14 delete pvc ingest-data --timeout=60s",
+   "k -n logs-lab14 apply -f - <<'EOF'\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: ingest-data\nspec:\n  accessModes: [ReadWriteOnce]\n  resources:\n    requests:\n      storage: 100Mi\nEOF\n",
+   "k -n logs-lab14 patch deploy ingest --type json -p '[{\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/env/0/valueFrom/secretKeyRef/key\",\"value\":\"api-token\"}]'",
+   "k -n logs-lab14 scale deploy ingest --replicas=1",
+   "wait_rollout logs-lab14 deploy/ingest",
+   "k -n logs-lab14 logs deploy/ingest | grep '^ingest ok' > /opt/answers/logs-lab14-line.txt"
+  ]
+ }
+}

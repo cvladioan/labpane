@@ -10,9 +10,9 @@
   },
   {
    "node": "controlplane",
-   "command": "kubectl auth can-i get configmap/feature-flags -n rbac-l6 --as system:serviceaccount:rbac-l6:flagger",
+   "command": "kubectl auth can-i get secret/flag-signing-key -n rbac-l6 --as system:serviceaccount:rbac-l6:flagger",
    "expect": "^yes$",
-   "label": "flagger can read feature-flags"
+   "label": "flagger can read flag-signing-key"
   },
   {
    "node": "controlplane",
@@ -22,15 +22,29 @@
   },
   {
    "node": "controlplane",
+   "command": "kubectl auth can-i get secret/unrelated -n rbac-l6 --as system:serviceaccount:rbac-l6:flagger",
+   "expect": "^no$",
+   "label": "other Secrets are off limits"
+  },
+  {
+   "node": "controlplane",
    "command": "kubectl auth can-i delete configmap/feature-flags -n rbac-l6 --as system:serviceaccount:rbac-l6:flagger",
    "expect": "^no$",
    "label": "no delete"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n rbac-l6 get deploy flag-sync -o jsonpath={.spec.template.spec.serviceAccountName}/{.status.updatedReplicas}/{.status.readyReplicas}",
+   "expect": "^flagger/1/1$",
+   "label": "flag-sync runs as flagger and is ready"
   }
  ],
  "solution": {
   "controlplane": [
-   "kubectl -n rbac-l6 create role flags-editor --verb=get,update --resource=configmaps --resource-name=feature-flags",
-   "kubectl -n rbac-l6 create rolebinding flagger-edits --role=flags-editor --serviceaccount=rbac-l6:flagger"
+   "cat <<'EOF' | kubectl apply -f -\napiVersion: rbac.authorization.k8s.io/v1\nkind: Role\nmetadata:\n  name: flags-editor\n  namespace: rbac-l6\nrules:\n- apiGroups: [\"\"]\n  resources: [\"configmaps\"]\n  resourceNames: [\"feature-flags\"]\n  verbs: [\"get\", \"update\"]\n- apiGroups: [\"\"]\n  resources: [\"secrets\"]\n  resourceNames: [\"flag-signing-key\"]\n  verbs: [\"get\"]\nEOF\n",
+   "kubectl -n rbac-l6 create rolebinding flagger-edits --role=flags-editor --serviceaccount=rbac-l6:flagger",
+   "kubectl -n rbac-l6 set serviceaccount deployment/flag-sync flagger",
+   "kubectl -n rbac-l6 rollout status deploy/flag-sync --timeout=120s"
   ]
  }
 }

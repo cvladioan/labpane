@@ -4,26 +4,35 @@
  "checks": [
   {
    "node": "controlplane",
-   "command": "cat /opt/answers/c03-flags.txt",
-   "expect": "^authorization-mode=Node,RBAC$",
-   "label": "the authorization modes are recorded"
+   "command": "kubectl -n c03-late get pod late-agent-cka-worker -o jsonpath={.status.phase}",
+   "expect": "^Running$",
+   "label": "the mirror Pod late-agent-cka-worker is Running"
   },
   {
    "node": "controlplane",
-   "command": "cat /opt/answers/c03-flags.txt",
-   "expect": "^etcd-data-dir=/var/lib/etcd$",
-   "label": "the etcd data directory is recorded"
+   "command": "kubectl -n c03-late get pod late-agent-cka-worker -o jsonpath={.metadata.ownerReferences[0].kind}",
+   "expect": "^Node$",
+   "label": "it is a static Pod (owned by the Node)"
   },
   {
-   "node": "controlplane",
-   "command": "cat /opt/answers/c03-flags.txt",
-   "expect": "^static-pod-path=/etc/kubernetes/manifests$",
-   "label": "the static Pod path is recorded"
+   "node": "worker",
+   "command": "cat /opt/answers/c03-watch-dir.txt",
+   "expect": "^/etc/kubernetes/manifests/?$",
+   "label": "the watched directory is recorded"
+  },
+  {
+   "node": "worker",
+   "command": "grep -c -E '^staticPodPath: /etc/kubernetes/manifests *$' /var/lib/kubelet/config.yaml",
+   "expect": "^1$",
+   "label": "the kubelet configuration was left alone"
   }
  ],
  "solution": {
+  "worker": [
+   "dir=$(awk '/^staticPodPath:/{print $2}' /var/lib/kubelet/config.yaml)\necho \"$dir\" > /opt/answers/c03-watch-dir.txt\ncp /etc/kubernetes/manifests-staging/late-agent.yaml \"$dir\"/late-agent.yaml\n"
+  ],
   "controlplane": [
-   "am=$(grep -o -e '--authorization-mode=[^ ]*' /etc/kubernetes/manifests/kube-apiserver.yaml | cut -d= -f2)\ndd=$(grep -o -e '--data-dir=[^ ]*' /etc/kubernetes/manifests/etcd.yaml | cut -d= -f2)\nsp=$(awk '/^staticPodPath:/{print $2}' /var/lib/kubelet/config.yaml)\nprintf 'authorization-mode=%s\\netcd-data-dir=%s\\nstatic-pod-path=%s\\n' \"$am\" \"$dd\" \"$sp\" > /opt/answers/c03-flags.txt\n"
+   "timeout 120 bash -c 'until [ \"$(kubectl -n c03-late get pod late-agent-cka-worker -o jsonpath={.status.phase})\" = Running ]; do sleep 2; done'\n"
   ]
  }
 }

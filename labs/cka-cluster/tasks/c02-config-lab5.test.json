@@ -10,20 +10,29 @@
   },
   {
    "node": "controlplane",
-   "command": "kubectl -n cfg-tls get secret shop-tls -o 'jsonpath={.data.tls\\.crt}'",
-   "expect": "^LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0t",
-   "label": "tls.crt holds a PEM certificate"
+   "command": "kubectl exec tlsview -n cfg-tls -- cat /certs/tls.crt",
+   "expect": "BEGIN CERTIFICATE",
+   "label": "the certificate is mounted at /certs/tls.crt"
   },
   {
    "node": "controlplane",
-   "command": "kubectl -n cfg-tls get secret shop-tls -o 'jsonpath={.data.tls\\.key}'",
-   "expect": "^LS0tLS1CRUdJTi",
-   "label": "tls.key holds a PEM key"
+   "command": "kubectl exec tlsview -n cfg-tls -- ls -lL /certs/tls.key",
+   "expect": "^-r--------",
+   "label": "the key file has mode 0400"
+  },
+  {
+   "node": "controlplane",
+   "command": "grep -c '^notAfter=' /opt/answers/shop-tls-expiry.txt",
+   "expect": "^1$",
+   "label": "the answer file holds the notAfter line"
   }
  ],
  "solution": {
   "controlplane": [
-   "k -n cfg-tls create secret tls shop-tls --cert=/opt/cfglab/tls/tls.crt --key=/opt/cfglab/tls/tls.key"
+   "k -n cfg-tls create secret tls shop-tls --cert=/opt/cfglab/tls/tls.crt --key=/opt/cfglab/tls/tls.key",
+   "k -n cfg-tls apply -f - <<'YAML'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: tlsview\nspec:\n  containers:\n    - name: c\n      image: busybox:1.37\n      command: [\"sleep\", \"3600\"]\n      volumeMounts:\n        - name: tls\n          mountPath: /certs\n  volumes:\n    - name: tls\n      secret:\n        secretName: shop-tls\n        defaultMode: 0400\nYAML\n",
+   "wait_pod cfg-tls tlsview",
+   "openssl x509 -in /opt/cfglab/tls/tls.crt -noout -enddate > /opt/answers/shop-tls-expiry.txt"
   ]
  }
 }

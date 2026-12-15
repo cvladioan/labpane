@@ -65,35 +65,35 @@ items:
     type: mcq
     level: 4
     shape: diagnose
-    concept: kubeadm-config-drift
-    read: Service CIDR versus Pod CIDR
+    concept: mtu-mismatch
+    read: Following a packet between two nodes
     prompt: |
-      An engineer wants the Pod range that the cluster actually uses.
+      Pod `a` (node 1) calls Pod `b` (node 2) over an overlay network. `wget` of a tiny health page works, but downloading the 2 MB report from `b` hangs after the first bytes. The same download from a Pod on b's own node is fast.
 
       ```text
-      $ kubectl -n kube-system get cm kubeadm-config -o yaml | grep podSubnet
-          podSubnet: 10.244.0.0/16
-      $ grep cluster-cidr /etc/kubernetes/manifests/kube-controller-manager.yaml
-          - --cluster-cidr=10.10.0.0/16
-      $ kubectl get node -o custom-columns=NAME:.metadata.name,CIDR:.spec.podCIDR
-      NAME      CIDR
-      cp        10.10.0.0/24
-      worker    10.10.1.0/24
+      $ kubectl exec a -- ping -c 2 -s 100  10.244.1.7   # replies
+      $ kubectl exec a -- ping -c 2 -s 1450 10.244.1.7   # no replies
+      $ ip link show flannel.1 | head -1
+      4: flannel.1: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1450 ...
+      $ ip link show eth0 | head -1
+      2: eth0@if9: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 ...
+      $ kubectl exec a -- cat /sys/class/net/eth0/mtu
+      1500
       ```
 
-      Which range is in effect?
+      What is the most likely cause?
     options:
-      - 10.10.0.0/16, because the running controller manager cut the slices from it
-      - 10.244.0.0/16, because the kubeadm-config ConfigMap is the source of truth
-      - Both ranges, because a Pod may take its address from either of them
-      - Neither range, because the node slices are only a hint to the plugin
+      - The Pod MTU exceeds what the tunnel can carry, so large packets drop
+      - The Pod CIDR slice of node 2 overlaps the node network range
+      - kube-proxy on node 1 has no rule for the Service of `b`
+      - The CNI plugin did not create a veth pair for `b`
     answer: 0
     notes:
       - ''
-      - kubeadm-config is a stored record for later kubeadm operations; it does not allocate anything.
-      - A Pod gets an address only from its node's slice.
-      - The slices in `spec.podCIDR` are exactly what is allocated.
-    explain: The live flag and the node slices show what is in use. The ConfigMap can drift from it, so trust the running components and fix the record afterwards.
+      - An overlap would break small packets too.
+      - The test uses the Pod IP directly, so no Service rule is involved.
+      - A missing veth would break every packet size, small ones too.
+    explain: Encapsulation adds a header, so the tunnel MTU (1450) is smaller than the Pod's (1500). Small packets pass, full-size ones are dropped. Align the MTU in the CNI configuration.
 
   - id: p5
     type: order
@@ -118,11 +118,11 @@ items:
     read: Testing connectivity from a throwaway Pod
     kind: kubectl
     prompt: |
-      In namespace `lab`, resolve the name `cache.lab.svc.cluster.local` from a throwaway Pod `dns-t` (`busybox:1.37`) that is removed afterwards and prints the result in your terminal. One imperative command.
+      In namespace `cache`, check that TCP port 6379 of Service `redis` accepts connections, using a throwaway Pod `nc-t` (`busybox:1.37`) that is deleted afterwards. Use `nc -z -w 3 redis 6379` as the container command and show the result in your terminal. One imperative command.
     answer:
-      - kubectl run dns-t -n lab --rm -it --restart=Never --image=busybox:1.37 -- nslookup cache.lab.svc.cluster.local
-      - kubectl run dns-t -n lab --rm -i --restart=Never --image=busybox:1.37 -- nslookup cache.lab.svc.cluster.local
-    explain: '`kubectl run --rm -i --restart=Never` creates a one-shot Pod, shows its output and deletes it; `nslookup` tests cluster DNS from inside the network.'
+      - kubectl run nc-t -n cache --rm -it --restart=Never --image=busybox:1.37 -- nc -z -w 3 redis 6379
+      - kubectl run nc-t -n cache --rm -i --restart=Never --image=busybox:1.37 -- nc -z -w 3 redis 6379
+    explain: '`nc -z` only opens the port and exits, so a zero exit code means something listens behind the Service name. `--rm -i --restart=Never` makes the Pod one-shot and removes it.'
 
   - id: p7
     type: short
@@ -158,47 +158,45 @@ items:
 
   - id: p9
     type: short
-    level: 4
+    level: 3
     shape: build
-    concept: endpointslices-read
-    read: Testing connectivity from a throwaway Pod
-    kind: kubectl
+    concept: route-get
+    read: Commands for looking around
+    kind: text
     prompt: |
-      Requests to Service `web` in namespace `shop` are refused immediately. List the EndpointSlices that belong to that Service with one kubectl command (use the label selector).
+      On a node, which single command (`ip` with a subcommand and the address `10.244.1.9`) prints the route and next hop the kernel would use for that Pod IP?
     answer:
-      - kubectl get endpointslices -n shop -l kubernetes.io/service-name=web
-      - kubectl get endpointslice -n shop -l kubernetes.io/service-name=web
-      - kubectl get endpointslices -n shop --selector kubernetes.io/service-name=web
-    explain: 'EndpointSlices carry the label `kubernetes.io/service-name`. An empty list (or no ready endpoints) explains an immediate "connection refused" on the ClusterIP.'
+      - ip route get 10.244.1.9
+      - ip r get 10.244.1.9
+    explain: '`ip route get ADDRESS` runs the routing decision for one destination and shows the next hop and device, so you do not have to scan the whole table.'
 
   - id: p10
     type: mcq
     level: 4
-    shape: diagnose
-    concept: refused-clusterip
-    read: Testing connectivity from a throwaway Pod
+    shape: justify
+    concept: source-ip-nat
+    read: The Kubernetes network model
     prompt: |
-      From a throwaway Pod, `wget -T 3 http://10.96.30.5` fails instantly with `wget: can't connect to remote host: Connection refused`, not after a timeout.
+      Pod `a` on node 1 calls Pod `b` on node 2 and then also calls a database VM outside the cluster. The logs show:
 
       ```text
-      $ kubectl -n shop get endpointslices -l kubernetes.io/service-name=web
-      NAME        ADDRESSTYPE   PORTS   ENDPOINTS   AGE
-      web-4kq2z   IPv4          80      <unset>     2d
+      b   (access log):  GET /status from 10.244.0.5
+      db  (VM log):      login from 172.18.0.2
       ```
 
-      What is the most likely cause?
+      `10.244.0.5` is Pod `a`; `172.18.0.2` is node 1. Why do the two destinations see different sources?
     options:
-      - The Service selects no ready Pods, so nothing can receive the traffic
-      - kube-proxy is not running on the node that hosts the client Pod
-      - The Pod CIDR slice of the node that hosts the client is exhausted
-      - CoreDNS returned a wrong address when the client looked up `web`
+      - Traffic leaving the Pod network is masqueraded; Pod-to-Pod is not translated
+      - The CNI plugin rewrites the source only on the first connection of a Pod
+      - kube-proxy applies source NAT to every packet that crosses nodes
+      - '`b` logs the address from the X-Forwarded-For header, which `a` always sets'
     answer: 0
     notes:
       - ''
-      - A missing kube-proxy would leave the request hanging until the timeout.
-      - Exhaustion stops Pods from starting; this client already runs.
-      - The request used an IP address, so DNS was not involved.
-    explain: With no ready endpoint the node rejects traffic to the ClusterIP at once. Check the selector and the Pods' readiness.
+      - The rewrite is not per Pod or per connection; it depends on the destination.
+      - kube-proxy handles Service addresses only, and Pod-to-Pod traffic crosses it untouched.
+      - Nothing in the story involves an HTTP header, and the VM log is not HTTP at all.
+    explain: The model forbids NAT between Pods, so `b` sees the real Pod IP. Destinations outside the Pod network do not know the Pod range, so the node masquerades the source to its own address.
 
   - id: p11
     type: free

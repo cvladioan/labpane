@@ -1,0 +1,37 @@
+{
+ "id": "c05-storageclass-lab17",
+ "source": "items/c05-storageclass.yaml lab17",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n scl-pin get job loader -o jsonpath={.status.succeeded}",
+   "expect": "^1$",
+   "label": "the Job completed"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n scl-pin get job loader -o jsonpath={.spec.template.spec.nodeSelector}",
+   "expect": "kubernetes\\.io/hostname",
+   "label": "the Job is pinned with a nodeSelector on the hostname label"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n scl-pin get pvc pinned -o jsonpath={.status.phase}",
+   "expect": "^Bound$",
+   "label": "the claim is Bound"
+  },
+  {
+   "node": "controlplane",
+   "command": "cat /opt/answers/scl-pin-node.txt",
+   "expect": "^cka-worker\\s*$",
+   "label": "the file names the node that holds the volume"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "kubectl apply -n scl-pin -f - <<'EOF2'\napiVersion: batch/v1\nkind: Job\nmetadata:\n  name: loader\nspec:\n  template:\n    spec:\n      restartPolicy: Never\n      nodeSelector:\n        kubernetes.io/hostname: cka-worker\n      containers:\n      - name: main\n        image: busybox:1.37\n        command: [\"sh\", \"-c\", \"echo loaded > /load/ok\"]\n        volumeMounts:\n        - {name: vol, mountPath: /load}\n      volumes:\n      - name: vol\n        persistentVolumeClaim: {claimName: pinned}\nEOF2\n",
+   "kubectl -n scl-pin wait --for=condition=complete job/loader --timeout=150s",
+   "PV=$(kubectl -n scl-pin get pvc pinned -o jsonpath={.spec.volumeName}); kubectl get pv \"$PV\" -o jsonpath='{.spec.nodeAffinity.required.nodeSelectorTerms[0].matchExpressions[0].values[0]}' > /opt/answers/scl-pin-node.txt"
+  ]
+ }
+}

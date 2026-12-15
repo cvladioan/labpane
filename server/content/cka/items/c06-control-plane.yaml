@@ -1248,9 +1248,11 @@ items:
     prompt: |
       Collect facts about the scheduler for a runbook. Write two lines into `/opt/answers/sched-facts.txt` on the control plane node:
       line 1 is the exact image reference of the kube-scheduler static Pod, line 2 is the name of its mirror Pod in namespace `kube-system`.
+      Then prove the scheduler works: in namespace `cp-facts` create a Pod `probe` (`busybox:1.37`, command `sleep 3600`), wait until it runs, and write the name of the node it was placed on into `/opt/answers/probe-node.txt`.
     setup:
       controlplane: |
-        rm -f /opt/answers/sched-facts.txt
+        rm -f /opt/answers/sched-facts.txt /opt/answers/probe-node.txt
+        fresh_ns cp-facts
         test -f /etc/kubernetes/manifests/kube-scheduler.yaml
     solution:
       controlplane:
@@ -1258,6 +1260,9 @@ items:
           IMG=$(grep -m1 'image:' /etc/kubernetes/manifests/kube-scheduler.yaml | awk '{print $2}')
           POD=$(kubectl -n kube-system get pods -o name | grep kube-scheduler | cut -d/ -f2)
           printf '%s\n%s\n' "$IMG" "$POD" > /opt/answers/sched-facts.txt
+        - kubectl -n cp-facts run probe --image=busybox:1.37 -- sleep 3600
+        - kubectl -n cp-facts wait --for=condition=Ready pod/probe --timeout=90s
+        - kubectl -n cp-facts get pod probe -o jsonpath='{.spec.nodeName}' > /opt/answers/probe-node.txt
     checks:
       - node: controlplane
         command: head -n 1 /opt/answers/sched-facts.txt
@@ -1267,6 +1272,14 @@ items:
         command: tail -n 1 /opt/answers/sched-facts.txt
         expect: '^kube-scheduler-cka-control-plane$'
         label: line 2 is the mirror Pod name
+      - node: controlplane
+        command: kubectl -n cp-facts get pod probe -o jsonpath={.status.phase}
+        expect: '^Running$'
+        label: the probe Pod runs
+      - node: controlplane
+        command: cat /opt/answers/probe-node.txt
+        expect: '^cka-worker$'
+        label: the file names the node the probe was scheduled on
     hints:
       - The image is in the container spec of the manifest, and also in the mirror Pod.
       - '`kubectl -n kube-system get pods` shows the mirror name; static Pod names end with the node name.'
@@ -1371,7 +1384,7 @@ items:
     prompt: |
       Kube-controller-manager and kube-scheduler each hold a leader lease in namespace `kube-system`. Write into `/opt/answers/leaders.txt`
       two lines: line 1 is the node name that currently holds the controller-manager lease, line 2 the node name that holds the scheduler lease
-      (the holder identity is `<node-name>_<random-id>`; write only the node name).
+      (the holder identity is `<node-name>_<random-id>`; write only the node name). Add line 3: the `holderIdentity` of the Lease named `cka-worker` in namespace `kube-node-lease`, which is that kubelet's heartbeat.
     setup:
       controlplane: |
         rm -f /opt/answers/leaders.txt
@@ -1381,16 +1394,21 @@ items:
         - |
           A=$(kubectl -n kube-system get lease kube-controller-manager -o jsonpath='{.spec.holderIdentity}' | cut -d_ -f1)
           B=$(kubectl -n kube-system get lease kube-scheduler -o jsonpath='{.spec.holderIdentity}' | cut -d_ -f1)
-          printf '%s\n%s\n' "$A" "$B" > /opt/answers/leaders.txt
+          C=$(kubectl -n kube-node-lease get lease cka-worker -o jsonpath='{.spec.holderIdentity}')
+          printf '%s\n%s\n%s\n' "$A" "$B" "$C" > /opt/answers/leaders.txt
     checks:
       - node: controlplane
         command: head -n 1 /opt/answers/leaders.txt
         expect: '^cka-control-plane$'
         label: line 1 is the controller-manager leader node
       - node: controlplane
-        command: tail -n 1 /opt/answers/leaders.txt
-        expect: '^cka-control-plane$'
+        command: head -n 2 /opt/answers/leaders.txt
+        expect: '^cka-control-plane\ncka-control-plane$'
         label: line 2 is the scheduler leader node
+      - node: controlplane
+        command: tail -n 1 /opt/answers/leaders.txt
+        expect: '^cka-worker$'
+        label: line 3 is the worker's node Lease holder
     hints:
       - Leases are API objects in `kube-system`; look for the two with the component names.
       - '`kubectl -n kube-system get lease -o wide` shows the HOLDER column.'
@@ -1592,7 +1610,6 @@ items:
     explain: kubeadm labels its manifests with `component=<name>` and `tier=control-plane`, so a selector finds the four Pods in one list.
 
   - id: d7
-    type: mcq
     level: 4
     shape: diagnose
     concept: api-key-path
@@ -2144,3 +2161,119 @@ items:
       - The directory is a field in the kubelet configuration file on the worker.
       - Fix the field in /var/lib/kubelet/config.yaml and restart the kubelet; a config change needs the restart.
     explain: The `staticPodPath` field pointed at a directory that does not exist, so the kubelet never read the file. Correct the path and restart the kubelet.
+
+  - id: l15
+    type: lab
+    level: 3
+    shape: build
+    concept: rbac-component-logs
+    read: "First moves: read the symptom, then the Pod"
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      An on-call helper account must be able to read control-plane Pod status and logs, and nothing more. In namespace `cp-obs` create the ServiceAccount `log-reader`. In namespace `kube-system` create a Role `cp-pod-logs` that allows `get` and `list` on `pods` and `get` on `pods/log`, and bind it to the ServiceAccount with a RoleBinding named `log-reader-bind`.
+      As proof, save the last 2 log lines of the Pod `kube-scheduler-cka-control-plane`, fetched while impersonating the ServiceAccount (`--as`), into `/opt/answers/obs-sched-tail.txt`.
+    setup:
+      controlplane: |
+        fresh_ns cp-obs
+        rm -f /opt/answers/obs-sched-tail.txt
+        k -n kube-system delete role cp-pod-logs --ignore-not-found
+        k -n kube-system delete rolebinding log-reader-bind --ignore-not-found
+    solution:
+      controlplane:
+        - kubectl -n cp-obs create serviceaccount log-reader
+        - kubectl -n kube-system create role cp-pod-logs --verb=get,list --resource=pods
+        - |
+          kubectl -n kube-system patch role cp-pod-logs --type=json -p '[{"op":"add","path":"/rules/-","value":{"apiGroups":[""],"resources":["pods/log"],"verbs":["get"]}}]'
+        - kubectl -n kube-system create rolebinding log-reader-bind --role=cp-pod-logs --serviceaccount=cp-obs:log-reader
+        - kubectl -n kube-system logs kube-scheduler-cka-control-plane --tail=2 --as=system:serviceaccount:cp-obs:log-reader > /opt/answers/obs-sched-tail.txt
+    checks:
+      - node: controlplane
+        command: kubectl auth can-i get pods/log -n kube-system --as=system:serviceaccount:cp-obs:log-reader
+        expect: '^yes$'
+        label: the account can read Pod logs in kube-system
+      - node: controlplane
+        command: kubectl auth can-i delete pods -n kube-system --as=system:serviceaccount:cp-obs:log-reader
+        expect: '^no$'
+        label: the account cannot delete Pods
+      - node: controlplane
+        command: kubectl auth can-i get pods -n default --as=system:serviceaccount:cp-obs:log-reader
+        expect: '^no$'
+        label: the grant does not reach other namespaces
+      - node: controlplane
+        command: wc -l /opt/answers/obs-sched-tail.txt
+        expect: '^2 '
+        label: two log lines were saved
+    hints:
+      - Logs are a subresource, so `pods/log` needs its own rule.
+      - A Role in `kube-system` can be bound to a ServiceAccount that lives in another namespace.
+      - '`kubectl logs --as=system:serviceaccount:NS:NAME` runs the call with that identity.'
+    explain: 'Reading logs needs `get` on `pods/log`, which `get pods` does not include. A RoleBinding in kube-system limits the grant to that namespace, and `--as` proves the effective permissions, a pattern that also fits the exam.'
+
+  - id: l16
+    type: lab
+    level: 4
+    shape: fix
+    concept: controller-manager-key-path
+    read: "What breaks a static Pod manifest"
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `cp-intake` the Deployment `intake` (2 replicas) has no ReplicaSet. Repair the control plane so that it gets one. After that the Pods still do not start: the Deployment mounts a ConfigMap `intake-cfg` (key `app.properties`) that nobody created. Create it with the content `mode=strict` so that both Pods are Ready.
+    setup:
+      controlplane: |
+        fresh_ns cp-intake
+        sed -i 's#^\( *- --service-account-private-key-file=/etc/kubernetes/pki/\)sa\.key$#\1sa.kay#' /etc/kubernetes/manifests/kube-controller-manager.yaml
+        grep -q 'sa\.kay' /etc/kubernetes/manifests/kube-controller-manager.yaml
+        wait_for 60 bash -c '! crictl ps --name kube-controller-manager -q | grep -q .'
+        k -n cp-intake apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: intake
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: intake
+          template:
+            metadata:
+              labels:
+                app: intake
+            spec:
+              containers:
+              - name: web
+                image: nginx:1.27-alpine
+                volumeMounts:
+                - name: cfg
+                  mountPath: /etc/intake
+              volumes:
+              - name: cfg
+                configMap:
+                  name: intake-cfg
+        YAML
+    solution:
+      controlplane:
+        - sed -i 's#sa\.kay$#sa.key#' /etc/kubernetes/manifests/kube-controller-manager.yaml
+        - wait_for 150 bash -c 'kubectl -n cp-intake get rs -o name | grep -q .'
+        - kubectl -n cp-intake create configmap intake-cfg --from-literal=app.properties=mode=strict
+        - kubectl -n cp-intake rollout status deploy/intake --timeout=150s
+        - kubectl -n kube-system wait --for=condition=Ready pod/kube-controller-manager-cka-control-plane --timeout=150s
+    checks:
+      - node: controlplane
+        command: grep -c 'sa.kay' /etc/kubernetes/manifests/kube-controller-manager.yaml
+        expect: '^0$'
+        label: the wrong key path is gone from the manifest
+      - node: controlplane
+        command: kubectl -n cp-intake get deploy intake -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both intake Pods are Ready
+      - node: controlplane
+        command: kubectl -n cp-intake get configmap intake-cfg -o jsonpath={.data.app\.properties}
+        expect: '^mode=strict$'
+        label: the ConfigMap has the required content
+    hints:
+      - A Deployment without a ReplicaSet points at the controller-manager; read its container log with crictl.
+      - The log names a file under /etc/kubernetes/pki that does not exist; the real one has a similar name.
+      - After the control plane is back, `describe pod` explains the next problem (a missing ConfigMap).
+    explain: 'The controller-manager could not open its service-account signing key because the flag had a typo, so the Deployment controller never ran. Fixing the manifest brought the ReplicaSet, and then a second, ordinary fault surfaced: the Pods wait for a ConfigMap that does not exist.'

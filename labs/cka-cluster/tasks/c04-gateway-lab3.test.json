@@ -4,9 +4,9 @@
  "checks": [
   {
    "node": "controlplane",
-   "command": "kubectl -n gw-hdr get httproute app -o jsonpath='{.status.parents[*].conditions[?(@.type==\"Accepted\")].status}'",
-   "expect": "^True$",
-   "label": "route app is Accepted"
+   "command": "kubectl -n gw-hdr get httproute app -o jsonpath={.metadata.annotations.labpane/ticket}",
+   "expect": "^h3$",
+   "label": "the original route app was kept"
   },
   {
    "node": "controlplane",
@@ -18,13 +18,18 @@
    "node": "controlplane",
    "command": "kubectl -n gw-hdr exec client -- wget -qO- -T 3 --header \"Host: app.hdr.test\" http://traefik.traefik.svc/",
    "expect": "^stable uri=/",
-   "label": "plain requests reach stable"
+   "label": "plain requests still reach stable"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n gw-hdr get endpointslices -l kubernetes.io/service-name=beta -o jsonpath='{.items[*].endpoints[*].conditions.ready}'",
+   "expect": "true",
+   "label": "Service beta has a ready endpoint"
   }
  ],
  "solution": {
   "controlplane": [
-   "k -n gw-hdr apply -f - <<'EOF'\napiVersion: gateway.networking.k8s.io/v1\nkind: HTTPRoute\nmetadata:\n  name: app\nspec:\n  parentRefs:\n  - name: edge\n  hostnames: [app.hdr.test]\n  rules:\n  - matches:\n    - headers:\n      - name: x-beta\n        value: \"on\"\n    backendRefs:\n    - name: beta\n      port: 80\n  - backendRefs:\n    - name: stable\n      port: 80\nEOF\n",
-   "wait_for 60 kubectl -n gw-hdr exec client -- wget -qO- -T 3 --header 'Host: app.hdr.test' --header 'x-beta: on' http://traefik.traefik.svc/"
+   "k -n gw-hdr patch httproute app --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/rules/0/matches/0/headers/0/value\",\"value\":\"on\"}]'\nk -n gw-hdr patch svc beta -p '{\"spec\":{\"selector\":{\"app\":\"beta\"}}}'\nwait_for 60 kubectl -n gw-hdr exec client -- wget -qO- -T 3 --header 'Host: app.hdr.test' --header 'x-beta: on' http://traefik.traefik.svc/\n"
   ]
  }
 }

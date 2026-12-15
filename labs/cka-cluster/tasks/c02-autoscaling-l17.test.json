@@ -1,0 +1,45 @@
+{
+ "id": "c02-autoscaling-l17",
+ "source": "items/c02-autoscaling.yaml l17",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n hpa-shop get deploy checkout -o jsonpath={.status.readyReplicas}",
+   "expect": "^[2-6]$",
+   "label": "the Pods of checkout are Ready"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n hpa-shop get deploy checkout -o jsonpath={.metadata.generation}",
+   "expect": "^1$",
+   "label": "the Deployment was not edited"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n hpa-shop get hpa checkout -o jsonpath='{.spec.scaleTargetRef.name} {.spec.minReplicas} {.spec.maxReplicas} {.spec.metrics[0].resource.target.averageUtilization}'",
+   "expect": "^checkout 2 6 60$",
+   "label": "HPA checkout targets the Deployment, 2 to 6 Pods, 60% CPU"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n hpa-shop get hpa checkout -o jsonpath={.status.currentMetrics}",
+   "expect": "averageUtilization",
+   "label": "the HPA reports a real utilization"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n hpa-shop get pdb checkout-pdb -o jsonpath='{.spec.maxUnavailable} {.spec.selector.matchLabels.app}'",
+   "expect": "^1 checkout$",
+   "label": "the PDB allows 1 disruption and selects the checkout Pods"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "kubectl -n hpa-shop create configmap checkout-cfg --from-literal=db_host=db.shop.svc",
+   "kubectl apply -f - <<'YAML'\napiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\nmetadata:\n  name: checkout\n  namespace: hpa-shop\nspec:\n  scaleTargetRef:\n    apiVersion: apps/v1\n    kind: Deployment\n    name: checkout\n  minReplicas: 2\n  maxReplicas: 6\n  metrics:\n  - type: Resource\n    resource:\n      name: cpu\n      target:\n        type: Utilization\n        averageUtilization: 60\nYAML\n",
+   "kubectl -n hpa-shop create poddisruptionbudget checkout-pdb --selector=app=checkout --max-unavailable=1",
+   "wait_for 180 bash -c '[ \"$(kubectl -n hpa-shop get deploy checkout -o jsonpath={.status.readyReplicas})\" = 2 ]'",
+   "wait_for 180 bash -c 'kubectl -n hpa-shop get hpa checkout -o jsonpath={.status.currentMetrics} | grep -q averageUtilization'"
+  ]
+ }
+}

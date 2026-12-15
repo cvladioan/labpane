@@ -4,32 +4,34 @@
  "checks": [
   {
    "node": "controlplane",
-   "command": "kubectl -n ctl-lab4 get cronjob sweeper -o jsonpath={.spec.schedule}",
-   "expect": "^\\*/10 \\* \\* \\* \\*$",
-   "label": "schedule is every 10 minutes"
+   "command": "kubectl -n ctl-lab4 get cronjob sweeper -o jsonpath='{.spec.schedule} {.spec.timeZone}'",
+   "expect": "^\\*/10 \\* \\* \\* \\* Europe/Berlin$",
+   "label": "schedule and time zone are set"
   },
   {
    "node": "controlplane",
-   "command": "kubectl -n ctl-lab4 get cronjob sweeper -o jsonpath={.spec.concurrencyPolicy}",
-   "expect": "^Forbid$",
-   "label": "overlapping runs are forbidden"
+   "command": "kubectl -n ctl-lab4 get cronjob sweeper -o jsonpath='{.spec.concurrencyPolicy} {.spec.successfulJobsHistoryLimit} {.spec.failedJobsHistoryLimit} {.spec.startingDeadlineSeconds}'",
+   "expect": "^Forbid 1 2 120$",
+   "label": "Forbid, history limits 1 and 2, deadline 120"
   },
   {
    "node": "controlplane",
-   "command": "kubectl -n ctl-lab4 get cronjob sweeper -o jsonpath='{.spec.successfulJobsHistoryLimit} {.spec.failedJobsHistoryLimit}'",
-   "expect": "^1 2$",
-   "label": "history limits are 1 and 2"
+   "command": "kubectl -n ctl-lab4 get cronjob sweeper -o jsonpath={.metadata.annotations.labpane/keep}",
+   "expect": "^original$",
+   "label": "it is the original CronJob, not a new one"
   },
   {
    "node": "controlplane",
-   "command": "kubectl -n ctl-lab4 get cronjob sweeper -o jsonpath={.spec.startingDeadlineSeconds}",
-   "expect": "^120$",
-   "label": "startingDeadlineSeconds is 120"
+   "command": "kubectl -n ctl-lab4 get job sweeper-now -o jsonpath='{.status.succeeded} {.metadata.ownerReferences[0].name}'",
+   "expect": "^1 sweeper$",
+   "label": "sweeper-now succeeded and was made from the CronJob"
   }
  ],
  "solution": {
   "controlplane": [
-   "kubectl apply -f - <<'EOF'\napiVersion: batch/v1\nkind: CronJob\nmetadata:\n  name: sweeper\n  namespace: ctl-lab4\nspec:\n  schedule: \"*/10 * * * *\"\n  concurrencyPolicy: Forbid\n  successfulJobsHistoryLimit: 1\n  failedJobsHistoryLimit: 2\n  startingDeadlineSeconds: 120\n  jobTemplate:\n    spec:\n      template:\n        spec:\n          restartPolicy: OnFailure\n          containers:\n          - name: sweeper\n            image: busybox:1.37\n            command: [\"date\"]\nEOF\n"
+   "k -n ctl-lab4 patch cronjob sweeper -p '{\"spec\":{\"schedule\":\"*/10 * * * *\",\"timeZone\":\"Europe/Berlin\",\"concurrencyPolicy\":\"Forbid\",\"successfulJobsHistoryLimit\":1,\"failedJobsHistoryLimit\":2,\"startingDeadlineSeconds\":120}}'\n",
+   "k -n ctl-lab4 create job sweeper-now --from=cronjob/sweeper",
+   "k -n ctl-lab4 wait --for=condition=complete job/sweeper-now --timeout=120s"
   ]
  }
 }

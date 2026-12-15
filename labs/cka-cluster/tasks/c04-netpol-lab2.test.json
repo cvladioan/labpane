@@ -4,14 +4,34 @@
  "checks": [
   {
    "node": "controlplane",
-   "command": "kubectl -n np-fe exec fe -- wget -qO- -T 2 http://api",
-   "expect": "Welcome to nginx",
-   "label": "the frontend Pod reaches api"
+   "command": "kubectl -n np-fe exec fe -- wget -qO- -T 2 http://api/hostname",
+   "expect": "^api$",
+   "label": "the frontend reaches port 80"
   },
   {
    "node": "controlplane",
-   "command": "kubectl -n np-fe exec other -- wget -qO- -T 2 http://api",
-   "expect": "Welcome to nginx",
+   "command": "kubectl -n np-fe exec mon -- wget -qO- -T 2 http://api:9100/hostname",
+   "expect": "^api$",
+   "label": "the monitor reaches port 9100"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-fe exec fe -- wget -qO- -T 2 http://api:9100/hostname",
+   "expect": "^api$",
+   "absent": true,
+   "label": "the frontend cannot use the metrics port"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-fe exec mon -- wget -qO- -T 2 http://api/hostname",
+   "expect": "^api$",
+   "absent": true,
+   "label": "the monitor cannot use port 80"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-fe exec other -- wget -qO- -T 2 http://api/hostname",
+   "expect": "^api$",
    "absent": true,
    "label": "other Pods are still blocked"
   },
@@ -24,9 +44,10 @@
  ],
  "solution": {
   "controlplane": [
-   "k apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: allow-frontend\n  namespace: np-fe\nspec:\n  podSelector:\n    matchLabels:\n      app: api\n  policyTypes: [Ingress]\n  ingress:\n  - from:\n    - podSelector:\n        matchLabels:\n          role: frontend\n    ports:\n    - protocol: TCP\n      port: 80\nEOF\n",
-   "wait_for 30 kubectl -n np-fe exec fe -- wget -qO- -T 2 http://api",
-   "wait_for 30 bash -c '! kubectl -n np-fe exec other -- wget -qO- -T 2 http://api'"
+   "k apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: allow-api\n  namespace: np-fe\nspec:\n  podSelector:\n    matchLabels:\n      app: api\n  policyTypes: [Ingress]\n  ingress:\n  - from:\n    - podSelector:\n        matchLabels:\n          role: frontend\n    ports:\n    - protocol: TCP\n      port: 80\n  - from:\n    - podSelector:\n        matchLabels:\n          role: monitor\n    ports:\n    - protocol: TCP\n      port: 9100\nEOF\n",
+   "wait_for 30 kubectl -n np-fe exec fe -- wget -qO- -T 2 http://api/hostname",
+   "wait_for 30 bash -c '! kubectl -n np-fe exec fe -- wget -qO- -T 2 http://api:9100/hostname'",
+   "wait_for 30 bash -c '! kubectl -n np-fe exec other -- wget -qO- -T 2 http://api/hostname'"
   ]
  }
 }

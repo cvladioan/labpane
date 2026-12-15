@@ -4,6 +4,13 @@ Pods come and go, and every new Pod gets a new IP. A **Service** is the stable f
 
 There is no process behind a ClusterIP and no network interface that owns it. On every node, **kube-proxy** watches Services and EndpointSlices and programs the node's packet rules (iptables in this cluster), so a packet sent to the ClusterIP is rewritten to the address of one ready Pod. kube-proxy can also run in an nftables mode (generally available since v1.33); `k -n kube-system get cm kube-proxy -o yaml` shows which `mode` the cluster uses. The consequences you will meet on the exam: the ClusterIP is only reachable from inside the cluster network, it does not answer `ping` (only the declared ports work), and it is allocated from the Service CIDR (here `10.96.0.0/16`), which is a different range from the Pod CIDR.
 
+```text
+client Pod --> shop.store:80 (DNS) --> ClusterIP 10.96.12.7:80
+                                           |  kube-proxy rules on the client's node
+                                           v
+                    EndpointSlice: 10.244.1.5:8080, 10.244.2.9:8080 (ready Pods only)
+```
+
 A Service only knows about Pods through **labels**. Its `spec.selector` is a plain map of key and value pairs, all of which must match a Pod's labels, in the Service's own namespace. A Service is not tied to a Deployment: anything that carries the right labels is a backend.
 
 ### Ports and selectors
@@ -46,6 +53,8 @@ containers:
 
 With a named `targetPort`, each Pod can map the name to a different number, which lets you change the container port without touching the Service. If a Pod has no port with that name, that Pod simply gets no endpoint. When a Service has more than one port, every port needs a `name`. `containerPort` in the Pod spec is documentation for Kubernetes (the container listens on whatever it listens on), so a wrong `targetPort` is not caught by anything: it just gives "connection refused".
 
+Worked example: Deployment `web` (label `app=web`) listens on 8080 and clients should dial port 80. `k expose deployment web --port=80 --target-port=8080` creates a Service with selector `app=web`, `port: 80` and `targetPort: 8080`. Dialing `web:80` reaches a Pod on 8080; dialing `web:8080` gets nothing, because the Service never listened on 8080.
+
 ### The Service types
 
 | Type | What you get |
@@ -76,6 +85,17 @@ k -n store describe svc shop
 ```
 
 In `describe svc`, the `Endpoints:` line is your answer. Empty (`<none>`) means no ready Pod matches. A Service with no endpoints refuses connections quickly instead of hanging. Only Pods that are **Ready** are listed as ready endpoints: a failing readiness probe keeps a Pod out (the old Endpoints object shows it under `notReadyAddresses`, a slice shows `ready: false`), and a Pod being deleted becomes `terminating`.
+
+Worked example of a broken Service: the clients get "connection refused" and `describe` shows this.
+
+```text
+Selector:   app=shop
+Port:       http  80/TCP
+TargetPort: 80/TCP
+Endpoints:  <none>
+```
+
+`k get pods --show-labels` shows the Pods carry `app=shopfront`. Either `k set selector svc shop app=shopfront` or relabel the Pods; the endpoint list fills within a second, and nothing else needed changing.
 
 ### Readiness, affinity and traffic policies
 
@@ -133,6 +153,8 @@ k port-forward svc/shop 8080:80      # quick look from the control plane
 ```
 
 A good order for "the Service does not work": does `describe svc` show endpoints? If not, compare `spec.selector` with `k get pods --show-labels` in the same namespace and check that the Pods are Ready. If it does, compare `targetPort` with the port the container really listens on. Then check the namespace in the name you use. Selecting the right objects is more often the bug than anything exotic.
+
+Worked example: "make `legacy-db` resolve to 192.168.50.20 on port 5432" is the manifest pair above. After applying both, `k get endpointslices -l kubernetes.io/service-name=legacy-db` must list the address, and a client Pod can resolve `legacy-db`. If the list is empty, the label value or the Service namespace is wrong.
 
 ### Exam traps
 

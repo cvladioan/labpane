@@ -1,0 +1,35 @@
+{
+ "id": "c05-storageclass-lab16",
+ "source": "items/c05-storageclass.yaml lab16",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl auth can-i create storageclasses --as system:serviceaccount:scl-rbac:sc-bot",
+   "expect": "^yes$",
+   "label": "sc-bot can create StorageClasses"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl auth can-i delete storageclasses --as system:serviceaccount:scl-rbac:sc-bot",
+   "expect": "^no$",
+   "label": "sc-bot cannot delete StorageClasses"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl auth can-i list persistentvolumes --as system:serviceaccount:scl-rbac:sc-bot",
+   "expect": "^no$",
+   "label": "sc-bot has no access to PersistentVolumes"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl get sc scl-bot-made -o jsonpath='{.provisioner} {.volumeBindingMode}'",
+   "expect": "^rancher\\.io/local-path WaitForFirstConsumer$",
+   "label": "the class was created with the right settings"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n scl-rbac create serviceaccount sc-bot\nk create clusterrole scl-class-admin --verb=get,list,create,patch --resource=storageclasses\nk create clusterrolebinding scl-class-admin --clusterrole=scl-class-admin --serviceaccount=scl-rbac:sc-bot\nwait_for 30 kubectl auth can-i create storageclasses --as system:serviceaccount:scl-rbac:sc-bot\nk --as system:serviceaccount:scl-rbac:sc-bot apply -f - <<'EOF'\napiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata:\n  name: scl-bot-made\nprovisioner: rancher.io/local-path\nvolumeBindingMode: WaitForFirstConsumer\nEOF\n"
+  ]
+ }
+}

@@ -4,21 +4,34 @@
  "checks": [
   {
    "node": "controlplane",
-   "command": "grep -c 'Welcome to nginx' /opt/answers/pods-web.txt",
+   "command": "kubectl -n pods-probe get endpointslices -l kubernetes.io/service-name=web -o jsonpath='{.items[*].endpoints[*].targetRef.name}'",
+   "expect": "^web$",
+   "label": "the Service has the Pod as endpoint"
+  },
+  {
+   "node": "controlplane",
+   "command": "grep -c \"Welcome to nginx\" /opt/answers/pods-web.txt",
    "expect": "^[1-9]",
    "label": "the file holds the nginx welcome page"
   },
   {
    "node": "controlplane",
    "command": "kubectl -n pods-probe get pods -o name",
-   "expect": "probe",
-   "absent": true,
+   "expect": "^pod/web$",
    "label": "the probe Pod is gone"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n pods-probe get pod web -o jsonpath='{.metadata.annotations.origin} {.status.containerStatuses[0].restartCount}'",
+   "expect": "^setup 0$",
+   "label": "the web Pod was left alone"
   }
  ],
  "solution": {
   "controlplane": [
-   "k -n pods-probe run probe --rm -i --image=busybox:1.37 --restart=Never -- wget -qO- http://web > /opt/answers/pods-web.txt"
+   "k -n pods-probe patch svc web -p '{\"spec\":{\"selector\":{\"app\":\"web\"}}}'",
+   "sleep 4",
+   "k -n pods-probe run probe --rm -i --image=busybox:1.37 --restart=Never -- wget -qO- -T 5 http://web > /opt/answers/pods-web.txt"
   ]
  }
 }

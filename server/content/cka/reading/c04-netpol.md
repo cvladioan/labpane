@@ -17,6 +17,11 @@ Directions are independent. A Pod can be isolated for ingress and wide open for 
 
 Which directions a policy isolates is set by `policyTypes`. If you leave it out, Kubernetes infers it: `Ingress` is always included, `Egress` only when the policy has an `egress:` section. So a policy that wants to isolate egress with no egress rules must say `policyTypes: [Egress]` explicitly.
 
+```text
+no policy selects Pod  -->  all traffic allowed
+policy selects Pod     -->  only what some policy lists is allowed (union of all rules)
+```
+
 ### Anatomy of a policy
 
 ```yaml
@@ -41,6 +46,8 @@ spec:
 ```
 
 `spec.podSelector` picks the protected Pods from the policy's own namespace; an empty selector (`{}`) picks all of them. Under `ingress` each rule has `from` (sources) and `ports`; under `egress` each rule has `to` and `ports`. Within a rule the traffic must match a `from`/`to` item **and** a port (when both are given). A rule with no `from` allows all sources on the listed ports, and a rule with no `ports` allows all ports.
+
+Worked example: only Pods labelled `role=frontend` in namespace `shop` may reach `app=api` Pods on TCP 8080. Apply the policy above, then prove both sides: a `role=frontend` client gets the page, a Pod without the label times out (`wget -T 2`). A refusal would mean the policy is not the problem.
 
 Two special shapes are worth memorising: `ingress: [{}]` (one empty rule) allows everything in, while no `ingress` field at all, or `ingress: []`, allows nothing in.
 
@@ -74,6 +81,8 @@ OR: two items, each with one key. Every Pod in `team=build` namespaces, plus `ro
 
 The only difference is a dash. Count the dashes before the selector keys: the items in a list are alternatives, the keys inside one item are all required.
 
+Worked example: the database in `data` must accept only `app=billing` Pods that run in namespace `finance`. Use one item with both selectors, with the namespace matched by its automatic name label: `namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: finance}}` and `podSelector: {matchLabels: {app: billing}}`, under the same dash. A `billing` Pod in any other namespace, and any other Pod in `finance`, are both blocked.
+
 Namespaces are matched by their labels. Every namespace carries the automatic label `kubernetes.io/metadata.name=<its name>`, so you can select one by name without labelling it. Any other label, such as `team=build`, only exists if somebody put it there with `kubectl label ns`.
 
 ### Ports, ranges and ipBlock
@@ -104,6 +113,8 @@ Three practical caveats come with this. First, traffic from a Pod's own node (su
 One policy may also carry both an `ingress` and an `egress` section. Write `policyTypes: [Ingress, Egress]` and give each direction its own rules; the two halves are independent, like two separate policies in one object.
 
 ### Default deny and DNS
+
+Worked example: lock namespace `shop` completely, yet keep `client` able to call `web` by name. That takes three policies: `default-deny` (above), an egress policy on `client` that allows DNS (below) plus TCP 80 to `app=web`, and an ingress policy on `web` that allows `client`. Both ends need permission: forgetting the ingress half on `web` is the commonest miss.
 
 The standard starting point for a locked-down namespace is a policy that selects every Pod and allows nothing.
 

@@ -1,0 +1,38 @@
+{
+ "id": "c04-netpol-lab16",
+ "source": "items/c04-netpol.yaml lab16",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-n16-out exec probe -- wget -qO- -T 3 --header \"Host: site.example.com\" http://traefik.traefik.svc/",
+   "expect": "Welcome to nginx",
+   "label": "the site works through Traefik"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-n16-out exec probe -- wget -qO- -T 2 http://web.np-n16",
+   "expect": "Welcome to nginx",
+   "absent": true,
+   "label": "probe cannot reach web directly"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-n16 exec peer -- wget -qO- -T 2 http://web",
+   "expect": "Welcome to nginx",
+   "absent": true,
+   "label": "peer cannot reach web directly"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-n16 get netpol lock -o name",
+   "expect": "networkpolicy.networking.k8s.io/lock",
+   "label": "lock is still there"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k apply -f - <<'EOF2'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: web-from-traefik\n  namespace: np-n16\nspec:\n  podSelector:\n    matchLabels:\n      app: web\n  policyTypes: [Ingress]\n  ingress:\n  - from:\n    - namespaceSelector:\n        matchLabels:\n          kubernetes.io/metadata.name: traefik\n    ports:\n    - protocol: TCP\n      port: 80\nEOF2\n",
+   "wait_for 60 kubectl -n np-n16-out exec probe -- wget -qO- -T 3 --header \"Host: site.example.com\" http://traefik.traefik.svc/"
+  ]
+ }
+}

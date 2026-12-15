@@ -4,26 +4,33 @@
  "checks": [
   {
    "node": "controlplane",
-   "command": "grep -c -x meter-b /opt/answers/c04-hostnet.txt",
-   "expect": "^1$",
-   "label": "meter-b is listed"
+   "command": "kubectl -n net-meter exec meter-probe -- wget -qO- -T 3 http://meter",
+   "expect": "Welcome to nginx",
+   "label": "the meter Service answers from meter-probe"
   },
   {
    "node": "controlplane",
-   "command": "grep -c -x meter-d /opt/answers/c04-hostnet.txt",
-   "expect": "^1$",
-   "label": "meter-d is listed"
+   "command": "kubectl -n net-meter get endpointslices -l kubernetes.io/service-name=meter -o jsonpath={.items[*].endpoints[*].addresses[0]}",
+   "expect": "^\\d+\\.\\d+\\.\\d+\\.\\d+ \\d+\\.\\d+\\.\\d+\\.\\d+$",
+   "label": "the Service has two endpoints"
   },
   {
    "node": "controlplane",
-   "command": "grep -c -E '^meter-(a|c)$' /opt/answers/c04-hostnet.txt",
-   "expect": "^0$",
-   "label": "the normally networked Pods are not listed"
+   "command": "kubectl -n net-meter get deploy meter -o jsonpath={.spec.template.metadata.labels.app}",
+   "expect": "^meter$",
+   "label": "the Pod labels were left alone"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n net-meter get svc meter -o jsonpath={.metadata.annotations.ticket}",
+   "expect": "^t-7633$",
+   "label": "the original Service was kept"
   }
  ],
  "solution": {
   "controlplane": [
-   "k -n net-hostid get pod -o jsonpath='{range .items[?(@.spec.hostNetwork==true)]}{.metadata.name}{\"\\n\"}{end}' > /opt/answers/c04-hostnet.txt\n"
+   "k -n net-meter patch svc meter -p '{\"spec\":{\"selector\":{\"app\":\"meter\"}}}'",
+   "wait_for 30 k -n net-meter exec meter-probe -- wget -qO- -T 3 http://meter"
   ]
  }
 }

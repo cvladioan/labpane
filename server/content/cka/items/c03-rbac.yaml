@@ -1623,23 +1623,32 @@ items:
 
   - id: lab2
     type: lab
-    level: 3
-    shape: build
+    level: 4
+    shape: fix
     concept: clusterrole-nodes
     read: Roles and ClusterRoles
     lab: cka-cluster
     start: controlplane
     prompt: |
-      User `ops-amir` must be able to get, list and watch nodes, and nothing else. Create ClusterRole `rbacl2-node-reader` and a ClusterRoleBinding
-      with the same name that grants it to the user.
+      Support user `ops-amir` should be able to get, list and watch nodes, and nothing else. A first attempt exists: ClusterRole `rbacl2-node-reader`
+      and a RoleBinding of the same name in namespace `rbac-l2`, yet `kubectl get nodes --as ops-amir` is Forbidden.
+      Repair the setup so it works (keep the ClusterRole object, do not make the user an admin), then save the output of
+      `kubectl get nodes --as ops-amir -o name` to `/opt/answers/rbacl2-nodes.txt`.
     setup:
       controlplane: |
+        fresh_ns rbac-l2
         k delete clusterrolebinding rbacl2-node-reader --ignore-not-found
         k delete clusterrole rbacl2-node-reader --ignore-not-found
+        rm -f /opt/answers/rbacl2-nodes.txt
+        k create clusterrole rbacl2-node-reader --verb=get,list --resource=nodes
+        k annotate clusterrole rbacl2-node-reader ticket=t-2201
+        k -n rbac-l2 create rolebinding rbacl2-node-reader --clusterrole=rbacl2-node-reader --user=ops-amir
     solution:
       controlplane:
-        - kubectl create clusterrole rbacl2-node-reader --verb=get,list,watch --resource=nodes
+        - kubectl patch clusterrole rbacl2-node-reader --type=json -p '[{"op":"replace","path":"/rules/0/verbs","value":["get","list","watch"]}]'
         - kubectl create clusterrolebinding rbacl2-node-reader --clusterrole=rbacl2-node-reader --user=ops-amir
+        - kubectl -n rbac-l2 delete rolebinding rbacl2-node-reader
+        - until kubectl get nodes --as ops-amir -o name > /opt/answers/rbacl2-nodes.txt; do sleep 2; done
     checks:
       - node: controlplane
         command: kubectl auth can-i list nodes --as ops-amir
@@ -1657,10 +1666,19 @@ items:
         command: kubectl auth can-i list pods --all-namespaces --as ops-amir
         expect: '^no$'
         label: no access to pods
+      - node: controlplane
+        command: kubectl get clusterrole rbacl2-node-reader -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-2201$'
+        label: the original ClusterRole was kept
+      - node: controlplane
+        command: cat /opt/answers/rbacl2-nodes.txt
+        expect: 'node/cka-worker'
+        label: the answer file lists the nodes
     hints:
-      - Nodes are cluster-scoped, so a RoleBinding will not do.
-      - Create the ClusterRole with --resource=nodes, then bind it with a ClusterRoleBinding.
-    explain: A cluster-scoped resource needs a ClusterRole and a ClusterRoleBinding; neither takes a namespace.
+      - A RoleBinding grants only inside its namespace, and nodes have no namespace.
+      - 'Compare the verbs in the ClusterRole with what the task asks for.'
+      - '`kubectl get nodes --as ops-amir -o name > /opt/answers/rbacl2-nodes.txt` once the access works.'
+    explain: Two faults hid behind one Forbidden error, the binding kind (a cluster-scoped resource needs a ClusterRoleBinding) and the missing watch verb. Repair, then prove it from the user's side.
 
   - id: lab3
     type: lab
@@ -1671,36 +1689,50 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Group `rbac-l3-auditors` must get read-only access to the namespaced resources of namespace `rbac-l3`, but not to namespace `rbac-l3-b`.
-      Reuse the built-in ClusterRole `view` through a RoleBinding named `auditors-view` in `rbac-l3`.
+      Namespace `rbac-l3` holds Deployment `inventory` and Secret `db-pass`. Set up access for two groups, in `rbac-l3` only (nothing in `rbac-l3-b`):
+      - `rbac-l3-auditors`: read-only access to the namespaced resources, by reusing the built-in ClusterRole `view` through RoleBinding `auditors-view`.
+      - `rbac-l3-deployers`: may get, list, create, update and patch Deployments (apps group) and nothing else. Create Role `deployer` and RoleBinding `deployers-bind`.
+      Neither group may read the Secret.
     setup:
       controlplane: |
         fresh_ns rbac-l3 rbac-l3-b
         k -n rbac-l3 create deployment inventory --image=nginx:1.27-alpine
+        k -n rbac-l3 create secret generic db-pass --from-literal=password=s3cret
     solution:
       controlplane:
         - kubectl -n rbac-l3 create rolebinding auditors-view --clusterrole=view --group=rbac-l3-auditors
+        - kubectl -n rbac-l3 create role deployer --verb=get,list,create,update,patch --resource=deployments.apps
+        - kubectl -n rbac-l3 create rolebinding deployers-bind --role=deployer --group=rbac-l3-deployers
     checks:
       - node: controlplane
         command: kubectl auth can-i get deployments -n rbac-l3 --as tester --as-group rbac-l3-auditors
         expect: '^yes$'
-        label: the group can read deployments in rbac-l3
+        label: auditors can read deployments in rbac-l3
       - node: controlplane
         command: kubectl auth can-i get deployments -n rbac-l3-b --as tester --as-group rbac-l3-auditors
         expect: '^no$'
-        label: no access in rbac-l3-b
+        label: auditors have no access in rbac-l3-b
       - node: controlplane
-        command: kubectl auth can-i delete deployments -n rbac-l3 --as tester --as-group rbac-l3-auditors
+        command: kubectl auth can-i get secret/db-pass -n rbac-l3 --as tester --as-group rbac-l3-auditors
         expect: '^no$'
-        label: read-only
+        label: auditors cannot read the Secret
       - node: controlplane
-        command: kubectl -n rbac-l3 get rolebinding auditors-view -o jsonpath={.roleRef.kind}/{.roleRef.name}
-        expect: '^ClusterRole/view$'
-        label: the binding uses the built-in view role
+        command: kubectl auth can-i patch deployments.apps -n rbac-l3 --as tester --as-group rbac-l3-deployers
+        expect: '^yes$'
+        label: deployers can patch deployments
+      - node: controlplane
+        command: kubectl auth can-i delete deployments.apps -n rbac-l3 --as tester --as-group rbac-l3-deployers
+        expect: '^no$'
+        label: deployers cannot delete deployments
+      - node: controlplane
+        command: kubectl auth can-i get secret/db-pass -n rbac-l3 --as tester --as-group rbac-l3-deployers
+        expect: '^no$'
+        label: deployers cannot read the Secret
     hints:
-      - '`kubectl create rolebinding` accepts `--clusterrole` and `--group`.'
+      - '`view` is a ready-made read-only ClusterRole; a RoleBinding limits it to one namespace.'
+      - 'The deployers need a custom Role because the built-in `edit` can read Secrets.'
       - Test a group with `--as SOMEUSER --as-group GROUP`.
-    explain: Binding a ClusterRole with a RoleBinding limits it to that namespace, which is how the built-in roles are normally used.
+    explain: A RoleBinding scopes a ClusterRole to one namespace. When the built-in roles give too much (edit reads Secrets), write a narrow Role instead.
 
   - id: lab4
     type: lab
@@ -1819,39 +1851,70 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      In namespace `rbac-l6`, ServiceAccount `flagger` must be able to get and update the ConfigMap `feature-flags`, and no other ConfigMap.
-      Create Role `flags-editor` and RoleBinding `flagger-edits` for it.
+      In namespace `rbac-l6`, ServiceAccount `flagger` must be able to get and update the ConfigMap `feature-flags` and to get the Secret `flag-signing-key`,
+      and nothing else (not the ConfigMap `other-config`, not other Secrets). Create Role `flags-editor` and RoleBinding `flagger-edits`.
+      Deployment `flag-sync` must then run as `flagger` and finish its rollout with one ready replica.
     setup:
       controlplane: |
         fresh_ns rbac-l6
         k -n rbac-l6 create serviceaccount flagger
         k -n rbac-l6 create configmap feature-flags --from-literal=beta=off
         k -n rbac-l6 create configmap other-config --from-literal=mode=plain
+        k -n rbac-l6 create secret generic flag-signing-key --from-literal=key=abc123
+        k -n rbac-l6 create secret generic unrelated --from-literal=x=y
+        k -n rbac-l6 create deployment flag-sync --image=nginx:1.27-alpine
+        wait_rollout rbac-l6 deploy/flag-sync
     solution:
       controlplane:
-        - kubectl -n rbac-l6 create role flags-editor --verb=get,update --resource=configmaps --resource-name=feature-flags
+        - |
+          cat <<'EOF' | kubectl apply -f -
+          apiVersion: rbac.authorization.k8s.io/v1
+          kind: Role
+          metadata:
+            name: flags-editor
+            namespace: rbac-l6
+          rules:
+          - apiGroups: [""]
+            resources: ["configmaps"]
+            resourceNames: ["feature-flags"]
+            verbs: ["get", "update"]
+          - apiGroups: [""]
+            resources: ["secrets"]
+            resourceNames: ["flag-signing-key"]
+            verbs: ["get"]
+          EOF
         - kubectl -n rbac-l6 create rolebinding flagger-edits --role=flags-editor --serviceaccount=rbac-l6:flagger
+        - kubectl -n rbac-l6 set serviceaccount deployment/flag-sync flagger
+        - kubectl -n rbac-l6 rollout status deploy/flag-sync --timeout=120s
     checks:
       - node: controlplane
         command: kubectl auth can-i update configmap/feature-flags -n rbac-l6 --as system:serviceaccount:rbac-l6:flagger
         expect: '^yes$'
         label: flagger can update feature-flags
       - node: controlplane
-        command: kubectl auth can-i get configmap/feature-flags -n rbac-l6 --as system:serviceaccount:rbac-l6:flagger
+        command: kubectl auth can-i get secret/flag-signing-key -n rbac-l6 --as system:serviceaccount:rbac-l6:flagger
         expect: '^yes$'
-        label: flagger can read feature-flags
+        label: flagger can read flag-signing-key
       - node: controlplane
         command: kubectl auth can-i get configmap/other-config -n rbac-l6 --as system:serviceaccount:rbac-l6:flagger
         expect: '^no$'
         label: other-config is off limits
       - node: controlplane
+        command: kubectl auth can-i get secret/unrelated -n rbac-l6 --as system:serviceaccount:rbac-l6:flagger
+        expect: '^no$'
+        label: other Secrets are off limits
+      - node: controlplane
         command: kubectl auth can-i delete configmap/feature-flags -n rbac-l6 --as system:serviceaccount:rbac-l6:flagger
         expect: '^no$'
         label: no delete
+      - node: controlplane
+        command: kubectl -n rbac-l6 get deploy flag-sync -o jsonpath={.spec.template.spec.serviceAccountName}/{.status.updatedReplicas}/{.status.readyReplicas}
+        expect: '^flagger/1/1$'
+        label: flag-sync runs as flagger and is ready
     hints:
-      - '`kubectl create role` has a `--resource-name` flag.'
+      - 'The Role needs two rules, each with its own `resourceNames`; YAML is easier than flags here.'
       - Test one object with `kubectl auth can-i get configmap/NAME`.
-    explain: '`resourceNames` narrows a rule to named objects, which suits get and update but not create.'
+    explain: '`resourceNames` narrows a rule to named objects, which suits get and update but not create or list. Two resources with different names need two rules in the Role.'
 
   - id: lab7
     type: lab
@@ -1987,22 +2050,41 @@ items:
 
   - id: lab9
     type: lab
-    level: 3
-    shape: build
+    level: 4
+    shape: fix
     concept: set-sa
     read: ServiceAccounts and tokens
     lab: cka-cluster
     start: controlplane
     prompt: |
-      In namespace `rbac-l9`, Deployment `collector-app` runs as the default ServiceAccount. Make it run as the existing ServiceAccount `collector`.
-      That ServiceAccount must be able to list ConfigMaps in the namespace: create Role `cm-lister` (list on configmaps) and RoleBinding `collector-lists`.
-      The Deployment must finish rolling out with one ready replica.
+      Deployment `collector-app` in namespace `rbac-l9` should run as the existing ServiceAccount `collector`, but it has no running Pods.
+      Find out why and repair it. The ServiceAccount must also be able to list ConfigMaps in the namespace (and do nothing more):
+      create Role `cm-lister` and RoleBinding `collector-lists`. Finish with one ready replica.
     setup:
       controlplane: |
         fresh_ns rbac-l9
         k -n rbac-l9 create serviceaccount collector
-        k -n rbac-l9 create deployment collector-app --image=nginx:1.27-alpine
-        wait_rollout rbac-l9 deploy/collector-app
+        cat <<'EOF' | k apply -f -
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: collector-app
+          namespace: rbac-l9
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: collector-app
+          template:
+            metadata:
+              labels:
+                app: collector-app
+            spec:
+              serviceAccountName: colector
+              containers:
+              - name: web
+                image: nginx:1.27-alpine
+        EOF
     solution:
       controlplane:
         - kubectl -n rbac-l9 create role cm-lister --verb=list --resource=configmaps
@@ -2019,13 +2101,18 @@ items:
         expect: '^yes$'
         label: collector can list configmaps
       - node: controlplane
+        command: kubectl auth can-i delete configmaps -n rbac-l9 --as system:serviceaccount:rbac-l9:collector
+        expect: '^no$'
+        label: collector cannot delete configmaps
+      - node: controlplane
         command: kubectl -n rbac-l9 get deploy collector-app -o jsonpath={.status.updatedReplicas}/{.status.readyReplicas}/{.status.replicas}
         expect: '^1/1/1$'
         label: one updated replica is ready
     hints:
+      - 'The Deployment shows no Pods; look at `kubectl -n rbac-l9 describe rs` or `get events`.'
+      - The event names a ServiceAccount that does not exist; compare it with `kubectl -n rbac-l9 get sa`.
       - '`kubectl set serviceaccount` edits the Pod template for you.'
-      - Wait with `kubectl rollout status` before you finish.
-    explain: A running Pod keeps its identity; changing the template replaces the Pods with ones that run as the new ServiceAccount.
+    explain: A misspelled serviceAccountName stops the ReplicaSet from creating any Pod, and the reason is only visible in the ReplicaSet events. Fix the name, then give the account the rights it needs.
 
   - id: lab10
     type: lab
@@ -2288,3 +2375,170 @@ items:
       - One ClusterRole, two RoleBindings.
       - The second RoleBinding lives in rbac-l14b but still names the ServiceAccount of rbac-l14a.
     explain: A ClusterRole defines rules once and each RoleBinding applies it to one namespace; the subject may come from a different namespace.
+
+  - id: lab15
+    type: lab
+    level: 3
+    shape: build
+    concept: sa-job
+    read: ServiceAccounts and tokens
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `rbac-l15`, two one-off Jobs must run, both with `busybox:1.37`:
+      - Job `report-run` runs as the existing ServiceAccount `reporter`, which must be allowed to get and list pods in the namespace (Role `pod-reader`, RoleBinding `reporter-reads`).
+        The container runs `ls /var/run/secrets/kubernetes.io/serviceaccount` so the log shows the mounted credentials.
+      - Job `cleanup-run` runs as the existing ServiceAccount `janitor`, gets no API token mounted at all, and runs `ls /var/run/secrets/kubernetes.io/serviceaccount || echo no-token`.
+      Both Jobs must complete.
+    setup:
+      controlplane: |
+        fresh_ns rbac-l15
+        k -n rbac-l15 create serviceaccount reporter
+        k -n rbac-l15 create serviceaccount janitor
+    solution:
+      controlplane:
+        - kubectl -n rbac-l15 create role pod-reader --verb=get,list --resource=pods
+        - kubectl -n rbac-l15 create rolebinding reporter-reads --role=pod-reader --serviceaccount=rbac-l15:reporter
+        - |
+          cat <<'EOF' | kubectl apply -f -
+          apiVersion: batch/v1
+          kind: Job
+          metadata:
+            name: report-run
+            namespace: rbac-l15
+          spec:
+            template:
+              spec:
+                serviceAccountName: reporter
+                restartPolicy: Never
+                containers:
+                - name: run
+                  image: busybox:1.37
+                  command: ["sh", "-c", "ls /var/run/secrets/kubernetes.io/serviceaccount"]
+          ---
+          apiVersion: batch/v1
+          kind: Job
+          metadata:
+            name: cleanup-run
+            namespace: rbac-l15
+          spec:
+            template:
+              spec:
+                serviceAccountName: janitor
+                automountServiceAccountToken: false
+                restartPolicy: Never
+                containers:
+                - name: run
+                  image: busybox:1.37
+                  command: ["sh", "-c", "ls /var/run/secrets/kubernetes.io/serviceaccount || echo no-token"]
+          EOF
+        - kubectl -n rbac-l15 wait --for=condition=complete job/report-run job/cleanup-run --timeout=120s
+    checks:
+      - node: controlplane
+        command: kubectl auth can-i list pods -n rbac-l15 --as system:serviceaccount:rbac-l15:reporter
+        expect: '^yes$'
+        label: reporter can list pods
+      - node: controlplane
+        command: kubectl auth can-i delete pods -n rbac-l15 --as system:serviceaccount:rbac-l15:reporter
+        expect: '^no$'
+        label: reporter cannot delete pods
+      - node: controlplane
+        command: kubectl -n rbac-l15 get jobs -o jsonpath={.items[*].status.succeeded}
+        expect: '^1 1$'
+        label: both Jobs completed
+      - node: controlplane
+        command: kubectl -n rbac-l15 logs job/report-run
+        expect: 'token'
+        label: report-run sees its token
+      - node: controlplane
+        command: kubectl -n rbac-l15 logs job/cleanup-run
+        expect: '^no-token$'
+        label: cleanup-run has no token
+      - node: controlplane
+        command: kubectl -n rbac-l15 get job report-run -o jsonpath={.spec.template.spec.serviceAccountName}
+        expect: '^reporter$'
+        label: report-run runs as reporter
+    hints:
+      - '`kubectl create job NAME --image=...` cannot set a ServiceAccount; write the Job as YAML.'
+      - 'The opt-out field is `automountServiceAccountToken: false` in the Pod template.'
+      - 'Use `kubectl -n rbac-l15 wait --for=condition=complete job/NAME` to wait.'
+    explain: Identity (serviceAccountName), rights (Role and RoleBinding) and the credential file (automount) are three separate settings. A batch Job that never calls the API should not carry a token.
+
+  - id: lab16
+    type: lab
+    level: 4
+    shape: fix
+    concept: least-privilege
+    read: Bindings and subjects
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      Deployment `billing` in namespace `rbac-l16` reads ConfigMap `billing-config` and Secret `billing-keys` through environment variables and has been
+      stuck since a ServiceAccount change. The Pod runs as ServiceAccount `billing-sa`. Make the Deployment healthy (one ready replica, both variables
+      present in the container) and make the ServiceAccount's own API rights as small as possible: it may get only the Secret `billing-keys`, nothing else,
+      through Role `keys-reader` and RoleBinding `billing-keys-bind`. Remove the existing RoleBinding `billing-broad` that grants it too much.
+    setup:
+      controlplane: |
+        fresh_ns rbac-l16
+        k -n rbac-l16 create serviceaccount billing-sa
+        k -n rbac-l16 create rolebinding billing-broad --clusterrole=edit --serviceaccount=rbac-l16:billing-sa
+        k -n rbac-l16 create secret generic billing-keys --from-literal=API_KEY=k-91
+        cat <<'EOF' | k apply -f -
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: billing
+          namespace: rbac-l16
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: billing
+          template:
+            metadata:
+              labels:
+                app: billing
+            spec:
+              serviceAccountName: billing-sa
+              containers:
+              - name: app
+                image: nginx:1.27-alpine
+                envFrom:
+                - configMapRef:
+                    name: billing-config
+                - secretRef:
+                    name: billing-keys
+        EOF
+    solution:
+      controlplane:
+        - kubectl -n rbac-l16 create configmap billing-config --from-literal=REGION=eu
+        - kubectl -n rbac-l16 delete rolebinding billing-broad
+        - kubectl -n rbac-l16 create role keys-reader --verb=get --resource=secrets --resource-name=billing-keys
+        - kubectl -n rbac-l16 create rolebinding billing-keys-bind --role=keys-reader --serviceaccount=rbac-l16:billing-sa
+        - kubectl -n rbac-l16 rollout status deploy/billing --timeout=120s
+    checks:
+      - node: controlplane
+        command: kubectl -n rbac-l16 get deploy billing -o jsonpath={.status.readyReplicas}
+        expect: '^1$'
+        label: billing has a ready replica
+      - node: controlplane
+        command: kubectl -n rbac-l16 exec deploy/billing -- printenv REGION API_KEY
+        expect: '^eu\nk-91$'
+        label: both variables reach the container
+      - node: controlplane
+        command: kubectl auth can-i get secret/billing-keys -n rbac-l16 --as system:serviceaccount:rbac-l16:billing-sa
+        expect: '^yes$'
+        label: billing-sa can read billing-keys
+      - node: controlplane
+        command: kubectl auth can-i create deployments.apps -n rbac-l16 --as system:serviceaccount:rbac-l16:billing-sa
+        expect: '^no$'
+        label: the broad edit rights are gone
+      - node: controlplane
+        command: kubectl auth can-i get secrets -n rbac-l16 --as system:serviceaccount:rbac-l16:billing-sa
+        expect: '^no$'
+        label: only the named Secret is readable
+    hints:
+      - The Pod cannot start because an object it references is missing; read the Pod events.
+      - 'Create the missing ConfigMap with a REGION key; the Deployment picks it up when the Pod is retried.'
+      - '`kubectl get rolebinding -n rbac-l16` shows which binding is too broad.'
+    explain: The missing ConfigMap blocks container creation (CreateContainerConfigError), while the leftover edit binding is a security problem the Pod never shows. A good fix handles both.

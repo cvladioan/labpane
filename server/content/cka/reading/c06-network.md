@@ -11,6 +11,20 @@ A request from one Pod to a Service crosses six layers, and a fault in any of th
 
 The failure message already narrows the field. From a busybox Pod, `wget: bad address 'web'` is DNS. `wget: download timed out` means packets vanish silently, which is a NetworkPolicy, a dead endpoint or a broken node network. `Connection refused` means something answered with a reset: either the Service has no endpoints at all (kube-proxy rejects the connection) or a Pod got the packet but nothing listens on that port. An HTTP error such as 404 or 502 means you reached an application, so the network is fine.
 
+**Worked example.** A ticket says `http://web` fails from the Pod `client` in `shop`. Walk it:
+
+```text
+k -n shop get pods --show-labels            web-5d-x  1/1 Running   app=web          layer 1 ok
+k -n shop get endpointslices -l kubernetes.io/service-name=web
+                                            ENDPOINTS 10.244.1.7                     layer 2 ok
+k -n shop describe svc web | grep -E 'Port|Endpoints'
+                                            Port: 80/TCP  TargetPort: 8080/TCP       layer 3: suspect
+k -n shop exec client -- wget -qO- -T 3 http://web
+                                            wget: can't connect: Connection refused  a listener is missing
+```
+
+An endpoint exists but the refusal says nothing listens on 8080. The container serves on 80, so `kubectl patch svc web -n shop -p '{"spec":{"ports":[{"port":80,"targetPort":80}]}}'` fixes it. Layers 4 to 6 were never touched.
+
 Work from the cheap, API-only checks (layers 1 to 3) towards the expensive ones. Most exam tasks are solved before DNS even comes up.
 
 ### Pod Ready, then endpoints

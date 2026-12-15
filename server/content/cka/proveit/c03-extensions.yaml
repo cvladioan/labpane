@@ -101,16 +101,16 @@ items:
     type: order
     level: 3
     shape: order
-    concept: crd-version-migration
-    read: CustomResourceDefinitions
-    prompt: Order the steps that introduce a `v2` of a CRD with live `v1` objects (no conversion webhook, the schemas are compatible) and finally stop serving `v1`.
+    concept: kubelet-runtime-debug
+    read: 'CRI: how the kubelet reaches the runtime'
+    prompt: A worker is `NotReady` and its kubelet log says it cannot connect to the container runtime. Put a sensible investigation in order, from first look to fix.
     steps:
-      - 'Add `v2` to the versions list with its schema, `served: true` and `storage: false`'
-      - Apply the CRD and check that objects can be read and created through `v2`
-      - 'Move `storage: true` to `v2` (and set it to false on `v1`), then apply again'
-      - Read and re-apply the existing objects so they are rewritten in the `v2` storage format
-      - 'Set `served: false` on `v1` and apply'
-    explain: 'Keep both versions served while you test, make `v2` the storage version, rewrite old objects, and only then stop serving `v1`. With `conversion.strategy: None` only the apiVersion label changes, so the schemas must really match.'
+      - Read the kubelet status and recent log lines on the node
+      - Check that the container runtime service is running
+      - Check that the runtime socket file exists at the path the kubelet is configured with
+      - Run `crictl` with the same endpoint to prove the runtime answers
+      - Correct the endpoint or restart the failed service, then watch the node return to Ready
+    explain: Work from the component that reports the error (kubelet), to the thing it depends on (runtime and socket), to a direct test with the CRI client, and only then change something.
 
   - id: p7
     type: free
@@ -129,17 +129,16 @@ items:
   - id: p8
     type: free
     level: 4
-    shape: teach
-    concept: policy-vs-webhook
-    read: Installing operators and admission control
+    shape: explain
+    concept: operator-reconcile
+    read: Custom resources and operators
     prompt: |
-      A security lead asks why you enforced "no Deployment above 10 replicas in team namespaces" with a ValidatingAdmissionPolicy instead of a validating webhook, and what
-      exactly has to exist for it to take effect. Explain it.
+      A cache operator turns each `Cache` custom resource into a Deployment and a Service. An engineer deletes the Deployment of `Cache/sessions` to "clean up", and a minute later it is back. They then run `kubectl delete crd caches.example.com` to stop it. Explain what is happening in both steps and what the right way to remove the cache is.
     points:
-      - The CEL rule is evaluated inside the API server, so there is no extra service, certificate or availability dependency
-      - The policy defines what it matches and the rule; a ValidatingAdmissionPolicyBinding is needed to turn it on
-      - The binding chooses the actions (Deny, Warn, Audit) and can limit the scope, for example with a namespace selector
-      - A policy without a binding, or a binding with only Warn or Audit, does not block anything
+      - The operator's controller watches the custom resource and keeps reconciling, so it recreates anything it owns that disappears
+      - The desired state is in the `Cache` object, so deleting the custom resource is the clean removal
+      - Deleting a CRD deletes every custom resource of that kind, so it is far wider than the task
+      - A finalizer on the object needs the operator to still run; if it is gone, the finalizers must be cleared by hand
 
   - id: p9
     type: short
@@ -158,34 +157,33 @@ items:
     type: mcq
     level: 4
     shape: diagnose
-    concept: cr-rbac-cluster
-    read: Custom resources and operators
+    concept: csi-node-registration
+    read: 'CSI: storage drivers'
     prompt: |
-      The kind `Region` (group `geo.example.com`, plural `regions`) is cluster-scoped. A ServiceAccount in namespace `ops` must be able to list it.
+      A Pod that uses a PVC from StorageClass `fast` (provisioner `csi.vendor.example`) stays in `ContainerCreating` on node `w2`, while the same workload runs on `w1`.
 
-      ```
-      $ kubectl -n ops get role region-reader -o yaml
-      rules:
-      - apiGroups: ["geo.example.com"]
-        resources: ["regions"]
-        verbs: ["get", "list"]
-      $ kubectl auth can-i list regions.geo.example.com --as system:serviceaccount:ops:viewer
-      no
+      ```text
+      $ kubectl describe pod db-0 | grep -A1 Warning
+      Warning  FailedMount  kubelet  MountVolume.MountDevice failed: driver name csi.vendor.example not found in the list of registered CSI drivers
+      $ kubectl get csinode w1 w2 -o custom-columns=NODE:.metadata.name,DRIVERS:.spec.drivers[*].name
+      NODE   DRIVERS
+      w1     csi.vendor.example
+      w2     <none>
       ```
 
-      A RoleBinding in `ops` ties the Role to the ServiceAccount. What is the fix?
+      What is the most likely cause?
     options:
-      - Use a ClusterRole plus a ClusterRoleBinding
-      - 'Put `namespace: ops` into each Region object so the Role applies'
-      - Change `apiGroups` to the empty string, the core group
-      - Add the verb `watch` as well, because list needs it internally
+      - The driver's node plugin Pod is not running or not registered on `w2`
+      - The StorageClass `fast` has the wrong volume binding mode
+      - The PVC requests more capacity than the driver can create
+      - The CSIDriver object is missing from the cluster
     answer: 0
     notes:
       - ''
-      - Cluster-scoped objects have no namespace to add; the grant itself must be cluster-wide.
-      - The empty group is the core API; Region lives in its own group.
-      - Verbs are independent; the rule is simply not applicable to a cluster-scoped resource through a Role.
-    explain: A namespaced Role only grants access inside its namespace. Cluster-scoped custom resources need a ClusterRole bound with a ClusterRoleBinding.
+      - The volume was already provisioned and bound; only the node-side mount fails.
+      - A capacity problem appears at provisioning time, not at mount time on one node.
+      - A missing CSIDriver would affect `w1` as well, yet `w1` lists the driver.
+    explain: The node plugin DaemonSet registers the driver with the kubelet. `CSINode` for `w2` lists no drivers, so look at the DaemonSet Pod on that node (taints, crash loop, registrar sidecar).
 
   - id: p11
     type: multi

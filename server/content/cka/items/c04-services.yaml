@@ -1579,18 +1579,79 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      In namespace `svc-l2`, Deployment `site` serves nginx on port 80. Create a NodePort Service `site` for it: port 80, node port 30182. The Pod `client` in the namespace is available for testing.
+      In namespace `svc-l2`, the Pods of Deployment `site` run two containers: nginx on the container port named `web` and a status endpoint on the port named `status`. The Pod `client` is available for testing.
+      1. Create a NodePort Service `site` for the web side: Service port 80 to the port `web`, node port 30182.
+      2. Create a ClusterIP Service `site-status` that sends its port 9090 to the port named `status`.
+      3. Write the name of the EndpointSlice that belongs to Service `site` to `/opt/answers/svc-l2-slice.txt`.
+      Both Services must answer from `client`.
     setup:
       controlplane: |
+        rm -f /opt/answers/svc-l2-slice.txt
         fresh_ns svc-l2
-        k -n svc-l2 create deployment site --image=nginx:1.27-alpine --replicas=2
+        k apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: site
+          namespace: svc-l2
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: site
+          template:
+            metadata:
+              labels:
+                app: site
+            spec:
+              containers:
+              - name: web
+                image: nginx:1.27-alpine
+                ports:
+                - name: web
+                  containerPort: 80
+              - name: status
+                image: registry.k8s.io/e2e-test-images/agnhost:2.53
+                args: ["netexec", "--http-port=9090"]
+                ports:
+                - name: status
+                  containerPort: 9090
+        YAML
         k -n svc-l2 run client --image=busybox:1.37 --command -- sleep 3600
         wait_rollout svc-l2 deploy/site
         wait_pod svc-l2 client
     solution:
       controlplane:
-        - k -n svc-l2 create service nodeport site --tcp=80:80 --node-port=30182
-        - wait_for 60 k -n svc-l2 exec client -- wget -qO- -T 3 http://site
+        - |
+          k apply -f - <<'YAML'
+          apiVersion: v1
+          kind: Service
+          metadata:
+            name: site
+            namespace: svc-l2
+          spec:
+            type: NodePort
+            selector:
+              app: site
+            ports:
+            - port: 80
+              targetPort: web
+              nodePort: 30182
+          ---
+          apiVersion: v1
+          kind: Service
+          metadata:
+            name: site-status
+            namespace: svc-l2
+          spec:
+            selector:
+              app: site
+            ports:
+            - port: 9090
+              targetPort: status
+          YAML
+        - wait_for 60 k -n svc-l2 exec client -- wget -qO- -T 3 http://site-status:9090/hostname
+        - k -n svc-l2 get endpointslices -l kubernetes.io/service-name=site -o jsonpath='{.items[0].metadata.name}' > /opt/answers/svc-l2-slice.txt
     checks:
       - node: controlplane
         command: kubectl -n svc-l2 get svc site -o jsonpath={.spec.type}/{.spec.ports[0].nodePort}
@@ -1599,41 +1660,60 @@ items:
       - node: controlplane
         command: kubectl -n svc-l2 exec client -- wget -qO- -T 3 http://site
         expect: 'Welcome to nginx'
-        label: nginx answers through the Service
+        label: nginx answers through Service site
+      - node: controlplane
+        command: kubectl -n svc-l2 get svc site-status -o jsonpath={.spec.type}/{.spec.ports[0].port}
+        expect: '^ClusterIP/9090$'
+        label: site-status is a ClusterIP Service on 9090
+      - node: controlplane
+        command: kubectl -n svc-l2 exec client -- wget -qO- -T 3 http://site-status:9090/hostname
+        expect: '^site-'
+        label: the status container answers through site-status
+      - node: controlplane
+        command: cat /opt/answers/svc-l2-slice.txt
+        expect: '^site-[a-z0-9]{5}$'
+        label: the answer file names the EndpointSlice of Service site
     hints:
-      - '`kubectl create service nodeport` takes `--node-port`.'
-      - The Deployment's Pods carry the label `app=site`, which is what `create service` selects.
-    explain: '`create service nodeport site` selects `app=site`, which matches the Deployment created by `create deployment site`.'
+      - Name the container ports in `targetPort`; both Services select `app=site`.
+      - 'The slice name starts with the Service name plus a random suffix; `kubectl get endpointslices -l kubernetes.io/service-name=site` lists it.'
+      - Do not mix up the slices of `site` and `site-status`; only the first belongs to `site`.
+    explain: Two Services can select the same Pods and target different named ports. Each Service owns its own EndpointSlice, labelled with its name.
 
   - id: lab3
     type: lab
-    level: 3
-    shape: build
+    level: 4
+    shape: fix
     concept: loadbalancer-pending
     read: The Service types
     lab: cka-cluster
     start: controlplane
     prompt: |
-      In namespace `svc-l3`, Deployment `storefront` serves nginx on port 80. Create a `LoadBalancer` Service `storefront` for it on port 80.
-      Look at the `EXTERNAL-IP` column of `kubectl get svc` and write that value exactly as shown to `/opt/answers/svc-l3-external-ip.txt`. The Service must still answer inside the cluster.
+      In namespace `svc-l3`, Service `storefront` fronts Deployment `storefront` (nginx on port 80) but it is a ClusterIP Service and `http://storefront` from `client` is refused. Change this same Service object (do not delete it) so that it works and is of type `LoadBalancer` on port 80.
+      Then look at the `EXTERNAL-IP` column of `kubectl get svc` and write that value exactly as shown to `/opt/answers/svc-l3-external-ip.txt`.
     setup:
       controlplane: |
         rm -f /opt/answers/svc-l3-external-ip.txt
         fresh_ns svc-l3
         k -n svc-l3 create deployment storefront --image=nginx:1.27-alpine --replicas=2
+        k -n svc-l3 expose deployment storefront --port=80 --target-port=8000
+        k -n svc-l3 annotate svc storefront ticket=t-303
         k -n svc-l3 run client --image=busybox:1.37 --command -- sleep 3600
         wait_rollout svc-l3 deploy/storefront
         wait_pod svc-l3 client
     solution:
       controlplane:
-        - k -n svc-l3 create service loadbalancer storefront --tcp=80:80
+        - k -n svc-l3 patch svc storefront -p '{"spec":{"type":"LoadBalancer","ports":[{"port":80,"targetPort":80}]}}'
         - echo '<pending>' > /opt/answers/svc-l3-external-ip.txt
         - wait_for 60 k -n svc-l3 exec client -- wget -qO- -T 3 http://storefront
     checks:
       - node: controlplane
-        command: kubectl -n svc-l3 get svc storefront -o jsonpath={.spec.type}
-        expect: '^LoadBalancer$'
-        label: Service storefront is of type LoadBalancer
+        command: kubectl -n svc-l3 get svc storefront -o jsonpath={.spec.type}/{.spec.ports[0].port}/{.spec.ports[0].targetPort}
+        expect: '^LoadBalancer/80/80$'
+        label: Service storefront is a LoadBalancer forwarding 80 to 80
+      - node: controlplane
+        command: kubectl -n svc-l3 get svc storefront -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-303$'
+        label: the original Service was changed, not recreated
       - node: controlplane
         command: cat /opt/answers/svc-l3-external-ip.txt
         expect: '^<pending>$'
@@ -1641,11 +1721,12 @@ items:
       - node: controlplane
         command: kubectl -n svc-l3 exec client -- wget -qO- -T 3 http://storefront
         expect: 'Welcome to nginx'
-        label: the ClusterIP still answers
+        label: the ClusterIP answers
     hints:
-      - '`kubectl create service loadbalancer NAME --tcp=80:80`.'
+      - Look at the PORTS column of the endpoint slice and compare it with what nginx listens on.
+      - '`kubectl patch svc` can change `type` and the port entry in one step.'
       - No cloud controller exists, so the column does not show an address.
-    explain: The Service works through its ClusterIP and node port; only the external address is missing because no controller provides one.
+    explain: The Service forwarded to a port nothing listened on, and a LoadBalancer without a cloud controller keeps `<pending>` but still works through its ClusterIP and node port.
 
   - id: lab4
     type: lab
@@ -1758,65 +1839,110 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      In namespace `svc-l6`, Deployment `ring` (2 replicas) runs Pods that serve HTTP on 8080. Create a headless Service `ring` for port 8080 so that its DNS name resolves straight to the Pod IPs. From `client`, `wget -qO- http://ring:8080/hostname` must print a Pod name.
+      In namespace `svc-l6`, StatefulSet `ring` (2 replicas, `serviceName: ring`) runs Pods that serve HTTP on 8080, but no Service exists yet.
+      1. Create the headless Service `ring` for port 8080 so that every Pod gets its own DNS name: from `client`, `wget -qO- http://ring-0.ring:8080/hostname` must print `ring-0` and the same for `ring-1`.
+      2. Create a normal ClusterIP Service `ring-api` on port 80 forwarding to 8080 for clients that do not care which Pod answers.
     setup:
       controlplane: |
         fresh_ns svc-l6
-        k -n svc-l6 create deployment ring --image=registry.k8s.io/e2e-test-images/agnhost:2.53 --replicas=2 -- /agnhost netexec --http-port=8080
+        k apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: StatefulSet
+        metadata:
+          name: ring
+          namespace: svc-l6
+        spec:
+          replicas: 2
+          serviceName: ring
+          selector:
+            matchLabels:
+              app: ring
+          template:
+            metadata:
+              labels:
+                app: ring
+            spec:
+              containers:
+              - name: node
+                image: registry.k8s.io/e2e-test-images/agnhost:2.53
+                args: ["netexec", "--http-port=8080"]
+                ports:
+                - containerPort: 8080
+        YAML
         k -n svc-l6 run client --image=busybox:1.37 --command -- sleep 3600
-        wait_rollout svc-l6 deploy/ring
+        k -n svc-l6 rollout status sts/ring --timeout=90s
         wait_pod svc-l6 client
     solution:
       controlplane:
         - k -n svc-l6 create service clusterip ring --clusterip=None --tcp=8080:8080
-        - wait_for 60 k -n svc-l6 exec client -- wget -qO- -T 3 http://ring:8080/hostname
+        - k -n svc-l6 create service clusterip ring-api --tcp=80:8080
+        - wait_for 60 k -n svc-l6 exec client -- wget -qO- -T 3 http://ring-1.ring:8080/hostname
     checks:
       - node: controlplane
         command: kubectl -n svc-l6 get svc ring -o jsonpath={.spec.clusterIP}
         expect: '^None$'
         label: Service ring is headless
       - node: controlplane
-        command: kubectl -n svc-l6 get endpointslices -l kubernetes.io/service-name=ring -o jsonpath={.items[*].endpoints[*].addresses[0]}
-        expect: '^10\.244\.\d+\.\d+ 10\.244\.\d+\.\d+$'
-        label: both Pods are endpoints
+        command: kubectl -n svc-l6 exec client -- wget -qO- -T 3 http://ring-0.ring:8080/hostname
+        expect: '^ring-0$'
+        label: ring-0 has its own DNS name
       - node: controlplane
-        command: kubectl -n svc-l6 exec client -- wget -qO- -T 3 http://ring:8080/hostname
-        expect: '^ring-'
-        label: a Pod answers on its own IP via the name
+        command: kubectl -n svc-l6 exec client -- wget -qO- -T 3 http://ring-1.ring:8080/hostname
+        expect: '^ring-1$'
+        label: ring-1 has its own DNS name
+      - node: controlplane
+        command: kubectl -n svc-l6 get svc ring-api -o jsonpath={.spec.clusterIP}/{.spec.ports[0].port}/{.spec.ports[0].targetPort}
+        expect: '^10\.96\.\d+\.\d+/80/8080$'
+        label: ring-api is a normal ClusterIP Service from 80 to 8080
+      - node: controlplane
+        command: kubectl -n svc-l6 exec client -- wget -qO- -T 3 http://ring-api/hostname
+        expect: '^ring-[01]$'
+        label: ring-api reaches one of the Pods
     hints:
-      - Headless means `clusterIP` is the string `None` at creation time.
-      - '`kubectl create service clusterip` has a `--clusterip` flag.'
-    explain: A headless Service has no virtual IP; its DNS name returns the ready Pod IPs, and the client connects to one of them directly.
+      - Headless means `clusterIP` is the string `None`, set when the Service is created.
+      - 'Per-Pod names `POD.SERVICE` exist only when the Service name equals the StatefulSet `serviceName`.'
+      - '`kubectl create service clusterip` selects `app=NAME`; here the Pods carry `app=ring`, so both Services can use it.'
+    explain: A StatefulSet gives each Pod a stable name, and the headless Service named in `serviceName` turns that into DNS names. A second, ordinary Service gives load-balanced access to the same Pods.
 
   - id: lab7
     type: lab
-    level: 2
+    level: 3
     shape: build
     concept: create-externalname
     read: The Service types
     lab: cka-cluster
     start: controlplane
     prompt: |
-      In namespace `svc-l7`, Pods must reach the vendor's billing API as `billing`, but the vendor's real name is `billing.vendor.example`. Create the Service that makes `billing` an alias for it.
+      Namespace `svc-l7-app` holds the Pod `client`. The billing backend is the Service `invoices` in namespace `svc-l7-vendor`. Inside `svc-l7-app`, create a Service named `billing` that is only a DNS alias for the full cluster DNS name of `invoices` (no selector, no endpoints of its own). `wget -qO- http://billing` from `client` must show the nginx page.
     setup:
       controlplane: |
-        fresh_ns svc-l7
+        fresh_ns svc-l7-app svc-l7-vendor
+        k -n svc-l7-vendor create deployment invoices --image=nginx:1.27-alpine --replicas=2
+        k -n svc-l7-vendor expose deployment invoices --port=80
+        k -n svc-l7-app run client --image=busybox:1.37 --command -- sleep 3600
+        wait_rollout svc-l7-vendor deploy/invoices
+        wait_pod svc-l7-app client
     solution:
       controlplane:
-        - k -n svc-l7 create service externalname billing --external-name=billing.vendor.example
+        - k -n svc-l7-app create service externalname billing --external-name=invoices.svc-l7-vendor.svc.cluster.local
+        - wait_for 60 k -n svc-l7-app exec client -- wget -qO- -T 3 http://billing
     checks:
       - node: controlplane
-        command: kubectl -n svc-l7 get svc billing -o jsonpath={.spec.type}/{.spec.externalName}
-        expect: '^ExternalName/billing\.vendor\.example$'
-        label: billing is an ExternalName Service for the vendor name
+        command: kubectl -n svc-l7-app get svc billing -o jsonpath={.spec.type}/{.spec.externalName}
+        expect: '^ExternalName/invoices\.svc-l7-vendor\.svc\.cluster\.local$'
+        label: billing is an ExternalName alias for the full name of invoices
       - node: controlplane
-        command: kubectl -n svc-l7 get svc -o jsonpath={.items[*].metadata.name}
+        command: kubectl -n svc-l7-app exec client -- wget -qO- -T 3 http://billing
+        expect: 'Welcome to nginx'
+        label: the alias reaches the backend in the other namespace
+      - node: controlplane
+        command: kubectl -n svc-l7-app get svc -o jsonpath={.items[*].metadata.name}
         expect: '^billing$'
-        label: no other Service was created
+        label: no other Service was created in the app namespace
     hints:
       - There is a dedicated `kubectl create service` subcommand for this type.
-      - The flag is `--external-name`.
-    explain: An ExternalName Service has no selector and no endpoints; cluster DNS answers `billing` with a CNAME.
+      - The target must be a full DNS name, `SERVICE.NAMESPACE.svc.cluster.local`.
+    explain: An ExternalName Service has no selector and no endpoints; cluster DNS answers `billing` with a CNAME to the real name, which here is another namespace's Service.
 
   - id: lab8
     type: lab
@@ -2169,14 +2295,17 @@ items:
 
   - id: lab14
     type: lab
-    level: 2
+    level: 3
     shape: build
     concept: dns-names
     read: Finding and testing a Service
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Deployment `ledger` runs in namespace `svc-l14-data`, and a Pod `client` runs in namespace `svc-l14-app`. Create a ClusterIP Service `ledger` on port 80 in the data namespace so that `wget -qO- http://ledger.svc-l14-data` works from the client. Then write the fully-qualified in-cluster DNS name of that Service to `/opt/answers/svc-l14-fqdn.txt`.
+      Deployment `ledger` runs in namespace `svc-l14-data`, and a Pod `client` runs in namespace `svc-l14-app`. The app team wants two ways in:
+      1. Create a ClusterIP Service `ledger` on port 80 in the data namespace, so that `wget -qO- http://ledger.svc-l14-data` works from the client.
+      2. Make plain `http://ledger` work from the client too, without moving anything, by adding a Service in the app namespace.
+      Then write the fully-qualified in-cluster DNS name of the data-namespace Service to `/opt/answers/svc-l14-fqdn.txt`.
     setup:
       controlplane: |
         rm -f /opt/answers/svc-l14-fqdn.txt
@@ -2188,23 +2317,185 @@ items:
     solution:
       controlplane:
         - k -n svc-l14-data expose deployment ledger --port=80
+        - k -n svc-l14-app create service externalname ledger --external-name=ledger.svc-l14-data.svc.cluster.local
         - echo ledger.svc-l14-data.svc.cluster.local > /opt/answers/svc-l14-fqdn.txt
-        - wait_for 60 k -n svc-l14-app exec client -- wget -qO- -T 3 http://ledger.svc-l14-data
+        - wait_for 60 k -n svc-l14-app exec client -- wget -qO- -T 3 http://ledger
     checks:
       - node: controlplane
         command: kubectl -n svc-l14-app exec client -- wget -qO- -T 3 http://ledger.svc-l14-data
         expect: 'Welcome to nginx'
         label: the client reaches the Service in the other namespace
       - node: controlplane
+        command: kubectl -n svc-l14-app exec client -- wget -qO- -T 3 http://ledger
+        expect: 'Welcome to nginx'
+        label: the short name works from the app namespace
+      - node: controlplane
+        command: kubectl -n svc-l14-data get endpointslices -l kubernetes.io/service-name=ledger -o jsonpath={.items[*].endpoints[*].addresses[0]}
+        expect: '^10\.244\.\d+\.\d+ 10\.244\.\d+\.\d+$'
+        label: both ledger Pods are endpoints of the data Service
+      - node: controlplane
         command: cat /opt/answers/svc-l14-fqdn.txt
         expect: '^ledger\.svc-l14-data\.svc\.cluster\.local$'
         label: the answer file holds the FQDN
     hints:
       - The Service has to live in the namespace of its Pods.
+      - A name without a namespace is resolved inside the client's own namespace.
       - The name pattern is service, namespace, `svc`, cluster domain.
-    explain: A Service selects only Pods in its own namespace; other namespaces reach it as `ledger.svc-l14-data`, and the full form ends in `.svc.cluster.local`.
+    explain: A Service selects only Pods in its own namespace; other namespaces reach it as `ledger.svc-l14-data`, and a small ExternalName Service in the client's namespace makes the short name work too.
+
+  - id: lab15
+    type: lab
+    level: 4
+    shape: build
+    concept: configmap-service
+    read: Ports and selectors
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `svc-l15`, Deployment `gateway` runs nginx, and ConfigMap `gateway-conf` already holds a `default.conf` that makes nginx listen on port 8081 and answer with a page that says `gateway ok`. The Deployment does not use it yet, so the Pods still listen on port 80.
+      Mount the key `default.conf` of the ConfigMap at `/etc/nginx/conf.d/default.conf` in the Deployment's container (a `subPath` mount), wait for the rollout, and create a ClusterIP Service `gateway` on port 80 that forwards to the Pods' port 8081.
+      From `client`, `wget -qO- http://gateway` must print `gateway ok`.
+    setup:
+      controlplane: |
+        fresh_ns svc-l15
+        k -n svc-l15 apply -f - <<'YAML'
+        apiVersion: v1
+        kind: ConfigMap
+        metadata:
+          name: gateway-conf
+        data:
+          default.conf: |
+            server {
+              listen 8081;
+              location / {
+                default_type text/plain;
+                return 200 "gateway ok\n";
+              }
+            }
+        YAML
+        k -n svc-l15 create deployment gateway --image=nginx:1.27-alpine --replicas=2
+        k -n svc-l15 run client --image=busybox:1.37 --command -- sleep 3600
+        wait_rollout svc-l15 deploy/gateway
+        wait_pod svc-l15 client
+    solution:
+      controlplane:
+        - |
+          k -n svc-l15 patch deploy gateway -p '{"spec":{"template":{"spec":{"volumes":[{"name":"conf","configMap":{"name":"gateway-conf"}}],"containers":[{"name":"nginx","volumeMounts":[{"name":"conf","mountPath":"/etc/nginx/conf.d/default.conf","subPath":"default.conf"}]}]}}}}'
+        - k -n svc-l15 rollout status deploy/gateway --timeout=120s
+        - k -n svc-l15 create service clusterip gateway --tcp=80:8081
+        - wait_for 60 k -n svc-l15 exec client -- wget -qO- -T 3 http://gateway
+    checks:
+      - node: controlplane
+        command: kubectl -n svc-l15 get svc gateway -o jsonpath={.spec.ports[0].port}/{.spec.ports[0].targetPort}
+        expect: '^80/8081$'
+        label: Service gateway maps port 80 to 8081
+      - node: controlplane
+        command: kubectl -n svc-l15 get deploy gateway -o jsonpath={.spec.template.spec.volumes[*].configMap.name}
+        expect: 'gateway-conf'
+        label: the Deployment mounts the ConfigMap
+      - node: controlplane
+        command: kubectl -n svc-l15 exec client -- wget -qO- -T 3 http://gateway
+        expect: '^gateway ok$'
+        label: the configured page is served through the Service
+    hints:
+      - A `subPath` mount places one key as one file and leaves the rest of `conf.d` alone.
+      - Change the Pod template, then wait for the rollout before testing.
+      - The Service targets 8081 because the mounted config moves nginx off port 80.
+    explain: The ConfigMap changes where nginx listens, so the Deployment needs the mounted file and the Service needs the matching target port. Either half alone leaves the Service refused.
+
+  - id: lab16
+    type: lab
+    level: 4
+    shape: build
+    concept: job-probe
+    read: Finding and testing a Service
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `svc-l16`, Deployment `quote` runs Pods that serve HTTP on port 8080 (agnhost `netexec`). Create a ClusterIP Service `quote` on port 80 for them. Then create a Job `quote-check` that runs `busybox:1.37` once and succeeds only if `wget -qO- http://quote/hostname` works (the Job must not use `sleep`). Save the Job's log output to `/opt/answers/svc-l16-job.txt`.
+    setup:
+      controlplane: |
+        rm -f /opt/answers/svc-l16-job.txt
+        fresh_ns svc-l16
+        k -n svc-l16 create deployment quote --image=registry.k8s.io/e2e-test-images/agnhost:2.53 --replicas=2 -- /agnhost netexec --http-port=8080
+        wait_rollout svc-l16 deploy/quote
+    solution:
+      controlplane:
+        - k -n svc-l16 expose deployment quote --port=80 --target-port=8080
+        - k -n svc-l16 create job quote-check --image=busybox:1.37 -- wget -qO- http://quote/hostname
+        - k -n svc-l16 wait --for=condition=complete job/quote-check --timeout=90s
+        - k -n svc-l16 logs job/quote-check > /opt/answers/svc-l16-job.txt
+    checks:
+      - node: controlplane
+        command: kubectl -n svc-l16 get svc quote -o jsonpath={.spec.ports[0].port}/{.spec.ports[0].targetPort}
+        expect: '^80/8080$'
+        label: Service quote maps 80 to 8080
+      - node: controlplane
+        command: kubectl -n svc-l16 get job quote-check -o jsonpath={.status.succeeded}
+        expect: '^1$'
+        label: the Job completed successfully
+      - node: controlplane
+        command: cat /opt/answers/svc-l16-job.txt
+        expect: '^quote-'
+        label: the log holds a Pod name answered by the Service
+    hints:
+      - Create the Service first so DNS has a name to resolve.
+      - '`kubectl create job NAME --image=IMAGE -- COMMAND...` runs a one-off command.'
+      - '`kubectl logs job/NAME` prints the log of the Job''s Pod.'
+    explain: A Job is a convenient in-cluster client for a Service check, and its log is the evidence. The Service must exist and target 8080 before the Job's single attempt runs, or it fails and retries.
 
   # ---------------- Extra level 3 and 4 ----------------
+  - id: e3
+    type: match
+    level: 3
+    shape: diagnose
+    concept: symptom-cause
+    read: Finding and testing a Service
+    prompt: Match each symptom of a Service to its most likely cause.
+    pairs:
+      - ['Connection refused and no endpoints listed', 'Selector mismatch or Pods not Ready']
+      - ['Connection refused although endpoints are listed', '`targetPort` is not where the container listens']
+      - ['Timeouts only from Pods on some nodes', 'A `Local` traffic policy with no local endpoint']
+      - ['`bad address` when resolving the name', 'Wrong Service name or namespace in the URL']
+    explain: Whether endpoints exist, and whether the failure depends on the client's node or name, splits these four causes.
+
+  - id: e4
+    type: short
+    level: 3
+    shape: predict
+    concept: endpointslice
+    read: Endpoints and EndpointSlices
+    prompt: A Service has 250 ready endpoints and the EndpointSlice controller keeps the default of 100 endpoints per slice. What is the smallest number of slices the Service can have?
+    kind: number
+    answer:
+      - '3'
+    explain: 250 divided by 100 and rounded up is 3. The controller may use more, never fewer, because a slice holds at most 100.
+
+  - id: e5
+    type: short
+    level: 3
+    shape: recall
+    concept: endpointslice
+    read: Endpoints and EndpointSlices
+    prompt: Which condition on an EndpointSlice endpoint is true for a Pod that is being deleted but still finishing its work?
+    kind: text
+    answer:
+      - terminating
+    explain: The conditions are `ready`, `serving` and `terminating`. A terminating Pod is never `ready`, but it may still be `serving` during graceful shutdown.
+
+  - id: e7
+    type: short
+    level: 3
+    shape: recall
+    concept: get-svc
+    read: Do it fast
+    prompt: Show the Services in namespace `shop` with the extra columns that include the selector.
+    kind: kubectl
+    answer:
+      - kubectl get svc -n shop -o wide
+      - kubectl get service -n shop --output wide
+    explain: '`-o wide` adds the SELECTOR column, which you compare with `--show-labels` on the Pods.'
+
   - id: e1
     type: short
     level: 4
@@ -2249,44 +2540,6 @@ items:
       - Resource usage does not tell whether a Pod is selected.
     explain: The `Endpoints:` line of `describe svc` and the slices list the addresses kube-proxy will use.
 
-  - id: e3
-    type: match
-    level: 3
-    shape: diagnose
-    concept: symptom-cause
-    read: Finding and testing a Service
-    prompt: Match each symptom of a Service to its most likely cause.
-    pairs:
-      - ['Connection refused and no endpoints listed', 'Selector mismatch or Pods not Ready']
-      - ['Connection refused although endpoints are listed', '`targetPort` is not where the container listens']
-      - ['Timeouts only from Pods on some nodes', 'A `Local` traffic policy with no local endpoint']
-      - ['`bad address` when resolving the name', 'Wrong Service name or namespace in the URL']
-    explain: Whether endpoints exist, and whether the failure depends on the client's node or name, splits these four causes.
-
-  - id: e4
-    type: short
-    level: 3
-    shape: predict
-    concept: endpointslice
-    read: Endpoints and EndpointSlices
-    prompt: A Service has 250 ready endpoints and the EndpointSlice controller keeps the default of 100 endpoints per slice. What is the smallest number of slices the Service can have?
-    kind: number
-    answer:
-      - '3'
-    explain: 250 divided by 100 and rounded up is 3. The controller may use more, never fewer, because a slice holds at most 100.
-
-  - id: e5
-    type: short
-    level: 3
-    shape: recall
-    concept: endpointslice
-    read: Endpoints and EndpointSlices
-    prompt: Which condition on an EndpointSlice endpoint is true for a Pod that is being deleted but still finishing its work?
-    kind: text
-    answer:
-      - terminating
-    explain: The conditions are `ready`, `serving` and `terminating`. A terminating Pod is never `ready`, but it may still be `serving` during graceful shutdown.
-
   - id: e6
     type: short
     level: 4
@@ -2299,15 +2552,174 @@ items:
       - publishNotReadyAddresses
     explain: '`publishNotReadyAddresses: true` makes the endpoints (and so DNS) include Pods before they are Ready.'
 
-  - id: e7
-    type: short
-    level: 3
-    shape: recall
-    concept: get-svc
-    read: Do it fast
-    prompt: Show the Services in namespace `shop` with the extra columns that include the selector.
-    kind: kubectl
-    answer:
-      - kubectl get svc -n shop -o wide
-      - kubectl get service -n shop --output wide
-    explain: '`-o wide` adds the SELECTOR column, which you compare with `--show-labels` on the Pods.'
+  - id: lab17
+    type: lab
+    level: 4
+    shape: build
+    concept: configmap-secret-service
+    read: Finding and testing a Service
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      Namespace `svc-l17` has only a Pod `client`. Deliver a small site with these pieces:
+      1. ConfigMap `notes-page` with the key `index.html` holding exactly `notes v2`.
+      2. Secret `notes-auth` (generic) with the key `token` and the value `s3cr3t`.
+      3. Deployment `notes` (label `app=notes`, 2 replicas, `nginx:1.27-alpine`) that mounts `notes-page` over `/usr/share/nginx/html` and exposes the Secret key `token` to the container as the environment variable `API_TOKEN`.
+      4. ClusterIP Service `notes` on port 80.
+      `http://notes` from `client` must return the page, and the variable must be set in the running Pods.
+    setup:
+      controlplane: |
+        fresh_ns svc-l17
+        k -n svc-l17 run client --image=busybox:1.37 --command -- sleep 3600
+        wait_pod svc-l17 client
+    solution:
+      controlplane:
+        - printf 'notes v2' > /tmp/svc-l17-index.html
+        - k -n svc-l17 create configmap notes-page --from-file=index.html=/tmp/svc-l17-index.html
+        - k -n svc-l17 create secret generic notes-auth --from-literal=token=s3cr3t
+        - |
+          k apply -f - <<'YAML'
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: notes
+            namespace: svc-l17
+          spec:
+            replicas: 2
+            selector:
+              matchLabels:
+                app: notes
+            template:
+              metadata:
+                labels:
+                  app: notes
+              spec:
+                containers:
+                - name: web
+                  image: nginx:1.27-alpine
+                  env:
+                  - name: API_TOKEN
+                    valueFrom:
+                      secretKeyRef:
+                        name: notes-auth
+                        key: token
+                  volumeMounts:
+                  - name: page
+                    mountPath: /usr/share/nginx/html
+                volumes:
+                - name: page
+                  configMap:
+                    name: notes-page
+          YAML
+        - k -n svc-l17 expose deployment notes --port=80
+        - wait_rollout svc-l17 deploy/notes
+        - wait_for 60 k -n svc-l17 exec client -- wget -qO- -T 3 http://notes
+    checks:
+      - node: controlplane
+        command: kubectl -n svc-l17 exec client -- wget -qO- -T 3 http://notes
+        expect: '^notes v2$'
+        label: the Service returns the ConfigMap page
+      - node: controlplane
+        command: kubectl -n svc-l17 exec deploy/notes -- printenv API_TOKEN
+        expect: '^s3cr3t$'
+        label: API_TOKEN holds the Secret value in the Pod
+      - node: controlplane
+        command: kubectl -n svc-l17 get deploy notes -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both replicas are Ready
+      - node: controlplane
+        command: kubectl -n svc-l17 get endpointslices -l kubernetes.io/service-name=notes -o jsonpath={.items[*].endpoints[*].addresses[0]}
+        expect: '^10\.244\.\d+\.\d+ 10\.244\.\d+\.\d+$'
+        label: the Service has two endpoints
+    hints:
+      - '`kubectl create configmap --from-file=index.html=PATH` sets the key name explicitly; `printf` avoids a trailing newline.'
+      - 'Generate the Deployment with `kubectl create deployment ... --dry-run=client -o yaml`, then add `env` and the volume.'
+      - '`kubectl expose deployment notes --port=80` copies the selector from the Deployment.'
+    explain: A ConfigMap volume replaces the whole directory it is mounted on, so the page must be a key of the ConfigMap. The Secret reaches the container through `secretKeyRef`, and the Service finds the Pods by the Deployment's label.
+
+  - id: lab18
+    type: lab
+    level: 4
+    shape: diagnose
+    concept: two-faults
+    read: Finding and testing a Service
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `svc-l18`, `http://orders` from Pod `client` is refused. Deployment `orders` (2 Pods, Running and Ready) must not be changed. Service `orders` has more than one fault.
+      Fix the Service so that `http://orders` returns the nginx page, then write the number of ready endpoints it now has to `/opt/answers/svc-l18-ready.txt`.
+    setup:
+      controlplane: |
+        rm -f /opt/answers/svc-l18-ready.txt
+        fresh_ns svc-l18
+        k apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: orders
+          namespace: svc-l18
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: orders
+              tier: back
+          template:
+            metadata:
+              labels:
+                app: orders
+                tier: back
+            spec:
+              containers:
+              - name: web
+                image: nginx:1.27-alpine
+                ports:
+                - name: http
+                  containerPort: 80
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: orders
+          namespace: svc-l18
+          annotations:
+            ticket: t-1818
+        spec:
+          selector:
+            app: orders
+            tier: front
+          ports:
+          - port: 80
+            targetPort: htp
+        YAML
+        k -n svc-l18 run client --image=busybox:1.37 --command -- sleep 3600
+        wait_rollout svc-l18 deploy/orders
+        wait_pod svc-l18 client
+    solution:
+      controlplane:
+        - k -n svc-l18 patch svc orders --type=merge -p '{"spec":{"selector":{"tier":"back"}}}'
+        - k -n svc-l18 patch svc orders --type=json -p '[{"op":"replace","path":"/spec/ports/0/targetPort","value":"http"}]'
+        - wait_for 60 k -n svc-l18 exec client -- wget -qO- -T 3 http://orders
+        - k -n svc-l18 get endpointslices -l kubernetes.io/service-name=orders -o jsonpath='{.items[*].endpoints[*].conditions.ready}' | wc -w > /opt/answers/svc-l18-ready.txt
+    checks:
+      - node: controlplane
+        command: kubectl -n svc-l18 exec client -- wget -qO- -T 3 http://orders
+        expect: 'Welcome to nginx'
+        label: the Service answers
+      - node: controlplane
+        command: kubectl -n svc-l18 get svc orders -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-1818$'
+        label: the original Service was repaired, not recreated
+      - node: controlplane
+        command: kubectl -n svc-l18 get deploy orders -o jsonpath={.metadata.generation}
+        expect: '^1$'
+        label: the Deployment was not changed
+      - node: controlplane
+        command: cat /opt/answers/svc-l18-ready.txt
+        expect: '^\s*2\s*$'
+        label: the answer file says 2 ready endpoints
+    hints:
+      - Start with `describe svc orders`, then compare the selector with `get pods --show-labels`.
+      - Fixing the selector gives endpoints but the connection can still be refused. Read the Pod spec for the port name.
+      - '`targetPort` must be the container port name `http`, or the number 80.'
+    explain: The selector asked for `tier=front` and the target port named `htp` does not exist. The first fault leaves the Service with no endpoints, the second one hides behind it, which is why you check endpoints, then the port chain.

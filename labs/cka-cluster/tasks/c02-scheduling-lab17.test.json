@@ -1,0 +1,43 @@
+{
+ "id": "c02-scheduling-lab17",
+ "source": "items/c02-scheduling.yaml lab17",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n sched-pvc get deploy queue -o jsonpath={.status.readyReplicas}",
+   "expect": "^1$",
+   "label": "queue is Ready"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n sched-pvc get pvc queue-data -o jsonpath={.status.phase}",
+   "expect": "^Bound$",
+   "label": "the claim is Bound"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n sched-pvc get deploy queue -o jsonpath='{.spec.template.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchExpressions[0].key} {.spec.template.spec.affinity.nodeAffinity.preferredDuringSchedulingIgnoredDuringExecution[0].weight}'",
+   "expect": "^labpane/zone 50$",
+   "label": "required terms on labpane/zone and a preferred weight of 50"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n sched-pvc get pods -l app=queue -o jsonpath={.items[0].spec.nodeName}",
+   "expect": "^cka-worker$",
+   "label": "the Pod runs on cka-worker"
+  },
+  {
+   "node": "controlplane",
+   "command": "cat /opt/answers/sched-pv-node.txt",
+   "expect": "^cka-worker\\s*$",
+   "label": "the answer file names the node of the volume"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "kubectl apply -f - <<'YAML'\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: queue-data\n  namespace: sched-pvc\nspec:\n  accessModes: [ReadWriteOnce]\n  resources:\n    requests:\n      storage: 100Mi\n---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: queue\n  namespace: sched-pvc\nspec:\n  replicas: 1\n  selector:\n    matchLabels:\n      app: queue\n  template:\n    metadata:\n      labels:\n        app: queue\n    spec:\n      affinity:\n        nodeAffinity:\n          requiredDuringSchedulingIgnoredDuringExecution:\n            nodeSelectorTerms:\n            - matchExpressions:\n              - key: labpane/zone\n                operator: In\n                values: [\"a\", \"b\"]\n          preferredDuringSchedulingIgnoredDuringExecution:\n          - weight: 50\n            preference:\n              matchExpressions:\n              - key: labpane/zone\n                operator: In\n                values: [\"a\"]\n      containers:\n      - name: web\n        image: nginx:1.27-alpine\n        volumeMounts:\n        - name: data\n          mountPath: /var/data\n      volumes:\n      - name: data\n        persistentVolumeClaim:\n          claimName: queue-data\nYAML\n",
+   "k -n sched-pvc rollout status deploy/queue --timeout=120s",
+   "kubectl get pv $(kubectl -n sched-pvc get pvc queue-data -o jsonpath={.spec.volumeName}) -o jsonpath='{.spec.nodeAffinity.required.nodeSelectorTerms[0].matchExpressions[0].values[0]}' > /opt/answers/sched-pv-node.txt"
+  ]
+ }
+}

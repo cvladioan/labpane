@@ -260,3 +260,74 @@ c01-architecture).
 From `server/`: `npx tsx src/tools/cka-validate.ts <module-id>` prints the counts (items by type, level, shape,
 lab tasks, cards, Prove it, incidents) and every rule broken. Fix all errors. Warnings are judgment calls: fix them
 unless you have a reason.
+
+## Hands-on mock exams (`exams/<id>.yaml`)
+
+A hands-on mock exam is like the real CKA: 17 tasks on the live cluster in 120 minutes, partial
+credit per check, pass mark 66%. All 17 setups run back to back after ONE heal at the start, and
+every check runs once at the end. So the tasks must coexist:
+
+- Task `tN` of exam `eM` owns only namespaces named `em-tn-<word>` (e.g. `e3-t7-shop`), made with
+  `fresh_ns`, and cluster-scoped objects named `em-tn-...` (ClusterRoles, PVs, StorageClasses, CRDs
+  use group `em-tn.example.com`, PriorityClasses...). Answer files are `/opt/answers/em-tn-*.txt`.
+- No setup may change anything shared: no cordon, taint or label on nodes, no change to CoreDNS,
+  kube-proxy, kindnet, the default StorageClass, the API server, scheduler, controller manager,
+  etcd, kubelet or containerd config. No task may make a node NotReady or stop a control plane
+  component. (Breaking the cluster itself belongs to Incidents.) The learner's solution must not
+  need such a change either.
+- Node-level tasks are fine when they only add things: write a static Pod manifest for a new Pod,
+  take an etcd snapshot to a given path, read certificate dates, inspect containers with crictl,
+  write a sysctl drop-in under `/etc/sysctl.d/em-tn.conf`, read kubelet settings, etc.
+- Each setup finishes in under 60 s (no long waits; `wait_rollout` only when the task needs a
+  running workload to start from).
+- Domain mix per exam (17 tasks, weights in percent summing to 100):
+  Troubleshooting 30 (about 5 tasks, all namespaced: broken Deployments, Services, probes,
+  NetworkPolicies, RBAC, PVCs, Jobs, DNS lookups from Pods, static Pod on the worker that fails),
+  Cluster architecture 25 (about 4: RBAC, Helm, Kustomize, CRDs/operators, etcd backup,
+  kubeadm tokens/certs reading, CRI/CNI/CSI questions answered into files),
+  Services and networking 20 (3-4: Services, NetworkPolicy, Ingress, Gateway API with HTTPRoute,
+  Ingress to Gateway migration), Workloads and scheduling 15 (2-3: Deployments, rollouts, HPA,
+  ConfigMaps/Secrets, affinity/tolerations via Pod spec only, PriorityClass, resources),
+  Storage 10 (2: PV/PVC/StorageClass, volume mounts, expand a claim).
+- At least 4 tasks per exam combine two topics (e.g. Helm chart that installs a CRD, Ingress
+  converted to a Gateway + HTTPRoute, a Deployment that needs a ConfigMap, a Secret and a PVC).
+- Write tasks like the real exam: a short context line, then exact deliverables with names,
+  namespaces, ports, file paths. No hints in the task text. Difficulty like the real 2026 exam
+  (similar to killer.sh, a bit easier).
+- Never reuse a scenario from practice items, Prove it or incidents of any module (grep the
+  content folder for your names and ideas).
+
+```yaml
+exam: e1
+title: Hands-on mock exam 1
+minutes: 120
+tasks:
+  - id: t1
+    domain: troubleshooting        # storage | troubleshooting | workloads | cluster | networking
+    weight: 7                      # percent of the exam; all weights sum to 100
+    title: Fix the checkout API    # short label for the task list
+    task: |
+      Namespace `e1-t1-shop` ... (markdown, exact deliverables)
+    setup:
+      controlplane: |
+        fresh_ns e1-t1-shop
+        k -n e1-t1-shop apply -f - <<'YAML'
+        ...
+        YAML
+      worker: |                    # optional; runs before controlplane
+    solution:
+      controlplane:
+        - k -n e1-t1-shop set image deploy/api api=nginx:1.27-alpine
+    checks:                        # same rules as lab checks; read-only allow-listed commands
+      - node: controlplane
+        command: kubectl -n e1-t1-shop get deploy api -o jsonpath={.status.readyReplicas}
+        expect: '^3$'
+        label: three replicas ready
+        points: 2                  # optional, default 1; the task's score = weight x points passed / points total
+    explain: |
+      How to solve it, and what to check (shown after the exam).
+```
+
+Every exam must have exactly 17 tasks, ids t1..t17, weights summing to 100, a guard (at least one
+check fails right after setup), and checks that accept valid alternative solutions.
+Validate with `npx tsx src/tools/cka-validate.ts --exams`.

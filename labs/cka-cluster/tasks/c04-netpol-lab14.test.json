@@ -1,0 +1,40 @@
+{
+ "id": "c04-netpol-lab14",
+ "source": "items/c04-netpol.yaml lab14",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-n14-edge exec checkout -- wget -qO- -T 2 http://cart.np-n14-shop/hostname",
+   "expect": "^cart$",
+   "label": "the edge checkout reaches cart"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-n14-edge exec crawler -- wget -qO- -T 2 http://cart.np-n14-shop/hostname",
+   "expect": "^cart$",
+   "absent": true,
+   "label": "the edge crawler is blocked"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-n14-shop exec checkout -- wget -qO- -T 2 http://cart/hostname",
+   "expect": "^cart$",
+   "absent": true,
+   "label": "a checkout-labelled Pod in the shop namespace is blocked"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-n14-shop get netpol -o jsonpath={.items[*].spec.ingress[*].ports[*].port}",
+   "expect": "(^|\\s)http(\\s|$)",
+   "label": "a rule names the port by name"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k apply -f - <<'EOF2'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: default-deny\n  namespace: np-n14-shop\nspec:\n  podSelector: {}\n  policyTypes: [Ingress]\n---\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: cart-from-edge\n  namespace: np-n14-shop\nspec:\n  podSelector:\n    matchLabels:\n      app: cart\n  policyTypes: [Ingress]\n  ingress:\n  - from:\n    - namespaceSelector:\n        matchLabels:\n          kubernetes.io/metadata.name: np-n14-edge\n      podSelector:\n        matchLabels:\n          role: checkout\n    ports:\n    - protocol: TCP\n      port: http\nEOF2\n",
+   "wait_for 30 kubectl -n np-n14-edge exec checkout -- wget -qO- -T 2 http://cart.np-n14-shop/hostname",
+   "wait_for 30 bash -c '! kubectl -n np-n14-edge exec crawler -- wget -qO- -T 2 http://cart.np-n14-shop/hostname'",
+   "wait_for 30 bash -c '! kubectl -n np-n14-shop exec checkout -- wget -qO- -T 2 http://cart/hostname'"
+  ]
+ }
+}

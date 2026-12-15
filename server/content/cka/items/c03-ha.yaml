@@ -1432,32 +1432,60 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      The audit team wants to know which shared API address this cluster was built with. Read it from the cluster-wide kubeadm configuration (the `ClusterConfiguration` stored in a ConfigMap in `kube-system`) and write the value of `controlPlaneEndpoint` into `/opt/answers/cp-endpoint.txt`. The file must contain only the `host:port` value on one line.
+      The audit team wants the cluster's HA facts in the cluster itself. In namespace `ha-audit`, create a ConfigMap `ha-facts` with two keys: `endpoint`, the value of `controlPlaneEndpoint` from the `ClusterConfiguration` stored in the kubeadm ConfigMap in `kube-system` (host:port only), and `etcd`, the word `stacked` or `external` for this cluster. Then run a Job `ha-report` (image `busybox:1.37`, one completion) that mounts the ConfigMap at `/facts` and prints both files with `cat`, and wait until the Job has completed.
     setup:
       controlplane: |
-        mkdir -p /opt/answers
-        rm -f /opt/answers/cp-endpoint.txt
+        fresh_ns ha-audit
     solution:
       controlplane:
-        - k -n kube-system get configmap kubeadm-config -o jsonpath='{.data.ClusterConfiguration}' | awk '/^controlPlaneEndpoint:/{print $2}' > /opt/answers/cp-endpoint.txt
+        - |
+          EP=$(k -n kube-system get configmap kubeadm-config -o jsonpath='{.data.ClusterConfiguration}' | awk '/^controlPlaneEndpoint:/{print $2}' | tr -d '"')
+          if k -n kube-system get configmap kubeadm-config -o jsonpath='{.data.ClusterConfiguration}' | grep -q 'external:'; then T=external; else T=stacked; fi
+          k -n ha-audit create configmap ha-facts --from-literal=endpoint="$EP" --from-literal=etcd="$T"
+        - |
+          k -n ha-audit apply -f - <<'YAML'
+          apiVersion: batch/v1
+          kind: Job
+          metadata:
+            name: ha-report
+          spec:
+            template:
+              spec:
+                restartPolicy: Never
+                containers:
+                - name: r
+                  image: busybox:1.37
+                  command: ["sh", "-c", "cat /facts/endpoint; echo; cat /facts/etcd"]
+                  volumeMounts:
+                  - name: f
+                    mountPath: /facts
+                volumes:
+                - name: f
+                  configMap:
+                    name: ha-facts
+          YAML
+        - k -n ha-audit wait --for=condition=complete job/ha-report --timeout=90s
     checks:
       - node: controlplane
-        command: cat /opt/answers/cp-endpoint.txt
+        command: kubectl -n ha-audit get configmap ha-facts -o jsonpath={.data.endpoint}
         expect: '^[A-Za-z0-9.-]+:6443$'
-        label: the file holds the controlPlaneEndpoint
+        label: endpoint key holds host:port
       - node: controlplane
-        command: grep -c -e '://' /opt/answers/cp-endpoint.txt
-        expect: '^0$'
-        label: no URL scheme in the file
+        command: kubectl -n ha-audit get configmap ha-facts -o jsonpath={.data.etcd}
+        expect: '^stacked$'
+        label: etcd key says stacked
       - node: controlplane
-        command: grep -c '' /opt/answers/cp-endpoint.txt
+        command: kubectl -n ha-audit get job ha-report -o jsonpath={.status.succeeded}
         expect: '^1$'
-        label: exactly one line
+        label: the Job completed
+      - node: controlplane
+        command: kubectl -n ha-audit logs job/ha-report
+        expect: ':6443[\s\S]*stacked'
+        label: the Job printed both facts from the mounted ConfigMap
     hints:
-      - The ConfigMap is called kubeadm-config and its key ClusterConfiguration holds YAML text.
-      - kubectl get configmap kubeadm-config -n kube-system -o yaml shows it; look for controlPlaneEndpoint.
-    explain: The shared endpoint is set at init time and stored in the ClusterConfiguration. The same host:port appears as the server in the kubelet kubeconfig.
-
+      - The ConfigMap is kubeadm-config in kube-system; the key ClusterConfiguration holds YAML text.
+      - A ConfigMap mounted as a volume shows each key as a file.
+    explain: The shared endpoint is set at init time and stored in the ClusterConfiguration. Reading it, publishing it as a ConfigMap and consuming it from a Job is the usual shape of an exam task that mixes a cluster fact with a workload.
   - id: lab2
     type: lab
     level: 3
@@ -1467,14 +1495,30 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Find out which scheduler instance currently holds the leader election Lease. Write the exact `holderIdentity` of the Lease `kube-scheduler` in namespace `kube-system` into `/opt/answers/scheduler-leader.txt` (one line, nothing else).
+      Part one: write the exact `holderIdentity` of the Lease `kube-scheduler` in namespace `kube-system` into `/opt/answers/scheduler-leader.txt` (one line, nothing else). Part two: in namespace `ha-lead` the Lease `billing-leader` is held by a Pod that died (`holderIdentity: billing-old`). Simulate the failover a standby would perform: make `billing-new` the holder, set `leaseTransitions` to 2, set `leaseDurationSeconds` to 15 and `renewTime` to the current UTC time.
     setup:
       controlplane: |
         mkdir -p /opt/answers
         rm -f /opt/answers/scheduler-leader.txt
+        fresh_ns ha-lead
+        k -n ha-lead apply -f - <<'YAML'
+        apiVersion: coordination.k8s.io/v1
+        kind: Lease
+        metadata:
+          name: billing-leader
+        spec:
+          holderIdentity: billing-old
+          leaseDurationSeconds: 30
+          leaseTransitions: 1
+          acquireTime: "2020-01-01T00:00:00.000000Z"
+          renewTime: "2020-01-01T00:00:10.000000Z"
+        YAML
     solution:
       controlplane:
         - k -n kube-system get lease kube-scheduler -o jsonpath='{.spec.holderIdentity}' > /opt/answers/scheduler-leader.txt
+        - |
+          NOW=$(date -u +%Y-%m-%dT%H:%M:%S.000000Z)
+          k -n ha-lead patch lease billing-leader --type merge -p "{\"spec\":{\"holderIdentity\":\"billing-new\",\"leaseTransitions\":2,\"leaseDurationSeconds\":15,\"acquireTime\":\"$NOW\",\"renewTime\":\"$NOW\"}}"
     checks:
       - node: controlplane
         command: head -n 1 /opt/answers/scheduler-leader.txt
@@ -1484,11 +1528,22 @@ items:
         command: grep -c '' /opt/answers/scheduler-leader.txt
         expect: '^1$'
         label: exactly one line
+      - node: controlplane
+        command: kubectl -n ha-lead get lease billing-leader -o jsonpath={.spec.holderIdentity}
+        expect: '^billing-new$'
+        label: billing-new holds the Lease
+      - node: controlplane
+        command: kubectl -n ha-lead get lease billing-leader -o jsonpath='{.spec.leaseTransitions} {.spec.leaseDurationSeconds}'
+        expect: '^2 15$'
+        label: transitions 2 and duration 15
+      - node: controlplane
+        command: kubectl -n ha-lead get lease billing-leader -o jsonpath={.spec.renewTime}
+        expect: '^20(2[5-9]|[3-9][0-9])-'
+        label: renewTime was refreshed
     hints:
-      - Leases live in kube-system. kubectl get lease shows a HOLDER column.
-      - Use -o jsonpath='{.spec.holderIdentity}' to print only the holder.
-    explain: The identity is the hostname plus a random suffix that changes whenever the scheduler restarts. On a one-node control plane there is a single candidate.
-
+      - Leases live in kube-system; -o jsonpath='{.spec.holderIdentity}' prints only the holder.
+      - A Lease is an ordinary object, so kubectl patch --type merge changes its spec fields. renewTime is an RFC 3339 time with microseconds.
+    explain: The scheduler identity is the hostname plus a random suffix that changes on restart. A failover is a standby writing its own identity, bumping leaseTransitions and renewing the time before the old lease expires.
   - id: lab3
     type: lab
     level: 3
@@ -1544,13 +1599,13 @@ items:
   - id: lab4
     type: lab
     level: 3
-    shape: build
+    shape: diagnose
     concept: etcd-members
     read: Quorum and failure tolerance
     lab: cka-cluster
     start: controlplane
     prompt: |
-      A colleague saved the output of `etcdctl member list` from a stacked HA cluster in `/opt/answers/members.txt` (one line per member). Count the members and write `/opt/answers/etcd-facts.txt` with exactly three lines `members=N`, `quorum=Q` and `tolerated=T`, where Q is the quorum size and T is the number of members that may fail while the cluster still accepts writes.
+      A colleague saved `etcdctl member list` of a stacked HA cluster in `/opt/answers/members.txt` (one line per member) and the output of `etcdctl endpoint health` in `/opt/answers/health.txt` (one line per endpoint, `is healthy` or `failed`). Write `/opt/answers/etcd-facts.txt` with exactly five lines: `members=N`, `quorum=Q`, `healthy=H` (endpoints that report healthy), `writes=yes` or `writes=no` (can the cluster accept writes right now), and `more-needed=M` (how many more healthy members it needs to accept writes, 0 if it already does).
     setup:
       controlplane: |
         mkdir -p /opt/answers
@@ -1562,12 +1617,21 @@ items:
         4d7e5f2a6b8c9da4, started, cp4, https://10.0.0.14:2380, https://10.0.0.14:2379, false
         5e8f6a3b7c9daeb5, started, cp5, https://10.0.0.15:2380, https://10.0.0.15:2379, false
         LIST
+        cat > /opt/answers/health.txt <<'LIST'
+        https://10.0.0.11:2379 is healthy: successfully committed proposal: took = 8.1ms
+        https://10.0.0.12:2379 is healthy: successfully committed proposal: took = 9.4ms
+        https://10.0.0.13:2379 is unhealthy: failed to commit proposal: context deadline exceeded
+        https://10.0.0.14:2379 is unhealthy: failed to commit proposal: context deadline exceeded
+        https://10.0.0.15:2379 is unhealthy: failed to commit proposal: context deadline exceeded
+        LIST
     solution:
       controlplane:
         - |
           N=$(grep -c '' /opt/answers/members.txt)
+          H=$(grep -c ' is healthy' /opt/answers/health.txt)
           Q=$((N / 2 + 1))
-          printf 'members=%s\nquorum=%s\ntolerated=%s\n' "$N" "$Q" "$((N - Q))" > /opt/answers/etcd-facts.txt
+          if [ "$H" -ge "$Q" ]; then W=yes; M=0; else W=no; M=$((Q - H)); fi
+          printf 'members=%s\nquorum=%s\nhealthy=%s\nwrites=%s\nmore-needed=%s\n' "$N" "$Q" "$H" "$W" "$M" > /opt/answers/etcd-facts.txt
     checks:
       - node: controlplane
         command: grep -c -x -e members=5 /opt/answers/etcd-facts.txt
@@ -1578,18 +1642,21 @@ items:
         expect: '^1$'
         label: quorum=3
       - node: controlplane
-        command: grep -c -x -e tolerated=2 /opt/answers/etcd-facts.txt
+        command: grep -c -x -e healthy=2 /opt/answers/etcd-facts.txt
         expect: '^1$'
-        label: tolerated=2
+        label: healthy=2 (the word unhealthy does not count)
       - node: controlplane
-        command: grep -c '' /opt/answers/etcd-facts.txt
-        expect: '^3$'
-        label: exactly three lines
+        command: grep -c -x -e writes=no /opt/answers/etcd-facts.txt
+        expect: '^1$'
+        label: writes=no
+      - node: controlplane
+        command: grep -c -x -e more-needed=1 /opt/answers/etcd-facts.txt
+        expect: '^1$'
+        label: one more healthy member is needed
     hints:
-      - Each line of members.txt is one member, so count the lines.
-      - Quorum is floor(n/2) + 1 and tolerance is n minus quorum.
-    explain: Five members need three for quorum, so two may fail. The arithmetic is the same whether the list comes from a live cluster or from a colleague's notes.
-
+      - Each line of members.txt is one member; quorum is floor(n/2) + 1.
+      - The string unhealthy contains the string healthy, so match " is healthy" with the leading "is".
+    explain: Five members need three alive. Only two answer, so writes stop until one more member returns. Counting healthy members carefully is part of the diagnosis.
   - id: lab5
     type: lab
     level: 2
@@ -1838,3 +1905,130 @@ items:
       - Label and taint the node as a control plane node
     explain: The certificates must exist before the manifests can reference them. The etcd member is added once the kubelet runs.
 
+  - id: lab9
+    type: lab
+    level: 4
+    shape: build
+    concept: leader-election-rbac
+    read: Leader election and what keeps working
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      A custom controller `orders-ctl` will run with leader election in namespace `ha-elect`, using the Lease `orders-ctl-lock`. In that namespace: create the ServiceAccount `orders-ctl`; create the Lease `orders-ctl-lock` (any holder); create a Role `lease-elector` that lets the controller `get`, `update` and `patch` only that one Lease (and nothing else in `leases`, no `delete`); bind it to the ServiceAccount with a RoleBinding `lease-elector-binding`. A second Lease `other-lock` already exists and the controller must not be able to update it.
+    setup:
+      controlplane: |
+        fresh_ns ha-elect
+        k -n ha-elect apply -f - <<'YAML'
+        apiVersion: coordination.k8s.io/v1
+        kind: Lease
+        metadata:
+          name: other-lock
+        spec:
+          holderIdentity: someone-else
+          leaseDurationSeconds: 15
+        YAML
+    solution:
+      controlplane:
+        - k -n ha-elect create serviceaccount orders-ctl
+        - |
+          k -n ha-elect apply -f - <<'YAML'
+          apiVersion: coordination.k8s.io/v1
+          kind: Lease
+          metadata:
+            name: orders-ctl-lock
+          spec:
+            holderIdentity: orders-ctl-0
+            leaseDurationSeconds: 15
+          YAML
+        - k -n ha-elect create role lease-elector --verb=get,update,patch --resource=leases.coordination.k8s.io --resource-name=orders-ctl-lock
+        - k -n ha-elect create rolebinding lease-elector-binding --role=lease-elector --serviceaccount=ha-elect:orders-ctl
+    checks:
+      - node: controlplane
+        command: kubectl -n ha-elect get lease orders-ctl-lock -o jsonpath={.metadata.name}
+        expect: '^orders-ctl-lock$'
+        label: the Lease orders-ctl-lock exists
+      - node: controlplane
+        command: kubectl auth can-i update lease/orders-ctl-lock -n ha-elect --as=system:serviceaccount:ha-elect:orders-ctl
+        expect: '^yes$'
+        label: the controller can update its own Lease
+      - node: controlplane
+        command: kubectl auth can-i get lease/orders-ctl-lock -n ha-elect --as=system:serviceaccount:ha-elect:orders-ctl
+        expect: '^yes$'
+        label: the controller can get its own Lease
+      - node: controlplane
+        command: kubectl auth can-i update lease/other-lock -n ha-elect --as=system:serviceaccount:ha-elect:orders-ctl
+        expect: '^no$'
+        label: the controller cannot update the other Lease
+      - node: controlplane
+        command: kubectl auth can-i delete lease/orders-ctl-lock -n ha-elect --as=system:serviceaccount:ha-elect:orders-ctl
+        expect: '^no$'
+        label: the controller cannot delete its Lease
+    hints:
+      - Leases belong to the API group coordination.k8s.io.
+      - kubectl create role accepts --resource-name to restrict a rule to one named object.
+    explain: Leader election only needs to read and renew one Lease, so a narrow Role with resourceNames is enough. A scheduler or controller that logs forbidden on leases is missing exactly this kind of rule.
+
+  - id: lab10
+    type: lab
+    level: 4
+    shape: build
+    concept: ha-workload-spread
+    read: Why a highly available control plane
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `ha-spread`, the Deployment `gateway` (two replicas of `nginx:1.27-alpine`) is meant to survive the loss of one node, but both Pods currently run on the worker. Change it so that one Pod runs on `cka-control-plane` and one on `cka-worker`: allow the control plane taint with a toleration and require an even spread over `kubernetes.io/hostname` with `maxSkew: 1` (`whenUnsatisfiable: DoNotSchedule`). Also create a PodDisruptionBudget `gateway-pdb` that allows at most one `gateway` Pod to be unavailable. Wait until the rollout is finished.
+    setup:
+      controlplane: |
+        fresh_ns ha-spread
+        k -n ha-spread apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: gateway
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: gateway
+          template:
+            metadata:
+              labels:
+                app: gateway
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+        YAML
+        wait_rollout ha-spread deploy/gateway
+    solution:
+      controlplane:
+        - |
+          k -n ha-spread patch deploy gateway --type merge -p '{"spec":{"template":{"spec":{"tolerations":[{"key":"node-role.kubernetes.io/control-plane","operator":"Exists","effect":"NoSchedule"}],"topologySpreadConstraints":[{"maxSkew":1,"topologyKey":"kubernetes.io/hostname","whenUnsatisfiable":"DoNotSchedule","labelSelector":{"matchLabels":{"app":"gateway"}}}]}}}}'
+        - wait_rollout ha-spread deploy/gateway
+        - k -n ha-spread create pdb gateway-pdb --selector=app=gateway --max-unavailable=1
+    checks:
+      - node: controlplane
+        command: kubectl -n ha-spread get pods -l app=gateway --field-selector spec.nodeName=cka-control-plane,status.phase=Running -o name
+        expect: '^pod/gateway-'
+        label: one gateway Pod runs on the control plane node
+      - node: controlplane
+        command: kubectl -n ha-spread get pods -l app=gateway --field-selector spec.nodeName=cka-worker,status.phase=Running -o name
+        expect: '^pod/gateway-'
+        label: one gateway Pod runs on the worker
+      - node: controlplane
+        command: kubectl -n ha-spread get deploy gateway -o jsonpath='{.status.readyReplicas}/{.spec.replicas}'
+        expect: '^2/2$'
+        label: both replicas are ready
+      - node: controlplane
+        command: kubectl -n ha-spread get pdb gateway-pdb -o jsonpath='{.spec.maxUnavailable}'
+        expect: '^1$'
+        label: the PDB allows one unavailable Pod
+      - node: controlplane
+        command: kubectl -n ha-spread get deploy gateway -o jsonpath={.spec.template.spec.topologySpreadConstraints[0].topologyKey}
+        expect: '^kubernetes\.io/hostname$'
+        label: the Deployment uses a topology spread constraint
+    hints:
+      - The control plane node carries the taint node-role.kubernetes.io/control-plane:NoSchedule.
+      - topologySpreadConstraints sit in the Pod template and need a labelSelector that matches the Pods.
+    explain: A tolerance for the taint makes the control plane node eligible, and the spread constraint forces one replica per node, so losing either node leaves one gateway running. The PDB keeps voluntary drains from taking both.

@@ -530,14 +530,15 @@ items:
   - id: b20
     type: short
     level: 2
-    shape: build
+    shape: recall
     concept: coredns-scale
     read: Looking at a live cluster
-    prompt: "Namespace `kube-system`, Deployment `coredns`. A busy cluster needs more name servers: set it to 3 replicas with one command."
+    prompt: "Namespace `kube-system`, Deployment `coredns`. Before changing anything, print only the desired replica count of the Deployment (a bare number). One command."
     kind: kubectl
     answer:
-      - kubectl scale deployment coredns --replicas=3 -n kube-system
-    explain: CoreDNS is an ordinary Deployment, so `scale` works, unlike for the static control plane Pods.
+      - kubectl get deployment coredns -n kube-system -o jsonpath={.spec.replicas}
+      - kubectl get deployment coredns -n kube-system -o jsonpath='{.spec.replicas}'
+    explain: CoreDNS is an ordinary Deployment, so its replica count sits in `.spec.replicas` like any other (`.status.replicas` is what exists right now).
 
   - id: b21
     type: multi
@@ -1166,49 +1167,72 @@ items:
 
   - id: lab3
     type: lab
-    level: 3
+    level: 4
     shape: diagnose
     concept: pod-events
     read: From kubectl apply to a running container
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Namespace `arch-trace` contains the Pod `tracer`. Using the Pod's events and its spec, write three lines to
-      `/opt/answers/arch-trace.txt`:
-      1. the name of the scheduler that placed it (the reporter of the `Scheduled` event),
-      2. the node it runs on,
-      3. the component that reported the `Started` event.
+      In namespace `arch-trace`, Deployment `tracer` (2 replicas) has no running Pods. Find out why from the events of its Pods, then get both replicas ready without deleting the Deployment.
+      Write three lines to `/opt/answers/arch-trace.txt`: the `reason` of the event that explains the problem, the component that reported that event, and the component that reports the `Started` event once a container of a `tracer` Pod runs.
     setup:
       controlplane: |
         mkdir -p /opt/answers
         rm -f /opt/answers/arch-trace.txt
         fresh_ns arch-trace
-        k -n arch-trace run tracer --image=nginx:1.27-alpine --overrides='{"spec":{"nodeSelector":{"kubernetes.io/hostname":"cka-worker"}}}'
-        wait_pod arch-trace tracer
+        k -n arch-trace apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: tracer
+        spec:
+          replicas: 2
+          selector:
+            matchLabels: {app: tracer}
+          template:
+            metadata:
+              labels: {app: tracer}
+            spec:
+              containers:
+              - name: web
+                image: nginx:1.27-alpine
+                resources:
+                  requests:
+                    cpu: "64"
+        YAML
+        sleep 8
     solution:
       controlplane:
-        - printf '%s\n%s\n%s\n' default-scheduler "$(k -n arch-trace get pod tracer -o jsonpath={.spec.nodeName})" kubelet > /opt/answers/arch-trace.txt
+        - k -n arch-trace set resources deploy/tracer --requests=cpu=100m
+        - k -n arch-trace rollout status deploy/tracer --timeout=120s
+        - printf 'FailedScheduling\ndefault-scheduler\nkubelet\n' > /opt/answers/arch-trace.txt
     checks:
+      - node: controlplane
+        command: kubectl -n arch-trace get deploy tracer -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both tracer replicas are ready
+      - node: controlplane
+        command: kubectl -n arch-trace get pods -l app=tracer -o jsonpath='{.items[*].status.phase}'
+        expect: '^Running Running$'
+        label: no Pending Pod is left over
+      - node: controlplane
+        command: grep -c -x FailedScheduling /opt/answers/arch-trace.txt
+        expect: '^1$'
+        label: the event reason is recorded
       - node: controlplane
         command: grep -c -x default-scheduler /opt/answers/arch-trace.txt
         expect: '^1$'
-        label: the scheduler is named
-      - node: controlplane
-        command: grep -c -x cka-worker /opt/answers/arch-trace.txt
-        expect: '^1$'
-        label: the node is named
+        label: the reporter of that event is recorded
       - node: controlplane
         command: grep -c -x kubelet /opt/answers/arch-trace.txt
         expect: '^1$'
-        label: the kubelet is named
-      - node: controlplane
-        command: kubectl -n arch-trace get pod tracer -o jsonpath={.status.phase}
-        expect: '^Running$'
-        label: the Pod was left running
+        label: the reporter of Started is recorded
     hints:
-      - kubectl -n arch-trace describe pod tracer ends with the events.
-      - The From column of each event names who wrote it.
-    explain: The From column of an event tells you which step of the apply path produced it. The scheduler only binds; everything after belongs to the kubelet.
+      - Read the events of one Pending Pod with `kubectl -n arch-trace describe pod` or `kubectl -n arch-trace get events`.
+      - The event message says what no node can offer. Compare it with the resources in the Pod template.
+      - A Deployment template can be changed with `kubectl set resources`; the new Pods replace the Pending ones.
+    explain: The scheduler (reporter `default-scheduler`) could not find a node with enough free CPU for the request and recorded `FailedScheduling`. Once a Pod is bound, the kubelet of that node reports `Pulled`, `Created` and `Started`.
 
   - id: lab4
     type: lab
@@ -1219,75 +1243,111 @@ items:
     lab: cka-cluster
     start: worker
     prompt: |
-      You are on the node `cka-worker`. Read its kubelet configuration and record two values on this node:
-      write the directory the kubelet scans for static Pod manifests to `/opt/answers/arch-worker-staticpath.txt`
-      and the CA file it uses to verify client certificates to `/opt/answers/arch-worker-clientca.txt`
-      (only the paths, one per file).
+      Two parts. First, on the node `cka-worker`, read the kubelet configuration and write the directory it scans for static Pod manifests to `/opt/answers/arch-worker-staticpath.txt` and the first `clusterDNS` address to `/opt/answers/arch-worker-dns.txt` (only the values, one per file).
+      Second, on the control plane node, create in namespace `arch-kcfg` a Pod `resolvcheck` (`busybox:1.37`, running `sleep 3600`) that runs on `cka-worker`. Read the nameserver address from the `/etc/resolv.conf` inside that Pod and write it to `/opt/answers/arch-pod-ns.txt` on the control plane node. It must equal the kubelet's value.
     setup:
       worker: |
         mkdir -p /opt/answers
-        rm -f /opt/answers/arch-worker-staticpath.txt /opt/answers/arch-worker-clientca.txt
+        rm -f /opt/answers/arch-worker-staticpath.txt /opt/answers/arch-worker-dns.txt
+      controlplane: |
+        mkdir -p /opt/answers
+        rm -f /opt/answers/arch-pod-ns.txt
+        fresh_ns arch-kcfg
     solution:
       worker:
         - awk '/^staticPodPath:/{print $2}' /var/lib/kubelet/config.yaml > /opt/answers/arch-worker-staticpath.txt
-        - awk '/clientCAFile:/{print $2}' /var/lib/kubelet/config.yaml > /opt/answers/arch-worker-clientca.txt
+        - awk '/^clusterDNS:/{getline; print $2}' /var/lib/kubelet/config.yaml > /opt/answers/arch-worker-dns.txt
+      controlplane:
+        - k -n arch-kcfg run resolvcheck --image=busybox:1.37 --overrides='{"spec":{"nodeName":"cka-worker"}}' -- sleep 3600
+        - wait_pod arch-kcfg resolvcheck
+        - k -n arch-kcfg exec resolvcheck -- cat /etc/resolv.conf | awk '/^nameserver/{print $2}' > /opt/answers/arch-pod-ns.txt
     checks:
       - node: worker
         command: grep -c -x /etc/kubernetes/manifests /opt/answers/arch-worker-staticpath.txt
         expect: '^1$'
         label: the static Pod directory is recorded
       - node: worker
-        command: grep -c -F -f /opt/answers/arch-worker-staticpath.txt /var/lib/kubelet/config.yaml
-        expect: '^[1-9]'
-        label: the path comes from the kubelet config
-      - node: worker
-        command: grep -c -x /etc/kubernetes/pki/ca.crt /opt/answers/arch-worker-clientca.txt
+        command: grep -c -x 10.96.0.10 /opt/answers/arch-worker-dns.txt
         expect: '^1$'
-        label: the client CA file is recorded
+        label: the kubelet's DNS address is recorded
+      - node: controlplane
+        command: kubectl -n arch-kcfg get pod resolvcheck -o jsonpath='{.spec.nodeName} {.status.phase}'
+        expect: '^cka-worker Running$'
+        label: resolvcheck runs on the worker
+      - node: controlplane
+        command: kubectl -n arch-kcfg exec resolvcheck -- cat /etc/resolv.conf
+        expect: '^nameserver 10\.96\.0\.10$'
+        label: the Pod resolves through the cluster DNS Service
+      - node: controlplane
+        command: grep -c -x 10.96.0.10 /opt/answers/arch-pod-ns.txt
+        expect: '^1$'
+        label: the Pod's nameserver is recorded
     hints:
-      - The kubelet configuration is a YAML file under /var/lib/kubelet.
-      - 'The fields are staticPodPath and authentication.x509.clientCAFile.'
-    explain: The kubelet is configured by a file on its own node, not by the API. That is why a broken kubelet has to be fixed on the node.
+      - The kubelet config is /var/lib/kubelet/config.yaml; `clusterDNS` is a list.
+      - Pin the Pod to the worker with `spec.nodeName` (or a nodeSelector on the hostname label).
+      - 'The kubelet writes the clusterDNS value into the resolv.conf of every Pod it starts, so the two answers match.'
+    explain: The kubelet config decides both where static Pod manifests are read from and which DNS address Pods get. Reading the same value in a running Pod proves the chain from node file to container.
 
   - id: lab5
     type: lab
-    level: 2
-    shape: recall
+    level: 3
+    shape: diagnose
     concept: addons
     read: The components and their jobs
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Inspect namespace `kube-system` and record three facts:
-      1. `/opt/answers/arch-svcproxy.txt`: the name of the DaemonSet that programs Service rules on every node,
-      2. `/opt/answers/arch-dns.txt`: the name of the Deployment that provides cluster DNS,
-      3. `/opt/answers/arch-proxy-count.txt`: how many Pods that DaemonSet currently runs.
+      In namespace `arch-svc`, Service `api` fronts Deployment `api`, but `wget -qO- -T 3 http://api` run inside Pod `client` fails. Fix the Service (the Deployment and the Pods stay as they are) until the request returns the nginx page.
+      Then answer two questions in files: `/opt/answers/arch-svcproxy.txt` gets the name of the DaemonSet in `kube-system` that turns Services into rules on every node, and `/opt/answers/arch-endpoint-ctrl.txt` gets the name of the control plane component (the static Pod name without the node suffix) whose controllers keep the EndpointSlices of the Service up to date.
     setup:
       controlplane: |
         mkdir -p /opt/answers
-        rm -f /opt/answers/arch-svcproxy.txt /opt/answers/arch-dns.txt /opt/answers/arch-proxy-count.txt
+        rm -f /opt/answers/arch-svcproxy.txt /opt/answers/arch-endpoint-ctrl.txt
+        fresh_ns arch-svc
+        k -n arch-svc create deployment api --image=nginx:1.27-alpine --replicas=2
+        k -n arch-svc apply -f - <<'YAML'
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: api
+        spec:
+          selector:
+            app: apii
+          ports:
+          - port: 80
+            targetPort: 80
+        YAML
+        k -n arch-svc run client --image=busybox:1.37 -- sleep 3600
+        wait_rollout arch-svc deploy/api
+        wait_pod arch-svc client
     solution:
       controlplane:
+        - k -n arch-svc patch svc api -p '{"spec":{"selector":{"app":"api"}}}'
+        - wait_for 60 k -n arch-svc exec client -- wget -qO- -T 3 http://api
         - echo kube-proxy > /opt/answers/arch-svcproxy.txt
-        - echo coredns > /opt/answers/arch-dns.txt
-        - k -n kube-system get ds kube-proxy -o jsonpath={.status.currentNumberScheduled} > /opt/answers/arch-proxy-count.txt
+        - echo kube-controller-manager > /opt/answers/arch-endpoint-ctrl.txt
     checks:
+      - node: controlplane
+        command: kubectl -n arch-svc get endpointslices -l kubernetes.io/service-name=api -o jsonpath='{.items[*].endpoints[*].addresses[*]}'
+        expect: '^\d+\.\d+\.\d+\.\d+ \d+\.\d+\.\d+\.\d+$'
+        label: the Service has two endpoints
+      - node: controlplane
+        command: kubectl -n arch-svc exec client -- wget -qO- -T 3 http://api
+        expect: 'Welcome to nginx'
+        label: the client reaches the Service
       - node: controlplane
         command: grep -c -x kube-proxy /opt/answers/arch-svcproxy.txt
         expect: '^1$'
-        label: kube-proxy is recorded
+        label: the Service rule programmer is recorded
       - node: controlplane
-        command: grep -c -x coredns /opt/answers/arch-dns.txt
+        command: grep -c -x kube-controller-manager /opt/answers/arch-endpoint-ctrl.txt
         expect: '^1$'
-        label: coredns is recorded
-      - node: controlplane
-        command: grep -c -x 2 /opt/answers/arch-proxy-count.txt
-        expect: '^1$'
-        label: two kube-proxy Pods are recorded
+        label: the EndpointSlice controller's host is recorded
     hints:
-      - kubectl -n kube-system get ds,deploy lists both kinds.
-      - A DaemonSet runs one Pod per eligible node; the cluster has two nodes.
-    explain: kube-proxy and the CNI plugin are DaemonSets, CoreDNS is a Deployment. They are managed through the API, unlike the static control plane Pods.
+      - Compare `kubectl -n arch-svc get endpointslices` for the Service with the labels of the Deployment's Pods.
+      - Fix the selector of the Service with `kubectl patch` or `kubectl set selector`.
+      - The EndpointSlice controller runs inside the same binary that runs the Deployment and ReplicaSet controllers.
+    explain: A Service with a selector that matches no Pod gets no endpoints, so kube-proxy installs a reject rule and connections fail at once. The EndpointSlice controller (part of kube-controller-manager) fills the slices, and kube-proxy on every node turns them into rules.
 
   - id: lab6
     type: lab
@@ -1784,3 +1844,108 @@ items:
       - The runtime creates and starts the containers
       - The kubelet reports the Pod status back to the API server
     explain: The sandbox with its network namespace has to exist before any container joins it. Status flows back through the API server, which closes the loop.
+
+  - id: lab8
+    type: lab
+    level: 3
+    shape: build
+    concept: apiserver-authz
+    read: The components and their jobs
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `arch-rbac`, create a ServiceAccount `auditor` that may `get`, `list` and `watch` Pods in that namespace and nothing else: use a Role `pod-watch` and a RoleBinding `auditor-pod-watch`.
+      Then read the API server manifest on this node and write the value of its `--authorization-mode` flag (only the value) to `/opt/answers/arch-authz.txt`.
+    setup:
+      controlplane: |
+        mkdir -p /opt/answers
+        rm -f /opt/answers/arch-authz.txt
+        fresh_ns arch-rbac
+    solution:
+      controlplane:
+        - k -n arch-rbac create serviceaccount auditor
+        - k -n arch-rbac create role pod-watch --verb=get,list,watch --resource=pods
+        - k -n arch-rbac create rolebinding auditor-pod-watch --role=pod-watch --serviceaccount=arch-rbac:auditor
+        - grep -- --authorization-mode= /etc/kubernetes/manifests/kube-apiserver.yaml | sed 's/.*=//' > /opt/answers/arch-authz.txt
+    checks:
+      - node: controlplane
+        command: kubectl -n arch-rbac auth can-i list pods --as=system:serviceaccount:arch-rbac:auditor
+        expect: '^yes$'
+        label: auditor can list Pods
+      - node: controlplane
+        command: kubectl -n arch-rbac auth can-i watch pods --as=system:serviceaccount:arch-rbac:auditor
+        expect: '^yes$'
+        label: auditor can watch Pods
+      - node: controlplane
+        command: kubectl -n arch-rbac auth can-i delete pods --as=system:serviceaccount:arch-rbac:auditor
+        expect: '^no$'
+        label: auditor cannot delete Pods
+      - node: controlplane
+        command: kubectl -n kube-system auth can-i list pods --as=system:serviceaccount:arch-rbac:auditor
+        expect: '^no$'
+        label: the grant stays inside arch-rbac
+      - node: controlplane
+        command: grep -c -x Node,RBAC /opt/answers/arch-authz.txt
+        expect: '^1$'
+        label: the authorization modes are recorded
+    hints:
+      - '`kubectl create role` takes --verb and --resource; `kubectl create rolebinding` takes --role and --serviceaccount NAMESPACE:NAME.'
+      - The flag is in the command list of /etc/kubernetes/manifests/kube-apiserver.yaml.
+    explain: Authentication says who the caller is, authorization (here the Node and RBAC authorizers named by the flag) says what it may do, and admission runs after both. A namespaced Role plus RoleBinding limits the grant to one namespace, which `auth can-i` proves.
+
+  - id: lab9
+    type: lab
+    level: 4
+    shape: build
+    concept: static-pod-service
+    read: Static Pods and the kubeadm file layout
+    lab: cka-cluster
+    start: worker
+    prompt: |
+      On the node `cka-worker`, run a static Pod named `mirror-web` (container `web`, image `nginx:1.27-alpine`, label `app=mirror-web`) in namespace `arch-mirror`, started by the kubelet from a manifest file.
+      Then, using the control plane node, create a ClusterIP Service `mirror-web` in that namespace on port 80 that selects this Pod. The Pod `client` in `arch-mirror` must get the nginx page from `http://mirror-web`.
+    setup:
+      worker: |
+        rm -f /etc/kubernetes/manifests/arch-mirror.yaml
+      controlplane: |
+        fresh_ns arch-mirror
+        k -n arch-mirror run client --image=busybox:1.37 -- sleep 3600
+        wait_pod arch-mirror client
+    solution:
+      worker:
+        - |
+          cat > /etc/kubernetes/manifests/arch-mirror.yaml <<'YAML'
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: mirror-web
+            namespace: arch-mirror
+            labels:
+              app: mirror-web
+          spec:
+            containers:
+            - name: web
+              image: nginx:1.27-alpine
+          YAML
+      controlplane:
+        - wait_for 120 k -n arch-mirror get pod mirror-web-cka-worker
+        - k -n arch-mirror wait --for=condition=Ready pod/mirror-web-cka-worker --timeout=90s
+        - k -n arch-mirror create service clusterip mirror-web --tcp=80:80
+        - wait_for 60 k -n arch-mirror exec client -- wget -qO- -T 3 http://mirror-web
+    checks:
+      - node: controlplane
+        command: kubectl -n arch-mirror get pod mirror-web-cka-worker -o jsonpath='{.metadata.ownerReferences[0].kind} {.status.phase}'
+        expect: '^Node Running$'
+        label: the mirror Pod of the static Pod runs
+      - node: controlplane
+        command: kubectl -n arch-mirror get endpointslices -l kubernetes.io/service-name=mirror-web -o jsonpath='{.items[*].endpoints[*].addresses[*]}'
+        expect: '^\d+\.\d+\.\d+\.\d+$'
+        label: the Service has exactly one endpoint
+      - node: controlplane
+        command: kubectl -n arch-mirror exec client -- wget -qO- -T 3 http://mirror-web
+        expect: 'Welcome to nginx'
+        label: the client reaches the static Pod through the Service
+    hints:
+      - The directory to write into is the staticPodPath of the worker's kubelet.
+      - The mirror Pod carries the labels of the manifest, so a Service selector works on it like on any Pod.
+    explain: A static Pod appears in the API as a mirror Pod named after its node, with the labels from the file. A Service selects it like any other Pod, which shows that the endpoint controller only looks at the API objects.

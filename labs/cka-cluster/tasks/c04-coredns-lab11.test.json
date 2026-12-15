@@ -6,27 +6,31 @@
    "node": "controlplane",
    "command": "kubectl -n dns-policy get pod nodeish -o jsonpath={.spec.dnsPolicy}",
    "expect": "^Default$",
-   "label": "dnsPolicy is Default"
-  },
-  {
-   "node": "controlplane",
-   "command": "kubectl -n dns-policy exec nodeish -- cat /etc/resolv.conf",
-   "expect": "^nameserver\\s+\\S+",
-   "label": "the Pod has a nameserver line"
+   "label": "nodeish uses dnsPolicy Default"
   },
   {
    "node": "controlplane",
    "command": "kubectl -n dns-policy exec nodeish -- cat /etc/resolv.conf",
    "expect": "10\\.96\\.0\\.10",
-   "label": "the cluster DNS address is not used",
+   "label": "the cluster DNS address is not used by nodeish",
    "absent": true
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n dns-policy get deploy reporter -o jsonpath={.spec.template.spec.dnsPolicy}",
+   "expect": "^(ClusterFirst)?$",
+   "label": "reporter no longer uses the node resolver"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n dns-policy exec deploy/reporter -- nslookup queue",
+   "expect": "Name:\\s+queue\\.dns-policy\\.svc\\.cluster\\.local",
+   "label": "reporter resolves the Service queue by its short name"
   }
  ],
  "solution": {
   "controlplane": [
-   "kubectl -n dns-policy delete pod nodeish --wait=true",
-   "kubectl apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: nodeish\n  namespace: dns-policy\nspec:\n  dnsPolicy: Default\n  containers:\n  - name: nodeish\n    image: busybox:1.37\n    command: [\"sleep\", \"3600\"]\nEOF",
-   "kubectl -n dns-policy wait pod/nodeish --for=condition=Ready --timeout=90s"
+   "kubectl -n dns-policy patch deployment reporter -p '{\"spec\":{\"template\":{\"spec\":{\"dnsPolicy\":\"ClusterFirst\"}}}}'\nkubectl -n dns-policy rollout status deployment reporter --timeout=90s\nkubectl -n dns-policy delete pod nodeish --wait=true\nkubectl apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: nodeish\n  namespace: dns-policy\nspec:\n  dnsPolicy: Default\n  containers:\n  - name: nodeish\n    image: busybox:1.37\n    command: [\"sleep\", \"3600\"]\nEOF\nkubectl -n dns-policy wait pod/nodeish --for=condition=Ready --timeout=90s\n"
   ]
  }
 }

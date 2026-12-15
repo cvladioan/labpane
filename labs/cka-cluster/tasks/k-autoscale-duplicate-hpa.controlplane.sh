@@ -24,6 +24,46 @@ spec:
             cpu: 100m
 YAML
 wait_rollout as-cart deploy/cart
-k -n as-cart autoscale deployment cart --min=3 --max=8 --cpu-percent=60
+k apply -f - <<'YAML'
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: cart
+  namespace: as-cart
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: cart
+  minReplicas: 3
+  maxReplicas: 8
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 60
+YAML
 k -n as-cart annotate hpa cart ticket=t-3315
-k -n as-cart autoscale deployment cart --name=cart-demo --min=2 --max=4 --cpu-percent=30
+k apply -f - <<'YAML'
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: cart-demo
+  namespace: as-cart
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: cart
+  minReplicas: 2
+  maxReplicas: 4
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 30
+YAML

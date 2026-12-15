@@ -4,32 +4,40 @@
  "checks": [
   {
    "node": "controlplane",
-   "command": "grep -c -x default-scheduler /opt/answers/arch-trace.txt",
-   "expect": "^1$",
-   "label": "the scheduler is named"
+   "command": "kubectl -n arch-trace get deploy tracer -o jsonpath={.status.readyReplicas}",
+   "expect": "^2$",
+   "label": "both tracer replicas are ready"
   },
   {
    "node": "controlplane",
-   "command": "grep -c -x cka-worker /opt/answers/arch-trace.txt",
+   "command": "kubectl -n arch-trace get pods -l app=tracer -o jsonpath='{.items[*].status.phase}'",
+   "expect": "^Running Running$",
+   "label": "no Pending Pod is left over"
+  },
+  {
+   "node": "controlplane",
+   "command": "grep -c -x FailedScheduling /opt/answers/arch-trace.txt",
    "expect": "^1$",
-   "label": "the node is named"
+   "label": "the event reason is recorded"
+  },
+  {
+   "node": "controlplane",
+   "command": "grep -c -x default-scheduler /opt/answers/arch-trace.txt",
+   "expect": "^1$",
+   "label": "the reporter of that event is recorded"
   },
   {
    "node": "controlplane",
    "command": "grep -c -x kubelet /opt/answers/arch-trace.txt",
    "expect": "^1$",
-   "label": "the kubelet is named"
-  },
-  {
-   "node": "controlplane",
-   "command": "kubectl -n arch-trace get pod tracer -o jsonpath={.status.phase}",
-   "expect": "^Running$",
-   "label": "the Pod was left running"
+   "label": "the reporter of Started is recorded"
   }
  ],
  "solution": {
   "controlplane": [
-   "printf '%s\\n%s\\n%s\\n' default-scheduler \"$(k -n arch-trace get pod tracer -o jsonpath={.spec.nodeName})\" kubelet > /opt/answers/arch-trace.txt"
+   "k -n arch-trace set resources deploy/tracer --requests=cpu=100m",
+   "k -n arch-trace rollout status deploy/tracer --timeout=120s",
+   "printf 'FailedScheduling\\ndefault-scheduler\\nkubelet\\n' > /opt/answers/arch-trace.txt"
   ]
  }
 }

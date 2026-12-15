@@ -1,0 +1,46 @@
+{
+ "id": "c03-security-lab4",
+ "source": "items/c03-security.yaml lab4",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl get csr dana -o jsonpath={.spec.signerName}",
+   "expect": "^kubernetes\\.io/kube-apiserver-client$",
+   "label": "request uses the client signer"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl get csr dana -o jsonpath={.spec.expirationSeconds}",
+   "expect": "^3600$",
+   "label": "lifetime is 3600 seconds"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl get csr dana -o jsonpath='{.status.conditions[0].type}'",
+   "expect": "^Approved$",
+   "label": "request is approved"
+  },
+  {
+   "node": "controlplane",
+   "command": "openssl x509 -in /root/dana/dana.crt -noout -subject",
+   "expect": "CN ?= ?dana",
+   "label": "saved certificate belongs to dana"
+  },
+  {
+   "node": "controlplane",
+   "command": "openssl x509 -in /root/dana/dana.crt -noout -subject",
+   "expect": "O ?= ?audit",
+   "label": "certificate carries group audit"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "mkdir -p /root/dana && cd /root/dana && openssl genrsa -out dana.key 2048",
+   "cd /root/dana && openssl req -new -key dana.key -out dana.csr -subj \"/CN=dana/O=audit\"",
+   "cd /root/dana && cat <<EOF | kubectl apply -f -\napiVersion: certificates.k8s.io/v1\nkind: CertificateSigningRequest\nmetadata:\n  name: dana\nspec:\n  request: $(base64 -w0 dana.csr)\n  signerName: kubernetes.io/kube-apiserver-client\n  usages: [\"client auth\"]\n  expirationSeconds: 3600\nEOF\n",
+   "kubectl certificate approve dana",
+   "wait_for 30 bash -c '[ -n \"$(kubectl get csr dana -o jsonpath={.status.certificate})\" ]'",
+   "kubectl get csr dana -o jsonpath='{.status.certificate}' | base64 -d > /root/dana/dana.crt"
+  ]
+ }
+}

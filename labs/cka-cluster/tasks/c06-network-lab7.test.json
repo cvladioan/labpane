@@ -10,14 +10,28 @@
   },
   {
    "node": "controlplane",
-   "command": "kubectl -n nw-find get svc orders -o jsonpath={.spec.selector.app}",
-   "expect": "^orders$",
-   "label": "nothing was changed"
+   "command": "kubectl -n nw-find exec tester -- wget -qO- -T 3 http://orders",
+   "expect": "Welcome to nginx",
+   "label": "orders answers from the test Pod"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n nw-find get deploy order -o jsonpath={.spec.template.metadata.labels.app}",
+   "expect": "^order$",
+   "label": "the Deployment was not changed"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n nw-find get svc billing shipping -o jsonpath='{.items[*].spec.selector.app}'",
+   "expect": "^billing shipping$",
+   "label": "the healthy Services were left alone"
   }
  ],
  "solution": {
   "controlplane": [
-   "for s in billing orders shipping; do\n  n=$(k -n nw-find get endpointslices -l kubernetes.io/service-name=$s -o jsonpath='{.items[*].endpoints[*].addresses[0]}')\n  [ -z \"$n\" ] && echo \"$s\" > /opt/answers/nw-find.txt\ndone\ntrue\n"
+   "for s in billing orders shipping; do\n  n=$(k -n nw-find get endpointslices -l kubernetes.io/service-name=$s -o jsonpath='{.items[*].endpoints[*].addresses[0]}')\n  [ -z \"$n\" ] && echo \"$s\" > /opt/answers/nw-find.txt\ndone\ntrue\n",
+   "k -n nw-find patch svc orders -p '{\"spec\":{\"selector\":{\"app\":\"order\"}}}'",
+   "wait_for 60 kubectl -n nw-find exec tester -- wget -qO- -T 3 http://orders"
   ]
  }
 }

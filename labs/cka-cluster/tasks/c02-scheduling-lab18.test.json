@@ -1,0 +1,46 @@
+{
+ "id": "c02-scheduling-lab18",
+ "source": "items/c02-scheduling.yaml lab18",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl get node cka-worker -o jsonpath='{.spec.taints[?(@.key==\"dedicated\")].value}:{.spec.taints[?(@.key==\"dedicated\")].effect}'",
+   "expect": "^search:NoSchedule$",
+   "label": "the worker carries the dedicated taint"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n sched-pool get deploy search -o jsonpath={.status.readyReplicas}",
+   "expect": "^2$",
+   "label": "both search replicas are Ready"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n sched-pool get pods -l app=search -o jsonpath={.items[*].spec.nodeName}",
+   "expect": "^cka-worker( cka-worker)*$",
+   "label": "search runs on the reserved node"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl exec probe -n sched-pool -- wget -qO- -T 3 http://search",
+   "expect": "Welcome to nginx",
+   "label": "probe reaches the Service"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n sched-pool get pod other -o jsonpath={.status.phase}",
+   "expect": "^Pending$",
+   "label": "other stays off the reserved node"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k taint node cka-worker dedicated=search:NoSchedule --overwrite",
+   "k label node cka-worker labpane/pool=search --overwrite",
+   "kubectl apply -f - <<'YAML'\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: search\n  namespace: sched-pool\nspec:\n  replicas: 2\n  selector:\n    matchLabels:\n      app: search\n  template:\n    metadata:\n      labels:\n        app: search\n    spec:\n      nodeSelector:\n        labpane/pool: search\n      tolerations:\n      - key: dedicated\n        operator: Equal\n        value: search\n        effect: NoSchedule\n      containers:\n      - name: web\n        image: nginx:1.27-alpine\nYAML\n",
+   "k -n sched-pool expose deploy search --port=80",
+   "k -n sched-pool run other --image=busybox:1.37 -- sleep 3600",
+   "k -n sched-pool rollout status deploy/search --timeout=90s"
+  ]
+ }
+}

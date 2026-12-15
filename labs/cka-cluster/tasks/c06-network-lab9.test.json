@@ -10,14 +10,23 @@
   },
   {
    "node": "controlplane",
-   "command": "kubectl -n nw-name-a exec client -- wget -qO- -T 3 http://data.nw-name-b",
-   "expect": "Welcome to nginx",
-   "label": "the cross-namespace name resolves from nw-name-a"
+   "command": "kubectl -n nw-name-a logs deploy/client --tail=1",
+   "expect": "^backend ok$",
+   "label": "the running client reaches the backend"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n nw-name-b get svc data -o jsonpath={.spec.ports[0].port}",
+   "expect": "^80$",
+   "label": "the Service was not moved"
   }
  ],
  "solution": {
   "controlplane": [
-   "k -n nw-name-a patch configmap client-cfg -p '{\"data\":{\"BACKEND\":\"http://data.nw-name-b\"}}'"
+   "k -n nw-name-a patch configmap client-cfg -p '{\"data\":{\"BACKEND\":\"http://data.nw-name-b\"}}'",
+   "k -n nw-name-a rollout restart deploy/client",
+   "wait_rollout nw-name-a deploy/client",
+   "wait_for 40 sh -c \"k -n nw-name-a logs deploy/client --tail=1 | grep -q ok\""
   ]
  }
 }

@@ -1,0 +1,44 @@
+{
+ "id": "c02-config-lab17",
+ "source": "items/c02-config.yaml lab17",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n cfg-edge get deploy edge -o jsonpath='{.status.readyReplicas}'",
+   "expect": "^2$",
+   "label": "both edge Pods are Ready"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n cfg-edge exec deploy/edge -- cat /etc/nginx/conf.d/default.conf",
+   "expect": "listen 8080;",
+   "label": "the ConfigMap file replaces default.conf"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n cfg-edge exec deploy/edge -- cat /etc/nginx/nginx.conf",
+   "expect": "include /etc/nginx/conf.d/\\*\\.conf",
+   "label": "the rest of /etc/nginx is intact"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n cfg-edge get endpointslices -l kubernetes.io/service-name=edge -o jsonpath='{.items[*].endpoints[*].conditions.ready}'",
+   "expect": "^true true$",
+   "label": "Service edge has two ready endpoints"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n cfg-edge exec deploy/edge -- wget -qO- -T 3 http://edge",
+   "expect": "^edge-v1$",
+   "label": "the Service answers with the ConfigMap text"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n cfg-edge create configmap edge-conf --from-file=default.conf=/opt/cfglab/edge.conf",
+   "k -n cfg-edge apply -f - <<'YAML'\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: edge\nspec:\n  replicas: 2\n  selector:\n    matchLabels:\n      app: edge\n  template:\n    metadata:\n      labels:\n        app: edge\n    spec:\n      containers:\n        - name: nginx\n          image: nginx:1.27-alpine\n          volumeMounts:\n            - name: conf\n              mountPath: /etc/nginx/conf.d\n      volumes:\n        - name: conf\n          configMap:\n            name: edge-conf\nYAML\n",
+   "k -n cfg-edge expose deploy edge --port=80 --target-port=8080",
+   "k -n cfg-edge rollout status deploy/edge --timeout=90s"
+  ]
+ }
+}

@@ -59,6 +59,8 @@ The alternative is the kubelet's **NodeSwap** support: set `failSwapOn: false` a
 
 **Cgroups.** The kubelet and the runtime both manage Linux cgroups and must use the same driver, either `systemd` or `cgroupfs`. On a systemd host, use `systemd`, so that one component owns the cgroup tree. Cgroup v2 is the modern default: `stat -fc %T /sys/fs/cgroup/` prints `cgroup2fs` on v2. The kubelet side is `cgroupDriver: systemd` in its config file (kubeadm sets systemd by default); the containerd side is `SystemdCgroup = true`, covered next. A mismatch leaves a node that looks fine until Pods start failing or the node becomes unstable.
 
+**Pod capacity.** Other per-node limits live in the same file: `maxPods` (default 110) caps how many Pods the kubelet accepts, and the node reports it as `allocatable.pods`. Edit `/var/lib/kubelet/config.yaml`, then `sudo systemctl restart kubelet`; the kubelet reads the file only at start.
+
 ### Runtimes: containerd and cri-dockerd
 
 The kubelet does not run containers itself. It speaks the **Container Runtime Interface (CRI)** over a Unix socket to a runtime, and the runtime pulls images and starts containers with a low-level runtime such as `runc`. Kubernetes removed its built-in Docker support (dockershim) in v1.24, so Docker Engine is no longer a runtime by itself.
@@ -99,6 +101,8 @@ sudo systemctl restart containerd
 ```
 
 The key `SystemdCgroup` sits in the options table of the `runc` runtime inside the CRI plugin section. containerd 1.x names that table `[plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runc.options]`; containerd 2.x (`version = 3`, as on this course's nodes) names it `[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runc.options]`. Do not rely on the table name: search with `grep SystemdCgroup`. Containerd reads its file only at start, so every edit needs a `systemctl restart containerd`. Check the result with `systemctl is-active containerd` and, if it fails, `journalctl -u containerd` (a TOML syntax error is reported there).
+
+The runtime tables are also what a **RuntimeClass** points at: its `handler` field must equal a `runtimes.NAME` table in containerd's config (`runc` here). A Pod with `runtimeClassName` naming a RuntimeClass whose handler containerd does not know stays in `ContainerCreating` with a sandbox error in its events. The `handler` of an existing RuntimeClass cannot be edited, so delete and recreate it.
 
 ### crictl and the runtime endpoint
 

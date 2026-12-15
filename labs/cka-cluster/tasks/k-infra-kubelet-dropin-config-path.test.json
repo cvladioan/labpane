@@ -1,0 +1,42 @@
+{
+ "id": "k-infra-kubelet-dropin-config-path",
+ "source": "incidents/c03-infra.yaml k-infra-kubelet-dropin-config-path",
+ "checks": [
+  {
+   "node": "worker",
+   "command": "systemctl cat kubelet",
+   "expect": "config\\.yml",
+   "absent": true,
+   "label": "no unit setting points at a missing kubelet config file"
+  },
+  {
+   "node": "worker",
+   "command": "systemctl is-active kubelet",
+   "expect": "^active$",
+   "label": "the kubelet is running"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl get node cka-worker -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].status}'",
+   "expect": "^True$",
+   "label": "cka-worker is Ready"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n infra-dp get deploy pager -o jsonpath={.status.readyReplicas}/{.metadata.annotations.ticket}",
+   "expect": "^2/t-7714$",
+   "label": "pager is the original Deployment and both replicas are ready"
+  }
+ ],
+ "solution": {
+  "worker": [
+   "rm -f /etc/systemd/system/kubelet.service.d/90-tidy.conf",
+   "systemctl daemon-reload",
+   "systemctl restart kubelet"
+  ],
+  "controlplane": [
+   "kubectl wait --for=condition=Ready node/cka-worker --timeout=180s",
+   "kubectl -n infra-dp rollout status deploy/pager --timeout=180s"
+  ]
+ }
+}

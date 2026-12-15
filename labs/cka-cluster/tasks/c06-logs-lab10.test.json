@@ -7,11 +7,31 @@
    "command": "cat /opt/answers/logs-lab10-part.txt",
    "expect": "^part-07$",
    "label": "the failing part is in the answer file"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n logs-lab10 get job nightly-retry -o jsonpath={.status.succeeded}",
+   "expect": "^1$",
+   "label": "nightly-retry completed"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n logs-lab10 logs job/nightly-retry",
+   "expect": "synced 2 parts",
+   "label": "the retry synced the two good parts"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n logs-lab10 get job nightly -o jsonpath={.status.failed}",
+   "expect": "^[1-9]",
+   "label": "the original failed Job is still there"
   }
  ],
  "solution": {
   "controlplane": [
-   "k -n logs-lab10 logs job/nightly | grep -o 'part-[0-9]* expected' | cut -d' ' -f1 > /opt/answers/logs-lab10-part.txt"
+   "k -n logs-lab10 logs job/nightly | grep -o 'part-[0-9]* expected' | cut -d' ' -f1 > /opt/answers/logs-lab10-part.txt",
+   "k -n logs-lab10 apply -f - <<'EOF'\napiVersion: batch/v1\nkind: Job\nmetadata:\n  name: nightly-retry\nspec:\n  backoffLimit: 1\n  template:\n    spec:\n      restartPolicy: Never\n      containers:\n      - name: sync\n        image: busybox:1.37\n        env:\n        - name: PARTS\n          value: \"05 06\"\n        command: [\"sh\", \"-c\"]\n        args:\n        - |\n          n=0\n          for p in $PARTS; do\n            if [ \"$p\" = \"07\" ]; then\n              echo \"ERROR checksum mismatch for part-07 expected=ab12 got=ff09\" >&2\n              exit 1\n            fi\n            echo \"part-$p ok\"\n            n=$((n+1))\n          done\n          echo \"synced $n parts\"\nEOF\n",
+   "k -n logs-lab10 wait --for=condition=Complete job/nightly-retry --timeout=90s"
   ]
  }
 }

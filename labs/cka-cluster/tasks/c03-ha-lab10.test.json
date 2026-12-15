@@ -1,0 +1,43 @@
+{
+ "id": "c03-ha-lab10",
+ "source": "items/c03-ha.yaml lab10",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n ha-spread get pods -l app=gateway --field-selector spec.nodeName=cka-control-plane,status.phase=Running -o name",
+   "expect": "^pod/gateway-",
+   "label": "one gateway Pod runs on the control plane node"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n ha-spread get pods -l app=gateway --field-selector spec.nodeName=cka-worker,status.phase=Running -o name",
+   "expect": "^pod/gateway-",
+   "label": "one gateway Pod runs on the worker"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n ha-spread get deploy gateway -o jsonpath='{.status.readyReplicas}/{.spec.replicas}'",
+   "expect": "^2/2$",
+   "label": "both replicas are ready"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n ha-spread get pdb gateway-pdb -o jsonpath='{.spec.maxUnavailable}'",
+   "expect": "^1$",
+   "label": "the PDB allows one unavailable Pod"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n ha-spread get deploy gateway -o jsonpath={.spec.template.spec.topologySpreadConstraints[0].topologyKey}",
+   "expect": "^kubernetes\\.io/hostname$",
+   "label": "the Deployment uses a topology spread constraint"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n ha-spread patch deploy gateway --type merge -p '{\"spec\":{\"template\":{\"spec\":{\"tolerations\":[{\"key\":\"node-role.kubernetes.io/control-plane\",\"operator\":\"Exists\",\"effect\":\"NoSchedule\"}],\"topologySpreadConstraints\":[{\"maxSkew\":1,\"topologyKey\":\"kubernetes.io/hostname\",\"whenUnsatisfiable\":\"DoNotSchedule\",\"labelSelector\":{\"matchLabels\":{\"app\":\"gateway\"}}}]}}}}'\n",
+   "wait_rollout ha-spread deploy/gateway",
+   "k -n ha-spread create pdb gateway-pdb --selector=app=gateway --max-unavailable=1"
+  ]
+ }
+}

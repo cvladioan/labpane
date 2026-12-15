@@ -1877,7 +1877,7 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Inspect the API server's serving certificate `/etc/kubernetes/pki/apiserver.crt` with openssl (read only). Write two lines to `/opt/answers/c03-sans.txt`:
+      Inspect the API server's serving certificate `/etc/kubernetes/pki/apiserver.crt` with openssl (read only). Write three lines to `/opt/answers/c03-sans.txt`:
 
       ```
       service-ip=<the IP SAN that is the address of the kubernetes Service>
@@ -1917,48 +1917,66 @@ items:
 
   - id: lab9
     type: lab
-    level: 2
-    shape: build
-    concept: manifest-flags
-    read: Phases and the files init writes
+    level: 3
+    shape: diagnose
+    concept: static-pod-path
+    read: Static Pods and the kubelet
     lab: cka-cluster
-    start: controlplane
+    start: worker
     prompt: |
-      Read three values from files kubeadm wrote on this node and save them to `/opt/answers/c03-flags.txt`, one per line, in this form:
-
-      ```
-      authorization-mode=<value of --authorization-mode in kube-apiserver.yaml>
-      etcd-data-dir=<value of --data-dir in etcd.yaml>
-      static-pod-path=<staticPodPath in the kubelet config>
-      ```
+      Namespace `c03-late` exists. An engineer prepared the static Pod `late-agent` for the worker as `/etc/kubernetes/manifests-staging/late-agent.yaml` on this node,
+      but `kubectl -n c03-late get pods` shows nothing. Make the Pod run as a real static Pod, without editing the kubelet configuration and without restarting the kubelet.
+      Write the directory that this kubelet really watches for manifests into `/opt/answers/c03-watch-dir.txt` (on the worker).
     setup:
+      worker: |
+        mkdir -p /opt/answers /etc/kubernetes/manifests-staging
+        rm -f /opt/answers/c03-watch-dir.txt /etc/kubernetes/manifests/late-agent.yaml
+        cat > /etc/kubernetes/manifests-staging/late-agent.yaml <<'EOF'
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: late-agent
+          namespace: c03-late
+          labels:
+            app: late-agent
+        spec:
+          containers:
+          - name: agent
+            image: busybox:1.37
+            command: ["sleep", "3600"]
+        EOF
       controlplane: |
-        mkdir -p /opt/answers
-        rm -f /opt/answers/c03-flags.txt
+        fresh_ns c03-late
     solution:
+      worker:
+        - |
+          dir=$(awk '/^staticPodPath:/{print $2}' /var/lib/kubelet/config.yaml)
+          echo "$dir" > /opt/answers/c03-watch-dir.txt
+          cp /etc/kubernetes/manifests-staging/late-agent.yaml "$dir"/late-agent.yaml
       controlplane:
         - |
-          am=$(grep -o -e '--authorization-mode=[^ ]*' /etc/kubernetes/manifests/kube-apiserver.yaml | cut -d= -f2)
-          dd=$(grep -o -e '--data-dir=[^ ]*' /etc/kubernetes/manifests/etcd.yaml | cut -d= -f2)
-          sp=$(awk '/^staticPodPath:/{print $2}' /var/lib/kubelet/config.yaml)
-          printf 'authorization-mode=%s\netcd-data-dir=%s\nstatic-pod-path=%s\n' "$am" "$dd" "$sp" > /opt/answers/c03-flags.txt
+          timeout 120 bash -c 'until [ "$(kubectl -n c03-late get pod late-agent-cka-worker -o jsonpath={.status.phase})" = Running ]; do sleep 2; done'
     checks:
       - node: controlplane
-        command: cat /opt/answers/c03-flags.txt
-        expect: '^authorization-mode=Node,RBAC$'
-        label: the authorization modes are recorded
+        command: kubectl -n c03-late get pod late-agent-cka-worker -o jsonpath={.status.phase}
+        expect: '^Running$'
+        label: the mirror Pod late-agent-cka-worker is Running
       - node: controlplane
-        command: cat /opt/answers/c03-flags.txt
-        expect: '^etcd-data-dir=/var/lib/etcd$'
-        label: the etcd data directory is recorded
-      - node: controlplane
-        command: cat /opt/answers/c03-flags.txt
-        expect: '^static-pod-path=/etc/kubernetes/manifests$'
-        label: the static Pod path is recorded
+        command: kubectl -n c03-late get pod late-agent-cka-worker -o jsonpath={.metadata.ownerReferences[0].kind}
+        expect: '^Node$'
+        label: it is a static Pod (owned by the Node)
+      - node: worker
+        command: cat /opt/answers/c03-watch-dir.txt
+        expect: '^/etc/kubernetes/manifests/?$'
+        label: the watched directory is recorded
+      - node: worker
+        command: "grep -c -E '^staticPodPath: /etc/kubernetes/manifests *$' /var/lib/kubelet/config.yaml"
+        expect: '^1$'
+        label: the kubelet configuration was left alone
     hints:
-      - The control plane manifests are in the directory the kubelet watches.
-      - Flags in a manifest are list items under `command:`; grep finds them.
-    explain: The flags that are actually running are the ones in the manifests, and the kubelet config tells where the manifests are.
+      - The kubelet watches the directory named by `staticPodPath` in `/var/lib/kubelet/config.yaml`.
+      - The kubelet rescans that directory by itself; it needs no restart.
+    explain: The kubelet runs only manifests from its own `staticPodPath`. A file in any other directory is ignored, so read the path from the config and put the manifest there.
 
   - id: lab10
     type: lab
@@ -2030,11 +2048,15 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      A worker admin has the token but lost the CA hash. Compute the value that `--discovery-token-ca-cert-hash` needs for this cluster, with the `sha256:` prefix, and write it as the only line of `/opt/answers/c03-cahash.txt`.
+      A worker admin has the existing bootstrap token `c03ddd.0123456789abcdef` but lost the CA hash and the join command. Do two things, without creating or deleting any token:
+      1. Compute the value that `--discovery-token-ca-cert-hash` needs for this cluster, with the `sha256:` prefix, and write it as the only line of `/opt/answers/c03-cahash.txt`.
+      2. Write the complete `kubeadm join` command for that token (API server address from the admin kubeconfig, port 6443, the token and the hash) as the only line of `/opt/answers/c03-join-lost.txt`.
     setup:
       controlplane: |
         mkdir -p /opt/answers /root/.cache
-        rm -f /opt/answers/c03-cahash.txt
+        rm -f /opt/answers/c03-cahash.txt /opt/answers/c03-join-lost.txt
+        kubectl -n kube-system delete secret bootstrap-token-c03ddd --ignore-not-found
+        kubeadm token create c03ddd.0123456789abcdef --ttl 6h --description c03-lost-hash
         h=$(openssl x509 -pubkey -in /etc/kubernetes/pki/ca.crt | openssl rsa -pubin -outform der 2>/dev/null | openssl dgst -sha256 -hex | sed 's/^.* //')
         test -n "$h"
         echo "sha256:$h" > /root/.cache/c03-expected-cahash
@@ -2043,6 +2065,8 @@ items:
         - |
           h=$(openssl x509 -pubkey -in /etc/kubernetes/pki/ca.crt | openssl rsa -pubin -outform der 2>/dev/null | openssl dgst -sha256 -hex | sed 's/^.* //')
           echo "sha256:$h" > /opt/answers/c03-cahash.txt
+          ep=$(kubectl config view --kubeconfig /etc/kubernetes/admin.conf --minify -o jsonpath='{.clusters[0].cluster.server}' | sed 's#^https://##')
+          echo "kubeadm join $ep --token c03ddd.0123456789abcdef --discovery-token-ca-cert-hash sha256:$h" > /opt/answers/c03-join-lost.txt
     checks:
       - node: controlplane
         command: grep -c -x -F -f /root/.cache/c03-expected-cahash /opt/answers/c03-cahash.txt
@@ -2051,15 +2075,32 @@ items:
       - node: controlplane
         command: wc -l /opt/answers/c03-cahash.txt
         expect: '^1 '
-        label: the file has one line
+        label: the hash file has one line
+      - node: controlplane
+        command: grep -c -E '^kubeadm join [^ ]+:6443 ' /opt/answers/c03-join-lost.txt
+        expect: '^1$'
+        label: the join command names the API server on port 6443
+      - node: controlplane
+        command: grep -c -e '--token c03ddd.0123456789abcdef' /opt/answers/c03-join-lost.txt
+        expect: '^1$'
+        label: the join command uses the existing token
+      - node: controlplane
+        command: grep -c -F -f /root/.cache/c03-expected-cahash /opt/answers/c03-join-lost.txt
+        expect: '^1$'
+        label: the join command carries the correct CA hash
+      - node: controlplane
+        command: kubectl -n kube-system get secret bootstrap-token-c03ddd -o name
+        expect: 'bootstrap-token-c03ddd'
+        label: the original token still exists
     hints:
       - The hash is over the public key of the cluster CA certificate, `/etc/kubernetes/pki/ca.crt`.
       - Chain `openssl x509 -pubkey`, `openssl rsa -pubin -outform der` and `openssl dgst -sha256 -hex`.
-    explain: The pin is SHA-256 over the DER-encoded public key of the CA. A fresh `kubeadm token create --print-join-command` also contains it.
+      - The server address is in `/etc/kubernetes/admin.conf`; a join command is `kubeadm join ADDRESS:6443 --token T --discovery-token-ca-cert-hash sha256:H`.
+    explain: The pin is SHA-256 over the DER-encoded public key of the CA. With token, API address and hash you can assemble the join line yourself, or let `kubeadm token create --print-join-command` build it for a new token.
 
   - id: lab12
     type: lab
-    level: 3
+    level: 4
     shape: fix
     concept: token-delete
     read: Joining nodes with tokens
@@ -2068,14 +2109,18 @@ items:
     prompt: |
       The bootstrap token with the ID `c03aaa` (description `c03-stale-token`) was pasted into a chat and must be revoked right now.
       The token `c03bbb` is still used by an automated job and must keep working.
+      Then rotate: create a replacement token with the ID `c03ccc` (secret part `fedcba9876543210`), the description `c03-rotated` and a lifetime of 30 minutes, and save its complete join command as the only line of `/opt/answers/c03-rotated-join.txt`.
     setup:
       controlplane: |
-        for t in c03aaa c03bbb; do kubectl -n kube-system delete secret "bootstrap-token-$t" --ignore-not-found; done
+        mkdir -p /opt/answers
+        rm -f /opt/answers/c03-rotated-join.txt
+        for t in c03aaa c03bbb c03ccc; do kubectl -n kube-system delete secret "bootstrap-token-$t" --ignore-not-found; done
         kubeadm token create c03aaa.0123456789abcdef --ttl 6h --description c03-stale-token
         kubeadm token create c03bbb.0123456789abcdef --ttl 6h --description c03-keep-token
     solution:
       controlplane:
         - kubeadm token delete c03aaa
+        - kubeadm token create c03ccc.fedcba9876543210 --ttl 30m --description c03-rotated --print-join-command > /opt/answers/c03-rotated-join.txt
     checks:
       - node: controlplane
         command: kubectl -n kube-system get secret --field-selector type=bootstrap.kubernetes.io/token -o jsonpath={.items[*].metadata.name}
@@ -2086,10 +2131,22 @@ items:
         command: kubectl -n kube-system get secret --field-selector type=bootstrap.kubernetes.io/token -o jsonpath={.items[*].metadata.name}
         expect: 'bootstrap-token-c03bbb'
         label: the token c03bbb still exists
+      - node: controlplane
+        command: kubectl -n kube-system get secret bootstrap-token-c03ccc -o jsonpath={.data.description}
+        expect: '^YzAzLXJvdGF0ZWQ=$'
+        label: the replacement token c03ccc has the description c03-rotated
+      - node: controlplane
+        command: grep -c -e '--token c03ccc.fedcba9876543210' /opt/answers/c03-rotated-join.txt
+        expect: '^1$'
+        label: the saved join command uses the new token
+      - node: controlplane
+        command: grep -c -e '--discovery-token-ca-cert-hash sha256:' /opt/answers/c03-rotated-join.txt
+        expect: '^1$'
+        label: the saved join command carries the CA hash
     hints:
-      - Tokens are Secrets in `kube-system`, and kubeadm has a subcommand to list and to delete them.
-      - '`kubeadm token delete` takes the token ID.'
-    explain: Deleting the token (its Secret) revokes it at once. `kubeadm token delete ID` or `kubectl delete secret bootstrap-token-ID` both work.
+      - Tokens are Secrets in `kube-system`, and kubeadm has subcommands to create and to delete them.
+      - '`kubeadm token delete` takes the token ID; `kubeadm token create` accepts a full token, a lifetime and a description.'
+    explain: Deleting the token (its Secret) revokes it at once; `kubeadm token delete ID` or `kubectl delete secret bootstrap-token-ID` both work. A rotation is then a create with a short `--ttl` and a saved join line.
 
   - id: lab13
     type: lab
@@ -2148,3 +2205,150 @@ items:
       - 'Two YAML documents separated by `---`: kinds `InitConfiguration` and `ClusterConfiguration`.'
       - '`kubeadm config print init-defaults` shows where each key lives; the CRI socket is under `nodeRegistration`, the Pod subnet under `networking`.'
     explain: A kubeadm config file groups node-local settings in `InitConfiguration` and cluster-wide settings in `ClusterConfiguration`. Keys outside their parent are not understood.
+
+  - id: lab14
+    type: lab
+    level: 4
+    shape: build
+    concept: static-pod-service
+    read: Static Pods and the kubelet
+    lab: cka-cluster
+    start: worker
+    prompt: |
+      Namespace `c03-svc` exists and holds the Pod `c03-client` (busybox). Run a static Pod named `c03-web` on `cka-worker` with the image `nginx:1.28-alpine` and the label `app=c03-web`,
+      and expose it inside the cluster with a ClusterIP Service `c03-web` on port 80 that selects it. Done means `c03-client` can fetch the nginx page through `http://c03-web`.
+      You start on the worker; use the control plane shell for the Service and the checks.
+    setup:
+      controlplane: |
+        fresh_ns c03-svc
+        k -n c03-svc run c03-client --image=busybox:1.37 --command -- sleep 3600
+        wait_pod c03-svc c03-client
+    solution:
+      worker:
+        - |
+          cat > /etc/kubernetes/manifests/c03-web.yaml <<'EOF'
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: c03-web
+            namespace: c03-svc
+            labels:
+              app: c03-web
+          spec:
+            containers:
+            - name: nginx
+              image: nginx:1.28-alpine
+              ports:
+              - containerPort: 80
+          EOF
+      controlplane:
+        - k -n c03-svc create service clusterip c03-web --tcp=80:80
+        - |
+          timeout 120 bash -c 'until [ "$(kubectl -n c03-svc get pod c03-web-cka-worker -o jsonpath={.status.phase})" = Running ]; do sleep 2; done'
+        - timeout 60 bash -c 'until kubectl -n c03-svc exec c03-client -- wget -qO- -T 3 http://c03-web >/dev/null; do sleep 2; done'
+    checks:
+      - node: controlplane
+        command: kubectl -n c03-svc get pod c03-web-cka-worker -o jsonpath={.metadata.ownerReferences[0].kind}/{.status.phase}
+        expect: '^Node/Running$'
+        label: c03-web is a running static Pod
+      - node: controlplane
+        command: kubectl -n c03-svc get endpointslices -l kubernetes.io/service-name=c03-web -o jsonpath={.items[*].endpoints[*].targetRef.name}
+        expect: 'c03-web-cka-worker'
+        label: the Service has the static Pod as an endpoint
+      - node: controlplane
+        command: kubectl -n c03-svc get svc c03-web -o jsonpath={.spec.type}/{.spec.ports[0].port}
+        expect: '^ClusterIP/80$'
+        label: the Service is ClusterIP on port 80
+      - node: controlplane
+        command: kubectl -n c03-svc exec c03-client -- wget -qO- -T 3 http://c03-web
+        expect: 'Welcome to nginx'
+        label: the client Pod reaches nginx through the Service
+    hints:
+      - The manifest needs `metadata.namespace`; the Pod you see in the API is named with the node name appended.
+      - A Service selects Pods by label, and the mirror Pod of a static Pod carries the labels of the manifest.
+      - '`kubectl -n c03-svc get endpointslices` shows whether the Service found the Pod.'
+    explain: A mirror Pod is an ordinary Pod object for Services, so a Service selects it by label like any other Pod. The Pod itself exists only because of the manifest on the node.
+
+  - id: lab15
+    type: lab
+    level: 4
+    shape: fix
+    concept: static-pod-probe
+    read: Static Pods and the kubelet
+    lab: cka-cluster
+    start: worker
+    prompt: |
+      The static Pod `c03-guard` (namespace `c03-probe`, node `cka-worker`, manifest `/etc/kubernetes/manifests/c03-guard.yaml`) keeps restarting every few seconds.
+      Find the cause and repair the manifest on the worker so that the container stays up and the Pod is Ready with no restarts: keep a liveness probe, keep the name, namespace and image,
+      and add a memory limit of `64Mi` to the container while you are there. Do not use kubectl to create or delete Pods.
+    setup:
+      worker: |
+        cat > /etc/kubernetes/manifests/c03-guard.yaml <<'EOF'
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: c03-guard
+          namespace: c03-probe
+        spec:
+          containers:
+          - name: web
+            image: nginx:1.27-alpine
+            livenessProbe:
+              httpGet:
+                path: /healthz
+                port: 80
+              initialDelaySeconds: 2
+              periodSeconds: 3
+              failureThreshold: 1
+        EOF
+      controlplane: |
+        fresh_ns c03-probe
+    solution:
+      worker:
+        - |
+          cat > /etc/kubernetes/manifests/c03-guard.yaml <<'EOF'
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: c03-guard
+            namespace: c03-probe
+          spec:
+            containers:
+            - name: web
+              image: nginx:1.27-alpine
+              resources:
+                limits:
+                  memory: 64Mi
+              livenessProbe:
+                httpGet:
+                  path: /
+                  port: 80
+                initialDelaySeconds: 2
+                periodSeconds: 3
+                failureThreshold: 1
+          EOF
+      controlplane:
+        - |
+          timeout 120 bash -c 'until [ "$(kubectl -n c03-probe get pod c03-guard-cka-worker -o jsonpath={.spec.containers[0].resources.limits.memory}/{.status.containerStatuses[0].ready})" = 64Mi/true ]; do sleep 2; done'
+    checks:
+      - node: worker
+        command: grep -c '/healthz' /etc/kubernetes/manifests/c03-guard.yaml
+        expect: '^0$'
+        label: the failing probe path is gone from the manifest
+      - node: controlplane
+        command: kubectl -n c03-probe get pod c03-guard-cka-worker -o jsonpath={.spec.containers[0].livenessProbe}
+        expect: 'initialDelaySeconds|periodSeconds'
+        label: a liveness probe is still configured
+      - node: controlplane
+        command: kubectl -n c03-probe get pod c03-guard-cka-worker -o jsonpath={.spec.containers[0].resources.limits.memory}
+        expect: '^64Mi$'
+        label: the memory limit is 64Mi
+      - node: controlplane
+        command: kubectl -n c03-probe get pod c03-guard-cka-worker -o jsonpath={.status.containerStatuses[0].ready}/{.status.containerStatuses[0].restartCount}
+        expect: '^true/0$'
+        label: the Pod is Ready with no restarts
+    hints:
+      - '`kubectl -n c03-probe describe pod c03-guard-cka-worker` shows the probe failure in the events.'
+      - Stock nginx answers `/` with 200 but has no `/healthz` page.
+      - Saving the manifest makes the kubelet replace the Pod, so check again after a few seconds.
+    explain: The probe asked for a path that nginx answers with 404, so the kubelet kept killing a healthy container. Fix the path in the manifest (the kubelet recreates the Pod on every change) and the restarts stop.

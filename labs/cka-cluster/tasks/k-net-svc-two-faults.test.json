@@ -1,0 +1,36 @@
+{
+ "id": "k-net-svc-two-faults",
+ "source": "incidents/c04-pod-network.yaml k-net-svc-two-faults",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n net-stock exec probe -- wget -qO- -T 5 http://stock/hostname",
+   "expect": "^stock-",
+   "label": "the Service answers from probe with a Pod name"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n net-stock get endpointslices -l kubernetes.io/service-name=stock -o jsonpath={.items[*].endpoints[*].addresses[0]}",
+   "expect": "^\\d+\\.\\d+\\.\\d+\\.\\d+ \\d+\\.\\d+\\.\\d+\\.\\d+$",
+   "label": "both Pods are endpoints of the Service"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n net-stock get svc stock -o jsonpath={.metadata.annotations.ticket}",
+   "expect": "^t-7742$",
+   "label": "the original Service was kept"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n net-stock get deploy stock -o jsonpath={.spec.template.metadata.labels.app}",
+   "expect": "^stock$",
+   "label": "the Pod labels were left alone"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n net-stock patch svc stock --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/selector/app\",\"value\":\"stock\"},{\"op\":\"replace\",\"path\":\"/spec/ports/0/targetPort\",\"value\":8080}]'",
+   "wait_for 30 kubectl -n net-stock exec probe -- wget -qO- -T 3 http://stock/hostname"
+  ]
+ }
+}

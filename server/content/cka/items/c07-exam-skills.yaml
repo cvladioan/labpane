@@ -1,327 +1,5 @@
 items:
   # ---------------- Lab tasks (speed workflows on the live cluster) ----------------
-  - id: lab1
-    type: lab
-    level: 3
-    shape: build
-    concept: generate-then-apply
-    read: Generate YAML, then edit it
-    lab: cka-cluster
-    start: controlplane
-    prompt: |
-      Namespace `spd-gen` exists. Work like on the exam: do not type the manifest by hand.
-
-      1. Generate (do not create) the manifest of a Deployment named `landing` with image `nginx:1.28-alpine` and 2 replicas, and save it as `/opt/answers/spd-landing.yaml`.
-      2. Change the replica count in that file to 3.
-      3. Apply the file to namespace `spd-gen` and wait until all three Pods are ready.
-    setup:
-      controlplane: |
-        fresh_ns spd-gen
-        rm -f /opt/answers/spd-landing.yaml
-    solution:
-      controlplane:
-        - k create deployment landing --image=nginx:1.28-alpine --replicas=2 --dry-run=client -o yaml > /opt/answers/spd-landing.yaml
-        - "sed -i 's/replicas: 2/replicas: 3/' /opt/answers/spd-landing.yaml"
-        - k -n spd-gen apply -f /opt/answers/spd-landing.yaml
-        - k -n spd-gen rollout status deploy/landing --timeout=120s
-    checks:
-      - node: controlplane
-        command: "grep -c 'replicas: 3' /opt/answers/spd-landing.yaml"
-        expect: '^1$'
-        label: the saved manifest says replicas 3
-      - node: controlplane
-        command: kubectl -n spd-gen get deploy landing -o jsonpath={.status.readyReplicas}
-        expect: '^3$'
-        label: three replicas of landing are ready in spd-gen
-      - node: controlplane
-        command: kubectl -n spd-gen get deploy landing -o jsonpath={.spec.template.spec.containers[0].image}
-        expect: '^nginx:1\.28-alpine$'
-        label: landing runs nginx:1.28-alpine
-    hints:
-      - '`kubectl create deployment ... --dry-run=client -o yaml` prints the manifest; redirect it into the file.'
-      - The replica count is a single line, so `sed -i` is faster than opening an editor.
-    explain: Generate with --dry-run=client -o yaml into the path the task names, change only the field you need, then apply with -n. The same three steps solve most create tasks.
-
-  - id: lab2
-    type: lab
-    level: 3
-    shape: build
-    concept: kubeconfig-copy
-    read: Context and namespace on every task
-    lab: cka-cluster
-    start: controlplane
-    prompt: |
-      Namespace `spd-ctx` holds a Pod. Do not change `/etc/kubernetes/admin.conf`; work in a copy.
-
-      1. Copy `/etc/kubernetes/admin.conf` to `/root/exam.conf`.
-      2. In the copy, create a context named `spd-ctx` that uses cluster `cka`, user `kubernetes-admin` and default namespace `spd-ctx`, and make it the current context of the copy.
-      3. Using only the copy and no `-n` flag, list the Pod names in the default namespace of that context (`get pods -o name`) and save the output to `/opt/answers/spd-ctx-pods.txt`.
-    setup:
-      controlplane: |
-        fresh_ns spd-ctx
-        rm -f /root/exam.conf /opt/answers/spd-ctx-pods.txt
-        k -n spd-ctx run spd-probe --image=busybox:1.37 -- sleep 3600
-        wait_pod spd-ctx spd-probe
-    solution:
-      controlplane:
-        - cp /etc/kubernetes/admin.conf /root/exam.conf
-        - kubectl --kubeconfig /root/exam.conf config set-context spd-ctx --cluster=cka --user=kubernetes-admin --namespace=spd-ctx
-        - kubectl --kubeconfig /root/exam.conf config use-context spd-ctx
-        - kubectl --kubeconfig /root/exam.conf get pods -o name > /opt/answers/spd-ctx-pods.txt
-    checks:
-      - node: controlplane
-        command: kubectl --kubeconfig /root/exam.conf config current-context
-        expect: '^spd-ctx$'
-        label: the copy's current context is spd-ctx
-      - node: controlplane
-        command: kubectl --kubeconfig /root/exam.conf config view --minify -o jsonpath={..namespace}
-        expect: '^spd-ctx$'
-        label: that context has namespace spd-ctx
-      - node: controlplane
-        command: cat /opt/answers/spd-ctx-pods.txt
-        expect: '^pod/spd-probe$'
-        label: the answer file lists pod/spd-probe
-      - node: controlplane
-        command: grep -c spd-ctx /etc/kubernetes/admin.conf
-        expect: '^0$'
-        label: the original admin.conf is untouched
-    hints:
-      - '`kubectl --kubeconfig FILE config ...` edits that file instead of the default one.'
-      - '`set-context NAME --cluster=... --user=... --namespace=...` creates a context; `use-context` makes it current.'
-    explain: A copied kubeconfig lets you practise context switching without risking the real file. The namespace belongs to the context, so a command without -n lands in it.
-
-  - id: lab3
-    type: lab
-    level: 4
-    shape: fix
-    concept: fix-manifest
-    read: Generate YAML, then edit it
-    lab: cka-cluster
-    start: controlplane
-    prompt: |
-      A colleague left the manifest `/root/spd-fix/notes.yaml` for Deployment `notes` in namespace `spd-fix`. It is meant to run 2 replicas of `nginx:1.28-alpine`, but `kubectl apply -f` on it does not go through, and once it does, the Pods will not start for a second reason.
-
-      Fix the file in place and apply it. Both Pods must end up ready.
-    setup:
-      controlplane: |
-        fresh_ns spd-fix
-        mkdir -p /root/spd-fix
-        cat > /root/spd-fix/notes.yaml <<'YAML'
-        apiVersion: apps/v1
-        kind: Deployment
-        metadata:
-          name: notes
-          namespace: spd-fix
-        spec:
-          replica: 2
-          selector:
-            matchLabels:
-              app: notes
-          template:
-            metadata:
-              labels:
-                app: notes
-            spec:
-              containers:
-              - name: web
-                image: nginx:1.28-alpin
-        YAML
-    solution:
-      controlplane:
-        - "sed -i 's/replica: 2/replicas: 2/' /root/spd-fix/notes.yaml"
-        - sed -i 's/nginx:1.28-alpin$/nginx:1.28-alpine/' /root/spd-fix/notes.yaml
-        - k apply -f /root/spd-fix/notes.yaml
-        - k -n spd-fix rollout status deploy/notes --timeout=120s
-    checks:
-      - node: controlplane
-        command: kubectl -n spd-fix get deploy notes -o jsonpath={.status.readyReplicas}
-        expect: '^2$'
-        label: both replicas of notes are ready
-      - node: controlplane
-        command: kubectl -n spd-fix get deploy notes -o jsonpath={.spec.template.spec.containers[0].image}
-        expect: '^nginx:1\.28-alpine$'
-        label: the image is nginx:1.28-alpine
-      - node: controlplane
-        command: grep -c 'replica:' /root/spd-fix/notes.yaml
-        expect: '^0$'
-        label: the field typo is gone from the file
-    hints:
-      - The apply error names the unknown field.
-      - Once the Deployment exists, `kubectl -n spd-fix describe pod` tells you why the Pods are not starting.
-      - Fix the file, then run apply again; it updates the object.
-    explain: Read the error text first, it names the field. The second fault is silent at apply time, so you only find it by checking the Pods afterwards, which is the verify step of every task.
-
-  - id: lab4
-    type: lab
-    level: 4
-    shape: fix
-    concept: replace-force
-    read: Generate YAML, then edit it
-    lab: cka-cluster
-    start: controlplane
-    prompt: |
-      In namespace `spd-force`, Pod `spd-job` runs `busybox:1.37` with `sleep 3600` and the label `team=ops`. It must also have the environment variable `MODE=fast`. Editing the live Pod does not work, and recreating it is allowed.
-
-      End state: Pod `spd-job` in `spd-force`, same image, same command and the label `team=ops`, with `MODE=fast`, Running. Use one replace command rather than delete-then-recreate by hand if you can.
-    setup:
-      controlplane: |
-        fresh_ns spd-force
-        k -n spd-force run spd-job --image=busybox:1.37 --labels=team=ops -- sleep 3600
-        wait_pod spd-force spd-job
-    solution:
-      controlplane:
-        - k -n spd-force run spd-job --image=busybox:1.37 --labels=team=ops --env=MODE=fast --dry-run=client -o yaml -- sleep 3600 | k replace --force -f -
-        - wait_pod spd-force spd-job
-    checks:
-      - node: controlplane
-        command: kubectl -n spd-force get pod spd-job -o jsonpath={.spec.containers[0].env[0].value}
-        expect: '^fast$'
-        label: MODE is fast
-      - node: controlplane
-        command: kubectl -n spd-force get pod spd-job -o jsonpath={.status.phase}
-        expect: '^Running$'
-        label: the Pod is Running
-      - node: controlplane
-        command: kubectl -n spd-force get pod spd-job -o jsonpath={.metadata.labels.team}
-        expect: '^ops$'
-        label: the team=ops label is kept
-      - node: controlplane
-        command: kubectl -n spd-force get pod spd-job -o jsonpath='{.spec.containers[0].command[*]} {.spec.containers[0].args[*]}'
-        expect: 'sleep 3600'
-        label: the command is still sleep 3600
-    hints:
-      - Pod env vars are immutable, so `kubectl edit` or `patch` will be rejected.
-      - Generate the corrected Pod with `kubectl run ... --dry-run=client -o yaml` and feed it to `kubectl replace --force -f`.
-    explain: '`replace --force` deletes and recreates the object from the manifest you give it. That is the fast route for an immutable field when recreation is allowed.'
-
-  - id: lab5
-    type: lab
-    level: 3
-    shape: build
-    concept: api-resources
-    read: 'Finding the field: explain and the docs'
-    lab: cka-cluster
-    start: controlplane
-    prompt: |
-      Use the cluster's own discovery (`kubectl api-resources` or `kubectl explain`), not the browser. Write a file `/opt/answers/spd-api.txt` with exactly two lines:
-
-      - line 1: the short name of the resource kind `PodDisruptionBudget`
-      - line 2: the full `apiVersion` string used by the kind `Ingress`
-    setup:
-      controlplane: |
-        rm -f /opt/answers/spd-api.txt
-    solution:
-      controlplane:
-        - echo pdb > /opt/answers/spd-api.txt
-        - echo networking.k8s.io/v1 >> /opt/answers/spd-api.txt
-    checks:
-      - node: controlplane
-        command: grep -cx pdb /opt/answers/spd-api.txt
-        expect: '^1$'
-        label: line with the PodDisruptionBudget short name
-      - node: controlplane
-        command: grep -cx networking.k8s.io/v1 /opt/answers/spd-api.txt
-        expect: '^1$'
-        label: line with the Ingress apiVersion
-      - node: controlplane
-        command: wc -l /opt/answers/spd-api.txt
-        expect: '^2 '
-        label: exactly two lines
-    hints:
-      - '`kubectl api-resources` has columns for SHORTNAMES, APIVERSION and KIND.'
-      - '`kubectl explain ingress` prints the group and version at the top.'
-    explain: api-resources answers "what is the short name and API group of this kind" in one line, faster than a docs search.
-
-  - id: lab6
-    type: lab
-    level: 3
-    shape: build
-    concept: namespace-discipline
-    read: Context and namespace on every task
-    lab: cka-cluster
-    start: controlplane
-    prompt: |
-      Namespaces `spd-red`, `spd-green` and `spd-blue` exist. In each of them create a Deployment named `echo` with image `httpd:2.4-alpine` and 1 replica, and wait until each is ready. Do not put anything in any other namespace.
-    setup:
-      controlplane: |
-        fresh_ns spd-red spd-green spd-blue
-    solution:
-      controlplane:
-        - |
-          for ns in spd-red spd-green spd-blue; do
-            k -n $ns create deployment echo --image=httpd:2.4-alpine --replicas=1
-          done
-        - |
-          for ns in spd-red spd-green spd-blue; do
-            k -n $ns rollout status deploy/echo --timeout=120s
-          done
-    checks:
-      - node: controlplane
-        command: kubectl -n spd-red get deploy echo -o jsonpath={.status.readyReplicas}
-        expect: '^1$'
-        label: echo is ready in spd-red
-      - node: controlplane
-        command: kubectl -n spd-green get deploy echo -o jsonpath={.status.readyReplicas}
-        expect: '^1$'
-        label: echo is ready in spd-green
-      - node: controlplane
-        command: kubectl -n spd-blue get deploy echo -o jsonpath={.spec.template.spec.containers[0].image}
-        expect: '^httpd:2\.4-alpine$'
-        label: spd-blue echo uses httpd:2.4-alpine
-      - node: controlplane
-        command: kubectl -n default get deploy -o name
-        expect: 'echo'
-        absent: true
-        label: nothing leaked into default
-    hints:
-      - A shell `for` loop over the three names saves typing and avoids a forgotten `-n`.
-    explain: The same command in three namespaces is where a forgotten -n bites. Looping over the namespace names makes the namespace part of the command, not of your memory.
-
-  - id: lab7
-    type: lab
-    level: 4
-    shape: build
-    concept: explain-then-edit
-    read: 'Finding the field: explain and the docs'
-    lab: cka-cluster
-    start: controlplane
-    prompt: |
-      In namespace `spd-explain`, create a Pod named `quick` running `busybox:1.37` with `sleep 3600`, `restartPolicy: Never`, and a termination grace period of 5 seconds. Find the grace period field with `kubectl explain`; the imperative `kubectl run` has no flag for it. Keep the manifest at `/root/quick.yaml`. The Pod must be Running.
-    setup:
-      controlplane: |
-        fresh_ns spd-explain
-        rm -f /root/quick.yaml
-    solution:
-      controlplane:
-        - k -n spd-explain run quick --image=busybox:1.37 --restart=Never --dry-run=client -o yaml -- sleep 3600 > /root/quick.yaml
-        - sed -i '/terminationGracePeriodSeconds/d' /root/quick.yaml
-        - |
-          sed -i 's/^spec:/spec:\n  terminationGracePeriodSeconds: 5/' /root/quick.yaml
-        - k -n spd-explain apply -f /root/quick.yaml
-        - wait_pod spd-explain quick
-    checks:
-      - node: controlplane
-        command: kubectl -n spd-explain get pod quick -o jsonpath={.spec.terminationGracePeriodSeconds}
-        expect: '^5$'
-        label: terminationGracePeriodSeconds is 5
-      - node: controlplane
-        command: kubectl -n spd-explain get pod quick -o jsonpath={.spec.restartPolicy}
-        expect: '^Never$'
-        label: restartPolicy is Never
-      - node: controlplane
-        command: kubectl -n spd-explain get pod quick -o jsonpath={.status.phase}
-        expect: '^Running$'
-        label: the Pod is Running
-      - node: controlplane
-        command: grep -c terminationGracePeriodSeconds /root/quick.yaml
-        expect: '^1$'
-        label: the manifest at /root/quick.yaml has the field
-    hints:
-      - '`kubectl explain pod.spec --recursive` shows every field under spec; look for one ending in Seconds.'
-      - The field sits directly under `spec`, at the same level as `containers`.
-    explain: Generate with run, add the one field that has no flag, apply. explain tells you the exact spelling and where it lives.
-
-  # ---------------- Level 1: recall ----------------
   - id: a1
     type: mcq
     level: 1
@@ -535,6 +213,7 @@ items:
     explain: The pass mark is 66%. You can miss a third of the points, which is why skipping a hard task early is a sound choice.
 
   # ---------------- Level 2: apply ----------------
+
   - id: b1
     type: mcq
     level: 2
@@ -1110,6 +789,92 @@ items:
     explain: The task has three requirements spread over three sentences. Reading all of it before typing is what prevents a perfect answer to half the task.
 
   # ---------------- Level 3: read and build ----------------
+
+  - id: e1
+    type: multi
+    level: 2
+    shape: recall
+    concept: allowed-docs
+    read: How the exam terminal works
+    prompt: Which two of these may be opened in the exam's one browser tab? (Choose two.)
+    options:
+      - kubernetes.io/docs
+      - helm.sh/docs
+      - stackoverflow.com
+      - medium.com
+    answer: [0, 1]
+    notes:
+      - ''
+      - ''
+      - Forums and blogs of third parties are not allowed.
+      - Articles of third parties are not allowed.
+    explain: The tab is limited to kubernetes.io/docs, kubernetes.io/blog, helm.sh/docs and github.com/kubernetes.
+
+  - id: e2
+    type: short
+    level: 2
+    shape: recall
+    concept: current-context
+    read: Context and namespace on every task
+    prompt: Print only the name of the context you are using.
+    kind: kubectl
+    answer:
+      - kubectl config current-context
+    explain: Cheap and quick; run it after `use-context` to see the result before you start.
+
+  - id: e3
+    type: short
+    level: 2
+    shape: build
+    concept: apply-namespace
+    read: Generate YAML, then edit it
+    prompt: Apply the manifest `/opt/answers/api.yaml` into namespace `shop`. One command.
+    kind: kubectl
+    answer:
+      - kubectl apply -f /opt/answers/api.yaml -n shop
+    explain: With no `metadata.namespace` in the file, `-n` decides where the objects go.
+
+  - id: e4
+    type: short
+    level: 2
+    shape: build
+    concept: verify-describe
+    read: Verify before you move on
+    prompt: Show the full details and Events of Pod `web` in namespace `shop`.
+    kind: kubectl
+    answer:
+      - kubectl describe pod web -n shop
+    explain: '`describe` ends with the Events section, where the scheduler and kubelet explain what went wrong.'
+
+  - id: e5
+    type: match
+    level: 2
+    shape: compare
+    concept: do-it-fast
+    read: Do it fast
+    prompt: Match the situation to the move.
+    pairs:
+      - ['Task begins', 'kubectl config use-context NAME']
+      - ['Need the namespace on all commands', 'kubectl config set-context --current --namespace=NS']
+      - ['Need a manifest', 'kubectl create deployment NAME --image=IMG --dry-run=client -o yaml > FILE']
+      - ['Field name unknown', 'kubectl explain pod.spec --recursive']
+      - ['Immutable field, recreation allowed', 'kubectl replace --force -f FILE']
+    explain: These five moves open most tasks. If you can type them without thinking, the thinking goes to the task itself.
+
+  - id: e8
+    type: short
+    level: 2
+    shape: build
+    concept: speed-delete
+    read: Generate YAML, then edit it
+    prompt: In namespace `blue`, delete Pod `stuck` without waiting for the termination grace period. One command.
+    kind: kubectl
+    answer:
+      - kubectl delete pod stuck -n blue --now
+      - kubectl delete pod stuck -n blue --grace-period=0 --force
+      - kubectl delete pod stuck -n blue --force --grace-period=0
+    explain: "`--now` shortens the grace period to one second. `--force --grace-period=0` removes the API object immediately, so use it only when the task allows."
+
   - id: c1
     type: mcq
     level: 3
@@ -1497,6 +1262,89 @@ items:
     explain: An explicit `-n` on each command cannot be forgotten by the next task. A context default is an optional shortcut that you must verify and undo.
 
   # ---------------- Level 4: troubleshoot the exam mistakes ----------------
+
+  - id: e6
+    type: multi
+    level: 3
+    shape: justify
+    concept: exam-traps
+    read: Exam traps
+    prompt: Which two behaviours cost the most points on this exam? (Choose two.)
+    options:
+      - Skipping `use-context` at the start of a task
+      - Spending twenty minutes on a task worth a few percent
+      - Reading the whole task before typing
+      - Checking the Pods after creating a Deployment
+    answer: [0, 1]
+    notes:
+      - ''
+      - ''
+      - That is the habit that prevents mistakes.
+      - That is the verification step; it saves points.
+    explain: Wrong cluster and overrun time are the two big losses. The other two habits are the cure.
+
+  - id: e7
+    type: short
+    level: 3
+    shape: predict
+    concept: vim-delete-paste
+    read: Editing YAML fast in vim
+    prompt: |
+      In vim a file has the lines `a`, `b`, `c`, `d` (one per line) and the cursor is on `a`. You type `2ddp` in normal mode. What is the third line of the file now?
+    kind: text
+    answer:
+      - b
+    explain: '`2dd` cuts a and b, leaving c as the cursor line. `p` pastes both lines after c, so the file reads c, a, b, d and the third line is b.'
+
+  - id: e9
+    type: short
+    level: 3
+    shape: build
+    concept: answer-files
+    read: Generate YAML, then edit it
+    prompt: |
+      Write the one command that saves the names of all Pods in namespace `blue`, space separated, to `/opt/answers/blue-pods.txt` by using a jsonpath expression and a redirect.
+    kind: text
+    answer:
+      - kubectl get pods -n blue -o jsonpath='{.items[*].metadata.name}' > /opt/answers/blue-pods.txt
+      - kubectl get pods -n blue -o jsonpath={.items[*].metadata.name} > /opt/answers/blue-pods.txt
+    explain: "`-o jsonpath` picks the field, `[*]` walks every item, and the redirect writes the result to the path the task names."
+
+  - id: e10
+    type: mcq
+    level: 3
+    shape: predict
+    concept: run-command
+    read: Generate YAML, then edit it
+    prompt: |
+      You run `k run tick --image=busybox:1.37 --dry-run=client -o yaml --command -- sleep 600`. Which part of the container spec holds `sleep 600`?
+    options:
+      - '`command`, because `--command` puts the words after `--` there'
+      - '`args`, since the image keeps its own entrypoint either way'
+      - '`env`, as the words become a variable named sleep'
+      - Nowhere, because dry-run drops the words after `--`
+    answer: 0
+    notes:
+      - ''
+      - Without `--command` they would go to `args`; with it they replace the entrypoint.
+      - Words after `--` are never turned into environment variables.
+      - The words after `--` are kept in the generated manifest.
+    explain: With `--command` the words land in `command`, which replaces the image entrypoint. Without it they become `args`.
+
+  - id: e11
+    type: short
+    level: 3
+    shape: build
+    concept: create-generators
+    read: Generate YAML, then edit it
+    prompt: |
+      In namespace `blue`, create a Role `pod-reader` that allows `get` and `list` on `pods`, with one imperative command.
+    kind: kubectl
+    answer:
+      - kubectl create role pod-reader --verb=get,list --resource=pods -n blue
+      - kubectl create role pod-reader --verb=get --verb=list --resource=pods -n blue
+    explain: "`create role` generates the Role with no YAML. Add `--dry-run=client -o yaml` when the task wants a file."
+
   - id: d1
     level: 4
     shape: diagnose
@@ -1836,169 +1684,519 @@ items:
     explain: Leaving paste mode on disables auto-indent and mappings, which makes later typing awkward.
 
   # ---------------- More level 2 and 3 practice ----------------
-  - id: e1
-    type: multi
-    level: 2
-    shape: recall
-    concept: allowed-docs
-    read: How the exam terminal works
-    prompt: Which two of these may be opened in the exam's one browser tab? (Choose two.)
-    options:
-      - kubernetes.io/docs
-      - helm.sh/docs
-      - stackoverflow.com
-      - medium.com
-    answer: [0, 1]
-    notes:
-      - ''
-      - ''
-      - Forums and blogs of third parties are not allowed.
-      - Articles of third parties are not allowed.
-    explain: The tab is limited to kubernetes.io/docs, kubernetes.io/blog, helm.sh/docs and github.com/kubernetes.
 
-  - id: e2
-    type: short
-    level: 2
-    shape: recall
-    concept: current-context
+  - id: lab1
+    type: lab
+    level: 3
+    shape: build
+    concept: generate-then-apply
+    read: Generate YAML, then edit it
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      Namespace `spd-gen` exists. Work like on the exam: do not type manifests by hand.
+
+      1. Generate (do not create) the manifest of a Deployment named `landing` with image `nginx:1.28-alpine` and 2 replicas, and save it as `/opt/answers/spd-landing.yaml`.
+      2. Change the replica count in that file to 3 and apply the file to namespace `spd-gen`.
+      3. Generate (do not create) the manifest of a ClusterIP Service that exposes `landing` on port 80 and save it as `/opt/answers/spd-landing-svc.yaml`; apply it to the same namespace.
+      4. Wait until all three Pods are ready and the Service lists three endpoints.
+    setup:
+      controlplane: |
+        fresh_ns spd-gen
+        rm -f /opt/answers/spd-landing.yaml /opt/answers/spd-landing-svc.yaml
+    solution:
+      controlplane:
+        - k create deployment landing --image=nginx:1.28-alpine --replicas=2 --dry-run=client -o yaml > /opt/answers/spd-landing.yaml
+        - 'sed -i ''s/replicas: 2/replicas: 3/'' /opt/answers/spd-landing.yaml'
+        - k -n spd-gen apply -f /opt/answers/spd-landing.yaml
+        - k -n spd-gen expose deployment landing --port=80 --dry-run=client -o yaml > /opt/answers/spd-landing-svc.yaml
+        - k -n spd-gen apply -f /opt/answers/spd-landing-svc.yaml
+        - k -n spd-gen rollout status deploy/landing --timeout=120s
+        - wait_for 60 sh -c "k -n spd-gen get endpointslices -l kubernetes.io/service-name=landing -o jsonpath='{.items[*].endpoints[*].addresses[*]}' | wc -w | grep -qx 3"
+    checks:
+      - node: controlplane
+        command: 'grep -c ''replicas: 3'' /opt/answers/spd-landing.yaml'
+        expect: '^1$'
+        label: the saved manifest says replicas 3
+      - node: controlplane
+        command: kubectl -n spd-gen get deploy landing -o jsonpath={.status.readyReplicas}
+        expect: '^3$'
+        label: three replicas of landing are ready in spd-gen
+      - node: controlplane
+        command: kubectl -n spd-gen get deploy landing -o jsonpath={.spec.template.spec.containers[0].image}
+        expect: '^nginx:1\.28-alpine$'
+        label: landing runs nginx:1.28-alpine
+      - node: controlplane
+        command: 'grep -c ''kind: Service'' /opt/answers/spd-landing-svc.yaml'
+        expect: '^1$'
+        label: the Service manifest was saved
+      - node: controlplane
+        command: kubectl -n spd-gen get endpointslices -l kubernetes.io/service-name=landing -o jsonpath={.items[*].endpoints[*].addresses[*]}
+        expect: '^\d+\.\d+\.\d+\.\d+ \d+\.\d+\.\d+\.\d+ \d+\.\d+\.\d+\.\d+$'
+        label: the Service has three endpoints
+    hints:
+      - '`kubectl create deployment ... --dry-run=client -o yaml` prints the manifest; redirect it into the file.'
+      - The replica count is a single line, so `sed -i` is faster than an editor.
+      - '`kubectl expose deployment landing --port=80 --dry-run=client -o yaml` reads the selector from the Deployment.'
+    explain: Generate with --dry-run=client -o yaml into the path the task names, change only the field you need, then apply with -n. A Service generated from the Deployment inherits its selector, so the endpoints prove that both files fit together.
+
+  - id: lab2
+    type: lab
+    level: 3
+    shape: build
+    concept: kubeconfig-copy
     read: Context and namespace on every task
-    prompt: Print only the name of the context you are using.
-    kind: kubectl
-    answer:
-      - kubectl config current-context
-    explain: Cheap and quick; run it after `use-context` to see the result before you start.
-
-  - id: e3
-    type: short
-    level: 2
-    shape: build
-    concept: apply-namespace
-    read: Generate YAML, then edit it
-    prompt: Apply the manifest `/opt/answers/api.yaml` into namespace `shop`. One command.
-    kind: kubectl
-    answer:
-      - kubectl apply -f /opt/answers/api.yaml -n shop
-    explain: With no `metadata.namespace` in the file, `-n` decides where the objects go.
-
-  - id: e4
-    type: short
-    level: 2
-    shape: build
-    concept: verify-describe
-    read: Verify before you move on
-    prompt: Show the full details and Events of Pod `web` in namespace `shop`.
-    kind: kubectl
-    answer:
-      - kubectl describe pod web -n shop
-    explain: '`describe` ends with the Events section, where the scheduler and kubelet explain what went wrong.'
-
-  - id: e5
-    type: match
-    level: 2
-    shape: compare
-    concept: do-it-fast
-    read: Do it fast
-    prompt: Match the situation to the move.
-    pairs:
-      - ['Task begins', 'kubectl config use-context NAME']
-      - ['Need the namespace on all commands', 'kubectl config set-context --current --namespace=NS']
-      - ['Need a manifest', 'kubectl create deployment NAME --image=IMG --dry-run=client -o yaml > FILE']
-      - ['Field name unknown', 'kubectl explain pod.spec --recursive']
-      - ['Immutable field, recreation allowed', 'kubectl replace --force -f FILE']
-    explain: These five moves open most tasks. If you can type them without thinking, the thinking goes to the task itself.
-
-  - id: e6
-    type: multi
-    level: 3
-    shape: justify
-    concept: exam-traps
-    read: Exam traps
-    prompt: Which two behaviours cost the most points on this exam? (Choose two.)
-    options:
-      - Skipping `use-context` at the start of a task
-      - Spending twenty minutes on a task worth a few percent
-      - Reading the whole task before typing
-      - Checking the Pods after creating a Deployment
-    answer: [0, 1]
-    notes:
-      - ''
-      - ''
-      - That is the habit that prevents mistakes.
-      - That is the verification step; it saves points.
-    explain: Wrong cluster and overrun time are the two big losses. The other two habits are the cure.
-
-  - id: e7
-    type: short
-    level: 3
-    shape: predict
-    concept: vim-delete-paste
-    read: Editing YAML fast in vim
+    lab: cka-cluster
+    start: controlplane
     prompt: |
-      In vim a file has the lines `a`, `b`, `c`, `d` (one per line) and the cursor is on `a`. You type `2ddp` in normal mode. What is the third line of the file now?
-    kind: text
-    answer:
-      - b
-    explain: '`2dd` cuts a and b, leaving c as the cursor line. `p` pastes both lines after c, so the file reads c, a, b, d and the third line is b.'
+      Namespace `spd-ctx` holds a Pod. Do not change `/etc/kubernetes/admin.conf`; work in a copy.
 
-  - id: e8
-    type: short
-    level: 2
-    shape: build
-    concept: speed-delete
+      1. Copy `/etc/kubernetes/admin.conf` to `/root/exam.conf`.
+      2. In the copy, create a context named `spd-ctx` that uses cluster `cka`, user `kubernetes-admin` and default namespace `spd-ctx`, and make it the current context of the copy.
+      3. Using only the copy and no `-n` flag, list the Pod names in the default namespace of that context (`get pods -o name`) and save the output to `/opt/answers/spd-ctx-pods.txt`.
+    setup:
+      controlplane: |
+        fresh_ns spd-ctx
+        rm -f /root/exam.conf /opt/answers/spd-ctx-pods.txt
+        k -n spd-ctx run spd-probe --image=busybox:1.37 -- sleep 3600
+        wait_pod spd-ctx spd-probe
+    solution:
+      controlplane:
+        - cp /etc/kubernetes/admin.conf /root/exam.conf
+        - kubectl --kubeconfig /root/exam.conf config set-context spd-ctx --cluster=cka --user=kubernetes-admin --namespace=spd-ctx
+        - kubectl --kubeconfig /root/exam.conf config use-context spd-ctx
+        - kubectl --kubeconfig /root/exam.conf get pods -o name > /opt/answers/spd-ctx-pods.txt
+    checks:
+      - node: controlplane
+        command: kubectl --kubeconfig /root/exam.conf config current-context
+        expect: '^spd-ctx$'
+        label: the copy's current context is spd-ctx
+      - node: controlplane
+        command: kubectl --kubeconfig /root/exam.conf config view --minify -o jsonpath={..namespace}
+        expect: '^spd-ctx$'
+        label: that context has namespace spd-ctx
+      - node: controlplane
+        command: cat /opt/answers/spd-ctx-pods.txt
+        expect: '^pod/spd-probe$'
+        label: the answer file lists pod/spd-probe
+      - node: controlplane
+        command: grep -c spd-ctx /etc/kubernetes/admin.conf
+        expect: '^0$'
+        label: the original admin.conf is untouched
+    hints:
+      - '`kubectl --kubeconfig FILE config ...` edits that file instead of the default one.'
+      - '`set-context NAME --cluster=... --user=... --namespace=...` creates a context; `use-context` makes it current.'
+    explain: A copied kubeconfig lets you practise context switching without risking the real file. The namespace belongs to the context, so a command without -n lands in it.
+
+  - id: lab3
+    type: lab
+    level: 4
+    shape: fix
+    concept: fix-manifest
     read: Generate YAML, then edit it
-    prompt: In namespace `blue`, delete Pod `stuck` without waiting for the termination grace period. One command.
-    kind: kubectl
-    answer:
-      - kubectl delete pod stuck -n blue --now
-      - kubectl delete pod stuck -n blue --grace-period=0 --force
-      - kubectl delete pod stuck -n blue --force --grace-period=0
-    explain: "`--now` shortens the grace period to one second. `--force --grace-period=0` removes the API object immediately, so use it only when the task allows."
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      A colleague left the manifest `/root/spd-fix/notes.yaml` for Deployment `notes` in namespace `spd-fix`. It is meant to run 2 replicas of `nginx:1.28-alpine`, but `kubectl apply -f` on it does not go through, and once it does, the Pods will not start for a second reason.
 
-  - id: e9
-    type: short
+      Fix the file in place and apply it. Both Pods must end up ready.
+    setup:
+      controlplane: |
+        fresh_ns spd-fix
+        mkdir -p /root/spd-fix
+        cat > /root/spd-fix/notes.yaml <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: notes
+          namespace: spd-fix
+        spec:
+          replica: 2
+          selector:
+            matchLabels:
+              app: notes
+          template:
+            metadata:
+              labels:
+                app: notes
+            spec:
+              containers:
+              - name: web
+                image: nginx:1.28-alpin
+        YAML
+    solution:
+      controlplane:
+        - "sed -i 's/replica: 2/replicas: 2/' /root/spd-fix/notes.yaml"
+        - sed -i 's/nginx:1.28-alpin$/nginx:1.28-alpine/' /root/spd-fix/notes.yaml
+        - k apply -f /root/spd-fix/notes.yaml
+        - k -n spd-fix rollout status deploy/notes --timeout=120s
+    checks:
+      - node: controlplane
+        command: kubectl -n spd-fix get deploy notes -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both replicas of notes are ready
+      - node: controlplane
+        command: kubectl -n spd-fix get deploy notes -o jsonpath={.spec.template.spec.containers[0].image}
+        expect: '^nginx:1\.28-alpine$'
+        label: the image is nginx:1.28-alpine
+      - node: controlplane
+        command: grep -c 'replica:' /root/spd-fix/notes.yaml
+        expect: '^0$'
+        label: the field typo is gone from the file
+    hints:
+      - The apply error names the unknown field.
+      - Once the Deployment exists, `kubectl -n spd-fix describe pod` tells you why the Pods are not starting.
+      - Fix the file, then run apply again; it updates the object.
+    explain: Read the error text first, it names the field. The second fault is silent at apply time, so you only find it by checking the Pods afterwards, which is the verify step of every task.
+
+  - id: lab4
+    type: lab
+    level: 4
+    shape: fix
+    concept: replace-force
+    read: Generate YAML, then edit it
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `spd-force`, Pod `spd-job` runs `busybox:1.37` with `sleep 3600` and the label `team=ops`. It must also have the environment variable `MODE=fast`. Editing the live Pod does not work, and recreating it is allowed.
+
+      End state: Pod `spd-job` in `spd-force`, same image, same command and the label `team=ops`, with `MODE=fast`, Running. Use one replace command rather than delete-then-recreate by hand if you can.
+    setup:
+      controlplane: |
+        fresh_ns spd-force
+        k -n spd-force run spd-job --image=busybox:1.37 --labels=team=ops -- sleep 3600
+        wait_pod spd-force spd-job
+    solution:
+      controlplane:
+        - k -n spd-force run spd-job --image=busybox:1.37 --labels=team=ops --env=MODE=fast --dry-run=client -o yaml -- sleep 3600 | k replace --force -f -
+        - wait_pod spd-force spd-job
+    checks:
+      - node: controlplane
+        command: kubectl -n spd-force get pod spd-job -o jsonpath={.spec.containers[0].env[0].value}
+        expect: '^fast$'
+        label: MODE is fast
+      - node: controlplane
+        command: kubectl -n spd-force get pod spd-job -o jsonpath={.status.phase}
+        expect: '^Running$'
+        label: the Pod is Running
+      - node: controlplane
+        command: kubectl -n spd-force get pod spd-job -o jsonpath={.metadata.labels.team}
+        expect: '^ops$'
+        label: the team=ops label is kept
+      - node: controlplane
+        command: kubectl -n spd-force get pod spd-job -o jsonpath='{.spec.containers[0].command[*]} {.spec.containers[0].args[*]}'
+        expect: 'sleep 3600'
+        label: the command is still sleep 3600
+    hints:
+      - Pod env vars are immutable, so `kubectl edit` or `patch` will be rejected.
+      - Generate the corrected Pod with `kubectl run ... --dry-run=client -o yaml` and feed it to `kubectl replace --force -f`.
+    explain: '`replace --force` deletes and recreates the object from the manifest you give it. That is the fast route for an immutable field when recreation is allowed.'
+
+  - id: lab5
+    type: lab
     level: 3
     shape: build
-    concept: answer-files
-    read: Generate YAML, then edit it
+    concept: api-resources
+    read: 'Finding the field: explain and the docs'
+    lab: cka-cluster
+    start: controlplane
     prompt: |
-      Write the one command that saves the names of all Pods in namespace `blue`, space separated, to `/opt/answers/blue-pods.txt` by using a jsonpath expression and a redirect.
-    kind: text
-    answer:
-      - kubectl get pods -n blue -o jsonpath='{.items[*].metadata.name}' > /opt/answers/blue-pods.txt
-      - kubectl get pods -n blue -o jsonpath={.items[*].metadata.name} > /opt/answers/blue-pods.txt
-    explain: "`-o jsonpath` picks the field, `[*]` walks every item, and the redirect writes the result to the path the task names."
+      Use the cluster's own discovery (`kubectl api-resources` or `kubectl explain`), not the browser.
 
-  - id: e10
-    type: mcq
-    level: 3
-    shape: predict
-    concept: run-command
-    read: Generate YAML, then edit it
-    prompt: |
-      You run `k run tick --image=busybox:1.37 --dry-run=client -o yaml --command -- sleep 600`. Which part of the container spec holds `sleep 600`?
-    options:
-      - '`command`, because `--command` puts the words after `--` there'
-      - '`args`, since the image keeps its own entrypoint either way'
-      - '`env`, as the words become a variable named sleep'
-      - Nowhere, because dry-run drops the words after `--`
-    answer: 0
-    notes:
-      - ''
-      - Without `--command` they would go to `args`; with it they replace the entrypoint.
-      - Words after `--` are never turned into environment variables.
-      - The words after `--` are kept in the generated manifest.
-    explain: With `--command` the words land in `command`, which replaces the image entrypoint. Without it they become `args`.
+      1. Write a file `/opt/answers/spd-api.txt` with exactly two lines: line 1 the short name of the kind `PodDisruptionBudget`, line 2 the full `apiVersion` string used by the kind `Ingress`.
+      2. In namespace `spd-api` create a Role `policy-reader` that allows `get` and `list` on PodDisruptionBudgets and on Ingresses (the API groups matter), and bind it to the existing ServiceAccount `watcher` with a RoleBinding `policy-reader`.
+      3. Prove it with `kubectl auth can-i`: the ServiceAccount must be able to list both kinds in `spd-api` and must not be able to delete them.
+    setup:
+      controlplane: |
+        rm -f /opt/answers/spd-api.txt
+        fresh_ns spd-api
+        k -n spd-api create serviceaccount watcher
+    solution:
+      controlplane:
+        - echo pdb > /opt/answers/spd-api.txt
+        - echo networking.k8s.io/v1 >> /opt/answers/spd-api.txt
+        - k -n spd-api create role policy-reader --verb=get,list --resource=pdb,ingress
+        - k -n spd-api create rolebinding policy-reader --role=policy-reader --serviceaccount=spd-api:watcher
+    checks:
+      - node: controlplane
+        command: grep -cx pdb /opt/answers/spd-api.txt
+        expect: '^1$'
+        label: line with the PodDisruptionBudget short name
+      - node: controlplane
+        command: grep -cx networking.k8s.io/v1 /opt/answers/spd-api.txt
+        expect: '^1$'
+        label: line with the Ingress apiVersion
+      - node: controlplane
+        command: kubectl auth can-i list poddisruptionbudgets.policy -n spd-api --as=system:serviceaccount:spd-api:watcher
+        expect: '^yes$'
+        label: watcher can list PodDisruptionBudgets
+      - node: controlplane
+        command: kubectl auth can-i list ingresses.networking.k8s.io -n spd-api --as=system:serviceaccount:spd-api:watcher
+        expect: '^yes$'
+        label: watcher can list Ingresses
+      - node: controlplane
+        command: kubectl auth can-i delete ingresses.networking.k8s.io -n spd-api --as=system:serviceaccount:spd-api:watcher
+        expect: '^no$'
+        label: watcher cannot delete Ingresses
+    hints:
+      - '`kubectl api-resources` has columns for SHORTNAMES, APIVERSION and KIND.'
+      - '`kubectl create role --help` shows that `--resource` accepts short names and `resource.group`.'
+      - 'Use `kubectl auth can-i VERB RESOURCE.GROUP -n NS --as=system:serviceaccount:NS:SA` to verify.'
+    explain: api-resources answers "what is the short name and API group of this kind" in one line. The group is what a Role rule needs, and can-i from the ServiceAccount's point of view is the read-back that proves the binding works.
 
-  - id: e11
-    type: short
+  - id: lab6
+    type: lab
     level: 3
     shape: build
-    concept: create-generators
-    read: Generate YAML, then edit it
+    concept: namespace-discipline
+    read: Context and namespace on every task
+    lab: cka-cluster
+    start: controlplane
     prompt: |
-      In namespace `blue`, create a Role `pod-reader` that allows `get` and `list` on `pods`, with one imperative command.
-    kind: kubectl
-    answer:
-      - kubectl create role pod-reader --verb=get,list --resource=pods -n blue
-      - kubectl create role pod-reader --verb=get --verb=list --resource=pods -n blue
-    explain: "`create role` generates the Role with no YAML. Add `--dry-run=client -o yaml` when the task wants a file."
+      Namespaces `spd-red`, `spd-green` and `spd-blue` exist. In each of them:
+
+      1. Create a Deployment named `echo` with image `httpd:2.4-alpine` and 1 replica.
+      2. Expose it with a ClusterIP Service `echo` on port 80.
+      3. Wait until each Deployment is ready.
+
+      Then write the names of all three echo Pods, one `namespace/pod` per line, into `/opt/answers/spd-pods.txt`. Do not put anything in any other namespace.
+    setup:
+      controlplane: |
+        rm -f /opt/answers/spd-pods.txt
+        fresh_ns spd-red spd-green spd-blue
+    solution:
+      controlplane:
+        - |
+          for ns in spd-red spd-green spd-blue; do
+            k -n $ns create deployment echo --image=httpd:2.4-alpine --replicas=1
+            k -n $ns expose deployment echo --port=80
+          done
+        - |
+          for ns in spd-red spd-green spd-blue; do
+            k -n $ns rollout status deploy/echo --timeout=120s
+            k -n $ns get pods -o name | sed "s#^pod/#$ns/#" >> /opt/answers/spd-pods.txt
+          done
+    checks:
+      - node: controlplane
+        command: kubectl -n spd-red get deploy echo -o jsonpath={.status.readyReplicas}
+        expect: '^1$'
+        label: echo is ready in spd-red
+      - node: controlplane
+        command: kubectl -n spd-green get deploy echo -o jsonpath={.status.readyReplicas}
+        expect: '^1$'
+        label: echo is ready in spd-green
+      - node: controlplane
+        command: kubectl -n spd-blue get deploy echo -o jsonpath={.spec.template.spec.containers[0].image}
+        expect: '^httpd:2\.4-alpine$'
+        label: spd-blue echo uses httpd:2.4-alpine
+      - node: controlplane
+        command: kubectl -n spd-blue get svc echo -o jsonpath={.spec.ports[0].port}
+        expect: '^80$'
+        label: spd-blue has the echo Service
+      - node: controlplane
+        command: grep -cE '^spd-(red|green|blue)/echo-' /opt/answers/spd-pods.txt
+        expect: '^3$'
+        label: the answer file lists the three Pods
+      - node: controlplane
+        command: kubectl -n default get deploy -o name
+        expect: echo
+        absent: true
+        label: nothing leaked into default
+    hints:
+      - A shell `for` loop over the three names makes the namespace part of the command, not of your memory.
+      - '`kubectl get pods -n NS -o name` prints `pod/NAME`; add the namespace in front with sed or by hand.'
+    explain: The same commands in three namespaces are where a forgotten -n bites. Looping over the namespace names fixes that, and the file at the end is a read-back that every Pod really landed where it should.
+
+  - id: lab7
+    type: lab
+    level: 4
+    shape: build
+    concept: explain-then-edit
+    read: 'Finding the field: explain and the docs'
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `spd-explain`, create a Pod named `quick` running `busybox:1.37` with `sleep 3600`, `restartPolicy: Never`, and a termination grace period of 5 seconds. Find the grace period field with `kubectl explain`; the imperative `kubectl run` has no flag for it. Keep the manifest at `/root/quick.yaml`. The Pod must be Running.
+    setup:
+      controlplane: |
+        fresh_ns spd-explain
+        rm -f /root/quick.yaml
+    solution:
+      controlplane:
+        - k -n spd-explain run quick --image=busybox:1.37 --restart=Never --dry-run=client -o yaml -- sleep 3600 > /root/quick.yaml
+        - sed -i '/terminationGracePeriodSeconds/d' /root/quick.yaml
+        - |
+          sed -i 's/^spec:/spec:\n  terminationGracePeriodSeconds: 5/' /root/quick.yaml
+        - k -n spd-explain apply -f /root/quick.yaml
+        - wait_pod spd-explain quick
+    checks:
+      - node: controlplane
+        command: kubectl -n spd-explain get pod quick -o jsonpath={.spec.terminationGracePeriodSeconds}
+        expect: '^5$'
+        label: terminationGracePeriodSeconds is 5
+      - node: controlplane
+        command: kubectl -n spd-explain get pod quick -o jsonpath={.spec.restartPolicy}
+        expect: '^Never$'
+        label: restartPolicy is Never
+      - node: controlplane
+        command: kubectl -n spd-explain get pod quick -o jsonpath={.status.phase}
+        expect: '^Running$'
+        label: the Pod is Running
+      - node: controlplane
+        command: grep -c terminationGracePeriodSeconds /root/quick.yaml
+        expect: '^1$'
+        label: the manifest at /root/quick.yaml has the field
+    hints:
+      - '`kubectl explain pod.spec --recursive` shows every field under spec; look for one ending in Seconds.'
+      - The field sits directly under `spec`, at the same level as `containers`.
+    explain: Generate with run, add the one field that has no flag, apply. explain tells you the exact spelling and where it lives.
+
+  # ---------------- Level 1: recall ----------------
+
+  - id: lab8
+    type: lab
+    level: 4
+    shape: fix
+    concept: namespace-discipline
+    read: Context and namespace on every task
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      A colleague left the bundle `/root/spd-bundle/app.yaml` with a ConfigMap `page`, a Deployment `web` and a Service `web`. Every object hardcodes `namespace: spd-old`, which does not exist. Namespace `spd-bundle` exists and holds the Pod `client`.
+
+      1. Deploy the bundle into `spd-bundle` without retyping its content.
+      2. `http://web` from `client` must serve the page text from the ConfigMap.
+      3. Write the Service's ClusterIP, and nothing else, to `/opt/answers/spd-bundle-ip.txt`.
+    setup:
+      controlplane: |
+        rm -f /opt/answers/spd-bundle-ip.txt
+        fresh_ns spd-bundle
+        mkdir -p /root/spd-bundle
+        cat > /root/spd-bundle/app.yaml <<'EOF2'
+        apiVersion: v1
+        kind: ConfigMap
+        metadata:
+          name: page
+          namespace: spd-old
+        data:
+          index.html: "bundle page ok"
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: web
+          namespace: spd-old
+        spec:
+          replicas: 1
+          selector:
+            matchLabels: {app: web}
+          template:
+            metadata:
+              labels: {app: web}
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+                volumeMounts:
+                - {name: page, mountPath: /usr/share/nginx/html}
+              volumes:
+              - name: page
+                configMap:
+                  name: page
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: web
+          namespace: spd-old
+        spec:
+          selector: {app: web}
+          ports:
+          - port: 80
+        EOF2
+        k -n spd-bundle run client --image=busybox:1.37 --command -- sleep 7200
+        wait_pod spd-bundle client
+    solution:
+      controlplane:
+        - 'sed -i ''/namespace: spd-old/d'' /root/spd-bundle/app.yaml'
+        - k -n spd-bundle apply -f /root/spd-bundle/app.yaml
+        - k -n spd-bundle rollout status deploy/web --timeout=90s
+        - k -n spd-bundle get svc web -o jsonpath='{.spec.clusterIP}' > /opt/answers/spd-bundle-ip.txt
+    checks:
+      - node: controlplane
+        command: kubectl -n spd-bundle exec client -- wget -qO- -T 3 http://web
+        expect: 'bundle page ok'
+        label: the page from the ConfigMap is served
+      - node: controlplane
+        command: kubectl -n spd-bundle get deploy web -o jsonpath={.status.readyReplicas}
+        expect: '^1$'
+        label: web is ready in spd-bundle
+      - node: controlplane
+        command: cat /opt/answers/spd-bundle-ip.txt
+        expect: '^\d+\.\d+\.\d+\.\d+$'
+        label: the ClusterIP is in the answer file
+      - node: controlplane
+        command: kubectl get namespaces -o name
+        expect: 'namespace/spd-old'
+        absent: true
+        label: no namespace spd-old was created
+    hints:
+      - '`kubectl apply -f file -n other` refuses objects whose namespace differs, so the field has to go (or change).'
+      - '`sed -i ''/namespace: spd-old/d'' FILE` removes the lines in one go.'
+      - Read the ClusterIP with `-o jsonpath={.spec.clusterIP}` and redirect it to the file.
+    explain: A manifest with a hardcoded namespace conflicts with `-n`. Removing the field lets the target namespace decide, and the request from the client proves that the ConfigMap, the Deployment and the Service work together.
+
+  - id: lab9
+    type: lab
+    level: 4
+    shape: build
+    concept: generate-then-apply
+    read: Generate YAML, then edit it
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `spd-sa` the ServiceAccount `deployer` exists.
+
+      1. Create a Role `deployer-edit` that allows `get`, `list` and `patch` on Deployments and a RoleBinding `deployer-edit` for the ServiceAccount.
+      2. Generate (do not create) the manifest of a Pod `viewer` with image `busybox:1.37` running `sleep 3600`, add `serviceAccountName: deployer` to it, save it as `/opt/answers/spd-viewer.yaml` and apply it.
+      3. Write the answer of `kubectl auth can-i delete deployments` for that ServiceAccount in `spd-sa` into `/opt/answers/spd-sa.txt`.
+    setup:
+      controlplane: |
+        rm -f /opt/answers/spd-viewer.yaml /opt/answers/spd-sa.txt
+        fresh_ns spd-sa
+        k -n spd-sa create serviceaccount deployer
+    solution:
+      controlplane:
+        - k -n spd-sa create role deployer-edit --verb=get,list,patch --resource=deployments
+        - k -n spd-sa create rolebinding deployer-edit --role=deployer-edit --serviceaccount=spd-sa:deployer
+        - k -n spd-sa run viewer --image=busybox:1.37 --dry-run=client -o yaml -- sleep 3600 > /opt/answers/spd-viewer.yaml
+        - 'sed -i ''/^spec:/a\  serviceAccountName: deployer'' /opt/answers/spd-viewer.yaml'
+        - k -n spd-sa apply -f /opt/answers/spd-viewer.yaml
+        - k -n spd-sa wait pod viewer --for=condition=Ready --timeout=60s
+        - k auth can-i delete deployments -n spd-sa --as=system:serviceaccount:spd-sa:deployer > /opt/answers/spd-sa.txt || true
+    checks:
+      - node: controlplane
+        command: kubectl auth can-i patch deployments -n spd-sa --as=system:serviceaccount:spd-sa:deployer
+        expect: '^yes$'
+        label: deployer can patch Deployments
+      - node: controlplane
+        command: kubectl auth can-i delete deployments -n spd-sa --as=system:serviceaccount:spd-sa:deployer
+        expect: '^no$'
+        label: deployer cannot delete Deployments
+      - node: controlplane
+        command: kubectl -n spd-sa get pod viewer -o jsonpath={.spec.serviceAccountName}
+        expect: '^deployer$'
+        label: viewer runs as deployer
+      - node: controlplane
+        command: kubectl -n spd-sa get pod viewer -o jsonpath={.status.phase}
+        expect: '^Running$'
+        label: viewer is running
+      - node: controlplane
+        command: cat /opt/answers/spd-sa.txt
+        expect: '^no$'
+        label: the answer file holds the can-i result
+    hints:
+      - '`kubectl create role --help` lists the flags; the resource is `deployments` (the group apps is added for you).'
+      - The ServiceAccount flag of `create rolebinding` is `--serviceaccount=NAMESPACE:NAME`.
+      - 'In the generated file, the line `serviceAccountName` belongs directly under `spec:`.'
+    explain: Generators build the Role, the binding and the Pod skeleton; a one-line sed adds the one field they cannot set. `auth can-i --as=system:serviceaccount:NS:SA` is the read-back that proves the permissions are what the task asked for, and no more.

@@ -1,0 +1,50 @@
+{
+ "id": "c03-rbac-lab15",
+ "source": "items/c03-rbac.yaml lab15",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl auth can-i list pods -n rbac-l15 --as system:serviceaccount:rbac-l15:reporter",
+   "expect": "^yes$",
+   "label": "reporter can list pods"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl auth can-i delete pods -n rbac-l15 --as system:serviceaccount:rbac-l15:reporter",
+   "expect": "^no$",
+   "label": "reporter cannot delete pods"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n rbac-l15 get jobs -o jsonpath={.items[*].status.succeeded}",
+   "expect": "^1 1$",
+   "label": "both Jobs completed"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n rbac-l15 logs job/report-run",
+   "expect": "token",
+   "label": "report-run sees its token"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n rbac-l15 logs job/cleanup-run",
+   "expect": "^no-token$",
+   "label": "cleanup-run has no token"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n rbac-l15 get job report-run -o jsonpath={.spec.template.spec.serviceAccountName}",
+   "expect": "^reporter$",
+   "label": "report-run runs as reporter"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "kubectl -n rbac-l15 create role pod-reader --verb=get,list --resource=pods",
+   "kubectl -n rbac-l15 create rolebinding reporter-reads --role=pod-reader --serviceaccount=rbac-l15:reporter",
+   "cat <<'EOF' | kubectl apply -f -\napiVersion: batch/v1\nkind: Job\nmetadata:\n  name: report-run\n  namespace: rbac-l15\nspec:\n  template:\n    spec:\n      serviceAccountName: reporter\n      restartPolicy: Never\n      containers:\n      - name: run\n        image: busybox:1.37\n        command: [\"sh\", \"-c\", \"ls /var/run/secrets/kubernetes.io/serviceaccount\"]\n---\napiVersion: batch/v1\nkind: Job\nmetadata:\n  name: cleanup-run\n  namespace: rbac-l15\nspec:\n  template:\n    spec:\n      serviceAccountName: janitor\n      automountServiceAccountToken: false\n      restartPolicy: Never\n      containers:\n      - name: run\n        image: busybox:1.37\n        command: [\"sh\", \"-c\", \"ls /var/run/secrets/kubernetes.io/serviceaccount || echo no-token\"]\nEOF\n",
+   "kubectl -n rbac-l15 wait --for=condition=complete job/report-run job/cleanup-run --timeout=120s"
+  ]
+ }
+}

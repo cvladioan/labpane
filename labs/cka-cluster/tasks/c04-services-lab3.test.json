@@ -4,9 +4,15 @@
  "checks": [
   {
    "node": "controlplane",
-   "command": "kubectl -n svc-l3 get svc storefront -o jsonpath={.spec.type}",
-   "expect": "^LoadBalancer$",
-   "label": "Service storefront is of type LoadBalancer"
+   "command": "kubectl -n svc-l3 get svc storefront -o jsonpath={.spec.type}/{.spec.ports[0].port}/{.spec.ports[0].targetPort}",
+   "expect": "^LoadBalancer/80/80$",
+   "label": "Service storefront is a LoadBalancer forwarding 80 to 80"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n svc-l3 get svc storefront -o jsonpath={.metadata.annotations.ticket}",
+   "expect": "^t-303$",
+   "label": "the original Service was changed, not recreated"
   },
   {
    "node": "controlplane",
@@ -18,12 +24,12 @@
    "node": "controlplane",
    "command": "kubectl -n svc-l3 exec client -- wget -qO- -T 3 http://storefront",
    "expect": "Welcome to nginx",
-   "label": "the ClusterIP still answers"
+   "label": "the ClusterIP answers"
   }
  ],
  "solution": {
   "controlplane": [
-   "k -n svc-l3 create service loadbalancer storefront --tcp=80:80",
+   "k -n svc-l3 patch svc storefront -p '{\"spec\":{\"type\":\"LoadBalancer\",\"ports\":[{\"port\":80,\"targetPort\":80}]}}'",
    "echo '<pending>' > /opt/answers/svc-l3-external-ip.txt",
    "wait_for 60 k -n svc-l3 exec client -- wget -qO- -T 3 http://storefront"
   ]

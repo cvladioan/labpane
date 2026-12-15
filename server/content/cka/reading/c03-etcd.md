@@ -2,9 +2,19 @@
 
 etcd is the one place where a Kubernetes cluster keeps its state. Every object you can `kubectl get`, from Nodes and Namespaces to Secrets and ConfigMaps, is a key in etcd, and only the API server talks to it. Nothing else stores the desired state: if etcd is lost and you have no copy, the cluster forgets what it was supposed to run, even though containers may still be running on the nodes.
 
-That is why the exam asks for backups. A **snapshot** is a single consistent file of the whole key space at one revision. It does not contain your container images, your Pod logs or the contents of PersistentVolumes. It also does not contain the certificates under `/etc/kubernetes/pki`, so a full disaster plan backs those up as well. On a kubeadm cluster, etcd runs as a **static Pod** on the control plane node, defined by `/etc/kubernetes/manifests/etcd.yaml`, and its data lives in `/var/lib/etcd` on the node. Clients reach it on port 2379; peers talk on 2380.
+That is why the exam asks for backups. A **snapshot** is a single consistent file of the whole key space at one revision. It does not contain your container images, your Pod logs or the contents of PersistentVolumes. It also does not contain the certificates under `/etc/kubernetes/pki`, so a full disaster plan backs those up as well. On a kubeadm cluster, etcd runs as a **static Pod** on the control plane node, defined by `/etc/kubernetes/manifests/etcd.yaml`, and its data lives in `/var/lib/etcd` on the node. Clients reach it on port 2379; peers talk on 2380. You can look at a stored object directly with `etcdctl get /registry/secrets/<namespace>/<name> --print-value-only` (plus the connection flags from the next section): without encryption at rest the API server stores Secrets as plain bytes, so a snapshot file deserves the same protection as the Secrets in it.
 
 Two tools matter. `etcdctl` talks to a running etcd over the network (save a snapshot, list members, check health). `etcdutl` works on files on disk, with no running server (inspect a snapshot, restore one). Tasks usually start with `ETCDCTL_API=3`; on current releases version 3 is already the default, but exporting it is harmless.
+
+```text
+ kubectl / API server  --->  etcd (static Pod, :2379, data in /var/lib/etcd)
+                                  |  etcdctl snapshot save   (online, needs TLS flags)
+                                  v
+                          /opt/backup/snap.db  --- etcdutl snapshot status (offline check)
+                                  |  etcdutl snapshot restore --data-dir NEW
+                                  v
+                          /var/lib/etcd-restore  <--- edit hostPath of etcd-data in etcd.yaml
+```
 
 ### Finding endpoints and certificates
 
@@ -86,6 +96,8 @@ Saving the manifest triggers the kubelet; it stops the old etcd and starts a new
 ### Also on the exam: an external etcd on its own host
 
 When etcd is **external**, it is usually a systemd service on a separate machine, not a static Pod. The task tells you which host to `ssh` into. The backup is the same `etcdctl snapshot save` with the client files you collected from the `kube-apiserver` manifest. The restore differs in where the settings live: run `etcdutl snapshot restore ... --data-dir /var/lib/etcd-new` on that host, then change the data directory the service uses (the `--data-dir` in its unit file, or the `ETCD_DATA_DIR` line in `/etc/default/etcd` or a similar environment file), run `systemctl daemon-reload` and `systemctl restart etcd`, and verify with `etcdctl endpoint health`. `systemctl cat etcd` shows where the settings come from. There is no hostPath here: the path in the unit is the real directory.
+
+**Worked example.** A task says: "Back up etcd to `/opt/backup/pre-change.db`, then restore it, and make the cluster use the restored data." You grep the manifest for the four client files and the endpoint, run `mkdir -p /opt/backup` and `snapshot save`, check the file with `etcdutl snapshot status`, run `etcdutl snapshot restore ... --data-dir /var/lib/etcd-restore`, change only the `etcd-data` hostPath to that directory, and wait until `kubectl get nodes` answers. Everything you created after the snapshot is gone, which is how you prove the restore took effect.
 
 ### Verifying the cluster afterwards
 

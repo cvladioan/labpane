@@ -10,21 +10,38 @@
   },
   {
    "node": "worker",
-   "command": "grep -c -F -f /opt/answers/arch-worker-staticpath.txt /var/lib/kubelet/config.yaml",
-   "expect": "^[1-9]",
-   "label": "the path comes from the kubelet config"
+   "command": "grep -c -x 10.96.0.10 /opt/answers/arch-worker-dns.txt",
+   "expect": "^1$",
+   "label": "the kubelet's DNS address is recorded"
   },
   {
-   "node": "worker",
-   "command": "grep -c -x /etc/kubernetes/pki/ca.crt /opt/answers/arch-worker-clientca.txt",
+   "node": "controlplane",
+   "command": "kubectl -n arch-kcfg get pod resolvcheck -o jsonpath='{.spec.nodeName} {.status.phase}'",
+   "expect": "^cka-worker Running$",
+   "label": "resolvcheck runs on the worker"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n arch-kcfg exec resolvcheck -- cat /etc/resolv.conf",
+   "expect": "^nameserver 10\\.96\\.0\\.10$",
+   "label": "the Pod resolves through the cluster DNS Service"
+  },
+  {
+   "node": "controlplane",
+   "command": "grep -c -x 10.96.0.10 /opt/answers/arch-pod-ns.txt",
    "expect": "^1$",
-   "label": "the client CA file is recorded"
+   "label": "the Pod's nameserver is recorded"
   }
  ],
  "solution": {
   "worker": [
    "awk '/^staticPodPath:/{print $2}' /var/lib/kubelet/config.yaml > /opt/answers/arch-worker-staticpath.txt",
-   "awk '/clientCAFile:/{print $2}' /var/lib/kubelet/config.yaml > /opt/answers/arch-worker-clientca.txt"
+   "awk '/^clusterDNS:/{getline; print $2}' /var/lib/kubelet/config.yaml > /opt/answers/arch-worker-dns.txt"
+  ],
+  "controlplane": [
+   "k -n arch-kcfg run resolvcheck --image=busybox:1.37 --overrides='{\"spec\":{\"nodeName\":\"cka-worker\"}}' -- sleep 3600",
+   "wait_pod arch-kcfg resolvcheck",
+   "k -n arch-kcfg exec resolvcheck -- cat /etc/resolv.conf | awk '/^nameserver/{print $2}' > /opt/answers/arch-pod-ns.txt"
   ]
  }
 }

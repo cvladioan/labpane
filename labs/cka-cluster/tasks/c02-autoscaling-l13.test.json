@@ -10,14 +10,29 @@
   },
   {
    "node": "controlplane",
-   "command": "kubectl get apiservice v1beta1.metrics.k8s.io -o jsonpath='{.status.conditions[?(@.type==\"Available\")].status}'",
+   "command": "cat /opt/answers/metrics-available.txt",
    "expect": "^True$",
-   "label": "the Metrics API is Available (do not break it)"
+   "label": "the Available condition status was recorded"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n hpa-probe get hpa probe -o jsonpath='{.spec.scaleTargetRef.name} {.spec.minReplicas} {.spec.maxReplicas} {.spec.metrics[0].resource.target.averageUtilization}'",
+   "expect": "^probe 1 3 70$",
+   "label": "HPA probe targets Deployment probe, 1 to 3 Pods, 70% CPU"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n hpa-probe get hpa probe -o jsonpath={.status.currentMetrics}",
+   "expect": "averageUtilization",
+   "label": "the HPA reports a real utilization"
   }
  ],
  "solution": {
   "controlplane": [
-   "kubectl get apiservice v1beta1.metrics.k8s.io -o jsonpath='{.spec.service.namespace}/{.spec.service.name}' > /opt/answers/metrics-service.txt"
+   "kubectl get apiservice v1beta1.metrics.k8s.io -o jsonpath='{.spec.service.namespace}/{.spec.service.name}' > /opt/answers/metrics-service.txt",
+   "kubectl get apiservice v1beta1.metrics.k8s.io -o jsonpath='{.status.conditions[?(@.type==\"Available\")].status}' > /opt/answers/metrics-available.txt",
+   "kubectl apply -f - <<'YAML'\napiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\nmetadata:\n  name: probe\n  namespace: hpa-probe\nspec:\n  scaleTargetRef:\n    apiVersion: apps/v1\n    kind: Deployment\n    name: probe\n  minReplicas: 1\n  maxReplicas: 3\n  metrics:\n  - type: Resource\n    resource:\n      name: cpu\n      target:\n        type: Utilization\n        averageUtilization: 70\nYAML\n",
+   "wait_for 180 bash -c 'kubectl -n hpa-probe get hpa probe -o jsonpath={.status.currentMetrics} | grep -q averageUtilization'"
   ]
  }
 }

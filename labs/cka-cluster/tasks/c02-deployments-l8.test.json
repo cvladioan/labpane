@@ -4,25 +4,32 @@
  "checks": [
   {
    "node": "controlplane",
+   "command": "kubectl -n mail get deploy relay -o jsonpath='{.spec.strategy.type} {.spec.strategy.rollingUpdate.maxUnavailable}'",
+   "expect": "^RollingUpdate (0|0%)$",
+   "label": "strategy is RollingUpdate with maxUnavailable 0"
+  },
+  {
+   "node": "controlplane",
    "command": "kubectl -n mail get deploy relay -o jsonpath={.spec.template.metadata.annotations}",
    "expect": "kubectl\\.kubernetes\\.io/restartedAt",
    "label": "the template carries the restartedAt annotation"
   },
   {
    "node": "controlplane",
-   "command": "kubectl -n mail get deploy relay -o jsonpath='{.status.readyReplicas} {.status.updatedReplicas}'",
-   "expect": "^2 2$",
-   "label": "2 new Pods Ready"
+   "command": "kubectl -n mail get deploy relay -o jsonpath='{.status.readyReplicas} {.status.updatedReplicas} {.spec.template.spec.containers[0].image}'",
+   "expect": "^2 2 httpd:2\\.4-alpine$",
+   "label": "2 new Pods Ready, image unchanged"
   },
   {
    "node": "controlplane",
-   "command": "kubectl -n mail get deploy relay -o jsonpath={.spec.template.spec.containers[0].image}",
-   "expect": "^httpd:2\\.4-alpine$",
-   "label": "image unchanged"
+   "command": "kubectl -n mail exec deploy/relay -- wget -qO- -T 3 http://relay",
+   "expect": "It works",
+   "label": "the Service answers"
   }
  ],
  "solution": {
   "controlplane": [
+   "k -n mail patch deploy relay --type=merge -p '{\"spec\":{\"strategy\":{\"type\":\"RollingUpdate\",\"rollingUpdate\":{\"maxSurge\":1,\"maxUnavailable\":0}}}}'",
    "k -n mail rollout restart deploy/relay",
    "k -n mail rollout status deploy/relay --timeout=90s"
   ]

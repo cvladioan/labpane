@@ -221,6 +221,7 @@ items:
     explain: '`k get events -A --sort-by=.lastTimestamp | tail` shows what happened last, which usually points at the fault.'
 
   # ---------------- Level 2: apply ----------------
+
   - id: b1
     type: short
     level: 2
@@ -710,6 +711,19 @@ items:
     explain: Acceptance by the API is not the same as a working result.
 
   # ---------------- Level 3: read and build ----------------
+
+  - id: f1
+    type: short
+    level: 2
+    shape: recall
+    concept: cert-expiry
+    read: Storage, workloads and cluster checklist
+    prompt: On a kubeadm control plane node, which one command lists the expiry dates of all cluster certificates?
+    kind: kubectl
+    answer:
+      - kubeadm certs check-expiration
+    explain: "`kubeadm certs check-expiration` prints each certificate with its expiry and residual time. `kubeadm certs renew all` renews them."
+
   - id: c1
     type: short
     level: 3
@@ -1128,6 +1142,21 @@ items:
     explain: '`kubectl set selector` replaces the selector of a Service. Afterwards `k get endpointslices -n shop -l kubernetes.io/service-name=shop` must list addresses.'
 
   # ---------------- Level 4: troubleshoot ----------------
+
+  - id: f2
+    type: short
+    level: 3
+    shape: build
+    concept: cronjob-create
+    read: Storage, workloads and cluster checklist
+    prompt: |
+      In namespace `ops`, create CronJob `nightly` with image `busybox:1.37`, schedule `0 2 * * *`, running `echo done`. One imperative command.
+    kind: kubectl
+    answer:
+      - "kubectl create cronjob nightly -n ops --image=busybox:1.37 --schedule='0 2 * * *' -- echo done"
+      - "kubectl create cj nightly -n ops --image=busybox:1.37 --schedule='0 2 * * *' -- echo done"
+    explain: "`create cronjob` takes `--image` and `--schedule`; everything after `--` becomes the container command."
+
   - id: d1
     type: short
     level: 4
@@ -1557,6 +1586,7 @@ items:
     explain: 'Endpoints exist, but they point at 8080. The Service forwards to a port nobody listens on, so connections time out or are refused. Set `targetPort: 80`.'
 
   # ---------------- Lab tasks ----------------
+
   - id: lab1
     type: lab
     level: 3
@@ -1820,15 +1850,18 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      In namespace `mx-logs`, three Pods labelled `app=fleet` are running. Exactly one of them has written a line containing `FATAL` to its log.
-      Write the name of that Pod, and nothing else, to `/opt/answers/mx-fatal.txt`, then delete that one Pod. Leave the other two alone.
+      In namespace `mx-logs`, three Pods labelled `app=fleet` are running and each has printed many lines. Exactly one of them has written a line containing `FATAL`.
+
+      1. Write the name of that Pod, and nothing else, to `/opt/answers/mx-fatal.txt`.
+      2. Count the lines containing `INFO` that all three Pods wrote together, and write only the number to `/opt/answers/mx-info.txt`.
+      3. Delete the faulty Pod. Leave the other two alone.
     setup:
       controlplane: |
         fresh_ns mx-logs
-        rm -f /opt/answers/mx-fatal.txt
+        rm -f /opt/answers/mx-fatal.txt /opt/answers/mx-info.txt
         for p in a b c; do
-          msg="INFO started"
-          if [ "$p" = b ]; then msg="FATAL disk full"; fi
+          extra=""
+          if [ "$p" = b ]; then extra="echo 'FATAL disk full';"; fi
           k apply -f - <<EOF2
         apiVersion: v1
         kind: Pod
@@ -1842,7 +1875,7 @@ items:
           containers:
           - name: main
             image: busybox:1.37
-            command: ["sh", "-c", "echo '$msg'; sleep 3600"]
+            command: ["sh", "-c", "for i in \$(seq 15); do echo 'INFO tick'; done; $extra sleep 3600"]
         EOF2
         done
         wait_pod mx-logs fleet-a
@@ -1851,8 +1884,9 @@ items:
     solution:
       controlplane:
         - |
-          P=$(k -n mx-logs logs -l app=fleet --prefix | sed -n 's#^\[pod/\([^/]*\)/.*\] FATAL.*#\1#p')
+          P=$(k -n mx-logs logs -l app=fleet --prefix --tail=-1 | sed -n 's#^\[pod/\([^/]*\)/.*\] FATAL.*#\1#p')
           echo "$P" > /opt/answers/mx-fatal.txt
+          k -n mx-logs logs -l app=fleet --tail=-1 | grep -c INFO > /opt/answers/mx-info.txt
           k -n mx-logs delete pod "$P" --wait=true
     checks:
       - node: controlplane
@@ -1860,14 +1894,18 @@ items:
         expect: '^fleet-b$'
         label: the answer file names the FATAL Pod
       - node: controlplane
+        command: cat /opt/answers/mx-info.txt
+        expect: '^45$'
+        label: all 45 INFO lines were counted
+      - node: controlplane
         command: kubectl -n mx-logs get pods -o jsonpath='{.items[*].metadata.name}'
         expect: '^fleet-a fleet-c$'
         label: only the faulty Pod was deleted
     hints:
-      - '`kubectl logs` accepts a label selector with `-l`.'
-      - Add `--prefix` so every line shows which Pod wrote it.
-      - Pipe the output through `grep FATAL`, then delete the Pod it names.
-    explain: '`kubectl logs -l app=fleet --prefix` merges the logs of all matching Pods and tags each line with the Pod name, which is the quickest way to find the odd one out.'
+      - '`kubectl logs` accepts a label selector with `-l`; add `--prefix` so every line shows which Pod wrote it.'
+      - With `-l`, each Pod is limited to its last 10 lines unless you add `--tail=-1`.
+      - Count before you delete the Pod, because its log disappears with it.
+    explain: A selector shows only ten lines per Pod by default, so the count needs `--tail=-1`. Prefixed lines name the Pod that wrote FATAL, and the evidence has to be saved before the Pod is deleted.
 
   - id: lab5
     type: lab
@@ -2315,31 +2353,57 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Deployment `web` (label `app=web`, containers listen on port 80) runs in namespace `mx-svc`. Create a Service `web-np` in that namespace that exposes it
-      on every node at the fixed node port `30088`, forwarding service port 80 to container port 80. Check that it has endpoints.
+      Deployment `web` (label `app=web`) runs in namespace `mx-svc` with a web server whose port is declared in the Pod spec. The Pod `client` exists for tests.
+
+      1. Create a Service `web-np` in that namespace that exposes the Deployment on every node at the fixed node port `30088`, forwarding Service port 80 to the container's port.
+      2. Prove it works: `http://web-np/hostname` must answer from `client`.
+      3. Write the container port you found, and nothing else, to `/opt/answers/mx-port.txt`.
     setup:
       controlplane: |
+        rm -f /opt/answers/mx-port.txt
         fresh_ns mx-svc
-        k -n mx-svc create deployment web --image=nginx:1.27-alpine --replicas=2 --port=80
+        k -n mx-svc apply -f - <<'EOF2'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: web
+        spec:
+          replicas: 2
+          selector:
+            matchLabels: {app: web}
+          template:
+            metadata:
+              labels: {app: web}
+            spec:
+              containers:
+              - name: web
+                image: registry.k8s.io/e2e-test-images/agnhost:2.53
+                args: ["netexec", "--http-port=8080"]
+                ports:
+                - {name: http, containerPort: 8080}
+        EOF2
         wait_rollout mx-svc deploy/web
+        k -n mx-svc run client --image=busybox:1.37 --command -- sleep 7200
+        wait_pod mx-svc client
     solution:
       controlplane:
         - |
-          k apply -f - <<'EOF2'
+          k -n mx-svc apply -f - <<'EOF2'
           apiVersion: v1
           kind: Service
           metadata:
             name: web-np
-            namespace: mx-svc
           spec:
             type: NodePort
             selector:
               app: web
             ports:
             - port: 80
-              targetPort: 80
+              targetPort: 8080
               nodePort: 30088
           EOF2
+        - echo 8080 > /opt/answers/mx-port.txt
+        - wait_for 60 kubectl -n mx-svc exec client -- wget -qO- -T 3 http://web-np/hostname
     checks:
       - node: controlplane
         command: kubectl -n mx-svc get svc web-np -o jsonpath={.spec.type}
@@ -2350,14 +2414,18 @@ items:
         expect: '^30088$'
         label: the node port is 30088
       - node: controlplane
-        command: kubectl -n mx-svc get endpointslices -l kubernetes.io/service-name=web-np -o jsonpath={.items[0].endpoints[0].addresses[0]}
-        expect: '^10\.244\.\d+\.\d+$'
-        label: the Service has a Pod endpoint
+        command: kubectl -n mx-svc exec client -- wget -qO- -T 3 http://web-np/hostname
+        expect: '^web-'
+        label: the Service answers from a web Pod
+      - node: controlplane
+        command: cat /opt/answers/mx-port.txt
+        expect: '^8080$'
+        label: the container port is recorded
     hints:
       - '`kubectl expose` cannot set a node port; generate YAML or write it yourself.'
-      - '`kubectl create service nodeport` would select `app=web-np`, which is not the label of these Pods.'
-      - The endpoint list stays empty if the selector does not match the Pod labels.
-    explain: The node port needs a manifest. The usual trap is a selector that does not match the Pods, which you catch with the EndpointSlice.
+      - 'The container port is in the Pod template: `kubectl get deploy web -n mx-svc -o jsonpath={.spec.template.spec.containers[0].ports}`.'
+      - The endpoint list stays empty or the connection is refused if `targetPort` is not the port the server listens on.
+    explain: The Service must select `app=web` and forward to the port the server really listens on (8080, read from the Pod spec), not to 80. The request from the client proves selector, targetPort and endpoints together, and nodePort 30088 is the fixed value from the task.
 
   - id: lab14
     type: lab
@@ -2507,28 +2575,49 @@ items:
 
   - id: lab16
     type: lab
-    level: 2
-    shape: build
+    level: 3
+    shape: fix
     concept: cluster-dns
     read: Troubleshooting and networking checklist
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Service `catalog` lives in namespace `mx-dns`. Write two answers:
+      In namespace `mx-dns`, `http://catalog.mx-dns.svc.cluster.local` fails from the Pod `client`. Service `catalog` is in front of Deployment `catalog` (nginx).
 
-      1. The ClusterIP of the cluster's DNS Service, and nothing else, to `/opt/answers/mx-dns-ip.txt`.
-      2. The fully qualified in-cluster DNS name of Service `catalog` (default cluster domain), and nothing else, to `/opt/answers/mx-dns-name.txt`.
+      1. Repair the Service without touching the Deployment, so that the request from `client` returns the nginx page.
+      2. Write the ClusterIP of the cluster's DNS Service, and nothing else, to `/opt/answers/mx-dns-ip.txt`.
+      3. Write the fully qualified in-cluster name of Service `catalog` (default cluster domain), and nothing else, to `/opt/answers/mx-dns-name.txt`.
     setup:
       controlplane: |
-        fresh_ns mx-dns
         rm -f /opt/answers/mx-dns-ip.txt /opt/answers/mx-dns-name.txt
+        fresh_ns mx-dns
         k -n mx-dns create deployment catalog --image=nginx:1.27-alpine --port=80
-        k -n mx-dns expose deployment catalog --port=80
+        wait_rollout mx-dns deploy/catalog
+        k -n mx-dns apply -f - <<'EOF2'
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: catalog
+        spec:
+          selector:
+            app: catalog
+          ports:
+          - port: 80
+            targetPort: 8080
+        EOF2
+        k -n mx-dns run client --image=busybox:1.37 --command -- sleep 7200
+        wait_pod mx-dns client
     solution:
       controlplane:
+        - k -n mx-dns patch svc catalog --type=json -p '[{"op":"replace","path":"/spec/ports/0/targetPort","value":80}]'
         - k -n kube-system get svc kube-dns -o jsonpath='{.spec.clusterIP}' > /opt/answers/mx-dns-ip.txt
         - echo catalog.mx-dns.svc.cluster.local > /opt/answers/mx-dns-name.txt
+        - wait_for 60 kubectl -n mx-dns exec client -- wget -qO- -T 3 http://catalog.mx-dns.svc.cluster.local
     checks:
+      - node: controlplane
+        command: kubectl -n mx-dns exec client -- wget -qO- -T 3 http://catalog.mx-dns.svc.cluster.local
+        expect: 'Welcome to nginx'
+        label: the full name serves the nginx page
       - node: controlplane
         command: cat /opt/answers/mx-dns-ip.txt
         expect: '^10\.96\.0\.10$'
@@ -2537,11 +2626,15 @@ items:
         command: cat /opt/answers/mx-dns-name.txt
         expect: '^catalog\.mx-dns\.svc\.cluster\.local$'
         label: the FQDN is recorded
+      - node: controlplane
+        command: kubectl -n mx-dns get deploy catalog -o jsonpath={.metadata.generation}
+        expect: '^1$'
+        label: the Deployment was not edited
     hints:
+      - 'The name resolves (try `nslookup`), but the connection is refused: look at `kubectl describe svc catalog -n mx-dns`.'
       - The DNS Service is called `kube-dns` and lives in `kube-system`, whatever CoreDNS is named.
       - A Service name is `SERVICE.NAMESPACE.svc.CLUSTERDOMAIN`.
-      - The cluster domain is in the CoreDNS Corefile, normally `cluster.local`.
-    explain: CoreDNS keeps the Service name `kube-dns` for compatibility. Service DNS names follow `svc.NAMESPACE.svc.cluster.local`.
+    explain: DNS was fine; the Service forwarded to port 8080 where nginx does not listen, so the connection was refused. Fixing `targetPort` repairs it, and the two answers come straight from the API and from the naming scheme.
 
   - id: lab17
     type: lab
@@ -2604,32 +2697,6 @@ items:
       - The status is `CreateContainerConfigError`; the kubelet retries by itself once the object exists.
       - 'Create the Secret with the exact name and key from the `secretKeyRef`.'
     explain: A missing Secret keeps the container from being created, and the kubelet retries on its own. Creating the Secret with the exact name and key fixes the Pods with no restart needed.
-
-  - id: f1
-    type: short
-    level: 2
-    shape: recall
-    concept: cert-expiry
-    read: Storage, workloads and cluster checklist
-    prompt: On a kubeadm control plane node, which one command lists the expiry dates of all cluster certificates?
-    kind: kubectl
-    answer:
-      - kubeadm certs check-expiration
-    explain: "`kubeadm certs check-expiration` prints each certificate with its expiry and residual time. `kubeadm certs renew all` renews them."
-
-  - id: f2
-    type: short
-    level: 3
-    shape: build
-    concept: cronjob-create
-    read: Storage, workloads and cluster checklist
-    prompt: |
-      In namespace `ops`, create CronJob `nightly` with image `busybox:1.37`, schedule `0 2 * * *`, running `echo done`. One imperative command.
-    kind: kubectl
-    answer:
-      - "kubectl create cronjob nightly -n ops --image=busybox:1.37 --schedule='0 2 * * *' -- echo done"
-      - "kubectl create cj nightly -n ops --image=busybox:1.37 --schedule='0 2 * * *' -- echo done"
-    explain: "`create cronjob` takes `--image` and `--schedule`; everything after `--` becomes the container command."
 
   - id: lab18
     type: lab
@@ -2748,54 +2815,20 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      In namespace `mx-hpa`, Deployment `web` (nginx, CPU request set) runs 2 Pods. Create a HorizontalPodAutoscaler named `web` for it with a minimum of 2 and a maximum of 6 replicas that aims at 60% average CPU utilization.
+      In namespace `mx-hpa`, Deployment `web` (nginx) runs 2 Pods.
+
+      1. Create a HorizontalPodAutoscaler named `web` for it with a minimum of 2 and a maximum of 6 replicas that aims at 60% average CPU utilization.
+      2. The autoscaler can only work if the Pods declare what to measure against. Make that so, with a CPU request of `50m`, and wait until both replicas are ready again.
     setup:
       controlplane: |
         fresh_ns mx-hpa
-        k -n mx-hpa apply -f - <<'EOF2'
-        apiVersion: apps/v1
-        kind: Deployment
-        metadata:
-          name: web
-        spec:
-          replicas: 2
-          selector:
-            matchLabels: {app: web}
-          template:
-            metadata:
-              labels: {app: web}
-            spec:
-              containers:
-              - name: nginx
-                image: nginx:1.27-alpine
-                resources:
-                  requests:
-                    cpu: 50m
-        EOF2
+        k -n mx-hpa create deployment web --image=nginx:1.27-alpine --replicas=2
         wait_rollout mx-hpa deploy/web
     solution:
       controlplane:
-        - |
-          k -n mx-hpa apply -f - <<'EOF2'
-          apiVersion: autoscaling/v2
-          kind: HorizontalPodAutoscaler
-          metadata:
-            name: web
-          spec:
-            scaleTargetRef:
-              apiVersion: apps/v1
-              kind: Deployment
-              name: web
-            minReplicas: 2
-            maxReplicas: 6
-            metrics:
-            - type: Resource
-              resource:
-                name: cpu
-                target:
-                  type: Utilization
-                  averageUtilization: 60
-          EOF2
+        - k -n mx-hpa set resources deploy/web --requests=cpu=50m
+        - k -n mx-hpa rollout status deploy/web --timeout=90s
+        - k -n mx-hpa autoscale deployment web --min=2 --max=6 --cpu=60%
     checks:
       - node: controlplane
         command: kubectl -n mx-hpa get hpa web -o jsonpath={.spec.scaleTargetRef.name}
@@ -2809,8 +2842,190 @@ items:
         command: kubectl -n mx-hpa get hpa web -o jsonpath={.spec.metrics[0].resource.target.averageUtilization}
         expect: '^60$'
         label: the CPU target is 60 percent
+      - node: controlplane
+        command: kubectl -n mx-hpa get deploy web -o jsonpath={.spec.template.spec.containers[0].resources.requests.cpu}
+        expect: '^50m$'
+        label: the Pods request 50m of CPU
+      - node: controlplane
+        command: kubectl -n mx-hpa get deploy web -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both replicas are ready
     hints:
-      - '`kubectl autoscale deployment web --min=2 --max=6 --cpu=60%` creates it in one command.'
-      - A CPU target only works because the Pods have a CPU request.
-      - '`kubectl get hpa -n mx-hpa` shows the target and the replica range.'
-    explain: An HPA scales a workload between a minimum and maximum so that average CPU use stays near the target. The target is measured against the Pods' CPU requests.
+      - '`kubectl autoscale deployment web --min=2 --max=6 --cpu=60%` creates the HPA in one command.'
+      - Utilization is a percentage of the CPU request, so a Pod without a request has nothing to measure against.
+      - '`kubectl set resources deploy/web --requests=cpu=50m` changes the Pod template and rolls the Pods.'
+    explain: An HPA with a CPU utilization target divides usage by the request; without a request it reports unknown and never scales. Setting the request starts a rollout, so wait for it before you are done.
+
+  - id: lab21
+    type: lab
+    level: 4
+    shape: build
+    concept: config-storage
+    read: Storage, workloads and cluster checklist
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `mx-stack`, build the Deployment `ledger` (1 replica, `nginx:1.27-alpine`) from these parts:
+
+      - ConfigMap `ledger-cfg` with the key `mode` set to `audit`, mounted as files at `/etc/ledger`.
+      - Secret `ledger-db` (generic) with the key `password` set to `hunter2`, passed to the container as the environment variable `DB_PASSWORD`.
+      - PersistentVolumeClaim `ledger-data` for 100Mi, `ReadWriteOnce`, from the default StorageClass, mounted at `/var/lib/ledger`.
+
+      Wait until the Pod runs and the claim is Bound.
+    setup:
+      controlplane: |
+        fresh_ns mx-stack
+    solution:
+      controlplane:
+        - k -n mx-stack create configmap ledger-cfg --from-literal=mode=audit
+        - k -n mx-stack create secret generic ledger-db --from-literal=password=hunter2
+        - |
+          k -n mx-stack apply -f - <<'EOF2'
+          apiVersion: v1
+          kind: PersistentVolumeClaim
+          metadata:
+            name: ledger-data
+          spec:
+            accessModes: [ReadWriteOnce]
+            resources:
+              requests:
+                storage: 100Mi
+          ---
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: ledger
+          spec:
+            replicas: 1
+            selector:
+              matchLabels: {app: ledger}
+            template:
+              metadata:
+                labels: {app: ledger}
+              spec:
+                containers:
+                - name: ledger
+                  image: nginx:1.27-alpine
+                  env:
+                  - name: DB_PASSWORD
+                    valueFrom:
+                      secretKeyRef:
+                        name: ledger-db
+                        key: password
+                  volumeMounts:
+                  - {name: cfg, mountPath: /etc/ledger}
+                  - {name: data, mountPath: /var/lib/ledger}
+                volumes:
+                - name: cfg
+                  configMap:
+                    name: ledger-cfg
+                - name: data
+                  persistentVolumeClaim:
+                    claimName: ledger-data
+          EOF2
+        - k -n mx-stack rollout status deploy/ledger --timeout=120s
+    checks:
+      - node: controlplane
+        command: kubectl -n mx-stack exec deploy/ledger -- cat /etc/ledger/mode
+        expect: '^audit$'
+        label: the ConfigMap is mounted as a file
+      - node: controlplane
+        command: kubectl -n mx-stack exec deploy/ledger -- printenv DB_PASSWORD
+        expect: '^hunter2$'
+        label: the Secret reaches the container as DB_PASSWORD
+      - node: controlplane
+        command: kubectl -n mx-stack get pvc ledger-data -o jsonpath={.status.phase}
+        expect: '^Bound$'
+        label: the claim is Bound
+      - node: controlplane
+        command: kubectl -n mx-stack get deploy ledger -o jsonpath={.spec.template.spec.volumes[*].persistentVolumeClaim.claimName}
+        expect: '^ledger-data$'
+        label: the Pod mounts the claim
+    hints:
+      - '`kubectl create configmap` and `kubectl create secret generic` build the two objects in one command each.'
+      - 'The claim stays Pending until a Pod uses it: the default class waits for the first consumer.'
+      - 'Generate the Deployment skeleton with `--dry-run=client -o yaml` and add the env, volumes and mounts.'
+    explain: Three small objects and one workload that ties them together. The ConfigMap becomes files, the Secret an environment variable, and the claim is bound only when the Pod is scheduled, so the Deployment is what makes the whole task pass.
+
+  - id: lab22
+    type: lab
+    level: 4
+    shape: build
+    concept: crd-rbac
+    read: Storage, workloads and cluster checklist
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      The CustomResourceDefinition `gadgets.mx.example.com` (kind `Gadget`, namespaced) exists. In namespace `mx-op` the ServiceAccount `gadget-bot` exists.
+
+      1. Create a Role `gadget-ops` in `mx-op` that lets the ServiceAccount `get`, `list`, `watch`, `create` and `update` Gadgets, and nothing else (no delete, no other resources). Bind it with a RoleBinding `gadget-ops`.
+      2. Prove it end to end: while impersonating the ServiceAccount (`--as`), create a Gadget named `probe` with `size: 1` in `mx-op`.
+    setup:
+      controlplane: |
+        fresh_ns mx-op
+        k apply -f - <<'EOF2'
+        apiVersion: apiextensions.k8s.io/v1
+        kind: CustomResourceDefinition
+        metadata:
+          name: gadgets.mx.example.com
+        spec:
+          group: mx.example.com
+          scope: Namespaced
+          names:
+            plural: gadgets
+            singular: gadget
+            kind: Gadget
+            shortNames: [gdg]
+          versions:
+          - name: v1
+            served: true
+            storage: true
+            schema:
+              openAPIV3Schema:
+                type: object
+                properties:
+                  spec:
+                    type: object
+                    properties:
+                      size:
+                        type: integer
+                      color:
+                        type: string
+        EOF2
+        k wait --for=condition=Established crd/gadgets.mx.example.com --timeout=30s
+        k -n mx-op create serviceaccount gadget-bot
+    solution:
+      controlplane:
+        - k -n mx-op create role gadget-ops --verb=get,list,watch,create,update --resource=gadgets.mx.example.com
+        - k -n mx-op create rolebinding gadget-ops --role=gadget-ops --serviceaccount=mx-op:gadget-bot
+        - |
+          k --as=system:serviceaccount:mx-op:gadget-bot -n mx-op apply -f - <<'EOF2'
+          apiVersion: mx.example.com/v1
+          kind: Gadget
+          metadata:
+            name: probe
+          spec:
+            size: 1
+          EOF2
+    checks:
+      - node: controlplane
+        command: kubectl -n mx-op get gadgets.mx.example.com probe -o jsonpath={.spec.size}
+        expect: '^1$'
+        label: the Gadget probe exists
+      - node: controlplane
+        command: kubectl auth can-i create gadgets.mx.example.com -n mx-op --as=system:serviceaccount:mx-op:gadget-bot
+        expect: '^yes$'
+        label: the bot can create Gadgets
+      - node: controlplane
+        command: kubectl auth can-i delete gadgets.mx.example.com -n mx-op --as=system:serviceaccount:mx-op:gadget-bot
+        expect: '^no$'
+        label: the bot cannot delete Gadgets
+      - node: controlplane
+        command: kubectl auth can-i list pods -n mx-op --as=system:serviceaccount:mx-op:gadget-bot
+        expect: '^no$'
+        label: the bot has no access to Pods
+    hints:
+      - 'A custom resource is addressed as `plural.group`: `gadgets.mx.example.com`.'
+      - '`kubectl create role --verb=... --resource=gadgets.mx.example.com` builds the rule with the right apiGroup.'
+      - '`kubectl --as=system:serviceaccount:NS:NAME` runs a command with that identity.'
+    explain: RBAC treats a custom resource like any other kind, but the rule needs its API group. Creating the Gadget as the ServiceAccount proves the Role and binding work, and `can-i` confirms that nothing beyond the task was granted.

@@ -1388,9 +1388,10 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      In namespace `scl-dyn`, create a PVC `data` requesting `1Gi` with access mode ReadWriteOnce and no class name, so that the default class provisions it.
-      Then create a Pod `writer` running `busybox:1.37` that mounts the claim at `/data` and runs `sh -c 'echo provisioned > /data/status; sleep 3600'`.
-      Wait until the Pod is Running and the claim is Bound.
+      In namespace `scl-dyn`:
+
+      1. Create a PVC `data` requesting `1Gi` with access mode ReadWriteOnce and no class name, so that the default class provisions it. Create a Pod `writer` running `busybox:1.37` that mounts the claim at `/data` and runs `sh -c 'echo provisioned > /data/status; sleep 3600'`. Wait until the Pod is Running.
+      2. Prove the volume outlives the Pod: delete `writer`, then create Pod `reader` (`busybox:1.37`) on the same claim, mounted at `/data`, running `sh -c 'cat /data/status; sleep 3600'`.
     setup:
       controlplane: |
         for s in $(kubectl get sc -o name); do [ "$s" = storageclass.storage.k8s.io/standard ] || kubectl annotate "$s" storageclass.kubernetes.io/is-default-class- >/dev/null || true; done
@@ -1398,65 +1399,88 @@ items:
         fresh_ns scl-dyn
     solution:
       controlplane:
-        - |
-          kubectl apply -n scl-dyn -f - <<'EOF2'
-          apiVersion: v1
-          kind: PersistentVolumeClaim
-          metadata:
-            name: data
-          spec:
-            accessModes: [ReadWriteOnce]
-            resources:
-              requests:
-                storage: 1Gi
-          ---
-          apiVersion: v1
-          kind: Pod
-          metadata:
-            name: writer
-          spec:
-            containers:
-            - name: writer
-              image: busybox:1.37
-              command: ["sh", "-c", "echo provisioned > /data/status; sleep 3600"]
-              volumeMounts:
-              - name: data
-                mountPath: /data
-            volumes:
+      - |
+        kubectl apply -n scl-dyn -f - <<'EOF2'
+        apiVersion: v1
+        kind: PersistentVolumeClaim
+        metadata:
+          name: data
+        spec:
+          accessModes: [ReadWriteOnce]
+          resources:
+            requests:
+              storage: 1Gi
+        ---
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: writer
+        spec:
+          containers:
+          - name: writer
+            image: busybox:1.37
+            command: ["sh", "-c", "echo provisioned > /data/status; sleep 3600"]
+            volumeMounts:
             - name: data
-              persistentVolumeClaim:
-                claimName: data
-          EOF2
-        - kubectl -n scl-dyn wait --for=condition=Ready pod/writer --timeout=180s
+              mountPath: /data
+          volumes:
+          - name: data
+            persistentVolumeClaim:
+              claimName: data
+        EOF2
+      - kubectl -n scl-dyn wait --for=condition=Ready pod/writer --timeout=180s
+      - kubectl -n scl-dyn delete pod writer --wait=true
+      - |
+        kubectl apply -n scl-dyn -f - <<'EOF2'
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: reader
+        spec:
+          containers:
+          - name: reader
+            image: busybox:1.37
+            command: ["sh", "-c", "cat /data/status; sleep 3600"]
+            volumeMounts:
+            - name: data
+              mountPath: /data
+          volumes:
+          - name: data
+            persistentVolumeClaim:
+              claimName: data
+        EOF2
+      - kubectl -n scl-dyn wait --for=condition=Ready pod/reader --timeout=120s
     checks:
-      - node: controlplane
-        command: kubectl -n scl-dyn get pvc data -o jsonpath={.status.phase}
-        expect: '^Bound$'
-        label: the claim is Bound
-      - node: controlplane
-        command: kubectl -n scl-dyn get pvc data -o jsonpath={.spec.storageClassName}
-        expect: '^standard$'
-        label: the default class was applied
-      - node: controlplane
-        command: kubectl -n scl-dyn exec writer -- cat /data/status
-        expect: '^provisioned$'
-        label: the Pod wrote to the provisioned volume
+    - node: controlplane
+      command: kubectl -n scl-dyn get pvc data -o jsonpath={.status.phase}
+      expect: ^Bound$
+      label: the claim is Bound
+    - node: controlplane
+      command: kubectl -n scl-dyn get pvc data -o jsonpath={.spec.storageClassName}
+      expect: ^standard$
+      label: the default class was applied
+    - node: controlplane
+      command: kubectl -n scl-dyn logs reader
+      expect: ^provisioned$
+      label: reader sees what writer stored
     hints:
-      - Leave `storageClassName` out entirely; the default is stamped in at creation.
-      - The claim stays Pending until the Pod exists, because the class waits for a consumer.
-    explain: A claim without a class gets the default class. Its WaitForFirstConsumer mode means the volume appears only once the Pod is scheduled.
+    - Leave `storageClassName` out entirely; the default is stamped in at creation.
+    - The claim stays Pending until the first Pod exists, because the class waits for a consumer.
+    - 'A claim is independent of the Pod: delete the Pod, keep the claim, mount it again.'
+    explain: A claim without a class gets the default class; WaitForFirstConsumer provisions only once a Pod is scheduled. The provisioned volume belongs to the claim, so a second Pod finds the data.
 
   - id: lab4
     type: lab
-    level: 3
-    shape: fix
+    level: 4
+    shape: diagnose
     concept: wffc-pending
     read: WaitForFirstConsumer and binding modes
     lab: cka-cluster
     start: controlplane
     prompt: |
-      In namespace `scl-wait` the PVC `claim` has been Pending for a while. Do not delete or edit it. Make it Bound by creating a Pod `consumer` (`busybox:1.37`, command `sleep 3600`) that mounts the claim at `/mnt/claim`.
-      Wait until the Pod is Running.
+      In namespace `scl-wait` the PVC `claim` has been Pending for a while and the Pod `consumer` that mounts it never starts. Do not delete or edit the claim.
+
+      Find out why the claim does not bind, fix it, and get `consumer` (`busybox:1.37`, command `sleep 3600`, claim mounted at `/mnt/claim`) Running. The claim must end up Bound.
     setup:
       controlplane: |
         fresh_ns scl-wait
@@ -1473,47 +1497,65 @@ items:
           resources:
             requests:
               storage: 1Gi
+        ---
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: consumer
+        spec:
+              containers:
+          - name: c
+            image: busybox:1.37
+            command: ["sleep", "3600"]
+            volumeMounts:
+            - name: vol
+              mountPath: /mnt/claim
+          volumes:
+          - name: vol
+            persistentVolumeClaim:
+              claimName: claims
         EOF2
     solution:
       controlplane:
-        - |
-          kubectl apply -n scl-wait -f - <<'EOF2'
-          apiVersion: v1
-          kind: Pod
-          metadata:
-            name: consumer
-          spec:
-            containers:
-            - name: c
-              image: busybox:1.37
-              command: ["sleep", "3600"]
-              volumeMounts:
-              - name: vol
-                mountPath: /mnt/claim
-            volumes:
+      - kubectl -n scl-wait delete pod consumer --wait=true
+      - |
+        kubectl apply -n scl-wait -f - <<'EOF2'
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: consumer
+        spec:
+          containers:
+          - name: c
+            image: busybox:1.37
+            command: ["sleep", "3600"]
+            volumeMounts:
             - name: vol
-              persistentVolumeClaim:
-                claimName: claim
-          EOF2
-        - kubectl -n scl-wait wait --for=condition=Ready pod/consumer --timeout=180s
+              mountPath: /mnt/claim
+          volumes:
+          - name: vol
+            persistentVolumeClaim:
+              claimName: claim
+        EOF2
+      - kubectl -n scl-wait wait --for=condition=Ready pod/consumer --timeout=180s
     checks:
-      - node: controlplane
-        command: kubectl -n scl-wait get pvc claim -o jsonpath={.status.phase}
-        expect: '^Bound$'
-        label: the claim is Bound
-      - node: controlplane
-        command: kubectl -n scl-wait get pod consumer -o jsonpath={.status.phase}
-        expect: '^Running$'
-        label: the Pod is Running
-      - node: controlplane
-        command: kubectl -n scl-wait get pvc claim -o jsonpath={.metadata.annotations.labpane/ticket}
-        expect: '^w1$'
-        label: the original claim was kept
+    - node: controlplane
+      command: kubectl -n scl-wait get pvc claim -o jsonpath={.status.phase}
+      expect: ^Bound$
+      label: the claim is Bound
+    - node: controlplane
+      command: kubectl -n scl-wait get pod consumer -o jsonpath={.status.phase}
+      expect: ^Running$
+      label: the Pod is Running
+    - node: controlplane
+      command: kubectl -n scl-wait get pvc claim -o jsonpath={.metadata.annotations.labpane/ticket}
+      expect: ^w1$
+      label: the original claim was kept
     hints:
-      - describe pvc shows the reason for Pending.
-      - The class waits for a Pod; give it one.
-    explain: Nothing was wrong with the claim. A WaitForFirstConsumer class provisions only once a Pod that mounts the claim is scheduled.
-
+    - describe pvc shows the reason for Pending; then describe the Pod and compare the claim name it asks for with `kubectl get pvc`.
+    - The Pod names a claim that does not exist, so it never counts as a consumer of `claim`.
+    - 'The volume list of a live Pod cannot be edited: recreate `consumer` with the right claimName.'
+    explain: The Pod referenced a claim name that does not exist, so nothing consumed the real claim and a WaitForFirstConsumer class had nothing to wait for. Recreating the Pod with the right claimName gave the scheduler a consumer, and the volume was provisioned.
   - id: lab6
     type: lab
     level: 3
@@ -2459,3 +2501,138 @@ items:
       - A claim in use is protected from deletion; stop the Pods that use it first.
     explain: Moving to another class means a new claim. Scale to zero so the claim is free, delete it, recreate it with the new class and scale back up. The old data stays behind with the old volume.
 
+  # ---------------- Round 3: combined labs ----------------
+  - id: lab16
+    type: lab
+    level: 4
+    shape: build
+    concept: rbac-storageclass
+    read: Anatomy of a StorageClass
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      A storage bot must manage StorageClasses without any other power. Its identity is the ServiceAccount `sc-bot` in namespace `scl-rbac` (it does not exist yet).
+
+      1. Create the ServiceAccount, a ClusterRole `scl-class-admin` and a ClusterRoleBinding so that `sc-bot` can get, list, create and patch StorageClasses, and nothing else (no delete, no access to PersistentVolumes).
+      2. Acting as that ServiceAccount (`--as system:serviceaccount:scl-rbac:sc-bot`), create the StorageClass `scl-bot-made` with provisioner `rancher.io/local-path` and binding mode `WaitForFirstConsumer`.
+    setup:
+      controlplane: |
+        fresh_ns scl-rbac
+        kubectl delete sc scl-bot-made --ignore-not-found
+        kubectl delete clusterrolebinding scl-class-admin --ignore-not-found
+        kubectl delete clusterrole scl-class-admin --ignore-not-found
+    solution:
+      controlplane:
+      - |
+        k -n scl-rbac create serviceaccount sc-bot
+        k create clusterrole scl-class-admin --verb=get,list,create,patch --resource=storageclasses
+        k create clusterrolebinding scl-class-admin --clusterrole=scl-class-admin --serviceaccount=scl-rbac:sc-bot
+        wait_for 30 kubectl auth can-i create storageclasses --as system:serviceaccount:scl-rbac:sc-bot
+        k --as system:serviceaccount:scl-rbac:sc-bot apply -f - <<'EOF'
+        apiVersion: storage.k8s.io/v1
+        kind: StorageClass
+        metadata:
+          name: scl-bot-made
+        provisioner: rancher.io/local-path
+        volumeBindingMode: WaitForFirstConsumer
+        EOF
+    checks:
+    - node: controlplane
+      command: kubectl auth can-i create storageclasses --as system:serviceaccount:scl-rbac:sc-bot
+      expect: ^yes$
+      label: sc-bot can create StorageClasses
+    - node: controlplane
+      command: kubectl auth can-i delete storageclasses --as system:serviceaccount:scl-rbac:sc-bot
+      expect: ^no$
+      label: sc-bot cannot delete StorageClasses
+    - node: controlplane
+      command: kubectl auth can-i list persistentvolumes --as system:serviceaccount:scl-rbac:sc-bot
+      expect: ^no$
+      label: sc-bot has no access to PersistentVolumes
+    - node: controlplane
+      command: kubectl get sc scl-bot-made -o jsonpath='{.provisioner} {.volumeBindingMode}'
+      expect: ^rancher\.io/local-path WaitForFirstConsumer$
+      label: the class was created with the right settings
+    hints:
+    - A StorageClass is cluster-scoped, so the permission needs a ClusterRole and a ClusterRoleBinding.
+    - '`kubectl create clusterrole NAME --verb=... --resource=storageclasses`; the group is storage.k8s.io.'
+    - Check with `kubectl auth can-i ... --as system:serviceaccount:scl-rbac:sc-bot` before and after.
+    explain: 'Cluster-scoped objects need cluster-wide RBAC: a ClusterRole bound with a ClusterRoleBinding. can-i with --as shows both what the bot may do and what it may not.'
+
+  - id: lab17
+    type: lab
+    level: 4
+    shape: build
+    concept: pinned-claim
+    read: WaitForFirstConsumer and binding modes
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `scl-pin`, PVC `pinned` (1Gi, `ReadWriteOnce`, class `standard`) is Pending. The data must live on the node `cka-worker`.
+
+      1. Create Job `loader` (`busybox:1.37`, restart policy `Never`) that mounts the claim at `/load` and runs `sh -c 'echo loaded > /load/ok'`. Pin the Job's Pods to `cka-worker` with a `nodeSelector` on the node's hostname label (do not use `nodeName`, it would stop the volume from being provisioned).
+      2. When the Job has completed, write the name of the node recorded in the PV's node affinity to `/opt/answers/scl-pin-node.txt`.
+    setup:
+      controlplane: |
+        fresh_ns scl-pin
+        rm -f /opt/answers/scl-pin-node.txt
+        kubectl apply -n scl-pin -f - <<'EOF2'
+        apiVersion: v1
+        kind: PersistentVolumeClaim
+        metadata:
+          name: pinned
+        spec:
+          storageClassName: standard
+          accessModes: [ReadWriteOnce]
+          resources:
+            requests:
+              storage: 1Gi
+        EOF2
+    solution:
+      controlplane:
+      - |
+        kubectl apply -n scl-pin -f - <<'EOF2'
+        apiVersion: batch/v1
+        kind: Job
+        metadata:
+          name: loader
+        spec:
+          template:
+            spec:
+              restartPolicy: Never
+              nodeSelector:
+                kubernetes.io/hostname: cka-worker
+              containers:
+              - name: main
+                image: busybox:1.37
+                command: ["sh", "-c", "echo loaded > /load/ok"]
+                volumeMounts:
+                - {name: vol, mountPath: /load}
+              volumes:
+              - name: vol
+                persistentVolumeClaim: {claimName: pinned}
+        EOF2
+      - kubectl -n scl-pin wait --for=condition=complete job/loader --timeout=150s
+      - PV=$(kubectl -n scl-pin get pvc pinned -o jsonpath={.spec.volumeName}); kubectl get pv "$PV" -o jsonpath='{.spec.nodeAffinity.required.nodeSelectorTerms[0].matchExpressions[0].values[0]}' > /opt/answers/scl-pin-node.txt
+    checks:
+    - node: controlplane
+      command: kubectl -n scl-pin get job loader -o jsonpath={.status.succeeded}
+      expect: ^1$
+      label: the Job completed
+    - node: controlplane
+      command: kubectl -n scl-pin get job loader -o jsonpath={.spec.template.spec.nodeSelector}
+      expect: kubernetes\.io/hostname
+      label: the Job is pinned with a nodeSelector on the hostname label
+    - node: controlplane
+      command: kubectl -n scl-pin get pvc pinned -o jsonpath={.status.phase}
+      expect: ^Bound$
+      label: the claim is Bound
+    - node: controlplane
+      command: cat /opt/answers/scl-pin-node.txt
+      expect: ^cka-worker\s*$
+      label: the file names the node that holds the volume
+    hints:
+    - The claim stays Pending until a Pod using it is scheduled; the Job's Pod is that consumer.
+    - '`nodeSelector` goes in the Pod template: `kubernetes.io/hostname: cka-worker`.'
+    - The provisioner records the node in the PV's `spec.nodeAffinity`; read it with jsonpath.
+    explain: With WaitForFirstConsumer the scheduler picks the node first and the provisioner creates the volume there, recording the node in the PV's nodeAffinity. A nodeSelector steers the scheduler without bypassing it.

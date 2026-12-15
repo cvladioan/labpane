@@ -1285,17 +1285,23 @@ items:
 
   - id: lab5
     type: lab
-    level: 2
+    level: 3
     shape: build
     concept: api-resources
     read: CustomResourceDefinitions
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Several CRDs were installed by different teams. Write the plural resource names of all resources in the API group `lab5.c03.example.com` to `/opt/answers/lab5-resources.txt`, one per line (no group suffix, nothing from other groups).
+      Several CRDs were installed by different teams. The kinds of the API group `lab5.c03.example.com` are cluster-scoped.
+
+      1. Write the plural resource names of all resources in that group to `/opt/answers/lab5-resources.txt`, one per line (no group suffix, nothing from other groups).
+      2. Create a `Zone` named `z-north` (any spec).
+      3. The user `jane` must be able to `get` and `list` zones, and nothing else in that group. Use the ClusterRole and ClusterRoleBinding both named `c03-lab5-zone-viewer`.
     setup:
       controlplane: |
         rm -f /opt/answers/lab5-resources.txt
+        k delete clusterrolebinding c03-lab5-zone-viewer --ignore-not-found
+        k delete clusterrole c03-lab5-zone-viewer --ignore-not-found
         for r in racks rigs zones; do k delete crd $r.lab5.c03.example.com --ignore-not-found; done
         k delete crd beacons.other5.c03.example.com --ignore-not-found
         mk() {
@@ -1328,6 +1334,15 @@ items:
       controlplane:
         - wait_for 30 k api-resources --api-group=lab5.c03.example.com --no-headers
         - k api-resources --api-group=lab5.c03.example.com --no-headers | awk '{print $1}' | sort > /opt/answers/lab5-resources.txt
+        - |
+          k apply -f - <<'CR'
+          apiVersion: lab5.c03.example.com/v1
+          kind: Zone
+          metadata:
+            name: z-north
+          CR
+        - k create clusterrole c03-lab5-zone-viewer --verb=get,list --resource=zones.lab5.c03.example.com
+        - k create clusterrolebinding c03-lab5-zone-viewer --clusterrole=c03-lab5-zone-viewer --user=jane
     checks:
       - node: controlplane
         command: cat /opt/answers/lab5-resources.txt
@@ -1339,19 +1354,31 @@ items:
         absent: true
         label: no foreign resource and no group suffix
       - node: controlplane
-        command: wc -l /opt/answers/lab5-resources.txt
-        expect: '^[23] '
-        label: exactly three lines
+        command: kubectl get zones.lab5.c03.example.com z-north -o name
+        expect: 'z-north'
+        label: the Zone z-north exists
+      - node: controlplane
+        command: kubectl auth can-i list zones.lab5.c03.example.com --as jane
+        expect: '^yes$'
+        label: jane can list zones
+      - node: controlplane
+        command: kubectl auth can-i delete zones.lab5.c03.example.com --as jane
+        expect: '^no$'
+        label: jane cannot delete zones
+      - node: controlplane
+        command: kubectl auth can-i list racks.lab5.c03.example.com --as jane
+        expect: '^no$'
+        label: jane cannot list racks
     hints:
-      - kubectl api-resources can filter by API group.
-      - The first column of api-resources is the plural name.
-      - Plurals only; strip the group.
-    explain: kubectl api-resources --api-group lists every kind a group serves, built-in or custom. The NAME column is the plural.
+      - '`kubectl api-resources --api-group=GROUP` lists the kinds of one group; the NAME column is the plural.'
+      - RBAC rules for custom resources use the group and the plural name; cluster-scoped kinds need a ClusterRole.
+      - 'Test with `kubectl auth can-i VERB RESOURCE.GROUP --as jane`.'
+    explain: A CRD adds an API group that RBAC can address like any built-in one. Cluster-scoped custom resources are granted through a ClusterRole, limited to the plural and group named in the rule.
 
   - id: lab6
     type: lab
-    level: 3
-    shape: build
+    level: 4
+    shape: fix
     concept: crd-validation
     read: Custom resources and operators
     lab: cka-cluster
@@ -1361,6 +1388,7 @@ items:
 
       1. Write the allowed values, one per line, in the order the schema lists them, to `/opt/answers/lab6-priorities.txt`.
       2. In namespace `c03-lab6` create a Ticket `printer-jam` with `summary: Printer on floor 2 jams` and the highest of those priorities.
+      3. The file `/root/lab6/scanner.yaml` should create the Ticket `scanner-down` but the API server rejects it. Fix the file (not the CRD) so that it applies, keeping its summary, and apply it.
     setup:
       controlplane: |
         rm -f /opt/answers/lab6-priorities.txt
@@ -1394,6 +1422,17 @@ items:
         CRD
         k wait --for=condition=Established crd/tickets.lab6.c03.example.com --timeout=60s
         wait_for 30 k -n c03-lab6 get tickets.lab6.c03.example.com
+        mkdir -p /root/lab6
+        cat > /root/lab6/scanner.yaml <<'EOF'
+        apiVersion: lab6.c03.example.com/v1
+        kind: Ticket
+        metadata:
+          name: scanner-down
+          namespace: c03-lab6
+        spec:
+          summary: Scanner offline since Monday
+          priority: critical
+        EOF
     solution:
       controlplane:
         - k get crd tickets.lab6.c03.example.com -o jsonpath='{.spec.versions[0].schema.openAPIV3Schema.properties.spec.properties.priority.enum[*]}' | tr ' ' '\n' > /opt/answers/lab6-priorities.txt
@@ -1408,6 +1447,8 @@ items:
             summary: Printer on floor 2 jams
             priority: urgent
           CR
+        - "sed -i 's/priority: critical/priority: urgent/' /root/lab6/scanner.yaml"
+        - k apply -f /root/lab6/scanner.yaml
     checks:
       - node: controlplane
         command: cat /opt/answers/lab6-priorities.txt
@@ -1421,11 +1462,19 @@ items:
         command: kubectl -n c03-lab6 get tickets.lab6.c03.example.com printer-jam -o jsonpath={.spec.priority}
         expect: '^urgent$'
         label: the Ticket has the highest priority
+      - node: controlplane
+        command: kubectl -n c03-lab6 get tickets.lab6.c03.example.com scanner-down -o jsonpath={.spec.priority}/{.spec.summary}
+        expect: '^(low|normal|urgent)/Scanner offline since Monday$'
+        label: scanner-down exists with an allowed priority and its summary
+      - node: controlplane
+        command: kubectl get crd tickets.lab6.c03.example.com -o jsonpath={.spec.versions[0].schema.openAPIV3Schema.properties.spec.properties.priority.enum[*]}
+        expect: '^low normal urgent$'
+        label: the CRD schema was not changed
     hints:
-      - The enum is part of the schema inside the CRD, not of the Ticket.
-      - kubectl get crd NAME -o yaml and look under properties.spec.properties.priority.
-      - The values are written in order low, normal and one more.
-    explain: Allowed values live in the CRD schema. Reading it from the CRD is the way to learn what a custom resource accepts.
+      - The allowed values are the `enum` under the `priority` property of the CRD schema.
+      - The error message of `kubectl apply` names the field and lists the supported values.
+      - Change the value in the file, not the schema, then apply the file again.
+    explain: The schema in the CRD is the contract for every object of the kind. Reading it tells you what is accepted, and a rejected manifest is fixed in the manifest, not by loosening the CRD.
 
   - id: lab7
     type: lab
@@ -1753,26 +1802,62 @@ items:
 
   - id: lab10
     type: lab
-    level: 2
+    level: 3
     shape: build
     concept: csi-inspect
     read: 'CSI: storage drivers'
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Write two lines to `/opt/answers/lab10-storage.txt`:
+      1. Write two lines to `/opt/answers/lab10-storage.txt`:
 
       ```
       csidrivers=<number of CSIDriver objects in the cluster>
       provisioner=<provisioner of the default StorageClass>
       ```
+
+      2. In namespace `c03-lab10` create a 1Gi ReadWriteOnce PVC `data` on the default StorageClass and a Pod `writer` (`busybox:1.37`) that mounts it at `/data` and runs `sh -c 'echo ready > /data/state; sleep 3600'`.
+      3. Wait until `writer` is Running and the claim is Bound.
     setup:
       controlplane: |
         rm -f /opt/answers/lab10-storage.txt
+        fresh_ns c03-lab10
     solution:
       controlplane:
         - echo "csidrivers=$(k get csidrivers --no-headers 2>/dev/null | wc -l)" > /opt/answers/lab10-storage.txt
         - echo "provisioner=$(k get sc standard -o jsonpath='{.provisioner}')" >> /opt/answers/lab10-storage.txt
+        - |
+          k apply -f - <<'YAML'
+          apiVersion: v1
+          kind: PersistentVolumeClaim
+          metadata:
+            name: data
+            namespace: c03-lab10
+          spec:
+            accessModes: [ReadWriteOnce]
+            resources:
+              requests:
+                storage: 1Gi
+          ---
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: writer
+            namespace: c03-lab10
+          spec:
+            containers:
+            - name: w
+              image: busybox:1.37
+              command: ["sh", "-c", "echo ready > /data/state; sleep 3600"]
+              volumeMounts:
+              - name: d
+                mountPath: /data
+            volumes:
+            - name: d
+              persistentVolumeClaim:
+                claimName: data
+          YAML
+        - k -n c03-lab10 wait --for=condition=Ready pod/writer --timeout=90s
     checks:
       - node: controlplane
         command: grep -x csidrivers=.* /opt/answers/lab10-storage.txt
@@ -1782,11 +1867,19 @@ items:
         command: grep -x provisioner=.* /opt/answers/lab10-storage.txt
         expect: '^provisioner=rancher\.io/local-path$'
         label: the default provisioner is right
+      - node: controlplane
+        command: kubectl -n c03-lab10 get pvc data -o jsonpath={.status.phase}/{.spec.resources.requests.storage}
+        expect: '^Bound/1Gi$'
+        label: the claim is Bound with 1Gi
+      - node: controlplane
+        command: kubectl -n c03-lab10 exec writer -- cat /data/state
+        expect: '^ready$'
+        label: the Pod wrote to the volume
     hints:
-      - kubectl get csidrivers lists the CSIDriver objects (it may be empty).
-      - The default StorageClass is marked (default) in kubectl get sc.
-      - The provisioner is a field of the StorageClass.
-    explain: The default class uses the external local-path provisioner, which is not a CSI driver, so the CSIDriver list is empty.
+      - The default class is the one with the `(default)` mark in `kubectl get sc`.
+      - The class uses WaitForFirstConsumer, so the claim stays Pending until the Pod exists.
+      - Leave `storageClassName` out of the claim to get the default class.
+    explain: The default class uses the external local-path provisioner, which is not a CSI driver, so the CSIDriver list is empty. Its WaitForFirstConsumer mode binds the claim only when the Pod is scheduled.
 
   - id: lab11
     type: lab
@@ -2743,3 +2836,206 @@ items:
       - runtimeClassName
       - spec.runtimeClassName
     explain: '`spec.runtimeClassName` references the RuntimeClass by name; the RuntimeClass maps it to a handler on the node.'
+
+  - id: lab19
+    type: lab
+    level: 4
+    shape: build
+    concept: cr-rbac-serviceaccount
+    read: Custom resources and operators
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      The CRD `backups.lab19.c03.example.com` (kind `Backup`, namespaced) exists, and namespace `c03-lab19` has a ServiceAccount `backup-bot`.
+
+      1. Create a Backup `weekly` in `c03-lab19` with `spec.target: orders-db` and `spec.keepDays: 30`.
+      2. Let `backup-bot` get, list and create Backups in `c03-lab19` only, using a Role and a RoleBinding both named `backup-writer`. It must not be able to delete Backups, and it must not see Backups in other namespaces.
+    setup:
+      controlplane: |
+        fresh_ns c03-lab19
+        k delete crd backups.lab19.c03.example.com --ignore-not-found
+        k apply -f - <<'CRD'
+        apiVersion: apiextensions.k8s.io/v1
+        kind: CustomResourceDefinition
+        metadata:
+          name: backups.lab19.c03.example.com
+        spec:
+          group: lab19.c03.example.com
+          scope: Namespaced
+          names: {plural: backups, singular: backup, kind: Backup}
+          versions:
+          - name: v1
+            served: true
+            storage: true
+            schema:
+              openAPIV3Schema:
+                type: object
+                properties:
+                  spec:
+                    type: object
+                    required: [target, keepDays]
+                    properties:
+                      target: {type: string}
+                      keepDays: {type: integer, minimum: 1, maximum: 365}
+        CRD
+        k wait --for=condition=Established crd/backups.lab19.c03.example.com --timeout=60s
+        wait_for 30 k -n c03-lab19 get backups.lab19.c03.example.com
+        k -n c03-lab19 create serviceaccount backup-bot
+    solution:
+      controlplane:
+        - |
+          k apply -f - <<'CR'
+          apiVersion: lab19.c03.example.com/v1
+          kind: Backup
+          metadata:
+            name: weekly
+            namespace: c03-lab19
+          spec:
+            target: orders-db
+            keepDays: 30
+          CR
+        - k -n c03-lab19 create role backup-writer --verb=get,list,create --resource=backups.lab19.c03.example.com
+        - k -n c03-lab19 create rolebinding backup-writer --role=backup-writer --serviceaccount=c03-lab19:backup-bot
+    checks:
+      - node: controlplane
+        command: kubectl -n c03-lab19 get backups.lab19.c03.example.com weekly -o jsonpath={.spec.target}/{.spec.keepDays}
+        expect: '^orders-db/30$'
+        label: the Backup weekly exists with its fields
+      - node: controlplane
+        command: kubectl auth can-i list backups.lab19.c03.example.com -n c03-lab19 --as system:serviceaccount:c03-lab19:backup-bot
+        expect: '^yes$'
+        label: backup-bot can list Backups in its namespace
+      - node: controlplane
+        command: kubectl auth can-i create backups.lab19.c03.example.com -n c03-lab19 --as system:serviceaccount:c03-lab19:backup-bot
+        expect: '^yes$'
+        label: backup-bot can create Backups
+      - node: controlplane
+        command: kubectl auth can-i delete backups.lab19.c03.example.com -n c03-lab19 --as system:serviceaccount:c03-lab19:backup-bot
+        expect: '^no$'
+        label: backup-bot cannot delete Backups
+      - node: controlplane
+        command: kubectl auth can-i list backups.lab19.c03.example.com -n default --as system:serviceaccount:c03-lab19:backup-bot
+        expect: '^no$'
+        label: backup-bot cannot list Backups in another namespace
+    hints:
+      - RBAC rules for a custom resource name its API group and its plural resource name.
+      - '`kubectl create role --resource=PLURAL.GROUP --verb=...` builds the rule in one line.'
+      - 'Check each outcome with `kubectl auth can-i VERB RESOURCE.GROUP -n NS --as system:serviceaccount:NS:NAME`.'
+    explain: A custom resource is addressed in RBAC exactly like a built-in one, by group and plural. A namespaced Role plus RoleBinding keeps the grant inside the namespace, and `can-i` proves both what is allowed and what is not.
+
+  - id: lab20
+    type: lab
+    level: 4
+    shape: build
+    concept: crd-admission-policy
+    read: Installing operators and admission control
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      The CRD `backups.lab20.c03.example.com` (kind `Backup`, namespaced, `spec.keepDays` is an integer) exists. Namespace `c03-lab20` carries the label `c03lab20=guarded`.
+
+      1. Create a ValidatingAdmissionPolicy `c03-lab20-keep-cap` that matches Backups of that group (`v1`, CREATE and UPDATE) and rejects those with `keepDays` above 60, with the message `keepDays must not exceed 60`.
+      2. Bind it with a ValidatingAdmissionPolicyBinding `c03-lab20-keep-cap-binding` using the action `Deny`, only in namespaces labelled `c03lab20=guarded`.
+      3. Then create a Backup `nightly` in `c03-lab20` with `target: orders-db` and `keepDays: 14`, which the policy must allow.
+    setup:
+      controlplane: |
+        k delete validatingadmissionpolicybinding c03-lab20-keep-cap-binding --ignore-not-found
+        k delete validatingadmissionpolicy c03-lab20-keep-cap --ignore-not-found
+        fresh_ns c03-lab20
+        k label ns c03-lab20 c03lab20=guarded --overwrite
+        k delete crd backups.lab20.c03.example.com --ignore-not-found
+        k apply -f - <<'CRD'
+        apiVersion: apiextensions.k8s.io/v1
+        kind: CustomResourceDefinition
+        metadata:
+          name: backups.lab20.c03.example.com
+        spec:
+          group: lab20.c03.example.com
+          scope: Namespaced
+          names: {plural: backups, singular: backup, kind: Backup}
+          versions:
+          - name: v1
+            served: true
+            storage: true
+            schema:
+              openAPIV3Schema:
+                type: object
+                properties:
+                  spec:
+                    type: object
+                    required: [target, keepDays]
+                    properties:
+                      target: {type: string}
+                      keepDays: {type: integer, minimum: 1, maximum: 365}
+        CRD
+        k wait --for=condition=Established crd/backups.lab20.c03.example.com --timeout=60s
+        wait_for 30 k -n c03-lab20 get backups.lab20.c03.example.com
+    solution:
+      controlplane:
+        - |
+          k apply -f - <<'YAML'
+          apiVersion: admissionregistration.k8s.io/v1
+          kind: ValidatingAdmissionPolicy
+          metadata:
+            name: c03-lab20-keep-cap
+          spec:
+            failurePolicy: Fail
+            matchConstraints:
+              resourceRules:
+              - apiGroups: [lab20.c03.example.com]
+                apiVersions: [v1]
+                operations: [CREATE, UPDATE]
+                resources: [backups]
+            validations:
+            - expression: "object.spec.keepDays <= 60"
+              message: "keepDays must not exceed 60"
+          ---
+          apiVersion: admissionregistration.k8s.io/v1
+          kind: ValidatingAdmissionPolicyBinding
+          metadata:
+            name: c03-lab20-keep-cap-binding
+          spec:
+            policyName: c03-lab20-keep-cap
+            validationActions: [Deny]
+            matchResources:
+              namespaceSelector:
+                matchLabels:
+                  c03lab20: guarded
+          YAML
+        - |
+          k apply -f - <<'CR'
+          apiVersion: lab20.c03.example.com/v1
+          kind: Backup
+          metadata:
+            name: nightly
+            namespace: c03-lab20
+          spec:
+            target: orders-db
+            keepDays: 14
+          CR
+    checks:
+      - node: controlplane
+        command: kubectl get validatingadmissionpolicy c03-lab20-keep-cap -o jsonpath={.spec.validations[0].expression}
+        expect: 'keepDays\s*(<=\s*60|<\s*61)|(60\s*>=|61\s*>)\s*object\.spec\.keepDays'
+        label: the policy caps keepDays at 60
+      - node: controlplane
+        command: kubectl get validatingadmissionpolicy c03-lab20-keep-cap -o jsonpath={.spec.matchConstraints.resourceRules[*].resources[*]}
+        expect: 'backups'
+        label: the policy matches Backups
+      - node: controlplane
+        command: kubectl get validatingadmissionpolicy c03-lab20-keep-cap -o jsonpath={.spec.validations[0].message}
+        expect: '^keepDays must not exceed 60$'
+        label: the rejection message is set
+      - node: controlplane
+        command: kubectl get validatingadmissionpolicybinding c03-lab20-keep-cap-binding -o jsonpath={.spec.policyName}-{.spec.validationActions[*]}-{.spec.matchResources.namespaceSelector.matchLabels.c03lab20}
+        expect: '^c03-lab20-keep-cap-Deny-guarded$'
+        label: the binding denies through the policy in guarded namespaces
+      - node: controlplane
+        command: kubectl -n c03-lab20 get backups.lab20.c03.example.com nightly -o jsonpath={.spec.keepDays}
+        expect: '^14$'
+        label: the Backup nightly exists with keepDays 14
+    hints:
+      - 'The policy `matchConstraints` use the CRD group and the plural resource name, just like built-in kinds.'
+      - 'A CEL expression reads the object as `object.spec.keepDays`.'
+      - A policy without a binding does nothing, and the binding needs `validationActions` plus a namespace selector.
+    explain: ValidatingAdmissionPolicy works on custom resources the same way as on built-in ones, because the API server knows their schema from the CRD. Policy plus binding enforce the cap, and a normal object still passes.

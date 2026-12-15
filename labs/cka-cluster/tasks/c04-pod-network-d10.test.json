@@ -1,0 +1,38 @@
+{
+ "id": "c04-pod-network-d10",
+ "source": "items/c04-pod-network.yaml d10",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n net-cfg exec portal-probe -- wget -qO- -T 3 http://portal",
+   "expect": "portal-8081",
+   "label": "the Service answers with the configured text"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n net-cfg get deploy portal -o jsonpath={.spec.template.spec.volumes[*].configMap.name}",
+   "expect": "portal-conf",
+   "label": "the Deployment mounts the ConfigMap"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n net-cfg get svc portal -o jsonpath={.spec.ports[0].targetPort}-{.metadata.annotations.ticket}",
+   "expect": "^8081-t-7688$",
+   "label": "the Service was left unchanged"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n net-cfg get deploy portal -o jsonpath={.status.readyReplicas}",
+   "expect": "^2$",
+   "label": "both replicas are Ready"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n net-cfg apply -f - <<'YAML'\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: portal-conf\ndata:\n  default.conf: |\n    server {\n      listen 8081;\n      location / {\n        default_type text/plain;\n        return 200 \"portal-8081\\n\";\n      }\n    }\nYAML\n",
+   "k -n net-cfg patch deploy portal -p '{\"spec\":{\"template\":{\"spec\":{\"volumes\":[{\"name\":\"conf\",\"configMap\":{\"name\":\"portal-conf\"}}],\"containers\":[{\"name\":\"portal\",\"volumeMounts\":[{\"name\":\"conf\",\"mountPath\":\"/etc/nginx/conf.d\"}]}]}}}}'",
+   "k -n net-cfg rollout status deploy/portal --timeout=120s",
+   "wait_for 30 k -n net-cfg exec portal-probe -- wget -qO- -T 3 http://portal"
+  ]
+ }
+}

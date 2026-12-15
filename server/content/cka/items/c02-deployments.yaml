@@ -826,15 +826,19 @@ items:
 
   - id: l2
     type: lab
-    level: 2
+    level: 3
     shape: build
     concept: scale
     read: Creating and scaling
     lab: cka-cluster
     start: controlplane
     prompt: |
-      In namespace `retail`, Deployment `cart` runs 2 replicas. Black Friday is coming: scale it to 5 replicas
-      and wait until all 5 are Ready. Do not change the Pod template.
+      In namespace `retail`, Deployment `cart` runs 2 replicas and has no Service yet. Black Friday is coming:
+
+      1. Scale `cart` to 5 replicas and wait until all 5 are Ready. Do not change the Pod template.
+      2. Create a ClusterIP Service `cart` on port 80 that reaches the container port 80 of those Pods.
+      3. Count the addresses listed in the EndpointSlice(s) of Service `cart` and write only that number
+         into `/opt/answers/cart-endpoints.txt` on the controlplane.
     setup:
       controlplane: |
         fresh_ns retail
@@ -844,23 +848,31 @@ items:
       controlplane:
         - k -n retail scale deploy cart --replicas=5
         - k -n retail rollout status deploy/cart --timeout=90s
+        - k -n retail expose deploy cart --port=80 --target-port=80
+        - wait_for 60 bash -c '[ "$(kubectl -n retail get endpointslices -l kubernetes.io/service-name=cart -o jsonpath={.items[*].endpoints[*].addresses[0]} | wc -w)" = 5 ]'
+        - k -n retail get endpointslices -l kubernetes.io/service-name=cart -o jsonpath='{.items[*].endpoints[*].addresses[0]}' | wc -w > /opt/answers/cart-endpoints.txt
     checks:
       - node: controlplane
-        command: kubectl -n retail get deploy cart -o jsonpath={.spec.replicas}
-        expect: '^5$'
-        label: cart is set to 5 replicas
+        command: kubectl -n retail get deploy cart -o jsonpath='{.status.readyReplicas} {.metadata.annotations.deployment\.kubernetes\.io/revision}'
+        expect: '^5 1$'
+        label: 5 Pods Ready and no new revision was created
       - node: controlplane
-        command: kubectl -n retail get deploy cart -o jsonpath={.status.readyReplicas}
-        expect: '^5$'
-        label: 5 Pods are Ready
+        command: kubectl -n retail get endpointslices -l kubernetes.io/service-name=cart -o jsonpath='{.items[*].endpoints[*].addresses[0]}'
+        expect: '^(\S+ ){4}\S+$'
+        label: Service cart has 5 endpoint addresses
       - node: controlplane
-        command: kubectl -n retail get deploy cart -o jsonpath='{.metadata.annotations.deployment\.kubernetes\.io/revision}'
-        expect: '^1$'
-        label: no new revision was created
+        command: kubectl -n retail exec deploy/cart -- wget -qO- -T 3 http://cart
+        expect: 'Welcome to nginx'
+        label: the Service answers from inside the namespace
+      - node: controlplane
+        command: cat /opt/answers/cart-endpoints.txt
+        expect: '^\s*5\s*$'
+        label: the answer file holds 5
     hints:
-      - '`kubectl scale` is the imperative way.'
-      - Scaling never needs a template edit.
-    explain: Scaling changes only the replica count, so the revision stays at 1.
+      - '`kubectl scale` changes the replica count; `kubectl expose deploy` builds the Service from the Pod selector.'
+      - Endpoints are published as EndpointSlices labeled `kubernetes.io/service-name=<service>`.
+      - Wait for the new Pods to be Ready before counting; only Ready Pods get an address in the slice.
+    explain: Scaling changes only the replica count (revision stays 1). The Service gets its backends from EndpointSlices, so counting addresses there proves all five new Pods are serving.
 
   - id: l3
     type: lab
@@ -871,30 +883,42 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Deployment `catalog` in namespace `store` runs 4 replicas with the default strategy. Change its
-      strategy so that future rollouts may create up to 2 extra Pods and never take a Pod below the desired
-      count. Do not change the image and do not start a rollout.
+      Deployment `catalog` in namespace `store` runs 4 replicas of `nginx:1.27-alpine` with the default strategy
+      and is reached through the Service `catalog`. Release `nginx:1.28-alpine` with a strategy that may create
+      up to 2 extra Pods and never takes a Pod below the desired count. Set the strategy first, then change the
+      image, and wait until the rollout is complete. The Service must keep answering.
     setup:
       controlplane: |
         fresh_ns store
         k -n store create deployment catalog --image=nginx:1.27-alpine --replicas=4
+        k -n store expose deploy catalog --port=80
         wait_rollout store deploy/catalog
     solution:
       controlplane:
         - k -n store patch deploy catalog -p '{"spec":{"strategy":{"rollingUpdate":{"maxSurge":2,"maxUnavailable":0}}}}'
+        - k -n store set image deploy/catalog nginx=nginx:1.28-alpine
+        - k -n store rollout status deploy/catalog --timeout=120s
     checks:
       - node: controlplane
         command: kubectl -n store get deploy catalog -o jsonpath='{.spec.strategy.rollingUpdate.maxSurge} {.spec.strategy.rollingUpdate.maxUnavailable}'
         expect: '^(2|50%) (0|0%)$'
         label: maxSurge is 2 (or 50%) and maxUnavailable is 0
       - node: controlplane
+        command: kubectl -n store get deploy catalog -o jsonpath='{.spec.template.spec.containers[0].image} {.status.updatedReplicas} {.status.readyReplicas}'
+        expect: '^nginx:1\.28-alpine 4 4$'
+        label: all 4 Pods run nginx:1.28-alpine and are Ready
+      - node: controlplane
         command: kubectl -n store get deploy catalog -o jsonpath='{.metadata.annotations.deployment\.kubernetes\.io/revision}'
-        expect: '^1$'
-        label: still on revision 1, nothing rolled out
+        expect: '^2$'
+        label: exactly one rollout happened (revision 2)
+      - node: controlplane
+        command: kubectl -n store exec deploy/catalog -- wget -qO- -T 3 http://catalog
+        expect: 'Welcome to nginx'
+        label: the Service still answers
     hints:
-      - The knobs sit under `spec.strategy.rollingUpdate`.
-      - A merge patch is the quickest non-interactive edit.
-    explain: Surge 2 with unavailable 0 keeps full capacity during an update. Changing only the strategy creates no revision.
+      - The knobs sit under `spec.strategy.rollingUpdate`; a merge patch is the quickest non-interactive edit.
+      - 'The container is named `nginx` (the default for `create deployment`), so `set image deploy/catalog nginx=...` works.'
+    explain: Surge 2 with unavailable 0 keeps full capacity during the update. Setting the strategy before the image means the single rollout already uses it.
 
   - id: l4
     type: lab
@@ -984,9 +1008,11 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Deployment `tracker` in namespace `audit` has gone through several image changes. Find out which image
-      revision 2 used and write only that image reference (for example `name:tag`) into
-      `/opt/answers/tracker-rev2.txt` on controlplane. Do not change the Deployment.
+      Deployment `tracker` in namespace `audit` has gone through several image changes and today's image is bad.
+      1. Find which image revision 2 used and write only that image reference (for example `name:tag`) into
+         `/opt/answers/tracker-rev2.txt` on controlplane.
+      2. Bring the Deployment back to the template of revision 2 and wait for the rollout.
+      3. Publish it inside the cluster: a ClusterIP Service `tracker` on port 80 that has a ready endpoint.
     setup:
       controlplane: |
         mkdir -p /opt/answers
@@ -1001,19 +1027,32 @@ items:
     solution:
       controlplane:
         - k -n audit rollout history deploy/tracker --revision=2 | awk '/Image:/{print $2}' > /opt/answers/tracker-rev2.txt
+        - k -n audit rollout undo deploy/tracker --to-revision=2
+        - k -n audit rollout status deploy/tracker --timeout=90s
+        - k -n audit expose deploy tracker --port=80
+        - wait_for 60 bash -c '[ -n "$(kubectl -n audit get endpointslices -l kubernetes.io/service-name=tracker -o jsonpath={.items[*].endpoints[*].addresses[0]})" ]'
     checks:
       - node: controlplane
         command: cat /opt/answers/tracker-rev2.txt
         expect: '^httpd:2\.4-alpine$'
         label: the answer file names the image of revision 2
       - node: controlplane
-        command: kubectl -n audit get deploy tracker -o jsonpath={.spec.template.spec.containers[0].image}
-        expect: '^nginx:1\.28-alpine$'
-        label: the Deployment itself is unchanged
+        command: kubectl -n audit get deploy tracker -o jsonpath='{.spec.template.spec.containers[0].image} {.status.readyReplicas} {.status.updatedReplicas}'
+        expect: '^httpd:2\.4-alpine 1 1$'
+        label: the Deployment runs the revision 2 image and is rolled out
+      - node: controlplane
+        command: kubectl -n audit get service tracker -o jsonpath='{.spec.type} {.spec.ports[0].port}'
+        expect: '^ClusterIP 80$'
+        label: Service tracker is a ClusterIP on port 80
+      - node: controlplane
+        command: kubectl -n audit get endpointslices -l kubernetes.io/service-name=tracker -o jsonpath={.items[*].endpoints[*].conditions.ready}
+        expect: '^true$'
+        label: the Service has one ready endpoint
     hints:
-      - The list view of `rollout history` does not show images.
-      - Add `--revision=2` to see that revision's template.
-    explain: '`rollout history --revision=N` prints the template of one revision, which is the safe way to inspect before you roll back.'
+      - The list view of `rollout history` does not show images; add `--revision=2` to see that revision's template.
+      - '`kubectl rollout undo` accepts `--to-revision`.'
+      - '`kubectl expose deploy` copies the selector from the Deployment.'
+    explain: '`rollout history --revision=N` prints one template, which is how you inspect before you roll back. `rollout undo --to-revision=2` then re-applies that template, and `expose` plus the EndpointSlice proves the Pods behind it are Ready.'
 
   - id: l7
     type: lab
@@ -1053,42 +1092,71 @@ items:
 
   - id: l8
     type: lab
-    level: 3
-    shape: build
+    level: 4
+    shape: fix
     concept: restart
     read: Pause, restart and stuck rollouts
     lab: cka-cluster
     start: controlplane
     prompt: |
-      The Pods of Deployment `relay` in namespace `mail` have been up for weeks and must be recycled. Replace all
-      of them without changing the image, going through the normal rolling update, and wait until
-      the Deployment is healthy again.
+      The Pods of Deployment `relay` in namespace `mail` have been up for weeks and must be recycled, and the
+      Service `relay` in front of them must not go dark while that happens. Someone configured the Deployment
+      so that any template change stops all Pods first. Make the Deployment replace Pods one at a time with a
+      spare Pod added first (no Pod may ever be unavailable), then recycle every Pod without changing the
+      image, and wait until the Deployment is healthy again.
     setup:
       controlplane: |
         fresh_ns mail
-        k -n mail create deployment relay --image=httpd:2.4-alpine --replicas=2
+        k -n mail apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: relay
+        spec:
+          replicas: 2
+          strategy:
+            type: Recreate
+          selector:
+            matchLabels:
+              app: relay
+          template:
+            metadata:
+              labels:
+                app: relay
+            spec:
+              containers:
+                - name: httpd
+                  image: httpd:2.4-alpine
+        YAML
+        k -n mail expose deploy relay --port=80
         wait_rollout mail deploy/relay
     solution:
       controlplane:
+        - k -n mail patch deploy relay --type=merge -p '{"spec":{"strategy":{"type":"RollingUpdate","rollingUpdate":{"maxSurge":1,"maxUnavailable":0}}}}'
         - k -n mail rollout restart deploy/relay
         - k -n mail rollout status deploy/relay --timeout=90s
     checks:
+      - node: controlplane
+        command: kubectl -n mail get deploy relay -o jsonpath='{.spec.strategy.type} {.spec.strategy.rollingUpdate.maxUnavailable}'
+        expect: '^RollingUpdate (0|0%)$'
+        label: strategy is RollingUpdate with maxUnavailable 0
       - node: controlplane
         command: kubectl -n mail get deploy relay -o jsonpath={.spec.template.metadata.annotations}
         expect: 'kubectl\.kubernetes\.io/restartedAt'
         label: the template carries the restartedAt annotation
       - node: controlplane
-        command: kubectl -n mail get deploy relay -o jsonpath='{.status.readyReplicas} {.status.updatedReplicas}'
-        expect: '^2 2$'
-        label: 2 new Pods Ready
+        command: kubectl -n mail get deploy relay -o jsonpath='{.status.readyReplicas} {.status.updatedReplicas} {.spec.template.spec.containers[0].image}'
+        expect: '^2 2 httpd:2\.4-alpine$'
+        label: 2 new Pods Ready, image unchanged
       - node: controlplane
-        command: kubectl -n mail get deploy relay -o jsonpath={.spec.template.spec.containers[0].image}
-        expect: '^httpd:2\.4-alpine$'
-        label: image unchanged
+        command: kubectl -n mail exec deploy/relay -- wget -qO- -T 3 http://relay
+        expect: 'It works'
+        label: the Service answers
     hints:
-      - There is a rollout subcommand for this.
-      - Deleting Pods by hand bypasses the strategy.
-    explain: '`rollout restart` stamps the template with `kubectl.kubernetes.io/restartedAt`, which makes a normal rollout.'
+      - '`kubectl -n mail describe deploy relay` shows the StrategyType.'
+      - Recreate takes no rollingUpdate parameters, so the patch must name the type and the parameters together.
+      - A restart goes through the strategy only after the strategy is right.
+    explain: '`rollout restart` follows whatever strategy is set, so with Recreate it would cause an outage. Fix the strategy first, then restart.'
 
   - id: l9
     type: lab
@@ -1200,8 +1268,10 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Deployment `render` in namespace `jobs` must never run two versions side by side. Switch its update strategy
-      to `Recreate`. The result must be a valid object with no leftover `rollingUpdate` settings.
+      Deployment `render` in namespace `jobs` (2 replicas, `httpd:2.4-alpine`) must never run two versions side by side.
+      1. Switch its update strategy to `Recreate`. The result must be a valid object with no leftover `rollingUpdate` settings.
+      2. Release `nginx:1.28-alpine` and wait until both Pods run it.
+      3. Make a new Pod count as available only after it has been Ready for 10 seconds.
     setup:
       controlplane: |
         fresh_ns jobs
@@ -1210,48 +1280,74 @@ items:
     solution:
       controlplane:
         - k -n jobs patch deploy render -p '{"spec":{"strategy":{"type":"Recreate","rollingUpdate":null}}}'
+        - k -n jobs set image deploy/render httpd=nginx:1.28-alpine
+        - k -n jobs patch deploy render -p '{"spec":{"minReadySeconds":10}}'
+        - k -n jobs rollout status deploy/render --timeout=120s
     checks:
       - node: controlplane
-        command: kubectl -n jobs get deploy render -o jsonpath={.spec.strategy.type}
-        expect: '^Recreate$'
-        label: strategy type is Recreate
+        command: kubectl -n jobs get deploy render -o jsonpath='{.spec.strategy.type} {.spec.strategy.rollingUpdate}'
+        expect: '^Recreate\s*$'
+        label: strategy is Recreate with no rollingUpdate block
       - node: controlplane
-        command: kubectl -n jobs get deploy render -o jsonpath={.spec.strategy.rollingUpdate}
-        expect: '^$'
-        label: no rollingUpdate block remains
+        command: kubectl -n jobs get deploy render -o jsonpath='{.spec.template.spec.containers[0].image} {.spec.minReadySeconds}'
+        expect: '^nginx:1\.28-alpine 10$'
+        label: image is nginx:1.28-alpine and minReadySeconds is 10
+      - node: controlplane
+        command: kubectl -n jobs get deploy render -o jsonpath='{.status.readyReplicas} {.status.updatedReplicas} {.status.availableReplicas}'
+        expect: '^2 2 2$'
+        label: both new Pods are Ready, updated and available
     hints:
-      - Changing only `type` is rejected while a `rollingUpdate` block exists.
-      - In a merge patch, `null` removes a field.
-    explain: Recreate cannot carry rollingUpdate parameters, so the patch sets the type and clears the block together.
+      - Changing only `type` is rejected while a `rollingUpdate` block exists; in a merge patch, `null` removes a field.
+      - 'The container is named after the image used at creation: check with `kubectl get deploy render -o wide`.'
+      - '`minReadySeconds` sits directly under the Deployment `spec`.'
+    explain: Recreate cannot carry rollingUpdate parameters, so the patch sets the type and clears the block together. With Recreate the old Pods stop before the new ones start, and minReadySeconds delays "available" past "ready".
 
   - id: l12
     type: lab
-    level: 2
+    level: 3
     shape: build
     concept: history-limit
     read: Rollout history and rollbacks
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Deployment `runner` in namespace `plat` keeps too many old ReplicaSets. Make it keep only 3 old
-      ReplicaSets and report a rollout as failed after 180 seconds without progress.
+      Deployment `runner` in namespace `plat` has piled up old ReplicaSets after many releases.
+      1. Make it keep only 3 old ReplicaSets and report a rollout as failed after 180 seconds without progress.
+      2. Release `nginx:1.28-alpine` (container `nginx`) and wait for the rollout.
+      When you are done the Deployment must own at most 4 ReplicaSets in total (the current one plus 3 old ones).
     setup:
       controlplane: |
         fresh_ns plat
         k -n plat create deployment runner --image=nginx:1.27-alpine --replicas=1
         wait_rollout plat deploy/runner
+        k -n plat set image deploy/runner nginx=httpd:2.4-alpine
+        wait_rollout plat deploy/runner
+        for v in 2 3 4 5; do
+          k -n plat set env deploy/runner REL=$v
+          wait_rollout plat deploy/runner
+        done
     solution:
       controlplane:
         - k -n plat patch deploy runner -p '{"spec":{"revisionHistoryLimit":3,"progressDeadlineSeconds":180}}'
+        - k -n plat set image deploy/runner nginx=nginx:1.28-alpine
+        - k -n plat rollout status deploy/runner --timeout=90s
     checks:
       - node: controlplane
         command: kubectl -n plat get deploy runner -o jsonpath='{.spec.revisionHistoryLimit} {.spec.progressDeadlineSeconds}'
         expect: '^3 180$'
         label: history limit 3 and deadline 180
+      - node: controlplane
+        command: kubectl -n plat get rs -l app=runner -o jsonpath='{.items[*].metadata.name}'
+        expect: '^\S+( \S+){0,3}$'
+        label: at most 4 ReplicaSets remain
+      - node: controlplane
+        command: kubectl -n plat get deploy runner -o jsonpath='{.spec.template.spec.containers[0].image} {.status.readyReplicas} {.status.updatedReplicas}'
+        expect: '^nginx:1\.28-alpine 1 1$'
+        label: the new image is rolled out
     hints:
-      - Both fields are directly under `spec`.
-      - '`k explain deploy.spec` lists them.'
-    explain: '`revisionHistoryLimit` bounds the rollback depth; `progressDeadlineSeconds` bounds how long a stalled rollout is tolerated.'
+      - Both fields are directly under `spec`; `k explain deploy.spec` lists them.
+      - Old ReplicaSets beyond the limit are deleted by the controller itself, you do not delete them by hand.
+    explain: '`revisionHistoryLimit` bounds the rollback depth and the controller prunes surplus ReplicaSets as soon as it is lowered; `progressDeadlineSeconds` bounds how long a stalled rollout is tolerated.'
 
   - id: l13
     type: lab
@@ -2090,3 +2186,215 @@ items:
       - kubectl patch deployment cart -n shop --type=merge -p '{"spec":{"strategy":{"rollingUpdate":{"maxSurge":"50%","maxUnavailable":"50%"}}}}'
       - kubectl patch deployment cart -n shop --type=merge --patch '{"spec":{"strategy":{"rollingUpdate":{"maxSurge":"50%","maxUnavailable":"50%"}}}}'
     explain: Percentages are strings in JSON, so they need quotes.
+
+  - id: l15
+    type: lab
+    level: 4
+    shape: build
+    concept: deploy-stack
+    read: Rolling updates
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `stack`, build the app `ledger` as one working unit (an `nginx:1.27-alpine` container named `nginx`, 1 replica):
+      - ConfigMap `ledger-cfg` with `LOG_LEVEL=info` and Secret `ledger-sec` with `API_KEY=k-7731`, both imported completely as environment variables;
+      - a PersistentVolumeClaim `ledger-data` (`ReadWriteOnce`, 100Mi, default StorageClass) mounted at `/data`;
+      - because the volume can be attached to one node only, an update must stop the old Pod before the new one starts.
+      Then release `nginx:1.28-alpine` and wait until the new Pod is Ready.
+    setup:
+      controlplane: |
+        fresh_ns stack
+    solution:
+      controlplane:
+        - k -n stack create configmap ledger-cfg --from-literal=LOG_LEVEL=info
+        - k -n stack create secret generic ledger-sec --from-literal=API_KEY=k-7731
+        - |
+          kubectl apply -f - <<'YAML'
+          apiVersion: v1
+          kind: PersistentVolumeClaim
+          metadata:
+            name: ledger-data
+            namespace: stack
+          spec:
+            accessModes: ["ReadWriteOnce"]
+            resources:
+              requests:
+                storage: 100Mi
+          ---
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: ledger
+            namespace: stack
+          spec:
+            replicas: 1
+            strategy:
+              type: Recreate
+            selector:
+              matchLabels:
+                app: ledger
+            template:
+              metadata:
+                labels:
+                  app: ledger
+              spec:
+                containers:
+                - name: nginx
+                  image: nginx:1.27-alpine
+                  envFrom:
+                  - configMapRef:
+                      name: ledger-cfg
+                  - secretRef:
+                      name: ledger-sec
+                  volumeMounts:
+                  - name: data
+                    mountPath: /data
+                volumes:
+                - name: data
+                  persistentVolumeClaim:
+                    claimName: ledger-data
+          YAML
+        - k -n stack rollout status deploy/ledger --timeout=120s
+        - k -n stack set image deploy/ledger nginx=nginx:1.28-alpine
+        - k -n stack rollout status deploy/ledger --timeout=120s
+    checks:
+      - node: controlplane
+        command: kubectl -n stack get deploy ledger -o jsonpath='{.spec.strategy.type} {.spec.template.spec.containers[0].image} {.status.readyReplicas} {.status.updatedReplicas}'
+        expect: '^Recreate nginx:1\.28-alpine 1 1$'
+        label: ledger is on 1.28 with the Recreate strategy and one Ready Pod
+      - node: controlplane
+        command: kubectl -n stack get pvc ledger-data -o jsonpath='{.status.phase} {.spec.accessModes[0]}'
+        expect: '^Bound ReadWriteOnce$'
+        label: the claim is Bound and ReadWriteOnce
+      - node: controlplane
+        command: kubectl -n stack exec deploy/ledger -c nginx -- printenv LOG_LEVEL API_KEY
+        expect: '^info\s+k-7731$'
+        label: both sources arrive as environment variables
+      - node: controlplane
+        command: kubectl -n stack exec deploy/ledger -c nginx -- ls -d /data
+        expect: '^/data$'
+        label: the volume is mounted at /data
+    hints:
+      - '`kubectl create configmap --from-literal` and `kubectl create secret generic --from-literal` make the two sources; `envFrom` imports every key.'
+      - The PVC is only provisioned when a Pod uses it (WaitForFirstConsumer), so create the Deployment right after it.
+      - A Deployment needs `spec.strategy.type` set to `Recreate` for a single-attach volume.
+    explain: A Deployment can combine four objects. `envFrom` imports every key of a ConfigMap and a Secret, the claim is mounted through `volumes` plus `volumeMounts`, and `Recreate` avoids two Pods fighting for a ReadWriteOnce volume during a release.
+
+  - id: l16
+    type: lab
+    level: 4
+    shape: fix
+    concept: canary-promote
+    read: What a Deployment really is
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `canary`, Deployment `site-v1` (3 Pods, nginx) serves the old site and `site-v2` (1 Pod, httpd) the new one. The Service `site` selects
+      `app=site`, so users randomly get either version. Finish the release:
+      1. `site-v2` must run 3 Pods and the Service `site` must send traffic only to `site-v2`.
+      2. `site-v1` must stay as a Deployment for a possible rollback but run no Pods.
+      3. Prove it: a request to `http://site` from the existing Pod `client` returns the new site (httpd answers `It works!`).
+    setup:
+      controlplane: |
+        fresh_ns canary
+        k apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: site-v1
+          namespace: canary
+        spec:
+          replicas: 3
+          selector:
+            matchLabels:
+              app: site
+              version: v1
+          template:
+            metadata:
+              labels:
+                app: site
+                version: v1
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: site-v2
+          namespace: canary
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: site
+              version: v2
+          template:
+            metadata:
+              labels:
+                app: site
+                version: v2
+            spec:
+              containers:
+              - name: httpd
+                image: httpd:2.4-alpine
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: site
+          namespace: canary
+        spec:
+          selector:
+            app: site
+          ports:
+          - port: 80
+        ---
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: client
+          namespace: canary
+        spec:
+          containers:
+          - name: c
+            image: busybox:1.37
+            command: ["sleep", "3600"]
+        YAML
+        wait_rollout canary deploy/site-v1
+        wait_rollout canary deploy/site-v2
+        wait_pod canary client
+    solution:
+      controlplane:
+        - k -n canary scale deploy site-v2 --replicas=3
+        - k -n canary patch svc site -p '{"spec":{"selector":{"app":"site","version":"v2"}}}'
+        - k -n canary scale deploy site-v1 --replicas=0
+        - k -n canary rollout status deploy/site-v2 --timeout=90s
+        - wait_for 60 bash -c '[ "$(kubectl -n canary get endpointslices -l kubernetes.io/service-name=site -o jsonpath={.items[*].endpoints[*].conditions.ready} | wc -w)" = 3 ]'
+    checks:
+      - node: controlplane
+        command: kubectl -n canary get deploy site-v2 -o jsonpath='{.spec.replicas} {.status.readyReplicas}'
+        expect: '^3 3$'
+        label: site-v2 runs 3 Ready Pods
+      - node: controlplane
+        command: kubectl -n canary get deploy site-v1 -o jsonpath='{.spec.replicas}'
+        expect: '^0$'
+        label: site-v1 still exists but is scaled to 0
+      - node: controlplane
+        command: kubectl -n canary get service site -o jsonpath='{.spec.selector.version}'
+        expect: '^v2$'
+        label: the Service selects only version v2
+      - node: controlplane
+        command: kubectl -n canary get endpointslices -l kubernetes.io/service-name=site -o jsonpath={.items[*].endpoints[*].conditions.ready}
+        expect: '^true true true$'
+        label: the Service has exactly 3 ready endpoints
+      - node: controlplane
+        command: kubectl -n canary exec client -- wget -qO- http://site
+        expect: 'It works!'
+        label: the client gets the httpd page
+    hints:
+      - Both Deployments carry the label `app=site`; what tells them apart?
+      - A Service selector is a plain label match; patch it so it includes the version label.
+      - '`kubectl get endpointslices -n canary` shows which Pod IPs sit behind the Service.'
+    explain: A Service does not know Deployments, only labels, so two versions with the same `app` label share it. Add the version label to the selector, scale the new Deployment up and the old one to zero, and check the EndpointSlice and a real request.

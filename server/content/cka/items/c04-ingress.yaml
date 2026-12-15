@@ -1683,16 +1683,16 @@ items:
 
   - id: lab2
     type: lab
-    level: 2
+    level: 3
     shape: build
     concept: path-types
     read: 'Rules: host, path and pathType'
     lab: cka-cluster
     start: controlplane
     prompt: |
-      In namespace `ing-docs` the Service `docs` (port 80) serves a documentation site. Publish it with an Ingress named
-      `docs`, class `traefik`, host `docs.example.com`, path `/manual` with pathType `Prefix`. Requests such as
-      `/manual/chapter-1.html` must reach the Service.
+      In namespace `ing-docs`, Service `docs` (port 80) serves a documentation site and Service `status` (port 80) serves a health page. Publish both with ONE Ingress named `docs`, class `traefik`, host `docs.example.com`:
+      path `/manual` with pathType `Prefix` goes to `docs` (so `/manual/chapter-1.html` must reach it), and path `/status` with pathType `Exact` goes to `status` (so `/status/extra` must NOT reach it).
+      A client Pod `client` is running in the namespace for your tests.
     setup:
       controlplane: |
         fresh_ns ing-docs
@@ -1739,49 +1739,106 @@ items:
           wait_pod "$1" client
         }
         app ing-docs docs
+        app ing-docs status
         client ing-docs
     solution:
       controlplane:
-        - k -n ing-docs create ingress docs --class=traefik --rule="docs.example.com/manual*=docs:80"
+        - k -n ing-docs create ingress docs --class=traefik --rule="docs.example.com/manual*=docs:80" --rule="docs.example.com/status=status:80"
         - 'wait_for 60 kubectl -n ing-docs exec client -- wget -qO- -T 3 --header "Host: docs.example.com" http://traefik.traefik.svc/manual/chapter-1.html'
+        - 'wait_for 60 kubectl -n ing-docs exec client -- wget -qO- -T 3 --header "Host: docs.example.com" http://traefik.traefik.svc/status'
     checks:
       - node: controlplane
-        command: kubectl -n ing-docs get ingress docs -o jsonpath={.spec.rules[0].http.paths[0].pathType}
-        expect: '^Prefix$'
-        label: the path uses pathType Prefix
-      - node: controlplane
-        command: kubectl -n ing-docs get ingress docs -o jsonpath={.spec.rules[0].http.paths[0].path}
-        expect: '^/manual$'
-        label: the path is /manual
+        command: kubectl -n ing-docs get ingress docs -o jsonpath={.spec.rules[0].http.paths[*].pathType}
+        expect: '^(Prefix Exact|Exact Prefix)$'
+        label: one Prefix path and one Exact path
       - node: controlplane
         command: 'kubectl -n ing-docs exec client -- wget -qO- -T 3 --header "Host: docs.example.com" http://traefik.traefik.svc/manual/chapter-1.html'
         expect: '^docs$'
-        label: a sub-path of /manual reaches the Service
+        label: a sub-path of /manual reaches docs
+      - node: controlplane
+        command: 'kubectl -n ing-docs exec client -- wget -qO- -T 3 --header "Host: docs.example.com" http://traefik.traefik.svc/status'
+        expect: '^status$'
+        label: /status reaches the status page
+      - node: controlplane
+        command: 'kubectl -n ing-docs exec client -- wget -qO- -T 3 --header "Host: docs.example.com" http://traefik.traefik.svc/status/extra'
+        expect: '^status$'
+        absent: true
+        label: /status/extra does not reach the status page
     hints:
-      - The `*` suffix in a `kubectl create ingress` rule produces Prefix.
-    explain: 'In the rule string the path is written `/manual*`, but the stored path is `/manual` with `pathType: Prefix`; the star is only syntax for the command.'
+      - The `*` suffix in a `kubectl create ingress` rule produces Prefix; no star means Exact.
+      - Both paths can sit under one host as two `--rule` flags.
+    explain: 'In the rule string `/manual*` becomes `/manual` with `pathType: Prefix`, while a bare `/status` stays `Exact`. Testing the path just outside the Exact rule proves the type.'
 
   - id: lab3
     type: lab
-    level: 2
-    shape: recall
+    level: 3
+    shape: build
     concept: ingressclass-object
     read: 'IngressClass: picking the controller'
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Inspect the IngressClass in the cluster and write three answer files on `controlplane`:
-      `/opt/answers/ing-class.txt` with its name, `/opt/answers/ing-controller.txt` with its `spec.controller` value, and
-      `/opt/answers/ing-default.txt` with `yes` or `no` depending on whether it is marked as the default class.
+      Inspect the IngressClass objects of the cluster and write these answer files on `controlplane`:
+      `/opt/answers/ing-class.txt` with the class name, `/opt/answers/ing-controller.txt` with its `spec.controller` value, and `/opt/answers/ing-default.txt` with `yes` or `no` depending on whether it is marked as the default class.
+      Then, in namespace `ing-c3`, Service `echo` (port 80) is running: create an Ingress `echo` for host `echo.example.com` (all paths, Prefix) to `echo:80` that uses the class named in your answer file, and save the page body that `wget` gets through the controller for that host to `/opt/answers/ing-body.txt`.
+      A client Pod `client` is running in `ing-c3`.
     setup:
       controlplane: |
         mkdir -p /opt/answers
-        rm -f /opt/answers/ing-class.txt /opt/answers/ing-controller.txt /opt/answers/ing-default.txt
+        rm -f /opt/answers/ing-class.txt /opt/answers/ing-controller.txt /opt/answers/ing-default.txt /opt/answers/ing-body.txt
+        fresh_ns ing-c3
+        app() {
+          k -n "$1" apply -f - <<MANIFEST
+        apiVersion: v1
+        kind: ConfigMap
+        metadata:
+          name: $2
+        data:
+          default.conf: |
+            server { listen 80; default_type text/plain; location / { return 200 "$2"; } }
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: $2
+        spec:
+          replicas: 1
+          selector:
+            matchLabels: {app: $2}
+          template:
+            metadata:
+              labels: {app: $2}
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+                volumeMounts: [{name: conf, mountPath: /etc/nginx/conf.d}]
+              volumes: [{name: conf, configMap: {name: $2}}]
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: $2
+        spec:
+          selector: {app: $2}
+          ports: [{port: ${3:-80}, targetPort: 80}]
+        MANIFEST
+          wait_rollout "$1" deploy/"$2"
+        }
+        client() {
+          k -n "$1" run client --image=busybox:1.37 --command -- sleep 7200
+          wait_pod "$1" client
+        }
+        app ing-c3 echo
+        client ing-c3
     solution:
       controlplane:
         - kubectl get ingressclass -o jsonpath='{.items[0].metadata.name}' > /opt/answers/ing-class.txt
         - kubectl get ingressclass traefik -o jsonpath='{.spec.controller}' > /opt/answers/ing-controller.txt
         - echo no > /opt/answers/ing-default.txt
+        - k -n ing-c3 create ingress echo --class="$(cat /opt/answers/ing-class.txt)" --rule="echo.example.com/*=echo:80"
+        - 'wait_for 60 kubectl -n ing-c3 exec client -- wget -qO- -T 3 --header "Host: echo.example.com" http://traefik.traefik.svc/'
+        - 'k -n ing-c3 exec client -- wget -qO- -T 3 --header "Host: echo.example.com" http://traefik.traefik.svc/ > /opt/answers/ing-body.txt'
     checks:
       - node: controlplane
         command: cat /opt/answers/ing-class.txt
@@ -1795,10 +1852,19 @@ items:
         command: cat /opt/answers/ing-default.txt
         expect: '^no$'
         label: default flag recorded
+      - node: controlplane
+        command: kubectl -n ing-c3 get ingress echo -o jsonpath={.spec.ingressClassName}
+        expect: '^traefik$'
+        label: the Ingress uses the class from the cluster
+      - node: controlplane
+        command: cat /opt/answers/ing-body.txt
+        expect: '^echo$'
+        label: the page body through the controller is saved
     hints:
       - '`kubectl get ingressclass` shows the name and controller columns.'
-      - 'The default marker is the annotation `ingressclass.kubernetes.io/is-default-class` on the object; use `kubectl describe ingressclass`.'
-    explain: The class is named `traefik`, its controller is `traefik.io/ingress-controller`, and it has no default annotation, which is why Ingresses must set `ingressClassName`.
+      - 'The default marker is the annotation `ingressclass.kubernetes.io/is-default-class`; use `kubectl describe ingressclass`.'
+      - 'Test through the controller Service: `wget -qO- --header "Host: HOST" http://traefik.traefik.svc/` from the client Pod.'
+    explain: The class is named `traefik`, its controller is `traefik.io/ingress-controller`, and it has no default annotation, which is why every Ingress must set `ingressClassName`. A Host header on the controller Service proves the rule end to end.
 
   - id: lab4
     type: lab
@@ -1809,9 +1875,11 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Namespace `ing-hosts` runs Services `alpha` and `beta` (port 80). Create one Ingress named `multi`, class `traefik`, that
-      routes every path of `alpha.example.com` to `alpha` and every path of `beta.example.com` to `beta`.
-      Requests for any other host must not reach either Service.
+      Namespace `ing-hosts` runs Services `alpha`, `alpha-api` and `beta` (all port 80). Create one Ingress named `multi`, class `traefik`, that:
+      - sends `/api` and everything below it on host `alpha.example.com` to `alpha-api`;
+      - sends every other path of `alpha.example.com` to `alpha`;
+      - sends every path of `beta.example.com` to `beta`.
+      Requests for any other host must not reach any of the three Services.
     setup:
       controlplane: |
         fresh_ns ing-hosts
@@ -1858,34 +1926,36 @@ items:
           wait_pod "$1" client
         }
         app ing-hosts alpha
+        app ing-hosts alpha-api
         app ing-hosts beta
         client ing-hosts
     solution:
       controlplane:
-        - k -n ing-hosts create ingress multi --class=traefik --rule="alpha.example.com/*=alpha:80" --rule="beta.example.com/*=beta:80"
-        - 'wait_for 60 kubectl -n ing-hosts exec client -- wget -qO- -T 3 --header "Host: alpha.example.com" http://traefik.traefik.svc/a'
-        - 'wait_for 60 kubectl -n ing-hosts exec client -- wget -qO- -T 3 --header "Host: beta.example.com" http://traefik.traefik.svc/b'
+        - k -n ing-hosts create ingress multi --class=traefik --rule="alpha.example.com/api*=alpha-api:80" --rule="alpha.example.com/*=alpha:80" --rule="beta.example.com/*=beta:80"
+        - 'wait_for 60 kubectl -n ing-hosts exec client -- wget -qO- -T 3 --header "Host: alpha.example.com" http://traefik.traefik.svc/api/x'
     checks:
+      - node: controlplane
+        command: 'kubectl -n ing-hosts exec client -- wget -qO- -T 3 --header "Host: alpha.example.com" http://traefik.traefik.svc/api/orders'
+        expect: '^alpha-api$'
+        label: /api on alpha goes to alpha-api
       - node: controlplane
         command: 'kubectl -n ing-hosts exec client -- wget -qO- -T 3 --header "Host: alpha.example.com" http://traefik.traefik.svc/deep/path'
         expect: '^alpha$'
-        label: alpha host reaches alpha
+        label: other paths on alpha go to alpha
       - node: controlplane
-        command: 'kubectl -n ing-hosts exec client -- wget -qO- -T 3 --header "Host: beta.example.com" http://traefik.traefik.svc/'
+        command: 'kubectl -n ing-hosts exec client -- wget -qO- -T 3 --header "Host: beta.example.com" http://traefik.traefik.svc/api/orders'
         expect: '^beta$'
-        label: beta host reaches beta
+        label: beta takes every path, /api included
       - node: controlplane
         command: 'kubectl -n ing-hosts exec client -- wget -qO- -T 3 --header "Host: gamma.example.com" http://traefik.traefik.svc/'
         expect: 'alpha|beta'
         absent: true
-        label: an unknown host reaches neither backend
-      - node: controlplane
-        command: kubectl -n ing-hosts get ingress multi -o jsonpath={.spec.rules[*].host}
-        expect: '^alpha\.example\.com beta\.example\.com$|^beta\.example\.com alpha\.example\.com$'
-        label: the Ingress has exactly the two host rules
+        label: an unknown host reaches none of the Services
     hints:
       - Rules are matched on the Host header first; give each rule its own `host`.
-    explain: 'One Ingress can carry many rules. Because every rule names a host, a request with another Host header matches nothing and gets the controller''s 404.'
+      - The longest matching path wins, so `/api` and `/` can sit under the same host.
+      - '`kubectl create ingress` takes `--rule` once per host/path pair.'
+    explain: 'One Ingress can carry many rules. Under one host the longest path wins, so `/api` beats `/`. Because every rule names a host, a request with another Host header matches nothing and gets the controller''s 404.'
 
   - id: lab5
     type: lab
@@ -2008,9 +2078,7 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      In namespace `ing-default`, Services `portal` and `holding` exist (port 80). Create an Ingress `front` with class
-      `traefik` that sends all paths of host `portal.example.com` to `portal`, and that has `holding:80` as its default
-      backend for anything unmatched.
+      In namespace `ing-default`, Services `portal`, `assets` and `holding` exist (port 80). Create an Ingress `front` with class `traefik` for host `portal.example.com`: `/static` and everything below it goes to `assets`, every other path goes to `portal`. The Ingress must also have `holding:80` as its default backend, so that requests for any other host are answered by `holding`.
     setup:
       controlplane: |
         fresh_ns ing-default
@@ -2057,28 +2125,34 @@ items:
           wait_pod "$1" client
         }
         app ing-default portal
+        app ing-default assets
         app ing-default holding
         client ing-default
     solution:
       controlplane:
-        - k -n ing-default create ingress front --class=traefik --rule="portal.example.com/*=portal:80" --default-backend=holding:80
-        - 'wait_for 60 kubectl -n ing-default exec client -- wget -qO- -T 3 --header "Host: portal.example.com" http://traefik.traefik.svc/'
+        - k -n ing-default create ingress front --class=traefik --rule="portal.example.com/static*=assets:80" --rule="portal.example.com/*=portal:80" --default-backend=holding:80
+        - 'wait_for 60 kubectl -n ing-default exec client -- wget -qO- -T 3 --header "Host: other.example.com" http://traefik.traefik.svc/'
     checks:
       - node: controlplane
         command: kubectl -n ing-default get ingress front -o jsonpath={.spec.defaultBackend.service.name}
         expect: '^holding$'
         label: the default backend is holding
       - node: controlplane
-        command: kubectl -n ing-default get ingress front -o jsonpath={.spec.rules[0].host}
-        expect: '^portal\.example\.com$'
-        label: the rule is for portal.example.com
-      - node: controlplane
         command: 'kubectl -n ing-default exec client -- wget -qO- -T 3 --header "Host: portal.example.com" http://traefik.traefik.svc/home'
         expect: '^portal$'
         label: the host rule reaches portal
+      - node: controlplane
+        command: 'kubectl -n ing-default exec client -- wget -qO- -T 3 --header "Host: portal.example.com" http://traefik.traefik.svc/static/app.css'
+        expect: '^assets$'
+        label: /static reaches assets
+      - node: controlplane
+        command: 'kubectl -n ing-default exec client -- wget -qO- -T 3 --header "Host: other.example.com" http://traefik.traefik.svc/'
+        expect: '^holding$'
+        label: an unmatched host falls to the default backend
     hints:
       - 'Look for a `--default-backend` flag on `kubectl create ingress --help`.'
-    explain: '`spec.defaultBackend` is separate from `rules`. It catches requests that match no rule, while the explicit host rule still wins for `portal.example.com`.'
+      - A path ending in `*` in `--rule` becomes a Prefix path.
+    explain: '`spec.defaultBackend` is separate from `rules`. It catches requests that match no rule, while the explicit host rules still win for `portal.example.com`, and the longer `/static` prefix beats `/`.'
 
   - id: lab7
     type: lab
@@ -2180,9 +2254,9 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Ingress `portal` in namespace `ing-addpath` (host `intra.example.com`) sends `/` to Service `web`. Add a second path
-      to the same Ingress: `/admin` (Prefix) must go to Service `admin` port 80. Keep the existing rule and do not
-      replace the Ingress object.
+      Ingress `portal` in namespace `ing-addpath` (host `intra.example.com`) sends `/` to Service `web`. Extend the same Ingress with two more paths on that host, without replacing the object and keeping the existing rule:
+      - `/admin` (Prefix) goes to Service `admin`, port 80;
+      - `/metrics` (Exact) goes to Service `stats`, using its port NAME `prom` (the Service port number is 9102).
     setup:
       controlplane: |
         fresh_ns ing-addpath
@@ -2230,6 +2304,8 @@ items:
         }
         app ing-addpath web
         app ing-addpath admin
+        app ing-addpath stats 9102
+        k -n ing-addpath patch svc stats --type=json -p '[{"op":"add","path":"/spec/ports/0/name","value":"prom"}]'
         client ing-addpath
         k -n ing-addpath create ingress portal --class=traefik --rule="intra.example.com/*=web:80"
         k -n ing-addpath annotate ingress portal ticket=t-880
@@ -2237,13 +2313,21 @@ items:
     solution:
       controlplane:
         - |
-          kubectl -n ing-addpath patch ingress portal --type=json -p '[{"op":"add","path":"/spec/rules/0/http/paths/-","value":{"path":"/admin","pathType":"Prefix","backend":{"service":{"name":"admin","port":{"number":80}}}}}]'
-        - 'wait_for 60 kubectl -n ing-addpath exec client -- wget -qO- -T 3 --header "Host: intra.example.com" http://traefik.traefik.svc/admin/users'
+          kubectl -n ing-addpath patch ingress portal --type=json -p '[{"op":"add","path":"/spec/rules/0/http/paths/-","value":{"path":"/admin","pathType":"Prefix","backend":{"service":{"name":"admin","port":{"number":80}}}}},{"op":"add","path":"/spec/rules/0/http/paths/-","value":{"path":"/metrics","pathType":"Exact","backend":{"service":{"name":"stats","port":{"name":"prom"}}}}}]'
+        - 'wait_for 60 kubectl -n ing-addpath exec client -- wget -qO- -T 3 --header "Host: intra.example.com" http://traefik.traefik.svc/metrics'
     checks:
       - node: controlplane
         command: 'kubectl -n ing-addpath exec client -- wget -qO- -T 3 --header "Host: intra.example.com" http://traefik.traefik.svc/admin/users'
         expect: '^admin$'
         label: /admin/users reaches admin
+      - node: controlplane
+        command: 'kubectl -n ing-addpath exec client -- wget -qO- -T 3 --header "Host: intra.example.com" http://traefik.traefik.svc/metrics'
+        expect: '^stats$'
+        label: /metrics reaches stats
+      - node: controlplane
+        command: kubectl -n ing-addpath get ingress portal -o jsonpath={.spec.rules[0].http.paths[*].backend.service.port.name}
+        expect: 'prom'
+        label: the stats backend uses the port name
       - node: controlplane
         command: 'kubectl -n ing-addpath exec client -- wget -qO- -T 3 --header "Host: intra.example.com" http://traefik.traefik.svc/home'
         expect: '^web$'
@@ -2255,7 +2339,8 @@ items:
     hints:
       - Both paths belong in the same `paths` list of the same host rule.
       - 'A JSON patch with `op: add` and path ending in `/-` appends to a list.'
-    explain: The longest matching path wins, so `/admin` takes its requests and `/` remains the catch-all for the rest of the host.
+      - 'A backend names its port either `number` or `name`, never both.'
+    explain: The longest matching path wins, so `/admin` and the Exact `/metrics` take their requests and `/` remains the catch-all. A backend port can be given by name, which keeps the Ingress valid if the port number changes.
 
   - id: lab9
     type: lab
@@ -2266,17 +2351,62 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Without creating anything in the cluster, generate the manifest of an Ingress named `blog` for namespace
-      `ing-draft` and save it as `/opt/answers/blog-ingress.yaml`. It uses class `traefik`, host `blog.example.com`, path
-      `/posts` with pathType `Prefix`, backend Service `blog` port 8080.
+      In namespace `ing-draft`, Service `blog` listens on port 8080. First generate (without creating it) the manifest of an Ingress named `blog` with class `traefik`, host `blog.example.com`, path `/posts` with pathType `Prefix`, backend `blog:8080`, and save it as `/opt/answers/blog-ingress.yaml`.
+      Then create the Ingress by applying that file, so the file and the cluster agree. `/posts/first` for host `blog.example.com` must reach the blog from the Pod `client`.
     setup:
       controlplane: |
         fresh_ns ing-draft
         mkdir -p /opt/answers
         rm -f /opt/answers/blog-ingress.yaml
+        app() {
+          k -n "$1" apply -f - <<MANIFEST
+        apiVersion: v1
+        kind: ConfigMap
+        metadata:
+          name: $2
+        data:
+          default.conf: |
+            server { listen 80; default_type text/plain; location / { return 200 "$2"; } }
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: $2
+        spec:
+          replicas: 1
+          selector:
+            matchLabels: {app: $2}
+          template:
+            metadata:
+              labels: {app: $2}
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+                volumeMounts: [{name: conf, mountPath: /etc/nginx/conf.d}]
+              volumes: [{name: conf, configMap: {name: $2}}]
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: $2
+        spec:
+          selector: {app: $2}
+          ports: [{port: ${3:-80}, targetPort: 80}]
+        MANIFEST
+          wait_rollout "$1" deploy/"$2"
+        }
+        client() {
+          k -n "$1" run client --image=busybox:1.37 --command -- sleep 7200
+          wait_pod "$1" client
+        }
+        app ing-draft blog 8080
+        client ing-draft
     solution:
       controlplane:
         - k create ingress blog -n ing-draft --class=traefik --rule="blog.example.com/posts*=blog:8080" --dry-run=client -o yaml > /opt/answers/blog-ingress.yaml
+        - k apply -f /opt/answers/blog-ingress.yaml
+        - 'wait_for 60 kubectl -n ing-draft exec client -- wget -qO- -T 3 --header "Host: blog.example.com" http://traefik.traefik.svc/posts/first'
     checks:
       - node: controlplane
         command: 'grep -c ''ingressClassName: traefik'' /opt/answers/blog-ingress.yaml'
@@ -2291,13 +2421,17 @@ items:
         expect: '^1$'
         label: the backend port is 8080
       - node: controlplane
-        command: kubectl -n ing-draft get ingress -o name
-        expect: 'blog'
-        absent: true
-        label: nothing was created in the cluster
+        command: kubectl -n ing-draft get ingress blog -o jsonpath={.spec.rules[0].http.paths[0].backend.service.port.number}
+        expect: '^8080$'
+        label: the Ingress exists in the cluster
+      - node: controlplane
+        command: 'kubectl -n ing-draft exec client -- wget -qO- -T 3 --header "Host: blog.example.com" http://traefik.traefik.svc/posts/first'
+        expect: '^blog$'
+        label: the blog answers through the controller
     hints:
-      - '`--dry-run=client -o yaml` prints the object instead of sending it.'
-    explain: 'The imperative generator plus `--dry-run=client -o yaml` is the fastest way to a valid Ingress manifest, and it never touches the cluster.'
+      - '`--dry-run=client -o yaml` prints the object instead of sending it; redirect it to the file.'
+      - '`kubectl apply -f FILE` creates it from the file afterwards.'
+    explain: 'The imperative generator plus `--dry-run=client -o yaml` is the fastest way to a valid manifest; applying the saved file keeps the evidence and the cluster identical.'
 
   - id: lab10
     type: lab
@@ -2804,3 +2938,274 @@ items:
       - 'The host of the rule is a wildcard: `*.apps.example.com`. Quote the whole `--rule` value so the shell leaves the stars alone.'
       - '`kubectl create ingress` accepts `--annotation key=value` and a path ending in `*` becomes Prefix.'
     explain: 'A wildcard host matches exactly one extra label, so `a.apps.example.com` matches and `a.b.apps.example.com` does not. Controller behaviour beyond routing is set with annotations such as the entrypoints annotation of Traefik.'
+
+  - id: lab16
+    type: lab
+    level: 4
+    shape: build
+    concept: ingress-to-gateway
+    read: 'Annotations, ingress-nginx and the Gateway API'
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      Namespace `ing-conv` publishes `shop.example.com` with the Ingress `shop` (class `traefik`): `/api` goes to Service `api`, every other path to Service `web`, both port 80.
+      Migrate it to the Gateway API: create a Gateway `edge` (GatewayClass `traefik`, one HTTP listener named `web` on port 8000, the lab's listener port) and an HTTPRoute `shop` attached to it with the same host and the same two routes. When the route works, delete the Ingress `shop`.
+    setup:
+      controlplane: |
+        fresh_ns ing-conv
+        app() {
+          k -n "$1" apply -f - <<MANIFEST
+        apiVersion: v1
+        kind: ConfigMap
+        metadata:
+          name: $2
+        data:
+          default.conf: |
+            server { listen 80; default_type text/plain; location / { return 200 "$2"; } }
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: $2
+        spec:
+          replicas: 1
+          selector:
+            matchLabels: {app: $2}
+          template:
+            metadata:
+              labels: {app: $2}
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+                volumeMounts: [{name: conf, mountPath: /etc/nginx/conf.d}]
+              volumes: [{name: conf, configMap: {name: $2}}]
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: $2
+        spec:
+          selector: {app: $2}
+          ports: [{port: ${3:-80}, targetPort: 80}]
+        MANIFEST
+          wait_rollout "$1" deploy/"$2"
+        }
+        client() {
+          k -n "$1" run client --image=busybox:1.37 --command -- sleep 7200
+          wait_pod "$1" client
+        }
+        app ing-conv web
+        app ing-conv api
+        client ing-conv
+        k -n ing-conv create ingress shop --class=traefik --rule="shop.example.com/api*=api:80" --rule="shop.example.com/*=web:80"
+        wait_for 60 kubectl -n ing-conv exec client -- wget -qO- -T 3 --header "Host: shop.example.com" http://traefik.traefik.svc/api/x
+    solution:
+      controlplane:
+        - |
+          k -n ing-conv apply -f - <<'YAML'
+          apiVersion: gateway.networking.k8s.io/v1
+          kind: Gateway
+          metadata:
+            name: edge
+          spec:
+            gatewayClassName: traefik
+            listeners:
+            - name: web
+              protocol: HTTP
+              port: 8000
+          ---
+          apiVersion: gateway.networking.k8s.io/v1
+          kind: HTTPRoute
+          metadata:
+            name: shop
+          spec:
+            parentRefs:
+            - name: edge
+            hostnames: [shop.example.com]
+            rules:
+            - matches:
+              - path:
+                  type: PathPrefix
+                  value: /api
+              backendRefs:
+              - name: api
+                port: 80
+            - backendRefs:
+              - name: web
+                port: 80
+          YAML
+        - k -n ing-conv wait --for=condition=Programmed gateway/edge --timeout=60s
+        - 'wait_for 60 kubectl -n ing-conv exec client -- wget -qO- -T 3 --header "Host: shop.example.com" http://traefik.traefik.svc/api/x'
+        - k -n ing-conv delete ingress shop
+    checks:
+      - node: controlplane
+        command: kubectl -n ing-conv get gateway edge -o jsonpath='{.status.conditions[?(@.type=="Programmed")].status}'
+        expect: '^True$'
+        label: the Gateway is Programmed
+      - node: controlplane
+        command: kubectl -n ing-conv get httproute shop -o jsonpath='{.status.parents[*].conditions[?(@.type=="Accepted")].status}'
+        expect: '^True$'
+        label: the HTTPRoute is Accepted
+      - node: controlplane
+        command: 'kubectl -n ing-conv exec client -- wget -qO- -T 3 --header "Host: shop.example.com" http://traefik.traefik.svc/api/orders'
+        expect: '^api$'
+        label: /api reaches api
+      - node: controlplane
+        command: 'kubectl -n ing-conv exec client -- wget -qO- -T 3 --header "Host: shop.example.com" http://traefik.traefik.svc/home'
+        expect: '^web$'
+        label: other paths reach web
+      - node: controlplane
+        command: kubectl -n ing-conv get ingress -o name
+        expect: 'ingress'
+        absent: true
+        label: the Ingress is gone
+    hints:
+      - The listener port is 8000 in this lab, behind Traefik's Service port 80.
+      - 'Rules: one with a `PathPrefix` match on `/api`, one without matches for everything else.'
+      - Check `status.parents[*].conditions` of the route before you delete the Ingress.
+    explain: 'The Ingress rules map one to one: host to `hostnames`, path to a `PathPrefix` match, backend to `backendRefs`. The listener is only Programmed on a port the controller serves, and deleting the Ingress last avoids an outage during the move.'
+
+  - id: lab17
+    type: lab
+    level: 4
+    shape: diagnose
+    concept: ingress-readiness
+    read: Backends and the default backend
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `ing-ready`, requests for `shelf.example.com` through the Ingress `shelf` (class `traefik`) fail with a gateway error. The Ingress and Service `shelf` look correct and must not be edited; the Deployment `shelf` shows `0/2` Ready.
+      Repair the Deployment so that the site answers, without removing its readiness probe.
+    setup:
+      controlplane: |
+        fresh_ns ing-ready
+        app() {
+          k -n "$1" apply -f - <<MANIFEST
+        apiVersion: v1
+        kind: ConfigMap
+        metadata:
+          name: $2
+        data:
+          default.conf: |
+            server { listen 80; default_type text/plain; location / { return 200 "$2"; } }
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: $2
+        spec:
+          replicas: 1
+          selector:
+            matchLabels: {app: $2}
+          template:
+            metadata:
+              labels: {app: $2}
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+                volumeMounts: [{name: conf, mountPath: /etc/nginx/conf.d}]
+              volumes: [{name: conf, configMap: {name: $2}}]
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: $2
+        spec:
+          selector: {app: $2}
+          ports: [{port: ${3:-80}, targetPort: 80}]
+        MANIFEST
+          wait_rollout "$1" deploy/"$2"
+        }
+        client() {
+          k -n "$1" run client --image=busybox:1.37 --command -- sleep 7200
+          wait_pod "$1" client
+        }
+        client ing-ready
+        k apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: shelf
+          namespace: ing-ready
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: shelf
+          template:
+            metadata:
+              labels:
+                app: shelf
+            spec:
+              containers:
+              - name: web
+                image: nginx:1.27-alpine
+                readinessProbe:
+                  httpGet:
+                    path: /healthz
+                    port: 80
+                  periodSeconds: 3
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: shelf
+          namespace: ing-ready
+        spec:
+          selector:
+            app: shelf
+          ports:
+          - port: 80
+            targetPort: 80
+        ---
+        apiVersion: networking.k8s.io/v1
+        kind: Ingress
+        metadata:
+          name: shelf
+          namespace: ing-ready
+          annotations:
+            ticket: t-1717
+        spec:
+          ingressClassName: traefik
+          rules:
+          - host: shelf.example.com
+            http:
+              paths:
+              - path: /
+                pathType: Prefix
+                backend:
+                  service:
+                    name: shelf
+                    port:
+                      number: 80
+        YAML
+        sleep 8
+    solution:
+      controlplane:
+        - k -n ing-ready patch deploy shelf --type=json -p '[{"op":"replace","path":"/spec/template/spec/containers/0/readinessProbe/httpGet/path","value":"/"}]'
+        - k -n ing-ready rollout status deploy/shelf --timeout=90s
+        - 'wait_for 60 kubectl -n ing-ready exec client -- wget -qO- -T 3 --header "Host: shelf.example.com" http://traefik.traefik.svc/'
+    checks:
+      - node: controlplane
+        command: 'kubectl -n ing-ready exec client -- wget -qO- -T 3 --header "Host: shelf.example.com" http://traefik.traefik.svc/'
+        expect: 'Welcome to nginx'
+        label: the site answers through the Ingress
+      - node: controlplane
+        command: kubectl -n ing-ready get deploy shelf -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both replicas are Ready
+      - node: controlplane
+        command: kubectl -n ing-ready get deploy shelf -o jsonpath={.spec.template.spec.containers[0].readinessProbe.httpGet.port}
+        expect: '^80$'
+        label: the readiness probe is still there
+      - node: controlplane
+        command: kubectl -n ing-ready get ingress shelf -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-1717$'
+        label: the Ingress was not touched
+    hints:
+      - The Ingress and Service are fine; look at `get endpointslices` and `get pods`.
+      - '`describe pod` shows the failing probe and the status code it got.'
+      - nginx answers 404 on `/healthz`; the probe must ask for a path that returns a success status.
+    explain: Traefik routes only to ready endpoints, so Pods that fail readiness leave the Ingress with nothing to forward to and the visible symptom is a gateway error. The fix belongs in the Deployment probe, not in the Ingress.

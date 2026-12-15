@@ -33,6 +33,10 @@ Take Pod A on node 1 (`10.244.0.5`) calling Pod B on node 2 (`10.244.1.7`):
    - **Overlay** (Flannel VXLAN, Calico IPIP or VXLAN, Cilium tunnel mode): node 1 wraps the whole Pod packet inside a new packet addressed from node 1 to node 2, and node 2 unwraps it. Slightly more overhead and a smaller MTU, but it works over any underlay that can carry node-to-node traffic.
 4. Node 2 routes the packet to B's veth, and it arrives at B's `eth0` with the source address still `10.244.0.5`.
 
+```text
+Pod A 10.244.0.5 -- veth --[node 1]== route 10.244.1.0/24 via node 2 ==[node 2]-- veth -- Pod B 10.244.1.7
+```
+
 The reply takes the mirror path. The two practical consequences: the Pod CIDR slices must never overlap the node network or the Service CIDR, and a node with a missing route or a dead CNI agent can reach its own Pods but not others.
 
 ### Service CIDR versus Pod CIDR
@@ -117,7 +121,7 @@ k get pod -A -o wide                                    # Pod IP and node of eve
 k get pod -n shop -o wide --field-selector spec.nodeName=cka-worker
 k exec -n shop client -- wget -qO- -T 3 http://10.244.1.7
 k exec -n shop client -- cat /sys/class/net/eth0/iflink # index of the host-side veth
-ip route                                                # on a node: the per-node slices
+ip route ; ip route get 10.244.1.7                      # on a node: the slices, and the next hop for one Pod IP
 ip -br addr ; ls /etc/cni/net.d ; crictl pods
 ```
 

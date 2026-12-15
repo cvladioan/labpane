@@ -10,21 +10,21 @@
   },
   {
    "node": "controlplane",
-   "command": "kubectl -n gw-hmod get httproute echo -o jsonpath='{.spec.rules[*].filters[*].type}'",
-   "expect": "RequestHeaderModifier",
-   "label": "the route uses a RequestHeaderModifier filter"
+   "command": "kubectl -n gw-hmod exec client -- wget -qO- -T 3 --header \"Host: echo.hmod.test\" http://traefik.traefik.svc/staging",
+   "expect": "env=staging$",
+   "label": "/staging reaches the backend with x-env staging"
   },
   {
    "node": "controlplane",
-   "command": "kubectl -n gw-hmod exec client -- wget -qO- -T 3 --header \"Host: echo.hmod.test\" http://traefik.traefik.svc/",
-   "expect": "env=staging",
-   "label": "the backend sees x-env staging"
+   "command": "kubectl -n gw-hmod exec client -- wget -qO- -T 3 --header \"Host: echo.hmod.test\" --header \"x-env: hacked\" http://traefik.traefik.svc/prod",
+   "expect": "uri=/prod env=prod$",
+   "label": "/prod overwrites a client-supplied x-env"
   }
  ],
  "solution": {
   "controlplane": [
-   "k -n gw-hmod apply -f - <<'EOF'\napiVersion: gateway.networking.k8s.io/v1\nkind: HTTPRoute\nmetadata:\n  name: echo\nspec:\n  parentRefs:\n  - name: edge\n  hostnames: [echo.hmod.test]\n  rules:\n  - filters:\n    - type: RequestHeaderModifier\n      requestHeaderModifier:\n        add:\n        - name: x-env\n          value: staging\n    backendRefs:\n    - name: echo\n      port: 80\nEOF\n",
-   "wait_for 60 kubectl -n gw-hmod exec client -- wget -qO- -T 3 --header 'Host: echo.hmod.test' http://traefik.traefik.svc/"
+   "k -n gw-hmod apply -f - <<'EOF'\napiVersion: gateway.networking.k8s.io/v1\nkind: HTTPRoute\nmetadata:\n  name: echo\nspec:\n  parentRefs:\n  - name: edge\n  hostnames: [echo.hmod.test]\n  rules:\n  - matches:\n    - path: {type: PathPrefix, value: /staging}\n    filters:\n    - type: RequestHeaderModifier\n      requestHeaderModifier:\n        set: [{name: x-env, value: staging}]\n    backendRefs:\n    - name: echo\n      port: 80\n  - matches:\n    - path: {type: PathPrefix, value: /prod}\n    filters:\n    - type: RequestHeaderModifier\n      requestHeaderModifier:\n        set: [{name: x-env, value: prod}]\n    backendRefs:\n    - name: echo\n      port: 80\nEOF\n",
+   "wait_for 60 kubectl -n gw-hmod exec client -- wget -qO- -T 3 --header 'Host: echo.hmod.test' http://traefik.traefik.svc/staging"
   ]
  }
 }

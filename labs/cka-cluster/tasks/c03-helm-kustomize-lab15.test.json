@@ -4,27 +4,35 @@
  "checks": [
   {
    "node": "controlplane",
-   "command": "grep -c 'name: stg-site' /opt/answers/kz-render.yaml",
-   "expect": "^[2-9]$",
-   "label": "the file contains the prefixed objects"
+   "command": "grep -c 'replicas: 3' /opt/answers/kz-render.yaml",
+   "expect": "^1$",
+   "label": "the saved output has 3 replicas"
   },
   {
    "node": "controlplane",
    "command": "grep -c 'image: nginx:1.28-alpine' /opt/answers/kz-render.yaml",
    "expect": "^1$",
-   "label": "the file contains the new image tag"
+   "label": "the saved output has the staging image"
   },
   {
    "node": "controlplane",
-   "command": "kubectl -n kz-render get deploy,svc -o name",
-   "expect": "stg-site",
-   "absent": true,
-   "label": "nothing was applied to the cluster"
+   "command": "kubectl -n kz-render get deploy stg-site -o jsonpath={.status.readyReplicas}",
+   "expect": "^3$",
+   "label": "the staging Deployment has 3 Ready Pods"
+  },
+  {
+   "node": "controlplane",
+   "command": "grep -c 'replicas: 1' /root/kustomize/kz-render/base/deployment.yaml",
+   "expect": "^1$",
+   "label": "the base was left alone"
   }
  ],
  "solution": {
   "controlplane": [
-   "kubectl kustomize /root/kustomize/kz-render/overlays/staging > /opt/answers/kz-render.yaml"
+   "cat >> /root/kustomize/kz-render/overlays/staging/kustomization.yaml <<'EOF'\npatches:\n- target:\n    kind: Deployment\n    name: site\n  patch: |-\n    - op: replace\n      path: /spec/replicas\n      value: 3\nEOF\n",
+   "kubectl kustomize /root/kustomize/kz-render/overlays/staging > /opt/answers/kz-render.yaml",
+   "kubectl apply -k /root/kustomize/kz-render/overlays/staging",
+   "kubectl -n kz-render rollout status deploy/stg-site --timeout=90s"
   ]
  }
 }

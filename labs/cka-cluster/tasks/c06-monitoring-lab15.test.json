@@ -1,0 +1,43 @@
+{
+ "id": "c06-monitoring-lab15",
+ "source": "items/c06-monitoring.yaml lab15",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl auth can-i list pods.metrics.k8s.io -n mon-rbac --as system:serviceaccount:mon-rbac:capacity-bot",
+   "expect": "^yes$",
+   "label": "the account can list Pod metrics in mon-rbac"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl auth can-i delete pods -n mon-rbac --as system:serviceaccount:mon-rbac:capacity-bot",
+   "expect": "^no$",
+   "label": "the account cannot delete Pods"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl auth can-i list pods.metrics.k8s.io -n default --as system:serviceaccount:mon-rbac:capacity-bot",
+   "expect": "^no$",
+   "label": "the permission does not reach other namespaces"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n mon-rbac get rolebinding capacity-bot-metrics -o jsonpath={.subjects[0].name}",
+   "expect": "^capacity-bot$",
+   "label": "the RoleBinding names capacity-bot"
+  },
+  {
+   "node": "controlplane",
+   "command": "cat /opt/answers/mon-rbac-top.txt",
+   "expect": "^agent-[a-z0-9]+-[a-z0-9]+ +\\d+m +\\d+Mi",
+   "label": "the saved output is the usage of the agent Pod without a header"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "kubectl -n mon-rbac create role metrics-reader --verb=get,list --resource=pods.metrics.k8s.io --resource=pods",
+   "kubectl -n mon-rbac create rolebinding capacity-bot-metrics --role=metrics-reader --serviceaccount=mon-rbac:capacity-bot",
+   "wait_for 180 bash -c 'kubectl top pod -n mon-rbac --as=system:serviceaccount:mon-rbac:capacity-bot --no-headers > /opt/answers/mon-rbac-top.txt && grep -q . /opt/answers/mon-rbac-top.txt'\n"
+  ]
+ }
+}

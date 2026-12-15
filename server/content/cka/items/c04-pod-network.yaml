@@ -360,22 +360,23 @@ items:
   - id: b9
     type: mcq
     level: 2
-    shape: justify
-    concept: hostnetwork-conflict
-    read: hostNetwork and hostPort
-    prompt: 'Why can two `hostNetwork: true` Pods that both declare container port 9100 not run on the same node?'
+    shape: diagnose
+    concept: name-vs-ip
+    read: Testing connectivity from a throwaway Pod
+    prompt: |
+      From a throwaway Pod in `shop`, `wget -T 3 http://10.96.41.180` (the ClusterIP of Service `api`) returns the page, but `wget -T 3 http://api` fails with `bad address 'api'`. Which part of the path is broken?
     options:
-      - They share the node's namespace, so the port can bind only once
-      - Each hostNetwork Pod would need its own Pod CIDR slice on the node
-      - The CNI plugin refuses to create a second veth pair on one node
-      - kube-proxy drops Pods that declare the same port on one node
+      - Name resolution; the Service and kube-proxy work
+      - kube-proxy, because the ClusterIP rules are incomplete
+      - The Pod CIDR routes between the two nodes
+      - The Service has no endpoints
     answer: 0
     notes:
       - ''
-      - hostNetwork Pods do not use the Pod CIDR at all.
-      - They have no veth pair at all.
-      - kube-proxy deals with Services, not Pod ports.
-    explain: With hostNetwork the Pod's ports are the node's ports, so the scheduler keeps same-port Pods apart.
+      - The ClusterIP worked, so the proxy rules and the endpoints exist.
+      - The ClusterIP request already crossed the Pod network successfully.
+      - With no endpoints the ClusterIP request would be refused too.
+    explain: 'The IP path works, so only the name lookup fails, which points at CoreDNS or the client''s `/etc/resolv.conf`. "bad address" is a DNS failure, not a refused connection.'
 
   - id: b10
     type: short
@@ -412,23 +413,24 @@ items:
     type: multi
     level: 2
     shape: compare
-    concept: hostnet-vs-hostport
-    read: hostNetwork and hostPort
-    prompt: Which two statements are true for a Pod that uses `hostPort` but not `hostNetwork`? (Choose two.)
+    concept: podip-vs-clusterip
+    read: Testing connectivity from a throwaway Pod
+    prompt: |
+      Last week an engineer copied the Pod IP of one `orders` Pod into a client's configuration. After a rolling update the client fails. Which two statements are true? (Choose two.)
     options:
-      - It keeps its own Pod IP from the node's slice
-      - The scheduler avoids nodes where that hostPort is already taken
-      - Its `status.podIP` equals the node IP address
-      - It can no longer be reached from other Pods on its Pod IP
-      - It does not need a CNI plugin, as the node forwards the port
+      - The replacement Pods get new IPs from the node slices, so the copied address is stale
+      - A Service ClusterIP stays the same while its EndpointSlices follow the new Pods
+      - The Pod IP of a Deployment is fixed as long as the Deployment object exists
+      - The client must restart kube-proxy to learn the new Pod addresses
+      - The Service has to be deleted and recreated after every rollout
     answer: [0, 1]
     notes:
       - ''
       - ''
-      - That is hostNetwork behaviour.
-      - Other Pods reach it on its Pod IP as usual.
-      - Every normal Pod needs the CNI plugin.
-    explain: hostPort adds a node-level forward to a normally networked Pod, and the scheduler accounts for the port.
+      - The IP belongs to a single Pod; a new Pod is a new address.
+      - kube-proxy follows EndpointSlices by itself.
+      - The Service selector keeps matching the new Pods without any recreation.
+    explain: Pod IPs are not stable, which is why clients should use a Service name. The Service keeps its address and the endpoints change underneath it.
 
   - id: b13
     type: short
@@ -795,46 +797,56 @@ items:
     type: short
     level: 3
     shape: diagnose
-    concept: hostnetwork-ip
-    read: hostNetwork and hostPort
+    concept: named-targetport
+    read: Testing connectivity from a throwaway Pod
     prompt: |
+      Service `queue` in namespace `jobs` answers nothing: `wget -T 3 http://queue` is refused at once, while the Pods run and are Ready.
+
+      ```text
+      $ kubectl -n jobs get svc queue -o jsonpath={.spec.ports}
+      [{"port":80,"protocol":"TCP","targetPort":"amqp-http"}]
+      $ kubectl -n jobs get endpointslices -l kubernetes.io/service-name=queue
+      NAME          ADDRESSTYPE   PORTS     ENDPOINTS   AGE
+      queue-8zj4d   IPv4          <unset>   <unset>     6m
+      $ kubectl -n jobs get deploy queue -o jsonpath={.spec.template.spec.containers[0].ports}
+      [{"containerPort":8080,"name":"http","protocol":"TCP"}]
       ```
-      $ kubectl get pods -n infra -o wide
-      NAME          READY   STATUS    RESTARTS   AGE   IP            NODE         NOMINATED NODE   READINESS GATES
-      node-agent-a  1/1     Running   0          5m    172.18.0.3    cka-worker   <none>           <none>
-      web-1         1/1     Running   0          5m    10.244.1.8    cka-worker   <none>           <none>
-      ```
-      The node IP of `cka-worker` is `172.18.0.3`. Which Pod runs with `hostNetwork: true`? Give its name.
+
+      Which port name must the Service's `targetPort` use so the endpoints appear? Give the name.
     kind: text
     answer:
-      - node-agent-a
-    explain: Its IP is the node's IP, not an address from the Pod slice `10.244.1.0/24`.
+      - http
+    explain: A named targetPort is looked up in the Pods' container ports. No Pod defines `amqp-http`, so the slice stays empty. Use `http` (or the number 8080) and the endpoints fill in.
 
   - id: c7
     type: mcq
     level: 3
     shape: diagnose
-    concept: hostport-conflict
-    read: hostNetwork and hostPort
+    concept: svc-targetport-mismatch
+    read: Testing connectivity from a throwaway Pod
     prompt: |
-      A Deployment `agent` with 2 replicas sets `hostPort: 9100` on its container. One Pod is `Running` on the worker, the other stays `Pending`. The cluster has two nodes and the control plane is tainted.
+      From a throwaway Pod in `shop`, `wget -T 3 http://10.244.1.9` (the Pod IP of `api`, listening on port 80) returns the page, but `wget -T 3 http://api` fails at once with `Connection refused`.
       ```
-      Events:
-        Warning  FailedScheduling  18s  default-scheduler  0/2 nodes are available: 1 node(s) didn't have free ports for the requested pod ports, 1 node(s) had untolerated taint {node-role.kubernetes.io/control-plane: }.
+      $ kubectl -n shop get svc api
+      NAME   TYPE        CLUSTER-IP     PORT(S)   AGE
+      api    ClusterIP   10.96.41.180   80/TCP    3d
+      $ kubectl -n shop get endpointslices -l kubernetes.io/service-name=api
+      NAME        ADDRESSTYPE   PORTS   ENDPOINTS     AGE
+      api-x7k2p   IPv4          8080    10.244.1.9    3d
       ```
-      Why is the second Pod Pending?
+      What is wrong?
     options:
-      - The worker takes one Pod per hostPort, so the second has no node
-      - The CNI plugin has run out of free addresses on the worker node
-      - The Service CIDR has no room left for a second Pod
-      - kube-proxy has not yet programmed the second endpoint rule
+      - The Service targetPort is 8080 but the container listens on 80
+      - kube-proxy has not programmed any rule for this Service
+      - The Pod has no ready address, so the Service has no endpoints
+      - CoreDNS resolves `api` to the wrong ClusterIP
     answer: 0
     notes:
       - ''
-      - The event names a scheduling reason, not a CNI fault.
-      - Pod IPs have nothing to do with the Service range.
-      - kube-proxy affects Services, not scheduling.
-    explain: A node can hold one Pod per hostPort and protocol, and the tainted control plane is not an option. The free-ports message in the event names the cause.
+      - The slice shows an endpoint, and a missing rule would time out rather than refuse.
+      - The endpoint is listed, so the Pod is ready; the port is the problem.
+      - The name resolved; the refusal came from the backend port.
+    explain: The slice's PORTS column shows the targetPort the traffic is sent to. A working Pod IP on port 80 and a refused Service point at a wrong targetPort.
 
   - id: c8
     type: short
@@ -1019,23 +1031,42 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      The network team needs the two address ranges of this cluster for a firewall request. Read them from the control plane configuration, not from memory, and write exactly two lines to `/opt/answers/c04-cidrs.txt` on the control plane node:
+      The network team prepares a firewall request for namespace `net-cidr`. Deployment `fw-app` (2 replicas of nginx) runs there, and Pod `fw-client` (`busybox:1.37`) is idle. There is no Service yet.
+
+      1. Create a ClusterIP Service `fw-app` on port 80 for the Deployment's Pods.
+      2. Read both cluster-wide ranges from the control plane configuration (not from memory) and write exactly three lines to `/opt/answers/c04-cidrs.txt`:
 
       ```
       service=<the Service CIDR>
       pod=<the cluster-wide Pod CIDR>
+      clusterip=<the ClusterIP of Service fw-app>
       ```
+
+      3. Prove the Service from inside `fw-client`: `http://fw-app` must answer. Do not recreate the Deployment or the client Pod.
     setup:
       controlplane: |
         mkdir -p /opt/answers
         rm -f /opt/answers/c04-cidrs.txt
+        fresh_ns net-cidr
+        k -n net-cidr create deployment fw-app --image=nginx:1.27-alpine --replicas=2
+        k -n net-cidr annotate deploy fw-app ticket=t-7611
+        k -n net-cidr run fw-client --image=busybox:1.37 -- sleep 3600
+        wait_rollout net-cidr deploy/fw-app
+        k -n net-cidr wait --for=condition=Ready pod/fw-client --timeout=90s
     solution:
       controlplane:
+        - k -n net-cidr expose deploy fw-app --port=80
         - |
           svc=$(grep -h -o -e '--service-cluster-ip-range=[^ ]*' /etc/kubernetes/manifests/kube-apiserver.yaml | cut -d= -f2)
           pod=$(grep -h -o -e '--cluster-cidr=[^ ]*' /etc/kubernetes/manifests/kube-controller-manager.yaml | cut -d= -f2)
-          printf 'service=%s\npod=%s\n' "$svc" "$pod" > /opt/answers/c04-cidrs.txt
+          cip=$(k -n net-cidr get svc fw-app -o jsonpath='{.spec.clusterIP}')
+          printf 'service=%s\npod=%s\nclusterip=%s\n' "$svc" "$pod" "$cip" > /opt/answers/c04-cidrs.txt
+        - wait_for 30 k -n net-cidr exec fw-client -- wget -qO- -T 3 http://fw-app
     checks:
+      - node: controlplane
+        command: kubectl -n net-cidr exec fw-client -- wget -qO- -T 3 http://fw-app
+        expect: 'Welcome to nginx'
+        label: fw-app answers through the Service from fw-client
       - node: controlplane
         command: cat /opt/answers/c04-cidrs.txt
         expect: '^service=10\.96\.0\.0/16$'
@@ -1045,14 +1076,18 @@ items:
         expect: '^pod=10\.244\.0\.0/16$'
         label: the Pod CIDR line is right
       - node: controlplane
-        command: wc -l /opt/answers/c04-cidrs.txt
-        expect: '^[12] '
-        label: the file has exactly two lines
+        command: cat /opt/answers/c04-cidrs.txt
+        expect: '^clusterip=10\.96\.\d+\.\d+$'
+        label: the file records a ClusterIP from the Service range
+      - node: controlplane
+        command: kubectl -n net-cidr get deploy fw-app -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-7611$'
+        label: the original Deployment was kept
     hints:
-      - Both ranges are command-line flags of control plane components.
-      - The control plane components are static Pods; their manifests sit under /etc/kubernetes/manifests.
+      - '`kubectl expose deployment` builds the Service from the Deployment''s Pod labels.'
+      - The ranges are command-line flags of the API server and the controller manager static Pods under /etc/kubernetes/manifests.
       - grep -E 'service-cluster-ip-range|cluster-cidr' /etc/kubernetes/manifests/*.yaml
-    explain: The API server owns the Service range (`--service-cluster-ip-range`) and the controller manager owns the Pod range (`--cluster-cidr`).
+    explain: The API server owns the Service range (`--service-cluster-ip-range`) and the controller manager owns the Pod range (`--cluster-cidr`). The new ClusterIP is drawn from the first one, and the fetch from `fw-client` shows the Service has backends.
 
   - id: d2
     type: lab
@@ -1063,7 +1098,13 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      In namespace `net-ips` two Pods are running: `ips-w` on the worker node and `ips-cp` on the control plane node. Write the Pod IP of each, one IP per line and nothing else, to `/opt/answers/c04-podips.txt`.
+      In namespace `net-ips`, Pod `ips-w` (nginx, worker node, label `app=ips-w`) serves a page on port 80, and Pod `ips-cp` (`busybox:1.37`, control plane node) is a client.
+
+      1. Create a Service `ips-w` that exposes port 8080 and forwards to port 80 of that Pod.
+      2. From `ips-cp`, `http://ips-w:8080` must answer.
+      3. Write two lines to `/opt/answers/c04-podips.txt`: `pod=<Pod IP of ips-w>` and `endpoint=<the address the Service's EndpointSlice lists>`.
+
+      Do not recreate the Pods.
     setup:
       controlplane: |
         mkdir -p /opt/answers /var/lib/labpane-c04
@@ -1074,12 +1115,14 @@ items:
         kind: Pod
         metadata:
           name: ips-w
+          labels:
+            app: ips-w
         spec:
           nodeName: cka-worker
           containers:
-          - name: c
-            image: busybox:1.37
-            command: ["sleep", "3600"]
+          - name: web
+            image: nginx:1.27-alpine
+            command: ["sh", "-c", "echo ips-w-ok > /usr/share/nginx/html/index.html; exec nginx -g 'daemon off;'"]
         ---
         apiVersion: v1
         kind: Pod
@@ -1095,35 +1138,39 @@ items:
             command: ["sleep", "3600"]
         EOF
         k -n net-ips wait --for=condition=Ready pod/ips-w pod/ips-cp --timeout=90s
-        k -n net-ips get pod ips-w -o jsonpath='{.status.podIP}' > /var/lib/labpane-c04/ips-w
-        echo >> /var/lib/labpane-c04/ips-w
-        k -n net-ips get pod ips-cp -o jsonpath='{.status.podIP}' > /var/lib/labpane-c04/ips-cp
-        echo >> /var/lib/labpane-c04/ips-cp
+        echo "pod=$(k -n net-ips get pod ips-w -o jsonpath='{.status.podIP}')" > /var/lib/labpane-c04/ips-pod
+        echo "endpoint=$(k -n net-ips get pod ips-w -o jsonpath='{.status.podIP}')" > /var/lib/labpane-c04/ips-ep
     solution:
       controlplane:
+        - k -n net-ips expose pod ips-w --name=ips-w --port=8080 --target-port=80
+        - wait_for 30 k -n net-ips exec ips-cp -- wget -qO- -T 3 http://ips-w:8080
         - |
           {
-            k -n net-ips get pod ips-w -o jsonpath='{.status.podIP}'; echo
-            k -n net-ips get pod ips-cp -o jsonpath='{.status.podIP}'; echo
+            echo "pod=$(k -n net-ips get pod ips-w -o jsonpath='{.status.podIP}')"
+            echo "endpoint=$(k -n net-ips get endpointslices -l kubernetes.io/service-name=ips-w -o jsonpath='{.items[0].endpoints[0].addresses[0]}')"
           } > /opt/answers/c04-podips.txt
     checks:
       - node: controlplane
-        command: grep -c -x -F -f /var/lib/labpane-c04/ips-w /opt/answers/c04-podips.txt
-        expect: '^1$'
-        label: the worker Pod's IP is in the file
+        command: kubectl -n net-ips exec ips-cp -- wget -qO- -T 3 http://ips-w:8080
+        expect: 'ips-w-ok'
+        label: the Service answers on port 8080 from ips-cp
       - node: controlplane
-        command: grep -c -x -F -f /var/lib/labpane-c04/ips-cp /opt/answers/c04-podips.txt
+        command: grep -c -x -F -f /var/lib/labpane-c04/ips-pod /opt/answers/c04-podips.txt
         expect: '^1$'
-        label: the control plane Pod's IP is in the file
+        label: the Pod IP line is right
       - node: controlplane
-        command: wc -l /opt/answers/c04-podips.txt
-        expect: '^[12] '
-        label: exactly two lines
+        command: grep -c -x -F -f /var/lib/labpane-c04/ips-ep /opt/answers/c04-podips.txt
+        expect: '^1$'
+        label: the endpoint line is right
+      - node: controlplane
+        command: kubectl -n net-ips get pod ips-w -o jsonpath={.spec.nodeName}
+        expect: '^cka-worker$'
+        label: ips-w was not recreated elsewhere
     hints:
-      - kubectl get pods -o wide has an IP column.
-      - Use -n net-ips. The file must contain only the two addresses.
-      - kubectl -n net-ips get pod ips-w -o jsonpath='{.status.podIP}'
-    explain: '`-o wide` or `jsonpath={.status.podIP}` gives the Pod IP. The two addresses come from different node slices.'
+      - '`kubectl expose pod` can map a port to a different target port.'
+      - EndpointSlices of a Service carry the label kubernetes.io/service-name.
+      - kubectl -n net-ips get endpointslices -l kubernetes.io/service-name=ips-w -o jsonpath='{.items[0].endpoints[0].addresses[0]}'
+    explain: The Service maps port 8080 to the Pod's port 80, and its EndpointSlice lists exactly the Pod IP from the node's slice. Both values must be equal because the Service has one backend.
 
   - id: d3
     type: lab
@@ -1196,79 +1243,78 @@ items:
     type: lab
     level: 3
     shape: diagnose
-    concept: hostnetwork-ip
-    read: hostNetwork and hostPort
+    concept: svc-selector-pods
+    read: Testing connectivity from a throwaway Pod
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Four monitoring Pods named `meter-a` to `meter-d` run in namespace `net-hostid` on the worker. Some of them were deployed with the node's network namespace. Write the names of exactly those Pods, one per line, to `/opt/answers/c04-hostnet.txt`.
+      In namespace `net-meter`, Deployment `meter` (2 replicas, nginx) is Running and Service `meter` exists, but `wget -T 3 http://meter` from the Pod `meter-probe` in the same namespace is refused. Make the Service work. Do not recreate the Deployment, the Service or `meter-probe`, and do not change the Deployment's Pod labels.
     setup:
       controlplane: |
-        mkdir -p /opt/answers
-        rm -f /opt/answers/c04-hostnet.txt
-        fresh_ns net-hostid
-        k -n net-hostid apply -f - <<EOF
-        apiVersion: v1
-        kind: Pod
+        fresh_ns net-meter
+        k -n net-meter apply -f - <<'EOF'
+        apiVersion: apps/v1
+        kind: Deployment
         metadata:
-          name: meter-a
+          name: meter
+          annotations:
+            ticket: t-7633
         spec:
-          nodeName: cka-worker
-          containers:
-          - {name: c, image: "busybox:1.37", command: ["sleep", "3600"]}
+          replicas: 2
+          selector:
+            matchLabels:
+              app: meter
+          template:
+            metadata:
+              labels:
+                app: meter
+            spec:
+              containers:
+              - name: web
+                image: nginx:1.27-alpine
         ---
         apiVersion: v1
-        kind: Pod
+        kind: Service
         metadata:
-          name: meter-b
+          name: meter
+          annotations:
+            ticket: t-7633
         spec:
-          nodeName: cka-worker
-          hostNetwork: true
-          containers:
-          - {name: c, image: "busybox:1.37", command: ["sleep", "3600"]}
-        ---
-        apiVersion: v1
-        kind: Pod
-        metadata:
-          name: meter-c
-        spec:
-          nodeName: cka-worker
-          containers:
-          - {name: c, image: "busybox:1.37", command: ["sleep", "3600"]}
-        ---
-        apiVersion: v1
-        kind: Pod
-        metadata:
-          name: meter-d
-        spec:
-          nodeName: cka-worker
-          hostNetwork: true
-          containers:
-          - {name: c, image: "busybox:1.37", command: ["sleep", "3600"]}
+          selector:
+            app: meters
+          ports:
+          - port: 80
+            targetPort: 80
         EOF
-        k -n net-hostid wait --for=condition=Ready pod --all --timeout=90s
+        k -n net-meter run meter-probe --image=busybox:1.37 -- sleep 3600
+        wait_rollout net-meter deploy/meter
+        k -n net-meter wait --for=condition=Ready pod/meter-probe --timeout=90s
     solution:
       controlplane:
-        - |
-          k -n net-hostid get pod -o jsonpath='{range .items[?(@.spec.hostNetwork==true)]}{.metadata.name}{"\n"}{end}' > /opt/answers/c04-hostnet.txt
+        - k -n net-meter patch svc meter -p '{"spec":{"selector":{"app":"meter"}}}'
+        - wait_for 30 k -n net-meter exec meter-probe -- wget -qO- -T 3 http://meter
     checks:
       - node: controlplane
-        command: grep -c -x meter-b /opt/answers/c04-hostnet.txt
-        expect: '^1$'
-        label: meter-b is listed
+        command: kubectl -n net-meter exec meter-probe -- wget -qO- -T 3 http://meter
+        expect: 'Welcome to nginx'
+        label: the meter Service answers from meter-probe
       - node: controlplane
-        command: grep -c -x meter-d /opt/answers/c04-hostnet.txt
-        expect: '^1$'
-        label: meter-d is listed
+        command: kubectl -n net-meter get endpointslices -l kubernetes.io/service-name=meter -o jsonpath={.items[*].endpoints[*].addresses[0]}
+        expect: '^\d+\.\d+\.\d+\.\d+ \d+\.\d+\.\d+\.\d+$'
+        label: the Service has two endpoints
       - node: controlplane
-        command: grep -c -E '^meter-(a|c)$' /opt/answers/c04-hostnet.txt
-        expect: '^0$'
-        label: the normally networked Pods are not listed
+        command: kubectl -n net-meter get deploy meter -o jsonpath={.spec.template.metadata.labels.app}
+        expect: '^meter$'
+        label: the Pod labels were left alone
+      - node: controlplane
+        command: kubectl -n net-meter get svc meter -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-7633$'
+        label: the original Service was kept
     hints:
-      - A hostNetwork Pod shows the node's IP in the IP column.
-      - kubectl -n net-hostid get pods -o wide, then compare with kubectl get node -o wide.
-      - The Pod spec field is spec.hostNetwork; you can filter on it with jsonpath.
-    explain: A Pod whose IP equals its node's IP has no veth and no Pod-CIDR address; it uses the node's namespace.
+      - Connection refused on a ClusterIP with a healthy Deployment usually means the Service has no endpoints.
+      - Read the EndpointSlices of the Service and compare the Service selector with the Pod labels.
+      - kubectl -n net-meter get svc meter -o jsonpath='{.spec.selector}' and kubectl -n net-meter get pods --show-labels
+    explain: The selector said `meters` while the Pods carry `app=meter`, so the EndpointSlice stayed empty and the node rejected traffic to the ClusterIP at once. Fixing the selector fills the slice without touching the Pods.
 
   - id: d5
     type: lab
@@ -1416,42 +1462,78 @@ items:
   - id: d7
     type: lab
     level: 3
-    shape: build
-    concept: node-podcidr
-    read: Pod CIDRs, veth pairs and the CNI plugin
+    shape: diagnose
+    concept: svc-targetport-mismatch
+    read: Testing connectivity from a throwaway Pod
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Write one line per node to `/opt/answers/c04-nodecidr.txt`, in the form `<node name> <Pod CIDR slice of that node>` (a single space between the two), for every node of the cluster.
+      Deployment `billing` (nginx, listens on port 80) and Service `billing` run in namespace `net-tp`. The client Pod `caller` in namespace `net-tp-client` gets `Connection refused` from `http://billing.net-tp`. The Service has endpoints.
+
+      Find the fault and fix it so that `wget -T 3 http://billing.net-tp` works from `caller`. Then write the port the Service forwards to (after your fix) as a single number to `/opt/answers/c04-targetport.txt`. Do not recreate the Deployment, the Service or the client Pod.
     setup:
       controlplane: |
-        mkdir -p /opt/answers /var/lib/labpane-c04
-        rm -f /opt/answers/c04-nodecidr.txt
-        for n in cka-control-plane cka-worker; do
-          echo "$n $(k get node $n -o jsonpath='{.spec.podCIDR}')" > /var/lib/labpane-c04/nodecidr-$n
-        done
+        mkdir -p /opt/answers
+        rm -f /opt/answers/c04-targetport.txt
+        fresh_ns net-tp net-tp-client
+        k -n net-tp apply -f - <<'EOF'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: billing
+          annotations:
+            ticket: t-7650
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: billing
+          template:
+            metadata:
+              labels:
+                app: billing
+            spec:
+              containers:
+              - name: web
+                image: nginx:1.27-alpine
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: billing
+        spec:
+          selector:
+            app: billing
+          ports:
+          - port: 80
+            targetPort: 8080
+        EOF
+        k -n net-tp-client run caller --image=busybox:1.37 -- sleep 3600
+        wait_rollout net-tp deploy/billing
+        k -n net-tp-client wait --for=condition=Ready pod/caller --timeout=90s
     solution:
       controlplane:
-        - |
-          k get node -o jsonpath='{range .items[*]}{.metadata.name} {.spec.podCIDR}{"\n"}{end}' > /opt/answers/c04-nodecidr.txt
+        - k -n net-tp patch svc billing --type=json -p '[{"op":"replace","path":"/spec/ports/0/targetPort","value":80}]'
+        - wait_for 30 k -n net-tp-client exec caller -- wget -qO- -T 3 http://billing.net-tp
+        - echo 80 > /opt/answers/c04-targetport.txt
     checks:
       - node: controlplane
-        command: grep -c -x -F -f /var/lib/labpane-c04/nodecidr-cka-control-plane /opt/answers/c04-nodecidr.txt
-        expect: '^1$'
-        label: the control plane line is right
+        command: kubectl -n net-tp-client exec caller -- wget -qO- -T 3 http://billing.net-tp
+        expect: 'Welcome to nginx'
+        label: billing answers across namespaces
       - node: controlplane
-        command: grep -c -x -F -f /var/lib/labpane-c04/nodecidr-cka-worker /opt/answers/c04-nodecidr.txt
-        expect: '^1$'
-        label: the worker line is right
+        command: cat /opt/answers/c04-targetport.txt
+        expect: '^80$'
+        label: the file holds the corrected port
       - node: controlplane
-        command: wc -l /opt/answers/c04-nodecidr.txt
-        expect: '^[12] '
-        label: exactly two lines
+        command: kubectl -n net-tp get deploy billing -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-7650$'
+        label: the original Deployment was kept
     hints:
-      - The slice is a field on the Node object.
-      - custom-columns or a jsonpath range both work.
-      - kubectl get node -o jsonpath='{range .items[*]}{.metadata.name} {.spec.podCIDR}{"\n"}{end}'
-    explain: Each node gets its own slice of the cluster Pod CIDR in `spec.podCIDR`, which is what the routes between nodes are built from.
+      - The Service has endpoints, so look at the port they are sent to, not at the selector.
+      - Compare the PORTS column of the EndpointSlice with the port nginx really listens on.
+      - A `wget` to the Pod IP on port 80 works; the Service is the part that is wrong.
+    explain: The Service forwarded to 8080 while nginx listens on 80, so the node delivered the traffic to a closed port. The slice's PORTS column shows the targetPort in use, and a working Pod IP proves the application is fine.
 
   # ---------------- Level 4: troubleshoot ----------------
   - id: e1
@@ -1638,40 +1720,49 @@ items:
   - id: e9
     type: short
     level: 4
-    shape: fix
-    concept: hostnet-yaml
-    read: hostNetwork and hostPort
+    shape: diagnose
+    concept: svc-selector-pods
+    read: Testing connectivity from a throwaway Pod
     prompt: |
-      A manifest is rejected:
-      ```
-      error: error validating "agent.yaml": error validating data: ValidationError(Pod.spec.containers[0]): unknown field "hostNetwork" in io.k8s.api.core.v1.Container
-      ```
-      Under which top-level Pod key must the `hostNetwork: true` line be moved? Give the key.
-    kind: text
+      Service `checkout` in namespace `shop` has an empty EndpointSlice. Its selector is `app=checkout`. Show the Pods that this selector should match, with their IPs, using one kubectl command.
+    kind: kubectl
     answer:
-      - spec
-    explain: '`hostNetwork` is a Pod-level field under `spec`, next to `containers`, not a container field.'
+      - kubectl get pods -n shop -l app=checkout -o wide
+      - kubectl get pods -n shop --selector app=checkout -o wide
+      - kubectl get pods -n shop --selector=app=checkout -o wide
+    explain: If this list is empty, the Pods carry other labels than the selector asks for. Compare `--show-labels` with `kubectl get svc checkout -o jsonpath={.spec.selector}`.
 
   - id: e10
     type: mcq
     level: 4
     shape: diagnose
-    concept: hostport-vs-service
-    read: hostNetwork and hostPort
+    concept: shared-label-endpoints
+    read: Testing connectivity from a throwaway Pod
     prompt: |
-      A Deployment with 3 replicas needs to be reachable from outside on every node on port 8088. A teammate sets `hostPort: 8088` on the Pods. Two weeks later a scale to 5 replicas leaves 3 Pods Pending on a 3-node cluster. What is the better design?
+      Every third request to Service `web` in `shop` returns a different page. The Deployments `web` (2 replicas) and `web-canary` (1 replica) both exist.
+      ```
+      $ kubectl -n shop get endpointslices -l kubernetes.io/service-name=web
+      NAME        ADDRESSTYPE   PORTS   ENDPOINTS                           AGE
+      web-9tq2m   IPv4          80      10.244.1.4,10.244.1.5,10.244.0.7    5d
+      $ kubectl -n shop get pods -l app=web --show-labels
+      NAME                  READY   STATUS    LABELS
+      web-6f7c-4xk2d        1/1     Running   app=web,track=stable
+      web-6f7c-m8p9z        1/1     Running   app=web,track=stable
+      web-canary-5d9b-c2vtj 1/1     Running   app=web,track=canary
+      ```
+      What explains the behavior, and what is a clean fix?
     options:
-      - Expose it with a NodePort Service and drop the hostPort
-      - Use hostNetwork for all five replicas instead
-      - Add a second hostPort to every Pod as well
-      - Raise the node Pod CIDR mask size
+      - The selector `app=web` also matches the canary Pod, so add a `track` label to the selector
+      - kube-proxy balances per node, so some requests reach a stale Pod; restart the DaemonSet
+      - The EndpointSlice is out of date; delete it so that it is rebuilt from the Pods
+      - The canary Pod needs hostNetwork so that it is skipped by the Service
     answer: 0
     notes:
       - ''
-      - Same-port hostNetwork Pods collide just like hostPort.
-      - More host ports multiply the conflicts.
-      - The Pod CIDR has nothing to do with scheduling on a port.
-    explain: hostPort allows one Pod per node and port. A Service decouples exposure from the number of Pods.
+      - kube-proxy only spreads over the endpoints the slice lists, and all three are real Pods.
+      - The slice is correct; it mirrors what the selector matches.
+      - hostNetwork changes the Pod address, not which Pods a selector matches.
+    explain: A Service sends traffic to every ready Pod whose labels match its selector, whatever Deployment owns it. Add a label that only the intended Pods carry.
 
   - id: e11
     type: multi
@@ -1699,21 +1790,15 @@ items:
   - id: e12
     type: short
     level: 4
-    shape: diagnose
-    concept: bind-conflict
-    read: hostNetwork and hostPort
+    shape: fix
+    concept: cross-namespace-name
+    read: Testing connectivity from a throwaway Pod
     prompt: |
-      A hostNetwork Pod `exporter` enters `CrashLoopBackOff` on node `cka-worker`:
-      ```
-      $ kubectl logs exporter
-      level=error msg="listen tcp :9100: bind: address already in use"
-      ```
-      The node already runs a process using port 9100. Which Pod-level setting caused the clash with that host process? Answer with the field name.
+      Service `cache` lives in namespace `data`. A client Pod in namespace `shop` runs `wget -T 3 http://cache` and gets `bad address 'cache'`, while `http://10.96.18.22` (the ClusterIP) works. What is the shortest host name, in the form `service.namespace`, that works from the `shop` Pod?
     kind: text
     answer:
-      - hostNetwork
-      - spec.hostNetwork
-    explain: In the node's namespace the Pod competes with node daemons for ports. Without hostNetwork the Pod has its own namespace and port 9100 is free.
+      - cache.data
+    explain: A short name is completed with the search domains of the client's own namespace, so `cache` means `cache.shop.svc.cluster.local`. Adding the namespace makes it resolve in `data`.
 
   - id: e13
     type: short
@@ -2038,23 +2123,24 @@ items:
     type: multi
     level: 4
     shape: justify
-    concept: hostnet-use
-    read: hostNetwork and hostPort
-    prompt: 'Which two reasons justify running a Pod with `hostNetwork: true`? (Choose two.)'
+    concept: one-node-service-timeout
+    read: What kube-proxy does
+    prompt: |
+      A Service `search` answers from Pods on `cka-worker` but times out (does not refuse) from Pods on `cka-control-plane`. Pod IPs of the backends are reachable from both nodes. Which two checks are the sensible next steps? (Choose two.)
     options:
-      - A node agent must observe the node's own interfaces and ports
-      - A CNI or similar network daemon has to run before Pod networking exists
-      - A web frontend with three replicas needs a stable address
-      - A database wants to avoid DNS lookups
-      - The Pod CIDR slice of the node is full
+      - Read the logs and status of the kube-proxy Pod on the control plane node
+      - On that node, grep the NAT rules for the Service chain
+      - Change the Service to type NodePort and try again from the same Pod
+      - Restart CoreDNS, because name lookups are the likely failure
+      - Increase the node Pod CIDR slice of the worker
     answer: [0, 1]
     notes:
       - ''
       - ''
-      - A Service gives stable addressing and scales with replicas.
-      - DNS lookups are not a reason to leave Pod networking.
-      - A full slice must be solved with CIDR planning, not host networking.
-    explain: Node-level agents and the network plugin itself are the legitimate cases, because they work at or below Pod networking.
+      - NodePort uses the same kube-proxy rules, so it would fail the same way.
+      - The clients time out on the address itself; a DNS fault would produce a name error.
+      - Pod addresses already work; allocation is not the problem.
+    explain: Pod IPs work, so routing is fine. A timeout on one node only points at that node's kube-proxy rules, so check the Pod and the rules it should have written.
 
   - id: d8
     type: lab
@@ -2126,3 +2212,289 @@ items:
       - 'Test each port from inside scanner with `wget -qO- -T 2 http://IP:PORT`; a closed port is refused immediately.'
       - Write the single port number with echo and a redirect.
     explain: A closed port answers "connection refused" at once, while the open one returns the page. Testing from a client on the other node also proves cross-node routing.
+
+  - id: d9
+    type: lab
+    level: 4
+    shape: build
+    concept: egress-dns-service
+    read: Testing connectivity from a throwaway Pod
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `net-egress`, the Pod `report` (label `app=report`, `busybox:1.37`) is locked down by the NetworkPolicy `report-deny`, which denies all of its egress. It must be able to reach exactly one backend: Service `store` (port 80, Pods labeled `app=store`) in the same namespace, by name. Service `audit` (port 80) must stay unreachable from `report`.
+
+      Add a NetworkPolicy named `report-allow` in `net-egress` so that `wget -T 3 http://store` works from `report`, while `http://audit` still fails. Keep `report-deny` and do not recreate any Pod.
+    setup:
+      controlplane: |
+        fresh_ns net-egress
+        k -n net-egress create deployment store --image=nginx:1.27-alpine
+        k -n net-egress expose deployment store --port=80
+        k -n net-egress create deployment audit --image=nginx:1.27-alpine
+        k -n net-egress expose deployment audit --port=80
+        k -n net-egress run report --image=busybox:1.37 --labels=app=report -- sleep 3600
+        wait_rollout net-egress deploy/store
+        wait_rollout net-egress deploy/audit
+        k -n net-egress wait --for=condition=Ready pod/report --timeout=90s
+        k -n net-egress apply -f - <<'YAML'
+        apiVersion: networking.k8s.io/v1
+        kind: NetworkPolicy
+        metadata:
+          name: report-deny
+        spec:
+          podSelector:
+            matchLabels:
+              app: report
+          policyTypes:
+          - Egress
+        YAML
+    solution:
+      controlplane:
+        - |
+          k -n net-egress apply -f - <<'YAML'
+          apiVersion: networking.k8s.io/v1
+          kind: NetworkPolicy
+          metadata:
+            name: report-allow
+          spec:
+            podSelector:
+              matchLabels:
+                app: report
+            policyTypes:
+            - Egress
+            egress:
+            - to:
+              - podSelector:
+                  matchLabels:
+                    app: store
+              ports:
+              - protocol: TCP
+                port: 80
+            - to:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: kube-system
+                podSelector:
+                  matchLabels:
+                    k8s-app: kube-dns
+              ports:
+              - protocol: UDP
+                port: 53
+              - protocol: TCP
+                port: 53
+          YAML
+        - wait_for 40 k -n net-egress exec report -- wget -qO- -T 3 http://store
+    checks:
+      - node: controlplane
+        command: kubectl -n net-egress exec report -- wget -qO- -T 3 http://store
+        expect: 'Welcome to nginx'
+        label: report reaches store by name
+      - node: controlplane
+        command: kubectl -n net-egress exec report -- wget -qO- -T 3 http://audit
+        expect: 'Welcome to nginx'
+        absent: true
+        label: report still cannot reach audit
+      - node: controlplane
+        command: kubectl -n net-egress get networkpolicy report-deny -o jsonpath={.metadata.name}
+        expect: '^report-deny$'
+        label: report-deny was kept
+      - node: controlplane
+        command: kubectl -n net-egress get networkpolicy report-allow -o jsonpath={.spec.policyTypes[0]}
+        expect: '^Egress$'
+        label: report-allow is an egress policy
+    hints:
+      - Egress policies are additive, so a second policy for the same Pods can open exactly what is needed.
+      - The name `store` needs a DNS lookup first. CoreDNS Pods live in kube-system with label k8s-app=kube-dns.
+      - Allow UDP and TCP port 53 to CoreDNS, and TCP port 80 to the Pods labeled app=store.
+    explain: A Pod with an egress policy can send nothing else, including its DNS query. The allow policy needs two rules, one to the backend Pods and one to CoreDNS on port 53; `audit` stays blocked because no rule names it.
+
+  - id: d10
+    type: lab
+    level: 4
+    shape: build
+    concept: config-port-service
+    read: Testing connectivity from a throwaway Pod
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `net-cfg`, Service `portal` forwards port 80 to port 8081 of the Pods of Deployment `portal` (nginx). The stock nginx image listens on 80 only, so `http://portal` from the Pod `portal-probe` is refused.
+
+      Without changing the Service, make the Deployment's Pods listen on 8081 and answer the text `portal-8081`:
+      create a ConfigMap `portal-conf` that holds an nginx server block for port 8081 and mount it over `/etc/nginx/conf.d` in the container. Wait for the rollout. `wget -T 3 http://portal` from `portal-probe` must print `portal-8081`.
+    setup:
+      controlplane: |
+        fresh_ns net-cfg
+        k -n net-cfg apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: portal
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: portal
+          template:
+            metadata:
+              labels:
+                app: portal
+            spec:
+              containers:
+              - name: portal
+                image: nginx:1.27-alpine
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: portal
+          annotations:
+            ticket: t-7688
+        spec:
+          selector:
+            app: portal
+          ports:
+          - port: 80
+            targetPort: 8081
+        YAML
+        k -n net-cfg run portal-probe --image=busybox:1.37 -- sleep 3600
+        wait_rollout net-cfg deploy/portal
+        k -n net-cfg wait --for=condition=Ready pod/portal-probe --timeout=90s
+    solution:
+      controlplane:
+        - |
+          k -n net-cfg apply -f - <<'YAML'
+          apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: portal-conf
+          data:
+            default.conf: |
+              server {
+                listen 8081;
+                location / {
+                  default_type text/plain;
+                  return 200 "portal-8081\n";
+                }
+              }
+          YAML
+        - k -n net-cfg patch deploy portal -p '{"spec":{"template":{"spec":{"volumes":[{"name":"conf","configMap":{"name":"portal-conf"}}],"containers":[{"name":"portal","volumeMounts":[{"name":"conf","mountPath":"/etc/nginx/conf.d"}]}]}}}}'
+        - k -n net-cfg rollout status deploy/portal --timeout=120s
+        - wait_for 30 k -n net-cfg exec portal-probe -- wget -qO- -T 3 http://portal
+    checks:
+      - node: controlplane
+        command: kubectl -n net-cfg exec portal-probe -- wget -qO- -T 3 http://portal
+        expect: 'portal-8081'
+        label: the Service answers with the configured text
+      - node: controlplane
+        command: kubectl -n net-cfg get deploy portal -o jsonpath={.spec.template.spec.volumes[*].configMap.name}
+        expect: 'portal-conf'
+        label: the Deployment mounts the ConfigMap
+      - node: controlplane
+        command: kubectl -n net-cfg get svc portal -o jsonpath={.spec.ports[0].targetPort}-{.metadata.annotations.ticket}
+        expect: '^8081-t-7688$'
+        label: the Service was left unchanged
+      - node: controlplane
+        command: kubectl -n net-cfg get deploy portal -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both replicas are Ready
+    hints:
+      - nginx loads every file in /etc/nginx/conf.d, so a ConfigMap key named default.conf replaces the stock server block.
+      - Use a `return 200` in the location so no files are needed.
+      - Add a volume and a volumeMount to the Pod template with kubectl patch, then wait for the rollout.
+    explain: The Service already pointed at 8081, so the missing piece was the application side. Mounting the ConfigMap over conf.d replaces the default server block, and the Deployment's new Pods listen where the Service sends traffic.
+
+  - id: d11
+    type: lab
+    level: 4
+    shape: diagnose
+    concept: svc-no-ready-endpoints
+    read: Testing connectivity from a throwaway Pod
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `net-ladder`, Deployment `api` (2 replicas of nginx) is Running but the Service `api` has no usable backends, so the Job `smoke` ended in `Failed` after calling `http://api`.
+
+      1. Find out why the Service has no endpoints and fix the cause. Do not edit or recreate the Service, and keep the Pod labels.
+      2. Create a new Job `smoke-ok` (`busybox:1.37`, `restartPolicy: Never`) whose command is `wget -qO- -T 3 http://api` and wait until it has completed.
+    setup:
+      controlplane: |
+        fresh_ns net-ladder
+        k -n net-ladder apply -f - <<'EOF'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: api
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: api
+          template:
+            metadata:
+              labels:
+                app: api
+            spec:
+              containers:
+              - name: web
+                image: nginx:1.27-alpine
+                readinessProbe:
+                  httpGet:
+                    path: /healthz
+                    port: 80
+                  periodSeconds: 2
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: api
+          annotations:
+            ticket: t-7790
+        spec:
+          selector:
+            app: api
+          ports:
+          - port: 80
+        ---
+        apiVersion: batch/v1
+        kind: Job
+        metadata:
+          name: smoke
+        spec:
+          backoffLimit: 0
+          template:
+            spec:
+              restartPolicy: Never
+              containers:
+              - name: c
+                image: busybox:1.37
+                command: ["wget", "-qO-", "-T", "3", "http://api"]
+        EOF
+        wait_for 60 k -n net-ladder wait --for=condition=Failed job/smoke --timeout=5s
+    solution:
+      controlplane:
+        - k -n net-ladder patch deploy api --type=json -p '[{"op":"replace","path":"/spec/template/spec/containers/0/readinessProbe/httpGet/path","value":"/"}]'
+        - wait_rollout net-ladder deploy/api
+        - k -n net-ladder create job smoke-ok --image=busybox:1.37 -- wget -qO- -T 3 http://api
+        - k -n net-ladder wait --for=condition=Complete job/smoke-ok --timeout=90s
+    checks:
+      - node: controlplane
+        command: kubectl -n net-ladder get job smoke-ok -o jsonpath={.status.succeeded}
+        expect: '^1$'
+        label: the Job smoke-ok completed
+      - node: controlplane
+        command: kubectl -n net-ladder logs job/smoke-ok
+        expect: Welcome to nginx
+        label: the Job received the nginx page through the Service
+      - node: controlplane
+        command: kubectl -n net-ladder get endpointslices -l kubernetes.io/service-name=api -o jsonpath={.items[*].endpoints[*].conditions.ready}
+        expect: '^true true$'
+        label: both Pods are ready endpoints
+      - node: controlplane
+        command: kubectl -n net-ladder get svc api -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-7790$'
+        label: the original Service was kept
+    hints:
+      - A Service never lists Pods that are not Ready, even when they are Running.
+      - kubectl -n net-ladder get pods and describe one of them show why READY stays 0/1.
+      - The readiness probe asks nginx for a path that does not exist; fix it on the Deployment.
+    explain: The Pods were Running but never Ready, because the probe requested `/healthz`, which nginx answers with 404. The Service only publishes ready Pods, so its slice stayed empty and the Job was refused. Fixing the probe fills the slice, and the new Job proves the path end to end.

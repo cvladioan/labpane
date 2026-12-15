@@ -1,0 +1,42 @@
+{
+ "id": "c03-security-lab11",
+ "source": "items/c03-security.yaml lab11",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n sec-lab11 exec scribe -- id",
+   "expect": "uid=2500.*gid=3500.*4500",
+   "label": "process identity and supplementary group"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n sec-lab11 get pod scribe -o jsonpath={.spec.containers[0].securityContext.readOnlyRootFilesystem}",
+   "expect": "^true$",
+   "label": "root file system is read-only"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n sec-lab11 get pod scribe -o jsonpath={.spec.containers[0].securityContext.allowPrivilegeEscalation}",
+   "expect": "^false$",
+   "label": "privilege escalation is off"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n sec-lab11 get pod scribe -o jsonpath={.spec.containers[0].securityContext.capabilities.drop}",
+   "expect": "ALL",
+   "label": "all capabilities dropped"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n sec-lab11 exec scribe -- ls -ld /data",
+   "expect": " 4500 ",
+   "label": "/data is owned by group 4500"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "cat <<'EOF' | kubectl -n sec-lab11 apply -f -\napiVersion: v1\nkind: Pod\nmetadata:\n  name: scribe\nspec:\n  securityContext:\n    runAsUser: 2500\n    runAsGroup: 3500\n    fsGroup: 4500\n  volumes:\n  - name: scratch\n    emptyDir: {}\n  containers:\n  - name: scribe\n    image: busybox:1.37\n    command: [\"sleep\", \"3600\"]\n    volumeMounts:\n    - name: scratch\n      mountPath: /data\n    securityContext:\n      readOnlyRootFilesystem: true\n      allowPrivilegeEscalation: false\n      capabilities:\n        drop: [\"ALL\"]\nEOF\n",
+   "wait_pod sec-lab11 scribe"
+  ]
+ }
+}

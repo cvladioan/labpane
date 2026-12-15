@@ -4,26 +4,34 @@
  "checks": [
   {
    "node": "controlplane",
-   "command": "cat /opt/answers/cp-endpoint.txt",
+   "command": "kubectl -n ha-audit get configmap ha-facts -o jsonpath={.data.endpoint}",
    "expect": "^[A-Za-z0-9.-]+:6443$",
-   "label": "the file holds the controlPlaneEndpoint"
+   "label": "endpoint key holds host:port"
   },
   {
    "node": "controlplane",
-   "command": "grep -c -e '://' /opt/answers/cp-endpoint.txt",
-   "expect": "^0$",
-   "label": "no URL scheme in the file"
+   "command": "kubectl -n ha-audit get configmap ha-facts -o jsonpath={.data.etcd}",
+   "expect": "^stacked$",
+   "label": "etcd key says stacked"
   },
   {
    "node": "controlplane",
-   "command": "grep -c '' /opt/answers/cp-endpoint.txt",
+   "command": "kubectl -n ha-audit get job ha-report -o jsonpath={.status.succeeded}",
    "expect": "^1$",
-   "label": "exactly one line"
+   "label": "the Job completed"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n ha-audit logs job/ha-report",
+   "expect": ":6443[\\s\\S]*stacked",
+   "label": "the Job printed both facts from the mounted ConfigMap"
   }
  ],
  "solution": {
   "controlplane": [
-   "k -n kube-system get configmap kubeadm-config -o jsonpath='{.data.ClusterConfiguration}' | awk '/^controlPlaneEndpoint:/{print $2}' > /opt/answers/cp-endpoint.txt"
+   "EP=$(k -n kube-system get configmap kubeadm-config -o jsonpath='{.data.ClusterConfiguration}' | awk '/^controlPlaneEndpoint:/{print $2}' | tr -d '\"')\nif k -n kube-system get configmap kubeadm-config -o jsonpath='{.data.ClusterConfiguration}' | grep -q 'external:'; then T=external; else T=stacked; fi\nk -n ha-audit create configmap ha-facts --from-literal=endpoint=\"$EP\" --from-literal=etcd=\"$T\"\n",
+   "k -n ha-audit apply -f - <<'YAML'\napiVersion: batch/v1\nkind: Job\nmetadata:\n  name: ha-report\nspec:\n  template:\n    spec:\n      restartPolicy: Never\n      containers:\n      - name: r\n        image: busybox:1.37\n        command: [\"sh\", \"-c\", \"cat /facts/endpoint; echo; cat /facts/etcd\"]\n        volumeMounts:\n        - name: f\n          mountPath: /facts\n      volumes:\n      - name: f\n        configMap:\n          name: ha-facts\nYAML\n",
+   "k -n ha-audit wait --for=condition=complete job/ha-report --timeout=90s"
   ]
  }
 }
