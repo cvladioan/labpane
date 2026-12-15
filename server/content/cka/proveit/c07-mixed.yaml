@@ -1,0 +1,255 @@
+# Prove it: held-out items for c07-mixed. Never shown in practice, exams or flashcards.
+items:
+  - id: p1
+    type: short
+    level: 3
+    shape: build
+    concept: rbac-resource-names
+    read: Storage, workloads and cluster checklist
+    prompt: |
+      In namespace `vault`, create a Role `key-reader` that allows only `get` on the single Secret named `api-key`. One imperative command.
+    kind: kubectl
+    answer:
+      - kubectl create role key-reader --verb=get --resource=secrets --resource-name=api-key -n vault
+    explain: '`--resource-name` restricts the rule to one named object, which is what "only that Secret" in a task asks for.'
+
+  - id: p2
+    type: mcq
+    level: 3
+    shape: predict
+    concept: reclaim-delete
+    read: Storage, workloads and cluster checklist
+    prompt: |
+      On this cluster a claim `cache` in namespace `tmp` is Bound to a volume provisioned by the default class (`standard`, reclaim policy `Delete`).
+      You delete namespace `tmp`. What happens to the PersistentVolume?
+    options:
+      - It is deleted as well, with the data on the node
+      - It stays `Available` for the next claim
+      - It stays `Released` until an admin cleans it
+      - It moves to the `default` namespace
+    answer: 0
+    notes:
+      - ''
+      - That is the behaviour of a Retain volume after cleanup.
+      - '`Released` is for the Retain policy.'
+      - PersistentVolumes are cluster-scoped; they belong to no namespace.
+    explain: With `Delete` the provisioner removes the volume when the claim goes away, whether you delete the claim or its whole namespace.
+
+  - id: p3
+    type: order
+    level: 3
+    shape: order
+    concept: helm-recovery
+    read: Storage, workloads and cluster checklist
+    prompt: A Helm upgrade ended `failed`. Order the steps to get the application back and understand the cause.
+    steps:
+      - Run `helm history REL -n NS` to find the last `deployed` revision
+      - Run `helm rollback REL N -n NS --wait`
+      - Check `kubectl get pods -n NS` for Ready Pods
+      - Use `helm get values REL -n NS` and `kubectl describe pod` to find why the upgrade failed
+    explain: Restore service first with the known good revision, then investigate the failed one from its values and events.
+
+  - id: p4
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: rbac-plural
+    read: Storage, workloads and cluster checklist
+    prompt: |
+      A ServiceAccount cannot list Pods although a RoleBinding to this Role exists in the same namespace.
+
+      ```yaml
+      kind: Role
+      metadata:
+        name: pod-lister
+        namespace: qa
+      rules:
+      - apiGroups: [""]
+        resources: ["pod"]
+        verbs: ["list"]
+      ```
+
+      What is wrong?
+    options:
+      - The resource must be the plural `pods`
+      - The apiGroups value must be `core`
+      - The Role needs the verb `get` for listing
+      - A Role cannot name core resources
+    answer: 0
+    notes:
+      - ''
+      - The core API group is the empty string.
+      - '`list` is the verb that lists; `get` is for single objects.'
+      - Roles may name any namespaced resource.
+    explain: RBAC matches the exact resource name from the API, `pods`. The singular is accepted by the API server but matches nothing, so the account is denied.
+
+  - id: p5
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: container-command
+    read: Troubleshooting and networking checklist
+    prompt: |
+      A new Pod never starts.
+
+      ```
+      $ kubectl get pod tick
+      NAME   READY   STATUS               RESTARTS   AGE
+      tick   0/1     RunContainerError    0          20s
+      $ kubectl describe pod tick | grep -i -m1 error
+        Warning  Failed  9s  kubelet  Error: failed to create containerd task: failed to create shim task: OCI runtime create failed: exec: "sleep 3600": executable file not found in $PATH
+      ```
+
+      The manifest has `command: ["sleep 3600"]` for image `busybox:1.37`. What is the fix?
+    options:
+      - 'Split it into `command: ["sleep", "3600"]`'
+      - Use a larger image that contains `sleep`
+      - Add the directory `/bin` to the node's PATH
+      - Change the restart policy to `Never`
+    answer: 0
+    notes:
+      - ''
+      - busybox has `sleep`; the whole string was taken as one program name.
+      - The PATH inside the container is what matters, and it is fine.
+      - The restart policy changes nothing about a command that cannot run.
+    explain: Each list element is one argument. The runtime looked for a program literally called `sleep 3600`. Pod specs are immutable, so recreate the Pod.
+
+  - id: p6
+    type: multi
+    level: 3
+    shape: justify
+    concept: verify
+    read: Verify before you move on
+    prompt: A task asks you to write the Pod names of a Deployment to `/opt/answers/pods.txt`, one per line. Which two checks should you run before moving on? (Choose two.)
+    options:
+      - '`cat /opt/answers/pods.txt` to see what is in the file'
+      - '`kubectl get pods -l app=NAME` to compare the names with the file'
+      - '`kubectl rollout restart` to refresh the names in the file'
+      - '`kubectl describe node` on every node of the cluster'
+    answer: [0, 1]
+    notes:
+      - ''
+      - ''
+      - A restart creates new Pod names and makes the file stale.
+      - Node details do not tell you anything about the file.
+    explain: Answer files are scored by their content. Read the file back and compare it with the live objects.
+
+  - id: p7
+    type: short
+    level: 3
+    shape: build
+    concept: taint
+    read: Storage, workloads and cluster checklist
+    prompt: Remove the taint `team=ml:NoSchedule` from the node `cka-worker` with one command.
+    kind: kubectl
+    answer:
+      - kubectl taint node cka-worker team=ml:NoSchedule-
+      - kubectl taint node cka-worker team:NoSchedule-
+      - kubectl taint nodes cka-worker team=ml:NoSchedule-
+      - kubectl taint nodes cka-worker team:NoSchedule-
+    explain: A trailing dash after the effect removes the taint. The value may be left out.
+
+  - id: p8
+    type: free
+    level: 4
+    shape: explain
+    concept: service-debug
+    read: Troubleshooting and networking checklist
+    prompt: |
+      Clients in another namespace report that Service `orders` does not answer. Describe the order in which you check things, and what each check proves.
+    points:
+      - Resolve the name or use the ClusterIP to separate DNS problems from Service problems
+      - Check `kubectl get endpoints` or EndpointSlices; empty means selector mismatch or Pods not Ready
+      - Compare the Service `port` and `targetPort` with the container port
+      - Look at readiness probes and at NetworkPolicies that select the Pods
+    explain: Work from the name to the endpoints to the port to the policy, and let each check rule out a layer.
+
+  - id: p9
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: readonly-mount
+    read: Storage, workloads and cluster checklist
+    prompt: |
+      A Pod with a Bound claim crashes on start.
+
+      ```yaml
+      containers:
+      - name: app
+        image: busybox:1.37
+        command: ["sh", "-c", "echo ready > /data/state && sleep 3600"]
+        volumeMounts:
+        - name: store
+          mountPath: /data
+          readOnly: true
+      ```
+
+      ```
+      $ kubectl logs app --previous
+      sh: can't create /data/state: Read-only file system
+      ```
+
+      What is the cause?
+    options:
+      - 'The volume mount is declared `readOnly: true`'
+      - The claim's access mode is ReadWriteMany
+      - The volume is full
+      - The image has no write permission to `/data`
+    answer: 0
+    notes:
+      - ''
+      - RWX would allow writes from many nodes.
+      - A full disk reports "No space left on device".
+      - Permission problems report "Permission denied".
+    explain: 'The message names a read-only file system, and the mount has `readOnly: true`. Remove it (recreate the Pod) or mount a separate writable path.'
+
+  - id: p10
+    type: match
+    level: 3
+    shape: recall
+    concept: first-command
+    read: Do it fast
+    prompt: Match each situation to the command you try first.
+    pairs:
+      - ['A Pod is Pending', '`kubectl describe pod NAME` and read the events']
+      - ['A container restarts all the time', '`kubectl logs NAME --previous`']
+      - ['A Service gets no traffic', '`kubectl get endpoints NAME`']
+      - ['A node is NotReady', '`journalctl -u kubelet` on that node']
+    explain: One cheap command per symptom narrows the cause to a layer before you start fixing.
+
+  - id: p11
+    type: free
+    level: 4
+    shape: teach
+    concept: stuck-rollout
+    read: Spending the two hours
+    prompt: |
+      A task says to move a production Deployment to a new image "without downtime". After your `set image` the rollout does not finish.
+      Explain to a colleague how you decide between rolling back and fixing forward, and how you prove the result.
+    points:
+      - Old Pods keep serving while new ones are not Ready, so there is no outage yet and you can look before acting
+      - Find the cause with `rollout status`, `get rs`, and the events of the new Pod
+      - Roll back with `rollout undo` when the cause is not quickly fixable, fix forward when it is a simple typo
+      - Prove it with `rollout status` and Ready replicas, and check the task's other demands
+    explain: A stuck rollout is not an outage. Decide on time and certainty, then verify the end state.
+
+  - id: p12
+    type: short
+    level: 4
+    shape: diagnose
+    concept: namespace-label
+    read: Troubleshooting and networking checklist
+    prompt: |
+      A NetworkPolicy allows ingress from `namespaceSelector: {matchLabels: {name: monitoring}}`, but scrapes from namespace `monitoring` are still blocked.
+
+      ```
+      $ kubectl get ns monitoring --show-labels
+      NAME         STATUS   AGE   LABELS
+      monitoring   Active   40d   kubernetes.io/metadata.name=monitoring
+      ```
+
+      Which label key could the policy use instead, because Kubernetes sets it on every namespace automatically?
+    kind: text
+    answer:
+      - kubernetes.io/metadata.name
+    explain: Namespaces carry no `name` label unless somebody adds it. The automatic label `kubernetes.io/metadata.name` always equals the namespace name.

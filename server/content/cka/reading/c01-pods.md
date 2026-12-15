@@ -1,0 +1,208 @@
+### The Pod and its manifest
+
+A Pod is the smallest thing Kubernetes schedules. It is one or more containers that are always placed on the same node, start together, share one network identity and can share storage. Deployments, Jobs and DaemonSets all create Pods from a template, so fluency with the Pod spec underpins the whole exam.
+
+Every Pod has the four top-level fields every object has, plus a `spec`:
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: hello
+  namespace: demo
+  labels:
+    app: hello
+spec:
+  containers:
+  - name: web
+    image: nginx:1.27-alpine
+    ports:
+    - containerPort: 80
+```
+
+Only `name` and `image` per container are required. `ports` is documentation: a container listens on whatever port its process opens, whether or not it is listed. Containers need a name that is unique inside the Pod; you use that name later with `-c`.
+
+A bare Pod is not self-healing. If its node dies, nobody recreates it. On the exam you still create bare Pods constantly because they are the fastest way to test something. Do not write the YAML from scratch, generate it:
+
+```bash
+k run hello --image=nginx:1.27-alpine --port=80 --labels=app=hello -n demo
+k run hello --image=nginx:1.27-alpine --dry-run=client -o yaml > pod.yaml
+```
+
+Most of a running Pod's spec is **immutable**. You can change a container's `image` (for init containers too), `activeDeadlineSeconds` and add tolerations, but not commands, ports, volumes or `restartPolicy`. The API answers `Forbidden: pod updates may not change fields other than ...`. To change anything else, delete and recreate the Pod, or run `k replace --force -f pod.yaml`. Deletion waits up to `terminationGracePeriodSeconds` (30 by default), so `k delete pod` can look slow.
+
+### command, args and env
+
+A container image carries an ENTRYPOINT and a CMD. Kubernetes overrides them with two fields, and the names are the classic trap:
+
+| Pod spec sets | What runs |
+|---|---|
+| nothing | image ENTRYPOINT and image CMD |
+| `command` only | `command`; the image CMD is ignored |
+| `args` only | image ENTRYPOINT with `args` instead of CMD |
+| both | `command` followed by `args` |
+
+So `command` replaces the ENTRYPOINT and `args` replaces the CMD. Setting only `command: ["--port=8080"]` on an image whose ENTRYPOINT is the program breaks it, because the program itself is gone. The `busybox` image has no ENTRYPOINT and the CMD `sh`; with no terminal attached the shell exits at once, so a bare busybox Pod ends in `CrashLoopBackOff`. Give it a long-running command such as `sleep 3600`.
+
+```yaml
+  containers:
+  - name: worker
+    image: busybox:1.37
+    command: ["sh", "-c", "echo $GREETING from $POD_NAME; sleep 3600"]
+    env:
+    - name: GREETING
+      value: "hello"
+    - name: POD_NAME
+      valueFrom:
+        fieldRef:
+          fieldPath: metadata.name
+```
+
+Env `value` is always a string: write `value: "8080"`, not `value: 8080`, or the API rejects the manifest. `fieldRef` pulls Pod fields such as `metadata.name`, `metadata.namespace`, `status.podIP` and `spec.nodeName`. Kubernetes itself expands `$(NAME)` inside `command` and `args` using the container's env; inside `sh -c` a plain `$NAME` is expanded by the shell. Env from ConfigMaps and Secrets is covered in its own module.
+
+With `kubectl run`, everything after `--` becomes `args`; add `--command` to make it the `command`:
+
+```bash
+k run w --image=busybox:1.37 --env=GREETING=hi --command -- sleep 3600
+```
+
+### Phases, container states and restartPolicy
+
+The Pod **phase** is a coarse summary in `.status.phase`: `Pending` (accepted but not all containers started: waiting for a node, pulling images, running init containers), `Running` (bound to a node, at least one container running or restarting), `Succeeded` (every container exited 0 and will not restart), `Failed` (every container ended and at least one failed) and `Unknown` (node unreachable).
+
+Each container has its own **state**: `Waiting` (with a reason such as `ContainerCreating`, `ImagePullBackOff`, `CrashLoopBackOff`), `Running`, or `Terminated` (with an exit code and reason such as `Completed`, `Error`, `OOMKilled`). The `STATUS` column of `k get pod` is not the phase: it is a computed string that surfaces the most useful reason, for example `Init:0/2`, `ErrImagePull` or `Completed`.
+
+`spec.restartPolicy` decides what the kubelet does when a container exits. It is set per Pod:
+
+- `Always` (default): restart on any exit, even exit 0. Wrong for one-shot tasks.
+- `OnFailure`: restart only on a non-zero exit.
+- `Never`: never restart; the Pod ends `Succeeded` or `Failed`.
+
+Restarts use an exponential back-off that doubles from 10 seconds up to 5 minutes, which is what `CrashLoopBackOff` means: the container crashed and the kubelet is waiting before the next try. Read the cause with `k logs POD --previous` (the last crashed run) and `k describe pod POD` (exit code, events).
+
+### Labels, selectors and annotations
+
+Labels are key/value pairs on any object. They are how Kubernetes finds things: Services, Deployments, NetworkPolicies and you all select by label. Keys may have a DNS prefix (`app.kubernetes.io/name`); values are at most 63 characters of alphanumerics, `-`, `_` and `.`, starting and ending alphanumeric. **Annotations** are free-form metadata for tools and humans (change causes, contact addresses, long strings) and can never be selected on.
+
+```bash
+k label pod web tier=front            # add
+k label pod web tier=back --overwrite  # change: --overwrite is mandatory
+k label pod web tier-                  # remove: trailing dash
+k annotate pod web contact=ops-team
+k get pods --show-labels
+k get pods -L app,tier                 # labels as columns
+```
+
+Selectors come in two flavours. Equality-based: `app=web`, `app==web`, `tier!=db`. Set-based: `env in (prod,qa)`, `tier notin (db,cache)`, `canary` (key exists), `!canary` (key absent). A comma between requirements means AND; there is no OR, so use a set. Quote anything with spaces or `!`:
+
+```bash
+k get pods -l 'app=web,tier!=db'
+k get pods -l 'env in (prod,qa),!canary'
+k delete pods -l app=old -n demo
+```
+
+In manifests, Services use a plain map (`selector: {app: web}`), while Deployments, ReplicaSets and Jobs use `matchLabels` and `matchExpressions` (`operator: In|NotIn|Exists|DoesNotExist`). Selecting also drives ownership: if you strip the matching label from a Pod that a ReplicaSet owns, the ReplicaSet releases it and starts a replacement. The old Pod lives on as an orphan.
+
+### Shared network and volumes
+
+All containers in a Pod share one network namespace: one IP, one port space. They reach each other on `localhost`, and two containers cannot listen on the same port; the second to start fails with "address already in use". They do not share a filesystem. To exchange files, declare a volume at Pod level and mount it in each container that needs it, usually an `emptyDir`, which lives as long as the Pod and survives container restarts. By default they do not see each other's processes either; `shareProcessNamespace: true` changes that.
+
+```yaml
+spec:
+  volumes:
+  - name: shared
+    emptyDir: {}
+  containers:
+  - name: app
+    image: busybox:1.37
+    command: ["sh", "-c", "while true; do date >> /out/app.log; sleep 2; done"]
+    volumeMounts:
+    - {name: shared, mountPath: /out}
+  - name: reader
+    image: busybox:1.37
+    command: ["sh", "-c", "touch /in/app.log; tail -F /in/app.log"]
+    volumeMounts:
+    - {name: shared, mountPath: /in}
+```
+
+The volume is defined once under `volumes` and mounted by `name`; the mount paths may differ. A mismatch between the two names is a common typo. Common patterns are the sidecar (log shipper), the ambassador (a local proxy to the outside) and the adapter (reformats output for a consumer).
+
+### Init containers and native sidecars
+
+**Init containers** are listed under `initContainers`. They run one at a time in the order written, each must exit 0 before the next starts, and only after all succeed do the regular containers start. They suit setup work: waiting for a dependency, generating a config file into a shared volume. While they run, the STATUS column shows `Init:0/2`; a failing one shows `Init:Error` or `Init:CrashLoopBackOff`, and with `restartPolicy: Never` a failed init container fails the whole Pod. Init containers do not rerun when an app container restarts, but they run again if the Pod's sandbox is recreated, so make them idempotent.
+
+A **native sidecar** is an init container with `restartPolicy: Always` (stable since Kubernetes 1.33). It starts in order like any init container, but the kubelet does not wait for it to finish, only for it to start (or pass its startup probe). It then keeps running next to the app, restarts when it dies, and is stopped after the app containers on shutdown. Unlike a regular container used as a sidecar, it is guaranteed to be up before the app and it does not stop a Job from completing.
+
+```yaml
+spec:
+  initContainers:
+  - name: prepare            # runs to completion first
+    image: busybox:1.37
+    command: ["sh", "-c", "echo ready > /work/state"]
+    volumeMounts:
+    - {name: work, mountPath: /work}
+  - name: shipper            # native sidecar: keeps running
+    image: busybox:1.37
+    restartPolicy: Always
+    command: ["sh", "-c", "touch /work/log; tail -F /work/log"]
+    volumeMounts:
+    - {name: work, mountPath: /work}
+  containers:
+  - name: app
+    image: nginx:1.27-alpine
+  volumes:
+  - name: work
+    emptyDir: {}
+```
+
+An ordinary init container that never exits (a `tail -f`, a `sleep infinity`) blocks the Pod in `Init:0/N` forever. The fix is not a longer wait: either it should finish, or it should be a sidecar with `restartPolicy: Always`.
+
+### Inspecting and debugging containers
+
+```bash
+k get pod web -o wide                      # node and Pod IP
+k describe pod web                         # states, exit codes, events
+k logs web -c app                          # one container
+k logs web -c app --previous               # the crashed run
+k logs web --all-containers --tail=20
+k logs web -c prepare                      # an init container
+k exec -it web -c app -- sh
+k get pod web -o jsonpath='{.status.containerStatuses[*].restartCount}'
+```
+
+Without `-c`, `logs` and `exec` pick the first container (or the one named in the annotation `kubectl.kubernetes.io/default-container`) and print `Defaulted container "app" out of: app, shipper (init)`. Init containers are reached with `-c` as well.
+
+When the image has no shell or you need tools, add an **ephemeral container** to the live Pod: `k debug -it web --image=busybox:1.37 --target=app`. It shares the network namespace, and with `--target` the process namespace of that container. Ephemeral containers cannot be removed, restarted or given ports or probes; they are for diagnosis only. `k debug web -it --copy-to=web-dbg --image=busybox:1.37` makes a modified copy instead.
+
+### Exam traps
+
+- `command` replaces ENTRYPOINT, `args` replaces CMD. Putting program arguments under `command` on an image with an ENTRYPOINT makes the container fail to start.
+- A bare `busybox` Pod with no command exits immediately and ends in `CrashLoopBackOff`.
+- `restartPolicy: Always` restarts even a successful container. One-shot work needs `Never` or `OnFailure`, and you must recreate the Pod to change it.
+- Env values must be strings: quote numbers and booleans.
+- `k label ... key=newvalue` without `--overwrite` fails when the key exists.
+- A comma in a selector is AND. For OR on one key use `in (a,b)`.
+- Annotations cannot be selected on; labels are the only selectable metadata.
+- Removing a controller-owned Pod's selected label orphans it; the controller starts a fresh replacement.
+- Two containers on one port: the later one crashes. They share one network namespace.
+- An init container that never exits blocks the Pod; a native sidecar needs `restartPolicy: Always` inside `initContainers`.
+- With several containers, forgetting `-c` logs the wrong container.
+- `STATUS` is not the phase. `Completed` is a container reason; the phase of that Pod is `Succeeded`.
+
+### Do it fast
+
+```bash
+k -n NS run NAME --image=IMG --port=80 --labels=a=b,c=d --env=K=V
+k -n NS run NAME --image=busybox:1.37 --restart=Never --command -- sh -c 'echo hi'
+k -n NS run NAME --image=IMG --dry-run=client -o yaml > pod.yaml
+k -n NS get pods -l 'env in (a,b),tier!=x' --show-labels
+k -n NS label pod NAME key=val [--overwrite]    # key- removes
+k -n NS annotate pod NAME key=val
+k -n NS logs NAME -c CTR [--previous]
+k -n NS exec NAME -c CTR -- CMD
+k -n NS debug NAME -it --image=busybox:1.37 --target=CTR
+k -n NS get pod NAME -o jsonpath='{.status.phase}'
+k explain pod.spec.initContainers.restartPolicy
+```
+
+`k explain pod.spec --recursive` lists every field when you forget a name. The doc pages to search are "Pods", "Init Containers", "Sidecar Containers" and "Labels and Selectors".

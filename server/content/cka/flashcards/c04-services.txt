@@ -1,0 +1,48 @@
+# Services and endpoints
+What does a Service select Pods by? :: Labels, through `spec.selector`, in the Service's own namespace
+Which component turns Services into node packet rules? :: kube-proxy, on every node (iptables here)
+Does a ClusterIP answer `ping`? :: No. Only the declared ports are rewritten; test with `wget` or `nc` on the port
+Service CIDR vs Pod CIDR in this cluster :: Services come from `10.96.0.0/16`, Pods from `10.244.0.0/16`
+`port` vs `targetPort` vs `nodePort` :: Port clients dial on the Service, port in the Pod, port opened on every node
+Default value of `targetPort` :: The same number as `port`
+Can `targetPort` be a name? :: Yes: the name of a container port, matched exactly per Pod
+Which Service types exist? :: ClusterIP, NodePort, LoadBalancer, ExternalName (and headless as `clusterIP: None`)
+Default NodePort range :: 30000-32767
+LoadBalancer shows `<pending>` here, why? :: No cloud controller exists. The ClusterIP and node port still work
+ExternalName Service in one line :: A DNS CNAME to an outside name; no selector, no ClusterIP, no endpoints
+Headless Service in one line :: `clusterIP: None`; DNS returns the ready Pod IPs, no virtual IP
+Can `clusterIP` be changed after creation? :: No, it is immutable; delete and recreate the Service
+Expose Deployment web on port 80 :: `kubectl expose deployment web --port=80`
+Expose with a different container port :: `kubectl expose deployment web --port=80 --target-port=8080`
+Expose as NodePort :: `kubectl expose deployment web --port=80 --type=NodePort`
+Create a NodePort with a chosen node port :: `kubectl create service nodeport web --tcp=80:8080 --node-port=30080`
+Create an ExternalName Service :: `kubectl create service externalname ext --external-name=db.example.com`
+Create a headless Service :: `kubectl create service clusterip db --clusterip=None --tcp=5432`
+Selector of `create service clusterip NAME` :: `app=NAME`, always; `expose` copies the Deployment's selector instead
+Change the selector of an existing Service :: `kubectl set selector svc web app=web`
+Print only a Service's selector :: `kubectl get svc web -o jsonpath='{.spec.selector}'`
+Show the Pod labels :: `kubectl get pods --show-labels`
+Show the first lines of a Service diagnosis :: `kubectl describe svc web`, then read `Selector:` and `Endpoints:`
+`Endpoints: <none>` in describe means :: No ready Pod matches the selector: check labels and readiness
+List the EndpointSlices of Service web :: `kubectl get endpointslices -l kubernetes.io/service-name=web`
+Which label ties an EndpointSlice to its Service? :: `kubernetes.io/service-name=<service>`
+Endpoints object status :: Deprecated since v1.33, still served; `kubectl get ep web` works, with a warning
+Endpoints per EndpointSlice :: Up to 100 by default
+EndpointSlice endpoint conditions :: `ready`, `serving`, `terminating`
+Pod Running but 0/1 Ready, is it an endpoint? :: No; not-ready Pods are kept out of the ready endpoints
+Symptom: refused, no endpoints :: Selector mismatch or Pods not Ready
+Symptom: refused, endpoints present :: `targetPort` differs from the container's real port
+Symptom: timeouts from some nodes only :: A `Local` traffic policy with no local endpoint
+`sessionAffinity: ClientIP` effect :: Same client IP goes to the same Pod; timeout default 10800 s
+Where is the affinity timeout set? :: `spec.sessionAffinityConfig.clientIP.timeoutSeconds`
+`externalTrafficPolicy: Local` :: NodePort and LoadBalancer only; keeps client IP, drops on nodes without a local Pod
+`internalTrafficPolicy: Local` :: In-cluster clients use only endpoints on their own node
+`publishNotReadyAddresses: true` :: Publishes endpoints (and DNS) before Pods are Ready
+Service without a selector :: No endpoints are created; add an EndpointSlice with the service-name label
+Can a Service select Pods in another namespace? :: No; create it in the Pods' namespace and call `name.namespace`
+DNS name of Service api in namespace prod :: `api.prod.svc.cluster.local` (short form `api.prod`)
+Test a Service from a client Pod :: `kubectl exec client -- wget -qO- -T 3 http://api`
+Quick local look at a Service :: `kubectl port-forward svc/api 8080:80`
+Service env vars like `API_SERVICE_HOST` :: Only set in Pods that started after the Service existed
+NodePort Service output `80:30210/TCP` :: Service port 80, node port 30210
+Two Services with the same selector :: Allowed; both get the same endpoints

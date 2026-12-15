@@ -1,0 +1,61 @@
+# Pods, labels and multi-container patterns
+What do containers in one Pod share? :: One network namespace (IP and ports) and any volumes you mount; not the filesystem or, by default, PIDs
+Which field overrides the image ENTRYPOINT? :: `command`
+Which field overrides the image CMD? :: `args`
+Pod sets only `command` on an image with CMD :: The image CMD is ignored; only `command` runs
+Pod sets only `args` :: The image ENTRYPOINT runs with `args` in place of CMD
+Default restartPolicy of a Pod :: `Always`
+Which restartPolicy fits a run-once task? :: `Never` (or `OnFailure` to retry on errors)
+Can you change restartPolicy of a running Pod? :: No, most Pod fields are immutable; recreate it
+Which container field can you update on a live Pod? :: `image` (init containers too)
+Recreate a Pod from a changed file in one step :: `kubectl replace --force -f pod.yaml`
+Create Pod web, nginx:1.27-alpine, port 80, label app=web :: `kubectl run web --image=nginx:1.27-alpine --port=80 --labels=app=web`
+Generate Pod YAML without creating it :: `kubectl run web --image=nginx:1.27-alpine --dry-run=client -o yaml > pod.yaml`
+Run a one-shot busybox echo that never restarts :: `kubectl run job1 --image=busybox:1.37 --restart=Never --command -- echo done`
+Add env var MODE=fast to a run command :: `kubectl run busy --image=busybox:1.37 --env=MODE=fast -- sleep 3600`
+Why does a bare busybox Pod end in CrashLoopBackOff? :: Its default `sh` exits at once with no terminal and the policy restarts it; give it `sleep 3600`
+Env `value: 8080` is rejected. Fix :: Quote it: `value: "8080"`; env values are strings
+Env var holding the Pod's own name :: `valueFrom: fieldRef: fieldPath: metadata.name`
+Which Pod fields does fieldRef offer? :: `metadata.name`, `metadata.namespace`, `status.podIP`, `spec.nodeName` and a few more
+How does Kubernetes expand a variable inside command or args? :: `$(NAME)`, resolved from the container's env before start
+Pod phases :: Pending, Running, Succeeded, Failed, Unknown
+Is the STATUS column the Pod phase? :: No, it is a computed string such as `Init:0/2`, `ErrImagePull` or `Completed`
+Container states :: Waiting, Running, Terminated
+What does CrashLoopBackOff mean? :: The container keeps exiting; the kubelet waits, doubling from 10s up to 5 min, before each restart
+Read the logs of the last crashed run :: `kubectl logs POD -c CTR --previous`
+Add label tier=front to pod web :: `kubectl label pod web tier=front`
+Change an existing label value :: `kubectl label pod web tier=back --overwrite`
+Remove the label tier :: `kubectl label pod web tier-`
+Add an annotation :: `kubectl annotate pod web contact=ops-team`
+Can a selector match annotations? :: No, only labels
+Show all labels of Pods :: `kubectl get pods --show-labels`
+Show labels app and tier as columns :: `kubectl get pods -L app,tier`
+Select Pods with env prod or qa :: `kubectl get pods -l 'env in (prod,qa)'`
+Select Pods that lack the label canary :: `kubectl get pods -l '!canary'`
+Meaning of a comma in a selector :: AND; use `in (a,b)` for OR on one key
+Does `tier!=db` match a Pod with no tier label? :: Yes, a missing key satisfies `!=` and `notin`
+Delete all Pods labelled release=v1 :: `kubectl delete pods -l release=v1`
+Selector fields in a Deployment manifest :: `matchLabels` and `matchExpressions` (operators In, NotIn, Exists, DoesNotExist)
+Remove the selected label of a ReplicaSet-owned Pod :: The ReplicaSet releases it and creates a replacement; the old Pod is orphaned
+Two containers listen on port 80 in one Pod :: The second to start fails with "address in use"; one port space
+Volume for scratch files shared by containers of one Pod :: `emptyDir`, declared under `volumes` and mounted in each container
+Does an emptyDir survive a container restart? :: Yes; it is deleted with the Pod
+Make containers of a Pod see each other's processes :: `shareProcessNamespace: true`
+Sidecar, ambassador, adapter :: Extend the app; proxy its outbound traffic; reformat its output for a consumer
+Where are init containers declared? :: `spec.initContainers`
+How do init containers run? :: One at a time, in order; each must exit 0 before the next, then the app containers start
+STATUS `Init:1/3` means :: One init container completed, the second is running or next
+Init container fails with restartPolicy Never :: The Pod goes to phase Failed
+Make an init container a native sidecar :: Add `restartPolicy: Always` to it, under `initContainers`
+Native sidecar stable since :: Kubernetes 1.33
+Native sidecar shutdown order :: It stops after the app containers
+Pod stuck in Init:0/1 because an init container never ends :: Make it a native sidecar (`restartPolicy: Always`) and recreate the Pod
+Logs of an init container :: `kubectl logs POD -c INITNAME`
+Exec into container app :: `kubectl exec -it POD -c app -- sh`
+Message `Defaulted container "app" out of: app, log (init)` :: No `-c` given; kubectl chose the first container, init ones are marked `(init)`
+Print the phase of pod web :: `kubectl get pod web -o jsonpath='{.status.phase}'`
+Restart counts of all containers :: `kubectl get pod web -o jsonpath='{.status.containerStatuses[*].restartCount}'`
+Attach a debug container to a live Pod :: `kubectl debug -it POD --image=busybox:1.37 --target=CTR`
+Can an ephemeral container be removed? :: No; it stays until the Pod is gone
+Default terminationGracePeriodSeconds :: 30
+Find the field spelling quickly :: `kubectl explain pod.spec.initContainers`

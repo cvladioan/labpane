@@ -1,0 +1,50 @@
+# Ingress controllers and resources
+What does an Ingress need before it does anything? :: An Ingress controller that watches it (Kubernetes ships none)
+Which traffic can an Ingress route? :: HTTP and HTTPS, by host and path
+apiVersion and kind of an Ingress :: `networking.k8s.io/v1`, kind `Ingress`
+Which field picks the controller for an Ingress? :: `spec.ingressClassName`, the name of an IngressClass
+List the IngressClasses :: `kubectl get ingressclass` (cluster-scoped, no -n)
+What does IngressClass `spec.controller` hold? :: A string that identifies the controller, for example `traefik.io/ingress-controller`
+Annotation that makes an IngressClass the default :: `ingressclass.kubernetes.io/is-default-class: "true"`
+Two default IngressClasses exist. What happens? :: Ingresses without a class are rejected
+Deprecated way to choose the controller :: Annotation `kubernetes.io/ingress.class`
+Is the `traefik` class the default in the lab cluster? :: No, always set `ingressClassName: traefik`
+Name the three pathType values :: `Exact`, `Prefix`, `ImplementationSpecific`
+Is pathType optional in v1? :: No, it is required on every path
+`Prefix` /api matches /api/v2 and /apis? :: /api/v2 yes (whole elements), /apis no
+`Exact` /status matches /status/live? :: No, only /status itself
+Which path wins when several match? :: The longest one; Exact beats Prefix
+Does Ingress rewrite the path before forwarding? :: No, it is passed unchanged; rewrites need controller features
+Does `*.example.com` match `a.b.example.com`? :: No, a wildcard covers exactly one label
+A rule with no `host` matches... :: Every request, whatever its Host header
+Ingress backend fields :: `service.name` plus `service.port.number` or `service.port.name`
+Which port goes in the backend, port or targetPort? :: The Service `port`
+Namespace of the backend Service :: Always the Ingress's own namespace
+What is `spec.defaultBackend`? :: The fallback Service for requests that match no rule
+Create an Ingress `web` in `shop`, class traefik, host a.example.com to `web:80` for all paths :: `kubectl create ingress web -n shop --class=traefik --rule="a.example.com/*=web:80"`
+In a `--rule` path, what does the trailing `*` do? :: Makes the path `Prefix`; without it the path is `Exact`
+Add TLS with a Secret `s-tls` in a create-ingress rule :: Append `,tls=s-tls` to the rule: `--rule="h/p*=svc:80,tls=s-tls"`
+Create a default backend with the imperative command :: `kubectl create ingress NAME --class=traefik --default-backend=svc:80`
+Print an Ingress manifest without creating it :: `kubectl create ingress ... --dry-run=client -o yaml`
+Add a controller annotation with create ingress :: `--annotation key=value`
+Create a TLS Secret `s-tls` from tls.crt and tls.key :: `kubectl create secret tls s-tls --cert=tls.crt --key=tls.key`
+Secret type and keys for Ingress TLS :: `kubernetes.io/tls` with `tls.crt` and `tls.key`
+Where must the TLS Secret live? :: In the same namespace as the Ingress
+Can you change a Secret's type? :: No, it is immutable: delete and recreate it
+Which spec key holds the tls list? :: `spec.tls`, a sibling of `spec.rules`
+`spec.tls[].hosts` is for... :: The hostnames the certificate applies to (they should match the rule hosts)
+Where does TLS terminate? :: At the Ingress controller; the Pods receive plain HTTP
+PORTS column shows `80, 443` :: The Ingress has a tls section
+Ingress shows `CLASS <none>` and is ignored. Fix? :: Set `spec.ingressClassName` to an existing class
+Describe output shows `web:80 (<none>)` :: The Service has no ready endpoints: check selector and Pod readiness
+Controller 404 versus 503 (Traefik) :: 404: no rule matched. 503: a rule matched but no backend is ready
+Test an Ingress from a Pod :: `wget -qO- -T 3 --header 'Host: HOST' http://traefik.traefik.svc/PATH`
+Why test with a Host header? :: Host-based rules only match when the header carries the host name
+Where do Traefik and its Service live in the lab cluster? :: Namespace `traefik`, Service `traefik` (NodePort, 80 and 443)
+Are annotations portable between controllers? :: No, they are specific to one controller
+State of ingress-nginx :: Retired in March 2026: no more releases or fixes
+Successor of the Ingress API :: The Gateway API (GatewayClass, Gateway, HTTPRoute)
+Show details and Pod IPs of an Ingress :: `kubectl describe ingress NAME -n NS`
+Get an Ingress's class only :: `kubectl get ingress NAME -n NS -o jsonpath={.spec.ingressClassName}`
+Field help for the paths list :: `kubectl explain ingress.spec.rules.http.paths`
+Empty ADDRESS column with a working Ingress :: Not a fault; judge by real requests

@@ -1,0 +1,222 @@
+# Prove it: held-out items for c03-extensions. Never shown in practice, exams or flashcards.
+items:
+  - id: p1
+    type: short
+    level: 3
+    shape: build
+    concept: api-resources
+    read: CustomResourceDefinitions
+    prompt: |
+      List only the cluster-scoped (not namespaced) resources of the API group `ops.example.com` with one `kubectl api-resources` command.
+    kind: kubectl
+    answer:
+      - kubectl api-resources --api-group=ops.example.com --namespaced=false
+      - kubectl api-resources --api-group ops.example.com --namespaced=false
+    explain: '`--namespaced=false` keeps only cluster-scoped kinds, `--api-group` limits the group.'
+
+  - id: p2
+    type: mcq
+    level: 4
+    shape: predict
+    concept: crd-cel
+    read: CustomResourceDefinitions
+    prompt: |
+      The `spec` node of a CRD schema carries a CEL rule:
+
+      ```yaml
+      x-kubernetes-validations:
+      - rule: "self.minReplicas <= self.maxReplicas"
+        message: "minReplicas must not exceed maxReplicas"
+      ```
+
+      Both fields are integers in the schema. A user submits `spec: {minReplicas: 5, maxReplicas: 3}`. What happens?
+    options:
+      - The API rejects the object and shows the message
+      - The object is stored and the controller fixes it later
+      - The API swaps the two values
+      - The rule is ignored because `minimum` and `maximum` are not set
+    answer: 0
+    notes:
+      - ''
+      - Validation rules run in the API server before storage.
+      - The API server never rewrites values for you.
+      - CEL rules are independent of `minimum` and `maximum`.
+    explain: CEL rules run on create and update and can compare fields, which per-field keywords cannot.
+
+  - id: p3
+    type: short
+    level: 3
+    shape: recall
+    concept: pod-cidr
+    read: 'CNI: Pod networking plugins'
+    prompt: Which `kubeadm init` flag sets the Pod network range that the CNI plugin must be configured to match?
+    kind: text
+    answer:
+      - --pod-network-cidr
+      - pod-network-cidr
+    explain: '`--pod-network-cidr=10.244.0.0/16` tells the controller manager to hand out per-node ranges from it; the plugin uses the same range.'
+
+  - id: p4
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: operator-install
+    read: Installing operators and admission control
+    prompt: |
+      A runbook installs a CNI through its operator. Step 1 applied `operator.yaml`, which created the operator Deployment. Step 2 fails immediately:
+
+      ```
+      $ kubectl apply -f installation.yaml
+      error: resource mapping not found for name: "default" namespace: "" from "installation.yaml":
+      no matches for kind "Installation" in version "operator.example.io/v1"
+      ensure CRDs are installed first
+      ```
+
+      `kubectl get deploy -n op-system` shows the operator Pod Running. What is the most likely cause?
+    options:
+      - The CRD that defines Installation is not applied or not Established yet
+      - The operator Pod needs more memory
+      - The Installation object must live in the kube-system namespace
+      - The CNI binaries are missing on the node
+    answer: 0
+    notes:
+      - ''
+      - A memory problem would not produce a "no matches for kind" error from kubectl.
+      - Installation is cluster-scoped here and the error would name a namespace.
+      - Nodes and binaries are irrelevant to API discovery.
+    explain: '`no matches for kind` is a discovery error. Check `kubectl get crd | grep operator.example.io` and wait for Established.'
+
+  - id: p5
+    type: short
+    level: 3
+    shape: recall
+    concept: csi-components
+    read: 'CSI: storage drivers'
+    prompt: Which sidecar container in the CSI node plugin registers the driver with the kubelet? Name the sidecar.
+    kind: text
+    answer:
+      - node-driver-registrar
+    explain: '`node-driver-registrar` announces the driver socket to the kubelet through the plugin registry directory; afterwards the driver appears in the CSINode object.'
+
+  - id: p6
+    type: order
+    level: 3
+    shape: order
+    concept: csi-provisioner-missing
+    read: 'CSI: storage drivers'
+    prompt: Put the steps of diagnosing a PVC that stays Pending with an ExternalProvisioning event in a sensible order.
+    steps:
+      - kubectl describe pvc and read the provisioner name in the event
+      - kubectl get sc and compare the class's provisioner with that name
+      - kubectl get csidrivers and kubectl get pods -A for the driver's controller Pod
+      - Fix or install the driver, or point the workload at a working class
+      - Recreate the PVC if its class has to change, then check that it binds
+    explain: 'Follow the name: event, class, driver. Since `storageClassName` of a PVC cannot be changed, a different class means a new PVC.'
+
+  - id: p7
+    type: free
+    level: 4
+    shape: explain
+    concept: extension-points
+    read: Three plug-in points and one extension API
+    prompt: |
+      Walk through what happens on a node when a Pod with a PersistentVolumeClaim is scheduled to it, naming where CRI, CNI and CSI each take part.
+    points:
+      - The kubelet calls the container runtime over CRI to create the Pod sandbox and later the containers
+      - The runtime calls the CNI plugin from /opt/cni/bin with ADD, configured by /etc/cni/net.d, and IPAM picks the Pod IP
+      - For the volume the CSI controller plugin provisions and, if attachRequired, attaches it; the node plugin stages and mounts it for the kubelet
+      - The containers start only after the sandbox has its network and the volumes are mounted
+
+  - id: p8
+    type: free
+    level: 4
+    shape: teach
+    concept: crd-pruning
+    read: CustomResourceDefinitions
+    prompt: |
+      A teammate says "my custom resource field `spec.window` vanishes after every apply, so the API server must be buggy". Explain what is happening and how to fix it properly.
+    points:
+      - The CRD schema is structural and the API server prunes fields that the schema does not list
+      - The field must be added to the version's openAPIV3Schema (with its type) so it is kept
+      - x-kubernetes-preserve-unknown-fields is an escape hatch, not the right default
+      - After the CRD is updated, objects must be re-applied; pruned data is not restored
+
+  - id: p9
+    type: short
+    level: 3
+    shape: build
+    concept: crd-list
+    read: CustomResourceDefinitions
+    prompt: Print only the names of all CRDs, in the `type/name` form of `-o name`, with one command.
+    kind: kubectl
+    answer:
+      - kubectl get crd -o name
+      - kubectl get customresourcedefinitions -o name
+    explain: '`-o name` prints `customresourcedefinition.apiextensions.k8s.io/NAME`, handy for loops and `kubectl wait`.'
+
+  - id: p10
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: cr-rbac
+    read: Custom resources and operators
+    prompt: |
+      A ServiceAccount should list `backups.stash.example.com` in namespace `shop`, and the Role looks right at first glance.
+
+      ```
+      $ kubectl auth can-i list backups.stash.example.com -n shop --as system:serviceaccount:shop:ci
+      no
+      $ kubectl -n shop get role ci-backups -o yaml
+      rules:
+      - 'apiGroups: [""]'
+        resources: ["backups"]
+        verbs: ["get", "list", "watch"]
+      ```
+
+      A RoleBinding to the ServiceAccount exists. What is the fix?
+    options:
+      - Set `apiGroups` to `["stash.example.com"]`
+      - Change `resources` to `["backups.stash.example.com"]` and keep the empty group
+      - Replace the Role with a ClusterRole, as CRDs are cluster-scoped
+      - Add the verb `create` so that `list` works
+    answer: 0
+    notes:
+      - ''
+      - RBAC takes group and plural separately; the dotted form is not accepted in resources.
+      - Namespaced custom resources can be granted with a Role. The scope of the CRD does not matter.
+      - Verbs are independent of each other.
+    explain: The empty group is the core API. Custom resources belong to their own group and must be named in `apiGroups`.
+
+  - id: p11
+    type: multi
+    level: 3
+    shape: justify
+    concept: crictl
+    read: 'CRI: how the kubelet reaches the runtime'
+    prompt: |
+      Why is `crictl` the right tool when `kubectl` does not work on a node? (Choose two.)
+    options:
+      - It uses the runtime socket, so it needs no API server
+      - It shows containers and sandboxes with runtime IDs
+      - It can delete a Deployment when kubectl is broken
+      - It reads the kubeconfig of the kubelet to authenticate
+    answer: [0, 1]
+    notes:
+      - ''
+      - ''
+      - It knows nothing about Deployments; it sees only what the runtime runs.
+      - It uses the runtime socket, not a kubeconfig.
+    explain: crictl is a CRI client. It sees the node's containers even if the control plane is down, but only at runtime level.
+
+  - id: p12
+    type: short
+    level: 3
+    shape: predict
+    concept: pod-cidr
+    read: 'CNI: Pod networking plugins'
+    prompt: |
+      A cluster uses the Pod CIDR `10.244.0.0/16` and the controller manager gives every node a `/24`. How many nodes can receive a Pod range before the CIDR is exhausted?
+    kind: number
+    answer:
+      - '256'
+    explain: Going from a /16 to /24 leaves 8 bits for the node number, so 2^8 = 256 node ranges.

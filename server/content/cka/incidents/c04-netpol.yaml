@@ -1,0 +1,463 @@
+module: c04-netpol
+incidents:
+  - id: k-netpol-dns-bare-podselector
+    title: Reporter cannot resolve the ledger after the egress lockdown
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      After the security team locked down outgoing traffic in namespace `np-ledger`, the `reporter` Pod fails with "bad address" when it fetches
+      `http://ledger-api`. The ledger Pods are healthy and the policy author insists the DNS rule is "in there". Make `reporter` able to fetch
+      `http://ledger-api` again. It must still not reach `ledger-admin`. Do not recreate the Pods.
+    setup:
+      controlplane: |
+        fresh_ns np-ledger
+        k -n np-ledger run ledger-api --image=nginx:1.27-alpine --port=80 -l app=ledger-api
+        k -n np-ledger expose pod ledger-api --port=80
+        k -n np-ledger run ledger-admin --image=nginx:1.27-alpine --port=80 -l app=ledger-admin
+        k -n np-ledger expose pod ledger-admin --port=80
+        k -n np-ledger run reporter --image=busybox:1.37 -l role=reporter -- sleep 3600
+        k -n np-ledger annotate pod reporter ticket=t-7001
+        wait_pod np-ledger ledger-api
+        wait_pod np-ledger ledger-admin
+        wait_pod np-ledger reporter
+        k apply -f - <<'EOF'
+        apiVersion: networking.k8s.io/v1
+        kind: NetworkPolicy
+        metadata:
+          name: default-deny-egress
+          namespace: np-ledger
+        spec:
+          podSelector: {}
+          policyTypes: [Egress]
+        ---
+        apiVersion: networking.k8s.io/v1
+        kind: NetworkPolicy
+        metadata:
+          name: reporter-egress
+          namespace: np-ledger
+        spec:
+          podSelector:
+            matchLabels:
+              role: reporter
+          policyTypes: [Egress]
+          egress:
+          - to:
+            - podSelector:
+                matchLabels:
+                  k8s-app: kube-dns
+            ports:
+            - protocol: UDP
+              port: 53
+            - protocol: TCP
+              port: 53
+          - to:
+            - podSelector:
+                matchLabels:
+                  app: ledger-api
+            ports:
+            - protocol: TCP
+              port: 80
+        EOF
+    checks:
+      - node: controlplane
+        command: kubectl -n np-ledger exec reporter -- wget -qO- -T 2 http://ledger-api
+        expect: 'Welcome to nginx'
+        label: reporter fetches ledger-api by name
+      - node: controlplane
+        command: kubectl -n np-ledger exec reporter -- wget -qO- -T 2 http://ledger-admin
+        expect: 'Welcome to nginx'
+        absent: true
+        label: reporter still cannot reach ledger-admin
+      - node: controlplane
+        command: kubectl -n np-ledger get pod reporter -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-7001$'
+        label: the reporter Pod was not recreated
+    hints:
+      - '`nslookup ledger-api` from the reporter separates a DNS failure from a blocked connection.'
+      - Look at the `to` item that mentions `kube-dns` and ask in which namespace that selector looks.
+      - Add the namespace selector for `kube-system` into the same item as the Pod selector.
+    cause: The DNS rule had only a `podSelector`, which matches Pods in the policy's own namespace. The CoreDNS Pods live in `kube-system`, so the lookup was dropped.
+    find: |
+      kubectl -n np-ledger exec reporter -- nslookup ledger-api fails while the policy list shows reporter-egress. kubectl -n np-ledger get netpol reporter-egress -o yaml shows the DNS item with no namespaceSelector. kubectl -n kube-system get pods --show-labels confirms the Pods are labelled k8s-app=kube-dns. Re-apply the policy with a namespaceSelector (kubernetes.io/metadata.name: kube-system) in the same item.
+    solution:
+      controlplane:
+        - |
+          k apply -f - <<'EOF'
+          apiVersion: networking.k8s.io/v1
+          kind: NetworkPolicy
+          metadata:
+            name: reporter-egress
+            namespace: np-ledger
+          spec:
+            podSelector:
+              matchLabels:
+                role: reporter
+            policyTypes: [Egress]
+            egress:
+            - to:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: kube-system
+                podSelector:
+                  matchLabels:
+                    k8s-app: kube-dns
+              ports:
+              - protocol: UDP
+                port: 53
+              - protocol: TCP
+                port: 53
+            - to:
+              - podSelector:
+                  matchLabels:
+                    app: ledger-api
+              ports:
+              - protocol: TCP
+                port: 80
+          EOF
+        - wait_for 30 kubectl -n np-ledger exec reporter -- wget -qO- -T 2 http://ledger-api
+
+  - id: k-netpol-unlabelled-source-ns
+    title: Billing calls to the invoice service time out
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Since the namespace `np-billing` was recreated last night, its `biller` Pod can no longer reach `http://invoice.np-invoice`; requests hang until they time out.
+      The invoice team did not change anything and says their policy allows the billing team. Restore access for the billing namespace without opening the invoice service
+      to other namespaces, and without recreating the invoice Pod.
+    setup:
+      controlplane: |
+        fresh_ns np-invoice np-billing np-guest
+        k -n np-invoice run invoice --image=nginx:1.27-alpine --port=80 -l app=invoice
+        k -n np-invoice expose pod invoice --port=80
+        k -n np-invoice annotate pod invoice ticket=t-7002
+        k -n np-billing run biller --image=busybox:1.37 -l role=biller -- sleep 3600
+        k -n np-guest run visitor --image=busybox:1.37 -l role=visitor -- sleep 3600
+        wait_pod np-invoice invoice
+        wait_pod np-billing biller
+        wait_pod np-guest visitor
+        k apply -f - <<'EOF'
+        apiVersion: networking.k8s.io/v1
+        kind: NetworkPolicy
+        metadata:
+          name: invoice-in
+          namespace: np-invoice
+        spec:
+          podSelector:
+            matchLabels:
+              app: invoice
+          policyTypes: [Ingress]
+          ingress:
+          - from:
+            - namespaceSelector:
+                matchLabels:
+                  team: billing
+        EOF
+    checks:
+      - node: controlplane
+        command: kubectl -n np-billing exec biller -- wget -qO- -T 2 http://invoice.np-invoice
+        expect: 'Welcome to nginx'
+        label: biller reaches the invoice service
+      - node: controlplane
+        command: kubectl -n np-guest exec visitor -- wget -qO- -T 2 http://invoice.np-invoice
+        expect: 'Welcome to nginx'
+        absent: true
+        label: other namespaces are still blocked
+      - node: controlplane
+        command: kubectl -n np-invoice get pod invoice -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-7002$'
+        label: the invoice Pod was not recreated
+    hints:
+      - Read the policy in `np-invoice` and note which namespace label it asks for.
+      - '`kubectl get ns --show-labels` shows what the billing namespace carries now.'
+      - Either give the namespace the label the policy expects, or select it by its automatic name label.
+    cause: The policy admits namespaces labelled `team=billing`. The recreated namespace `np-billing` lost that label, so nothing matched and its traffic was dropped.
+    find: |
+      kubectl -n np-invoice get netpol invoice-in -o yaml shows namespaceSelector team=billing. kubectl get ns np-billing --show-labels has no team label. Label the namespace (kubectl label ns np-billing team=billing) or change the selector to kubernetes.io/metadata.name: np-billing.
+    solution:
+      controlplane:
+        - kubectl label ns np-billing team=billing
+        - wait_for 30 kubectl -n np-billing exec biller -- wget -qO- -T 2 http://invoice.np-invoice
+
+  - id: k-netpol-service-port-in-rule
+    title: Web tier gets timeouts from the orders service
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      In namespace `np-orders` the `web` Pod calls `http://orders:8080` and now times out. The ingress policy on the orders Pod was written
+      by someone who checked the Service, and the policy does list port 8080. Fix the situation so that `web` can call `http://orders:8080` again
+      while the Pod `stranger` stays blocked. Leave the Service as it is.
+    setup:
+      controlplane: |
+        fresh_ns np-orders
+        k -n np-orders run orders --image=nginx:1.27-alpine --port=80 -l app=orders
+        k -n np-orders run web --image=busybox:1.37 -l role=web -- sleep 3600
+        k -n np-orders run stranger --image=busybox:1.37 -l role=stranger -- sleep 3600
+        k apply -f - <<'EOF'
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: orders
+          namespace: np-orders
+        spec:
+          selector:
+            app: orders
+          ports:
+          - port: 8080
+            targetPort: 80
+        EOF
+        wait_pod np-orders orders
+        wait_pod np-orders web
+        wait_pod np-orders stranger
+        k apply -f - <<'EOF'
+        apiVersion: networking.k8s.io/v1
+        kind: NetworkPolicy
+        metadata:
+          name: orders-in
+          namespace: np-orders
+        spec:
+          podSelector:
+            matchLabels:
+              app: orders
+          policyTypes: [Ingress]
+          ingress:
+          - from:
+            - podSelector:
+                matchLabels:
+                  role: web
+            ports:
+            - protocol: TCP
+              port: 8080
+        EOF
+    checks:
+      - node: controlplane
+        command: kubectl -n np-orders exec web -- wget -qO- -T 2 http://orders:8080
+        expect: 'Welcome to nginx'
+        label: web reaches orders on 8080
+      - node: controlplane
+        command: kubectl -n np-orders exec stranger -- wget -qO- -T 2 http://orders:8080
+        expect: 'Welcome to nginx'
+        absent: true
+        label: stranger is still blocked
+      - node: controlplane
+        command: kubectl -n np-orders get svc orders -o jsonpath={.spec.ports[0].port}/{.spec.ports[0].targetPort}
+        expect: '^8080/80$'
+        label: the Service was left unchanged
+    hints:
+      - A refusal and a timeout look different. This is a timeout, so something drops the packets.
+      - Compare the port in the policy with the port the container really listens on (`kubectl get svc orders -o yaml`).
+      - Policies see the Pod port after the Service has translated the destination.
+    cause: The policy allowed port 8080, the Service port. The Service forwards to targetPort 80, and the NetworkPolicy is evaluated against the Pod port, so connections to port 80 matched no rule.
+    find: |
+      kubectl -n np-orders get svc orders -o yaml shows port 8080 and targetPort 80. kubectl -n np-orders get netpol orders-in -o yaml lists port 8080. Change the policy port to 80 and test with wget from web and from stranger.
+    solution:
+      controlplane:
+        - |
+          k patch netpol orders-in -n np-orders --type=json -p '[{"op":"replace","path":"/spec/ingress/0/ports/0/port","value":80}]'
+        - wait_for 30 kubectl -n np-orders exec web -- wget -qO- -T 2 http://orders:8080
+
+  - id: k-netpol-private-range-egress
+    title: Scraper lost the inventory service after hardening
+    level: hard
+    minutes: 30
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      In namespace `np-fence` the `scraper` Pod may call the public internet (by design) but must stay away from private networks. After the hardening change,
+      it also cannot reach the in-cluster `inventory` Service (`http://inventory`), which it needs. It must keep failing to reach `vault`
+      (`http://vault`, same namespace). The hardening idea itself, no private ranges for the scraper except what is explicitly needed, must stay.
+      Restore access to `inventory` only.
+    setup:
+      controlplane: |
+        fresh_ns np-fence
+        k -n np-fence run inventory --image=nginx:1.27-alpine --port=80 -l app=inventory
+        k -n np-fence expose pod inventory --port=80
+        k -n np-fence run vault --image=nginx:1.27-alpine --port=80 -l app=vault
+        k -n np-fence expose pod vault --port=80
+        k -n np-fence run scraper --image=busybox:1.37 -l role=scraper -- sleep 3600
+        wait_pod np-fence inventory
+        wait_pod np-fence vault
+        wait_pod np-fence scraper
+        k apply -f - <<'EOF'
+        apiVersion: networking.k8s.io/v1
+        kind: NetworkPolicy
+        metadata:
+          name: scraper-out
+          namespace: np-fence
+        spec:
+          podSelector:
+            matchLabels:
+              role: scraper
+          policyTypes: [Egress]
+          egress:
+          - to:
+            - namespaceSelector:
+                matchLabels:
+                  kubernetes.io/metadata.name: kube-system
+              podSelector:
+                matchLabels:
+                  k8s-app: kube-dns
+            ports:
+            - protocol: UDP
+              port: 53
+            - protocol: TCP
+              port: 53
+          - to:
+            - ipBlock:
+                cidr: 0.0.0.0/0
+                except:
+                - 10.0.0.0/8
+                - 172.16.0.0/12
+                - 192.168.0.0/16
+        EOF
+    checks:
+      - node: controlplane
+        command: kubectl -n np-fence exec scraper -- wget -qO- -T 2 http://inventory
+        expect: 'Welcome to nginx'
+        label: scraper reaches inventory
+      - node: controlplane
+        command: kubectl -n np-fence exec scraper -- wget -qO- -T 2 http://vault
+        expect: 'Welcome to nginx'
+        absent: true
+        label: scraper still cannot reach vault
+      - node: controlplane
+        command: kubectl -n np-fence get netpol scraper-out -o jsonpath={.spec.egress[*].to[*].ipBlock.except[*]}
+        expect: '10\.0\.0\.0/8'
+        label: the private-range exclusion is kept
+    hints:
+      - '`nslookup inventory` works, so DNS is fine; the connection itself is dropped.'
+      - Find the IP of the inventory Pod and compare it with the `except` ranges in the policy.
+      - Do not remove the `except`. Add one more item under `to` that selects the inventory Pods.
+    cause: The `ipBlock` 0.0.0.0/0 except the private ranges also excludes the Pod network (10.244.0.0/16 is inside 10.0.0.0/8), so no connection to a Pod is allowed. Nothing else in the policy allows Pods.
+    find: |
+      kubectl -n np-fence get pod -o wide shows 10.244.x.x addresses. The policy's except list contains 10.0.0.0/8, which includes them. Because in-cluster peers are matched by selectors, add a podSelector item for app=inventory (port 80) under the same egress rule or as a second rule, keeping the ipBlock unchanged.
+    solution:
+      controlplane:
+        - |
+          k apply -f - <<'EOF'
+          apiVersion: networking.k8s.io/v1
+          kind: NetworkPolicy
+          metadata:
+            name: scraper-out
+            namespace: np-fence
+          spec:
+            podSelector:
+              matchLabels:
+                role: scraper
+            policyTypes: [Egress]
+            egress:
+            - to:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: kube-system
+                podSelector:
+                  matchLabels:
+                    k8s-app: kube-dns
+              ports:
+              - protocol: UDP
+                port: 53
+              - protocol: TCP
+                port: 53
+            - to:
+              - ipBlock:
+                  cidr: 0.0.0.0/0
+                  except:
+                  - 10.0.0.0/8
+                  - 172.16.0.0/12
+                  - 192.168.0.0/16
+            - to:
+              - podSelector:
+                  matchLabels:
+                    app: inventory
+              ports:
+              - protocol: TCP
+                port: 80
+          EOF
+        - wait_for 30 kubectl -n np-fence exec scraper -- wget -qO- -T 2 http://inventory
+
+  - id: k-netpol-inferred-ingress
+    title: Collector stopped answering after its egress policy
+    level: medium
+    minutes: 20
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      A change request in namespace `np-feed` restricted the outgoing traffic of the `collector` Pods (it may only call `sink` and resolve names). Since then the `prober`
+      Pod gets timeouts from `http://collector`, although nobody touched anything about incoming traffic. Make `prober` reach `collector` again.
+      The outgoing restriction must stay: `collector` may reach `sink` but not `other`.
+    setup:
+      controlplane: |
+        fresh_ns np-feed
+        k -n np-feed run collector --image=nginx:1.27-alpine --port=80 -l app=collector
+        k -n np-feed expose pod collector --port=80
+        k -n np-feed run sink --image=nginx:1.27-alpine --port=80 -l app=sink
+        k -n np-feed expose pod sink --port=80
+        k -n np-feed run other --image=nginx:1.27-alpine --port=80 -l app=other
+        k -n np-feed expose pod other --port=80
+        k -n np-feed run prober --image=busybox:1.37 -l role=prober -- sleep 3600
+        wait_pod np-feed collector
+        wait_pod np-feed sink
+        wait_pod np-feed other
+        wait_pod np-feed prober
+        k apply -f - <<'EOF'
+        apiVersion: networking.k8s.io/v1
+        kind: NetworkPolicy
+        metadata:
+          name: collector-out
+          namespace: np-feed
+        spec:
+          podSelector:
+            matchLabels:
+              app: collector
+          egress:
+          - to:
+            - namespaceSelector:
+                matchLabels:
+                  kubernetes.io/metadata.name: kube-system
+              podSelector:
+                matchLabels:
+                  k8s-app: kube-dns
+            ports:
+            - protocol: UDP
+              port: 53
+            - protocol: TCP
+              port: 53
+          - to:
+            - podSelector:
+                matchLabels:
+                  app: sink
+            ports:
+            - protocol: TCP
+              port: 80
+        EOF
+    checks:
+      - node: controlplane
+        command: kubectl -n np-feed exec prober -- wget -qO- -T 2 http://collector
+        expect: 'Welcome to nginx'
+        label: prober reaches collector
+      - node: controlplane
+        command: kubectl -n np-feed exec collector -- wget -qO- -T 2 http://sink
+        expect: 'Welcome to nginx'
+        label: collector still reaches sink
+      - node: controlplane
+        command: kubectl -n np-feed exec collector -- wget -qO- -T 2 http://other
+        expect: 'Welcome to nginx'
+        absent: true
+        label: collector still cannot reach other
+    hints:
+      - The policy has an `egress` section only. Check what `kubectl get netpol collector-out -o yaml` shows under `policyTypes`.
+      - When `policyTypes` is left out, Kubernetes always adds `Ingress`.
+      - Either state the intended types explicitly, or add an ingress allow for the prober.
+    cause: The policy had no `policyTypes`, so Kubernetes stored `[Ingress, Egress]`. With no ingress rules, all incoming traffic to the collector Pods was dropped.
+    find: |
+      kubectl -n np-feed get netpol collector-out -o jsonpath='{.spec.policyTypes}' prints ["Ingress","Egress"]. Patch policyTypes to ["Egress"] (restores the open ingress), or keep Ingress and add an allow for role=prober.
+    solution:
+      controlplane:
+        - |
+          k patch netpol collector-out -n np-feed --type=merge -p '{"spec":{"policyTypes":["Egress"]}}'
+        - wait_for 30 kubectl -n np-feed exec prober -- wget -qO- -T 2 http://collector

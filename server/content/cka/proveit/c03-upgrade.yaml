@@ -1,0 +1,199 @@
+# Prove it: held-out items for c03-upgrade. Never shown in practice, exams or flashcards.
+items:
+  - id: p1
+    type: short
+    level: 3
+    shape: predict
+    concept: skew-kubelet
+    read: Version skew rules
+    prompt: |
+      A cluster's API server is v1.38.2. What is the oldest kubelet minor version still within the supported skew? Write it like `1.30`.
+    kind: text
+    answer:
+      - '1.35'
+      - v1.35
+    explain: Three minors below 38 is 35. Kubelets older than that are outside the skew policy.
+
+  - id: p2
+    type: order
+    level: 3
+    shape: order
+    concept: second-cp-steps
+    read: Upgrading other control planes and workers
+    prompt: Put the steps for upgrading the second control plane node of an HA cluster (the first one is already done) in order.
+    steps:
+      - Drain the second control plane node
+      - Upgrade the kubeadm package on it
+      - Run kubeadm upgrade node on it
+      - Upgrade the kubelet and kubectl packages on it
+      - Run systemctl daemon-reload and restart the kubelet
+      - Uncordon the node
+    explain: Apply was done once on the first control plane, so the second one only runs `kubeadm upgrade node` between the kubeadm package and the kubelet.
+
+  - id: p3
+    type: short
+    level: 3
+    shape: build
+    concept: drain-command
+    read: Cordon, drain and uncordon
+    prompt: Drain node `edge-3`. Ignore DaemonSet Pods, allow the deletion of emptyDir data, and stop waiting after 5 minutes. One command.
+    kind: kubectl
+    answer:
+      - kubectl drain edge-3 --ignore-daemonsets --delete-emptydir-data --timeout=5m
+      - kubectl drain edge-3 --ignore-daemonsets --delete-emptydir-data --timeout=300s
+    explain: Timeouts accept duration strings, so 5m and 300s are the same.
+
+  - id: p4
+    type: multi
+    level: 4
+    shape: fix
+    concept: pdb-fixes
+    read: PodDisruptionBudgets and stuck drains
+    prompt: |
+      ```text
+      $ kubectl -n mail get pdb
+      NAME       MIN AVAILABLE   MAX UNAVAILABLE   ALLOWED DISRUPTIONS   AGE
+      smtp-pdb   N/A             0                 0                     30d
+      ```
+      A drain of the node running the only `smtp` Pod loops on "Cannot evict pod as it would violate the pod's disruption budget". Which two changes let the eviction go through without bypassing the budget? (Choose two.)
+    options:
+      - Change `maxUnavailable` on the budget to 1
+      - Delete the budget and create it again after maintenance
+      - Restart the kubelet on the node being drained
+      - Run `kubectl cordon` on the node again
+    answer: [0, 1]
+    notes:
+      - ''
+      - ''
+      - The kubelet does not decide about evictions.
+      - The node is already cordoned; the budget is what refuses.
+    explain: A budget that allows 0 disruptions has to be relaxed (or removed for the window) before eviction works. Neither a kubelet restart nor a second cordon changes it.
+
+  - id: p5
+    type: free
+    level: 4
+    shape: explain
+    concept: eviction-vs-delete
+    read: PodDisruptionBudgets and stuck drains
+    prompt: |
+      A colleague says "drain is just a bulk Pod delete". Explain how eviction differs from a delete, what a PodDisruptionBudget is, and what `--disable-eviction` changes.
+    points:
+      - Eviction goes through the eviction API, which checks PodDisruptionBudgets before allowing the Pod to be removed
+      - A PDB (minAvailable or maxUnavailable) limits voluntary disruptions such as drains; it does not stop crashes
+      - A plain delete ignores the budget
+      - '`--disable-eviction` makes drain use deletes, so it bypasses budgets and is a last resort'
+
+  - id: p6
+    type: mcq
+    level: 3
+    shape: diagnose
+    concept: skew-violation
+    read: Version skew rules
+    prompt: |
+      ```text
+      NAME     STATUS   ROLES           VERSION
+      cp1      Ready    control-plane   v1.36.3
+      node-a   Ready    <none>          v1.33.8
+      node-b   Ready    <none>          v1.36.3
+      ```
+      The API server is v1.36.3. Which statement is correct?
+    options:
+      - node-a is exactly three minors old, which is still supported
+      - node-a is too old; kubelets may only be one minor older
+      - node-b is outside the skew because it equals the control plane
+      - cp1 must be downgraded to match node-a
+    answer: 0
+    notes:
+      - ''
+      - One minor is the kubectl rule, not the kubelet rule.
+      - Equal versions are always fine.
+      - Nothing is downgraded; the old node is upgraded step by step.
+    explain: v1.33 against v1.36 is three minors, the limit. Upgrade node-a soon, since the next control plane upgrade would put it out of support.
+
+  - id: p7
+    type: short
+    level: 3
+    shape: predict
+    concept: pdb-percent
+    read: PodDisruptionBudgets and stuck drains
+    prompt: |
+      A PDB has `minAvailable: 75%` and matches 8 healthy Pods. Percentages are rounded up. How many disruptions does it allow?
+    kind: number
+    answer:
+      - '2'
+    explain: 75% of 8 is 6, so 6 must stay and 8 - 6 = 2 can be disrupted.
+
+  - id: p8
+    type: short
+    level: 3
+    shape: recall
+    concept: package-hold
+    read: The upgrade order
+    prompt: Which `apt-mark` subcommand lists all packages that are currently held?
+    kind: text
+    answer:
+      - showhold
+      - apt-mark showhold
+    explain: '`apt-mark showhold` lists held packages. After a correct upgrade it should again show kubeadm, kubelet and kubectl.'
+
+  - id: p9
+    type: free
+    level: 4
+    shape: teach
+    concept: worker-upgrade-flow
+    read: Upgrading other control planes and workers
+    prompt: |
+      Teach a junior admin how to upgrade one worker node from v1.37.2 to v1.37.4 with kubeadm: the order of steps, and what each one is for.
+    points:
+      - Drain the worker first (ignoring DaemonSets, allowing emptyDir deletion) so its Pods move and are not interrupted
+      - Install the target kubeadm package, then run kubeadm upgrade node to refresh the local kubelet configuration
+      - Install the target kubelet (and kubectl), run systemctl daemon-reload and restart kubelet so the new binary reports the new version
+      - Uncordon the node and verify it is Ready with the new version in kubectl get nodes
+
+  - id: p10
+    type: short
+    level: 3
+    shape: build
+    concept: create-pdb
+    read: PodDisruptionBudgets and stuck drains
+    prompt: In namespace `edge`, create a PodDisruptionBudget `api-pdb` for Pods labelled `app=api` that allows at most 1 Pod to be unavailable. One imperative command.
+    kind: kubectl
+    answer:
+      - kubectl create pdb api-pdb --selector=app=api --max-unavailable=1 -n edge
+      - kubectl create poddisruptionbudget api-pdb --selector=app=api --max-unavailable=1 -n edge
+    explain: '`create pdb` takes `--selector` and either `--min-available` or `--max-unavailable`.'
+
+  - id: p11
+    type: match
+    level: 3
+    shape: compare
+    concept: drain-errors
+    read: Cordon, drain and uncordon
+    prompt: Match each drain refusal to the way to get past it.
+    pairs:
+      - ["cannot delete Pods that declare no controller", "--force"]
+      - ["cannot delete DaemonSet-managed Pods", "--ignore-daemonsets"]
+      - ["cannot delete Pods with local storage", "--delete-emptydir-data"]
+      - ["Cannot evict pod as it would violate the pod's disruption budget", "Relax the budget or add capacity"]
+    explain: The first three are consent flags, the last one is not a flag problem at all but a budget that must allow a disruption.
+
+  - id: p12
+    type: mcq
+    level: 4
+    shape: predict
+    concept: skew-kubectl
+    read: Version skew rules
+    prompt: |
+      The cluster has been upgraded to v1.37.4 and the administrator's laptop has kubectl v1.39.0. What is the correct statement?
+    options:
+      - It is outside the supported skew, because kubectl may be at most one minor newer
+      - It is fine, because newer kubectl is always compatible
+      - It is fine, because kubectl only has to match the kubelets
+      - It is unsupported only for write commands
+    answer: 0
+    notes:
+      - ''
+      - Compatibility is only promised within one minor.
+      - kubectl talks to the API server, not to kubelets.
+      - Skew does not distinguish reads and writes.
+    explain: kubectl is supported within one minor either side of the API server, so v1.36 to v1.38 for a v1.37 server.

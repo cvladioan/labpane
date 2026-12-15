@@ -1,0 +1,51 @@
+# Highly available control plane
+Quorum formula for n etcd members :: `floor(n/2) + 1`
+Failures tolerated by 3 members :: 1 (quorum 2)
+Failures tolerated by 5 members :: 2 (quorum 3)
+Failures tolerated by 4 members :: 1, the same as 3, so use odd counts
+Why are 2 etcd members worse than 1? :: Quorum is 2, so either member failing stops writes, and there are two things to fail
+Quorum of 7 members :: 4 (tolerates 3 failures)
+Stacked etcd :: etcd runs as a static Pod on every control plane node; the kubeadm default (`etcd.local`)
+External etcd :: etcd runs on separate hosts; the API servers get endpoints and client certs (`etcd.external`)
+Main trade-off stacked vs external :: Stacked needs fewer machines but a node failure loses an API server and an etcd member; external needs more hosts but separates the failures
+etcd client port :: 2379
+etcd peer port :: 2380
+API server port in kubeadm :: 6443
+API server flag listing etcd URLs :: `--etcd-servers` (stacked default `https://127.0.0.1:2379`)
+Is the kube-apiserver active-active or active-standby? :: Active-active; every instance serves behind the load balancer
+Which components use leader election? :: kube-scheduler and kube-controller-manager (and cloud-controller-manager)
+Flag that turns leader election on :: `--leader-elect=true` (the kubeadm default)
+Namespace of the leader election Leases :: `kube-system`
+Lease name of the scheduler :: `kube-scheduler`
+Lease name of the controller manager :: `kube-controller-manager`
+Default lease duration, renew deadline, retry period :: 15 s, 10 s, 2 s
+Which Lease field names the current leader? :: `spec.holderIdentity` (hostname plus a random suffix)
+Which Lease field counts leader changes? :: `spec.leaseTransitions`
+List the Leases in kube-system :: `kubectl get lease -n kube-system`
+See who leads the scheduler :: `kubectl -n kube-system get lease kube-scheduler -o yaml`
+List API server identity Leases :: `kubectl get lease -n kube-system -l apiserver.kubernetes.io/identity=kube-apiserver`
+How long until a standby takes over a dead leader's Lease? :: About the lease duration, roughly 15 to 20 seconds
+Flag giving the shared API address at init :: `kubeadm init --control-plane-endpoint "LB:6443"` (host:port, DNS name preferred)
+Where is controlPlaneEndpoint stored? :: In ConfigMap `kubeadm-config` in `kube-system`, key `ClusterConfiguration`
+Show the cluster-wide kubeadm settings :: `kubectl get cm kubeadm-config -n kube-system -o yaml`
+Load balancer type for the API servers :: Layer 4 TCP pass-through on 6443 with health checks (TLS must not be terminated)
+Tools for an API server VIP and balancer :: HAProxy plus keepalived (VRRP), or kube-vip
+Health endpoints for a balancer check :: `/readyz` and `/livez` on 6443 (`kubectl get --raw /readyz`)
+Flag that uploads shared certificates :: `kubeadm init --upload-certs`
+Where are the uploaded certificates stored? :: Secret `kubeadm-certs` in `kube-system`, encrypted, deleted after 2 hours
+Lifetime of the bootstrap token :: 24 hours
+Regenerate the certificate key and upload again :: `kubeadm init phase upload-certs --upload-certs`
+Print a fresh join command :: `kubeadm token create --print-join-command`
+Join an additional control plane node :: `kubeadm join LB:6443 --token T --discovery-token-ca-cert-hash sha256:H --control-plane --certificate-key K`
+Joined as a worker by mistake; ROLES shows `<none>` :: The `--control-plane` flag (and `--certificate-key`) was left out
+Add extra names to the API server certificate :: `apiServer.certSANs` in ClusterConfiguration
+`--control-plane-endpoint` vs `--apiserver-advertise-address` :: The first is the shared address for all nodes, the second is this node's own address
+List only control plane nodes :: `kubectl get nodes -l node-role.kubernetes.io/control-plane`
+Show the API server addresses of the cluster :: `kubectl get endpointslice kubernetes`
+List stacked etcd Pods :: `kubectl get pods -n kube-system -l component=etcd -o wide`
+Static Pod manifest of etcd :: `/etc/kubernetes/manifests/etcd.yaml`, data in `/var/lib/etcd`
+Where is the server URL a kubelet uses? :: `server:` in `/etc/kubernetes/kubelet.conf`
+Error `Secret "kubeadm-certs" was not found` on a control plane join :: The certificates expired; run the upload-certs phase again and use the new key
+`none of the public keys ... are pinned` on join :: Wrong `--discovery-token-ca-cert-hash`
+etcdctl command listing members :: `etcdctl --endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/server.crt --key=/etc/kubernetes/pki/etcd/server.key member list -w table`
+Two of three control plane nodes are down; what stops? :: Writes (etcd lost quorum); running Pods keep serving

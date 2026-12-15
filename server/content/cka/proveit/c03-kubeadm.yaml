@@ -1,0 +1,219 @@
+# Prove it: held-out items for c03-kubeadm. Never shown in practice, exams or flashcards.
+items:
+  - id: p1
+    type: short
+    level: 3
+    shape: build
+    concept: control-plane-join
+    read: Joining nodes with tokens
+    prompt: |
+      A second control plane node is about to join. The certificate key printed at the first init is three hours old. Which full kubeadm command, run on the first control plane node, uploads the control plane certificates again and prints a new key?
+    kind: text
+    answer:
+      - kubeadm init phase upload-certs --upload-certs
+    explain: The uploaded certificates and the key expire after two hours, so a new run of `upload-certs` prints a fresh key for `--certificate-key`.
+
+  - id: p2
+    type: mcq
+    level: 3
+    shape: predict
+    concept: controller-manager-removed
+    read: Static Pods and the kubelet
+    prompt: |
+      On a healthy cluster the file `kube-controller-manager.yaml` is moved out of `/etc/kubernetes/manifests`. A minute later you run `kubectl create deployment probe --image=nginx:1.28-alpine`. What is the result?
+    options:
+      - The Deployment exists, but no ReplicaSet and no Pods are created
+      - The Deployment is rejected by the API server
+      - The Deployment's Pods start on the worker only
+      - The Deployment is created and the scheduler runs its Pods
+    answer: 0
+    notes:
+      - ''
+      - The API server stores objects without the controller manager.
+      - Without a ReplicaSet there are no Pods to place on any node.
+      - The scheduler needs Pods to exist first; the ReplicaSet controller makes them.
+    explain: Creating the Pods is the job of the ReplicaSet controller inside the controller manager, which is a static Pod like the others.
+
+  - id: p3
+    type: order
+    level: 3
+    shape: order
+    concept: static-pod-diagnose
+    read: Static Pods and the kubelet
+    prompt: A static Pod you saved on a worker does not show up in `kubectl get pods`. Put a sensible diagnosis in order.
+    steps:
+      - Check with `crictl ps -a` whether a container for it exists on the worker
+      - Confirm the file is in the directory named by `staticPodPath`
+      - Read `journalctl -u kubelet` for errors about the manifest or the mirror Pod
+      - Check that the namespace in the manifest exists
+      - Fix the cause and wait for the kubelet to pick the file up
+    explain: First find out whether the container runs, then whether the kubelet reads the file, then why the API object is missing.
+
+  - id: p4
+    type: multi
+    level: 4
+    shape: diagnose
+    concept: api-down-tools
+    read: Static Pods and the kubelet
+    prompt: |
+      After an edit of `etcd.yaml` the API server on a single control plane node answers nothing. Which two tools help you find the reason? (Choose two.)
+    options:
+      - '`crictl logs` on the exited etcd container'
+      - '`journalctl -u kubelet` on the node'
+      - '`kubectl logs etcd-<node> -n kube-system`'
+      - '`kubectl describe node <node>`'
+      - '`kubeadm token list`'
+    answer: [0, 1]
+    notes:
+      - ''
+      - ''
+      - kubectl needs the API server, which is what is down.
+      - It also needs the API server.
+      - It also needs the API server; and tokens are not the problem.
+    explain: With the API down you work on the node, with the runtime and the kubelet logs.
+
+  - id: p5
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: apiserver-san
+    read: 'Certificates: expiry and renewal'
+    prompt: |
+      A kubeconfig was changed to reach the cluster through a new public address, and kubectl now fails:
+
+      ```
+      $ kubectl get nodes
+      Unable to connect to the server: tls: failed to verify certificate: x509: certificate is valid for 10.96.0.1, 10.0.4.17, not 203.0.113.9
+      ```
+
+      What does the message say?
+    options:
+      - The API server certificate has no SAN for that address
+      - The client certificate in the kubeconfig has expired
+      - The cluster CA is not trusted by the kubeconfig
+      - The token for the user was deleted
+    answer: 0
+    notes:
+      - ''
+      - An expired certificate gives a message about validity dates.
+      - A wrong CA gives "signed by unknown authority".
+      - Tokens are not part of this TLS verification.
+    explain: The server certificate lists the names and IPs it is valid for. Use an address that is in the SANs or issue a certificate that includes the new one.
+
+  - id: p6
+    type: short
+    level: 3
+    shape: recall
+    concept: control-plane-label
+    read: Phases and the files init writes
+    prompt: Which label key does kubeadm put on the control plane node to give it the role `control-plane`? Give the full key.
+    kind: text
+    answer:
+      - node-role.kubernetes.io/control-plane
+    explain: The same key with the `:NoSchedule` effect is the taint that keeps ordinary Pods away.
+
+  - id: p7
+    type: mcq
+    level: 3
+    shape: justify
+    concept: static-vs-daemonset
+    read: Static Pods and the kubelet
+    prompt: |
+      A node-level log shipper must run on every worker of a healthy cluster and be managed with kubectl rollouts. Which is the better fit?
+    options:
+      - A DaemonSet, an API object that supports rollouts
+      - A static Pod on every node, because the scheduler places each one
+      - A Deployment with `replicas` equal to the number of worker nodes
+      - A static Pod, because it supports ConfigMap volumes for its settings
+    answer: 0
+    notes:
+      - ''
+      - A static Pod is not scheduled; the kubelet runs it from a file you must place on each node.
+      - A Deployment does not guarantee one Pod per node.
+      - Static Pods cannot reference ConfigMaps.
+    explain: Static Pods are for the components that must exist without a control plane. Per-node workloads on a working cluster belong in DaemonSets.
+
+  - id: p8
+    type: mcq
+    level: 3
+    shape: predict
+    concept: expired-certs
+    read: 'Certificates: expiry and renewal'
+    prompt: |
+      A lab cluster built with kubeadm has not been upgraded or renewed for 13 months. `kubectl get nodes` now fails with an x509 expiry error. Which recovery is realistic?
+    options:
+      - Run `kubeadm certs renew all`, restart the static Pods, refresh `admin.conf`
+      - Delete the `kubeadm-config` ConfigMap and run `kubeadm init` again
+      - Wait for the kubelet to rotate the API server certificate by itself
+      - Replace the CA with a new ten-year CA and keep the expired certificates
+    answer: 0
+    notes:
+      - ''
+      - kubeadm-config is not what expired, and init on a live node fails its preflight.
+      - Only the kubelet's own client certificate rotates itself.
+      - The CAs are valid; the leaf certificates expired.
+    explain: Renewal works on the files on the node, so it does not need a working API server. Then the static Pods must be restarted.
+
+  - id: p9
+    type: free
+    level: 4
+    shape: explain
+    concept: manifest-edit-flow
+    read: Static Pods and the kubelet
+    prompt: Explain what happens, step by step, from the moment you save a change to a flag in `kube-apiserver.yaml` until the new flag is in effect, and what you can still use if the change is wrong.
+    points:
+      - The kubelet notices the changed file in its manifest directory and recreates the static Pod
+      - Until the new container is healthy the API is unavailable, and kubectl may fail
+      - A bad flag makes the container exit; the kubelet restarts it with back-off
+      - On the node use crictl ps -a and crictl logs, then fix the file and wait again
+    explain: The kubelet, not the API server, owns static Pods, so it keeps working when the API server is down.
+
+  - id: p10
+    type: free
+    level: 4
+    shape: teach
+    concept: api-down-triage
+    read: 'Certificates: expiry and renewal'
+    prompt: Teach a colleague how to tell, with three or four commands, whether a dead kubectl is caused by an expired certificate or by a broken control plane manifest.
+    points:
+      - The error text differs; x509 expired or "certificate has expired" points at certificates, connection refused points at the API server not running
+      - kubeadm certs check-expiration (or openssl x509 -enddate) shows whether the files are expired
+      - crictl ps -a shows whether kube-apiserver is running or restarting
+      - crictl logs and journalctl -u kubelet name a manifest or flag error
+    explain: A certificate problem shows as TLS verification errors, a manifest problem as a refused connection with a restarting container.
+
+  - id: p11
+    type: short
+    level: 3
+    shape: build
+    concept: label-selector
+    read: Static Pods and the kubelet
+    prompt: Show the kube-apiserver Pod, with its node, in namespace `kube-system`, selected with the label `component=kube-apiserver`, using one wide `kubectl get` command.
+    kind: kubectl
+    answer:
+      - kubectl get pods -n kube-system -l component=kube-apiserver -o wide
+      - kubectl get pods -n kube-system --selector=component=kube-apiserver -o wide
+    explain: kubeadm labels control plane Pods with `component=<name>`; `-o wide` adds the NODE column.
+
+  - id: p12
+    type: multi
+    level: 4
+    shape: predict
+    concept: reinit-consequences
+    read: Cluster config in ConfigMaps, and kubeadm reset
+    prompt: |
+      A single control plane node is reset with `kubeadm reset` and initialised again with the same flags. Two workers from the old cluster are left untouched. Which two statements are true? (Choose two.)
+    options:
+      - The workers' kubelet credentials were issued by the old CA and are no longer accepted
+      - Old join lines and CA hashes no longer match the new cluster
+      - The workers rejoin automatically because the node names match
+      - The old etcd data is kept and restored by init
+      - The new cluster reuses the old CA, so nothing changes for the workers
+    answer: [0, 1]
+    notes:
+      - ''
+      - ''
+      - Nothing rejoins on its own; they have to be reset and joined again.
+      - Reset removes the etcd data directory.
+      - Init generates a new CA when the old files are gone.
+    explain: A reset wipes the PKI, so init builds a new CA with a new hash, and every node must be reset and joined again.

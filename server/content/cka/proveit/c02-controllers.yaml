@@ -1,0 +1,193 @@
+# Prove it: held-out items for c02-controllers. Never shown in practice, exams or flashcards.
+items:
+  - id: p1
+    type: short
+    level: 3
+    shape: predict
+    concept: sts-canary
+    read: StatefulSets
+    prompt: |
+      StatefulSet `shard` has 6 replicas and `updateStrategy.rollingUpdate.partition: 4`. You change its image. How many Pods run the new image once the update has settled?
+    kind: number
+    answer:
+      - '2'
+    explain: Only ordinals 4 and 5 are at or above the partition, so shard-4 and shard-5 update and the other four stay on the old image.
+
+  - id: p2
+    type: short
+    level: 3
+    shape: build
+    concept: cronjob-create
+    read: Jobs and CronJobs
+    prompt: |
+      In namespace `sec`, create a CronJob `rotate` with image `busybox:1.37` that runs `echo rotate` at minute 0 of every sixth hour (`0 */6 * * *`). One imperative command.
+    kind: kubectl
+    answer:
+      - kubectl create cronjob rotate --image=busybox:1.37 --schedule='0 */6 * * *' -n sec -- echo rotate
+    explain: '`create cronjob` takes `--image` and `--schedule`; the command follows `--`.'
+
+  - id: p3
+    type: short
+    level: 4
+    shape: diagnose
+    concept: ds-taint
+    read: DaemonSets
+    prompt: |
+      A DaemonSet `probe` does not get a Pod on the node `gpu-1`, which has this taint. The DaemonSet has no tolerations. Give the `effect` value a matching toleration must carry.
+      ```text
+      $ kubectl describe node gpu-1 | grep Taints
+      Taints:             dedicated=gpu:NoExecute
+      ```
+    kind: text
+    answer:
+      - NoExecute
+    explain: A toleration matches key, value (or Exists) and effect. Leaving the effect out would match any effect, but a wrong one would not match.
+
+  - id: p4
+    type: order
+    level: 3
+    shape: order
+    concept: probe-lifecycle
+    read: Probes
+    prompt: A slow application has a startup, a liveness and a readiness probe. Put what happens in order.
+    steps:
+      - The container starts and only the startup probe runs
+      - The startup probe succeeds
+      - Liveness and readiness probes begin
+      - The readiness probe succeeds and the Pod becomes Ready
+      - The Service adds the Pod to its endpoints
+    explain: Startup gates the others. Only a Ready Pod is added to Service endpoints.
+
+  - id: p5
+    type: mcq
+    level: 4
+    shape: predict
+    concept: sts-recreate
+    read: StatefulSets
+    prompt: |
+      You run `kubectl delete sts db -n shop` and apply the same manifest again, with a `data` volumeClaimTemplate. What happens to the data of `db-0`?
+    options:
+      - The new db-0 reuses the PVC data-db-0 and finds its old data
+      - The data is gone because deleting a StatefulSet deletes its claims
+      - db-0 gets a differently named, empty claim
+      - The new StatefulSet cannot start until the old claims are deleted
+    answer: 0
+    notes:
+      - ''
+      - Claims are kept by default when the set is deleted.
+      - The claim name is derived from the template and ordinal, so it is the same.
+      - Existing claims with matching names are simply reused.
+    explain: PVCs outlive the StatefulSet unless `persistentVolumeClaimRetentionPolicy.whenDeleted` is `Delete`.
+
+  - id: p6
+    type: multi
+    level: 4
+    shape: justify
+    concept: cronjob-semantics
+    read: Jobs and CronJobs
+    prompt: |
+      A CronJob has `concurrencyPolicy: Replace` and a run that takes longer than the interval. Which two statements are true? (Choose two.)
+    options:
+      - When the next time arrives the running Job is replaced by a new one
+      - Only one Job from this CronJob is active at a time
+      - The new run waits in a queue until the old one finishes
+      - Both runs execute in parallel
+    answer: [0, 1]
+    notes:
+      - ''
+      - ''
+      - Waiting in a queue is not offered by any policy; Forbid skips instead.
+      - Parallel runs are the Allow policy.
+    explain: Replace cancels the old run in favour of the new one; Forbid keeps the old one and skips the new.
+
+  - id: p7
+    type: short
+    level: 3
+    shape: predict
+    concept: pdb-math
+    read: PodDisruptionBudgets
+    prompt: |
+      A PDB has `minAvailable: 50%` and selects 7 healthy Pods. Percentages are rounded up. What does `ALLOWED DISRUPTIONS` show?
+    kind: number
+    answer:
+      - '3'
+    explain: 50% of 7 is 3.5, rounded up to 4 that must stay. 7 minus 4 leaves 3.
+
+  - id: p8
+    type: free
+    level: 4
+    shape: explain
+    concept: sts-vs-deploy
+    read: StatefulSets
+    prompt: |
+      A team wants to run a three-node database on Kubernetes using a Deployment with one shared PVC. Explain why a StatefulSet fits better and what the
+      Service and volume pieces of a StatefulSet look like.
+    points:
+      - A StatefulSet gives stable ordinal names that survive restarts and rescheduling
+      - A headless Service named in serviceName gives per-Pod DNS names such as db-0.svc
+      - volumeClaimTemplates create one PVC per Pod, reattached to the same Pod after recreation
+      - Ordered start and reverse-order scale-down (OrderedReady), and claims are retained on scale-down
+
+  - id: p9
+    type: free
+    level: 4
+    shape: teach
+    concept: job-failure-modes
+    read: Jobs and CronJobs
+    prompt: |
+      A junior colleague asks why a Job keeps creating Pods after failures and when it finally stops. Teach them the roles of `restartPolicy`, `backoffLimit`
+      and `activeDeadlineSeconds`.
+    points:
+      - restartPolicy must be Never or OnFailure; Never creates a new Pod per retry, OnFailure restarts the container in the same Pod
+      - backoffLimit (default 6) caps retries, with growing delays, after which the Job is Failed with BackoffLimitExceeded
+      - activeDeadlineSeconds caps the total run time and fails the Job with DeadlineExceeded regardless of retries left
+      - Failed Pods are kept for logs until the Job is deleted or ttlSecondsAfterFinished removes it
+
+  - id: p10
+    type: short
+    level: 3
+    shape: build
+    concept: pdb-create
+    read: PodDisruptionBudgets
+    prompt: |
+      In namespace `edge`, create a PDB `gate-pdb` for Pods labelled `tier=web` that lets at most 20% of them be unavailable. One imperative command.
+    kind: kubectl
+    answer:
+      - kubectl create pdb gate-pdb --selector=tier=web --max-unavailable=20% -n edge
+      - kubectl create poddisruptionbudget gate-pdb --selector=tier=web --max-unavailable=20% -n edge
+    explain: '`--max-unavailable` accepts a number or a percentage.'
+
+  - id: p11
+    type: short
+    level: 4
+    shape: diagnose
+    concept: readiness
+    read: Probes
+    prompt: |
+      Pods of Deployment `blog` are `0/1 Running`. The container listens on port 80. What port number must the readiness probe use?
+      ```text
+      Readiness:  tcp-socket :8080 delay=0s timeout=1s period=10s #success=1 #failure=3
+      Events:
+        Warning  Unhealthy  Readiness probe failed: dial tcp 10.244.1.17:8080: connect: connection refused
+      ```
+    kind: number
+    answer:
+      - '80'
+    explain: Connection refused means nothing listens on the probed port. The probe has to target the port the app serves on.
+
+  - id: p12
+    type: short
+    level: 4
+    shape: diagnose
+    concept: cronjob-semantics
+    read: Jobs and CronJobs
+    prompt: |
+      Every other scheduled run of CronJob `etl` is missing, and this event keeps appearing.
+      ```text
+      Warning  JobAlreadyActive  cronjob-controller  Not starting job because prior execution is still running and concurrency policy is Forbid
+      ```
+      Which `concurrencyPolicy` value cancels the old run and starts the new one instead?
+    kind: text
+    answer:
+      - Replace
+    explain: Forbid skips overlapping runs, Replace kills the old run first. Allow would run both at once.

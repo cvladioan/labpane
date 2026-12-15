@@ -1,0 +1,58 @@
+# StorageClasses and dynamic provisioning
+What does a StorageClass describe? :: A recipe for creating volumes on demand: provisioner, parameters, reclaim policy, binding mode
+Is a StorageClass namespaced? :: No, it is cluster-scoped, so no `-n`
+What creates the PV in dynamic provisioning? :: The provisioner controller named in the class, not the StorageClass object itself
+Flow of dynamic provisioning :: PVC names a class, provisioner creates storage and PV, the PV controller binds them
+Field that names the volume creator :: `provisioner`
+Provisioner name of the lab's `standard` class :: `rancher.io/local-path`
+Namespace of the lab provisioner :: `local-path-storage`
+Lab `standard` class: reclaim, binding, expansion :: Delete, WaitForFirstConsumer, no expansion
+Default `reclaimPolicy` :: `Delete`
+Default `volumeBindingMode` :: `Immediate`
+Valid `volumeBindingMode` values :: `Immediate` and `WaitForFirstConsumer`
+Default of `allowVolumeExpansion` :: false
+What does `parameters` hold? :: String settings passed to the driver; valid keys depend on the driver
+What does `mountOptions` do? :: Options used when the volume is mounted; a bad one fails at mount, not at creation
+What does `kubernetes.io/no-provisioner` mean? :: No dynamic provisioning; PVs are created by hand (typically local volumes)
+Which StorageClass fields cannot be changed? :: provisioner, parameters, reclaimPolicy, volumeBindingMode
+Which StorageClass field can be patched later? :: `allowVolumeExpansion`
+Change an immutable field of a class :: Delete the class and create it again; existing PVs keep their own values
+Does deleting a class delete its PVs and PVCs? :: No, existing objects stay as they are
+Does recreating a class change old PVs? :: No, each PV got its own copy of reclaimPolicy when created
+Reclaim policy Delete :: PV and storage are removed when the claim is deleted
+Reclaim policy Retain :: PV stays in phase Released with its data for the admin
+Which command lists classes? :: `kubectl get sc`
+Which command shows class details? :: `kubectl describe sc NAME`
+Print a class as YAML :: `kubectl get sc NAME -o yaml`
+Create a StorageClass :: Write YAML and `kubectl apply -f`; there is no imperative create
+Default class annotation :: `storageclass.kubernetes.io/is-default-class: "true"`
+Make class `fast` the default :: `kubectl annotate sc fast storageclass.kubernetes.io/is-default-class=true`
+Remove the default flag from `old` :: `kubectl annotate sc old storageclass.kubernetes.io/is-default-class-`
+How many default classes should exist? :: Exactly one
+Two default classes: which wins? :: The most recently created one for new claims
+How do you move the default safely? :: Un-flag the old class first, then flag the new one, then check `k get sc`
+When is the class stamped into a PVC? :: At creation; `spec.storageClassName` cannot be edited afterwards
+Exception to that rule (since v1.28) :: A claim created while no default existed gets the default once one appears
+`storageClassName: ""` means :: No class: no defaulting, binds only to a PV without a class
+Omitted `storageClassName` means :: The default class is applied
+Claim names a class that does not exist :: It stays Pending until a class with that name is created
+Fix a PVC with the wrong class :: Delete and recreate it (and the Pod using it)
+What does WaitForFirstConsumer do? :: Delays provisioning and binding until a Pod using the claim is scheduled
+Why use WaitForFirstConsumer? :: The volume is created on the node (or zone) the scheduler chose for the Pod
+Is a Pending PVC of a WaitForFirstConsumer class a fault? :: No, until a consumer Pod exists it is normal
+Event of a waiting claim :: `waiting for first consumer to be created before binding`
+Why does `nodeName` break such claims? :: It skips the scheduler, so no node is ever selected for the volume
+Event that says to look at the provisioner :: `Waiting for a volume to be created either by the external provisioner 'x'`
+Provisioner typo in a class :: Claims wait forever; delete and recreate the class and the waiting claims
+Claim column `VOLUMEATTRIBUTESCLASS` :: Shows `<unset>` unless a VolumeAttributesClass is used
+Three needs for expanding a PVC :: Class with allowVolumeExpansion, a driver that can resize, a larger request
+Patch a class to allow expansion :: `kubectl patch sc NAME -p '{"allowVolumeExpansion":true}'`
+Grow claim data to 5Gi :: `kubectl patch pvc data -p '{"spec":{"resources":{"requests":{"storage":"5Gi"}}}}'`
+Can a PVC be shrunk? :: No, only growing is allowed
+Field with the real size of a claim :: `status.capacity.storage`
+Condition meaning the node must finish resizing :: `FileSystemResizePending`; restart the Pod to finish it
+Error "only dynamically provisioned pvc can be resized" :: The claim's class lacks `allowVolumeExpansion`
+Does local-path support expansion? :: No; teach and test the spec only
+What is a VolumeSnapshot? :: A point-in-time copy of a PVC; kinds live in `snapshot.storage.k8s.io` and are CRDs
+Restore from a snapshot :: New PVC with `dataSource` of `kind: VolumeSnapshot`, `apiGroup: snapshot.storage.k8s.io`
+What does a VolumeSnapshotClass name? :: The CSI driver that takes snapshots

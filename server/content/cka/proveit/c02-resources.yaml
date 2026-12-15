@@ -1,0 +1,205 @@
+# Prove it: held-out items for c02-resources. Never shown in practice, exams or flashcards.
+items:
+  - id: p1
+    type: short
+    level: 3
+    shape: predict
+    concept: quota-math
+    read: 'ResourceQuota: a budget per namespace'
+    prompt: |
+      Namespace `data` has a quota `requests.memory: 4Gi` with `3.5Gi` used. A new Pod has three containers that each request `256Mi`.
+      By how many Mi does the Pod exceed what is left? Answer with the number.
+    kind: number
+    answer:
+      - '256'
+    explain: 3.5Gi is 3584Mi, so 512Mi remain. The Pod asks for 3 x 256 = 768Mi, which is 256Mi too much, so it is refused.
+
+  - id: p2
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: limitrange-ratio
+    read: 'LimitRange: defaults and guard rails'
+    prompt: |
+      A LimitRange in namespace `pay` has `maxLimitRequestRatio: {cpu: "3"}` for containers. A Deployment is refused. Which container setting is accepted by this LimitRange?
+    options:
+      - 'requests.cpu 200m with limits.cpu 600m'
+      - 'requests.cpu 100m with limits.cpu 400m'
+      - 'requests.cpu 250m with limits.cpu 1'
+      - 'requests.cpu 50m with limits.cpu 200m'
+    answer: 0
+    notes:
+      - ''
+      - The ratio is 4, which is above 3.
+      - The ratio is 4, which is above 3.
+      - The ratio is 4, which is above 3.
+    explain: The ratio is limit divided by request. 600m over 200m is exactly 3, which is allowed. The other three give 4.
+
+  - id: p3
+    type: short
+    level: 3
+    shape: build
+    concept: set-resources
+    read: 'Requests and limits: two different jobs'
+    prompt: |
+      In namespace `data`, StatefulSet `pg` has a container named `postgres`. Set its memory limit to `2Gi` (limits only) with one imperative command.
+    kind: kubectl
+    answer:
+      - kubectl set resources statefulset pg -c postgres --limits=memory=2Gi -n data
+      - kubectl set resources statefulset pg --containers=postgres --limits=memory=2Gi -n data
+      - kubectl set resources statefulset pg --limits=memory=2Gi -n data
+    explain: '`set resources` works on every workload with a Pod template, StatefulSets included.'
+
+  - id: p4
+    type: order
+    level: 3
+    shape: order
+    concept: insufficient-cpu
+    read: Node allocatable and scheduling on requests
+    prompt: Put these steps of fixing a Pod that is Pending with `Insufficient cpu` in order.
+    steps:
+      - kubectl get pods to find the Pending Pod
+      - kubectl describe pod and read the FailedScheduling event
+      - kubectl describe node and compare Allocatable with Allocated resources
+      - Decide which request is wrong and set a realistic one with kubectl set resources
+      - kubectl rollout status to confirm the Pods are scheduled
+    explain: The event names the missing resource, the node description shows the numbers, and only then do you change the request.
+
+  - id: p5
+    type: multi
+    level: 4
+    shape: diagnose
+    concept: oomkilled
+    read: OOMKilled and CPU throttling
+    prompt: |
+      A Pod keeps restarting and shows `Reason: OOMKilled`, exit code 137, memory limit 256Mi, and `kubectl top` shows 250Mi before each kill.
+      Which two actions address the cause? (Choose two.)
+    options:
+      - Raise the container's memory limit
+      - Lower the program's memory use, such as a smaller cache
+      - Raise the container's CPU limit so the program runs faster
+      - 'Set `restartPolicy: Never` so it stops restarting'
+    answer: [0, 1]
+    notes:
+      - ''
+      - ''
+      - CPU is unrelated to an OOM kill.
+      - That hides the symptom; the Pod would just stay dead.
+    explain: An OOM kill means memory use meets the limit. Either give it more memory or make the program use less.
+
+  - id: p6
+    type: short
+    level: 4
+    shape: predict
+    concept: qos-classes
+    read: QoS classes
+    prompt: |
+      Study this Pod and answer with the QoS class.
+
+      ```yaml
+      spec:
+        containers:
+        - name: a
+          image: nginx:1.27-alpine
+          resources:
+            limits: {cpu: "1", memory: 1Gi}
+        - name: b
+          image: busybox:1.37
+          resources:
+            requests: {cpu: 500m, memory: 512Mi}
+            limits:   {cpu: 500m, memory: 512Mi}
+      ```
+    kind: text
+    answer:
+      - Guaranteed
+    explain: Container `a` has only limits, so its requests are copied from them. Both containers then have request equal to limit for CPU and memory.
+
+  - id: p7
+    type: short
+    level: 4
+    shape: predict
+    concept: limitrange-ratio
+    read: 'LimitRange: defaults and guard rails'
+    prompt: |
+      A LimitRange has `maxLimitRequestRatio: {memory: "2"}`. A container requests `300Mi` of memory. What is the highest memory limit in Mi it may have? Answer with the number.
+    kind: number
+    answer:
+      - '600'
+    explain: The limit may be at most twice the request, so 2 x 300Mi = 600Mi.
+
+  - id: p8
+    type: short
+    level: 3
+    shape: build
+    concept: allocatable
+    read: Node allocatable and scheduling on requests
+    prompt: Print only the allocatable memory of node `cka-worker` with `-o jsonpath`.
+    kind: kubectl
+    answer:
+      - kubectl get node cka-worker -o jsonpath='{.status.allocatable.memory}'
+    explain: '`status.capacity` is what the machine has and `status.allocatable` is what Pods can be scheduled against.'
+
+  - id: p9
+    type: free
+    level: 4
+    shape: explain
+    concept: scheduling-requests
+    read: Node allocatable and scheduling on requests
+    prompt: |
+      A new Pod stays Pending with `Insufficient memory`, although `kubectl top node` shows plenty of free memory on both nodes.
+      Explain how this can be.
+    points:
+      - The scheduler works on declared requests, not on live usage, so it never reads kubectl top numbers.
+      - It adds the requests of the Pods already on a node and compares the total with the node's allocatable memory.
+      - Pods can reserve far more than they use, so a node can be fully requested and nearly idle.
+      - The fix is to lower oversized requests, free requested capacity or add nodes; allocated resources in kubectl describe node confirm it.
+    explain: Placement is reservation bookkeeping, not a measurement of use.
+
+  - id: p10
+    type: multi
+    level: 3
+    shape: compare
+    concept: requests-vs-limits-cpu
+    read: 'Requests and limits: two different jobs'
+    prompt: Which two statements about CPU requests and CPU limits are true? (Choose two.)
+    options:
+      - A CPU request sets the relative share on a busy node
+      - A container over its CPU limit is throttled, not killed
+      - A CPU request is a hard cap on usage
+      - A CPU limit decides which node the Pod is scheduled on
+    answer: [0, 1]
+    notes:
+      - ''
+      - ''
+      - A request is a guaranteed share and a scheduling input, never a cap.
+      - The scheduler looks at requests, not limits.
+    explain: The request is the share and the scheduling number; the limit is the throttling ceiling.
+
+  - id: p11
+    type: short
+    level: 4
+    shape: diagnose
+    concept: quota-needs-requests
+    read: 'ResourceQuota: a budget per namespace'
+    prompt: |
+      A Pod is refused with `failed quota: dev-q: must specify limits.memory for: app`. Which quota key must the Pod's container therefore be setting? Answer with the key as the quota names it.
+    kind: text
+    answer:
+      - limits.memory
+    explain: The quota tracks `limits.memory`, so each new container must declare a memory limit (or get one from a LimitRange default).
+
+  - id: p12
+    type: free
+    level: 4
+    shape: teach
+    concept: limitrange-vs-quota
+    read: 'ResourceQuota: a budget per namespace'
+    prompt: |
+      A new teammate asks when to use a LimitRange and when to use a ResourceQuota, and why both are usually in the same namespace.
+      Teach them the difference and how the two work together.
+    points:
+      - A LimitRange acts per container (or Pod) at admission, supplying defaults and enforcing min, max and limit to request ratios.
+      - A ResourceQuota caps the namespace total, for compute such as requests.cpu and for object counts such as pods.
+      - When a quota tracks CPU or memory, Pods without requests or limits are refused, so LimitRange defaults make that painless.
+      - Neither touches running Pods; both are checked at creation, and a Deployment shows failures as FailedCreate events on its ReplicaSet.
+    explain: LimitRange shapes each Pod; the quota bounds the sum.

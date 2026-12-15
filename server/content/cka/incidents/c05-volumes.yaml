@@ -1,0 +1,446 @@
+module: c05-volumes
+incidents:
+  - id: k-vol-claim-name-typo
+    title: Gallery Pods never start after the storage rollout
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The `gallery` Deployment in namespace `volinc1` (1 replica) has been Pending since yesterday's storage change. The storage team insists the claim `uploads` exists and is fine.
+      Get the replica running. Do not delete or recreate the claim, and keep the Deployment.
+    setup:
+      controlplane: |
+        fresh_ns volinc1
+        k apply -f - <<'EOF2'
+        apiVersion: v1
+        kind: PersistentVolumeClaim
+        metadata:
+          name: uploads
+          namespace: volinc1
+          annotations:
+            ticket: t-3302
+        spec:
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: 1Gi
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: gallery
+          namespace: volinc1
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: gallery
+          template:
+            metadata:
+              labels:
+                app: gallery
+            spec:
+              containers:
+              - name: web
+                image: nginx:1.27-alpine
+                volumeMounts:
+                - name: media
+                  mountPath: /usr/share/nginx/media
+              volumes:
+              - name: media
+                persistentVolumeClaim:
+                  claimName: upload
+        EOF2
+    checks:
+      - node: controlplane
+        command: kubectl -n volinc1 get deploy gallery -o jsonpath={.status.readyReplicas}
+        expect: '^1$'
+        label: the gallery replica is ready
+      - node: controlplane
+        command: kubectl -n volinc1 get pvc uploads -o jsonpath={.status.phase}/{.metadata.annotations.ticket}
+        expect: '^Bound/t-3302$'
+        label: the original claim uploads is Bound and untouched
+    hints:
+      - kubectl describe pod on the Pending Pod shows an event about the claim.
+      - Compare the claimName in the Deployment with kubectl get pvc -n volinc1.
+      - kubectl patch deploy with a JSON patch (replace) or kubectl set volume can correct the claim name.
+    cause: The Deployment's volume refers to claim `upload`, which does not exist; the real claim is `uploads`. The Pod cannot be scheduled until the referenced claim exists.
+    find: |
+      kubectl -n volinc1 describe pod -l app=gallery shows a FailedScheduling event saying persistentvolumeclaim "upload" not found. kubectl -n volinc1 get pvc lists `uploads`. Fix the Deployment: kubectl -n volinc1 patch deploy gallery --type=json with a replace on /spec/template/spec/volumes/0/persistentVolumeClaim/claimName, then wait for the rollout.
+    solution:
+      controlplane:
+        - k -n volinc1 patch deploy gallery --type=json -p='[{"op":"replace","path":"/spec/template/spec/volumes/0/persistentVolumeClaim/claimName","value":"uploads"}]'
+        - k -n volinc1 rollout status deploy/gallery --timeout=120s
+
+  - id: k-vol-recreated-claim-pending
+    title: Ledger Pod Pending after the claim was recreated
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      To change labels, someone deleted and recreated claim `ledger-data` in namespace `volinc2` with the same manifest. The new claim has been Pending ever since and Pod `ledger-app` cannot start.
+      The old volume `volinc2-pv` holds the ledger file `orders.db` and must not be deleted or recreated. Get `ledger-app` running with the old data.
+    setup:
+      controlplane: |
+        fresh_ns volinc2
+        k delete pv volinc2-pv --ignore-not-found
+        k apply -f - <<'EOF2'
+        apiVersion: v1
+        kind: PersistentVolume
+        metadata:
+          name: volinc2-pv
+          annotations:
+            ticket: t-4410
+        spec:
+          capacity:
+            storage: 1Gi
+          accessModes: ["ReadWriteOnce"]
+          persistentVolumeReclaimPolicy: Retain
+          storageClassName: volinc2
+          hostPath:
+            path: /var/labpane/volinc2
+        ---
+        apiVersion: v1
+        kind: PersistentVolumeClaim
+        metadata:
+          name: ledger-data
+          namespace: volinc2
+        spec:
+          accessModes: ["ReadWriteOnce"]
+          storageClassName: volinc2
+          resources:
+            requests:
+              storage: 1Gi
+        EOF2
+        for i in $(seq 30); do [ "$(k -n volinc2 get pvc ledger-data -o jsonpath={.status.phase})" = Bound ] && break; sleep 1; done
+        k -n volinc2 delete pvc ledger-data
+        for i in $(seq 30); do [ "$(k get pv volinc2-pv -o jsonpath={.status.phase})" = Released ] && break; sleep 1; done
+        k apply -f - <<'EOF2'
+        apiVersion: v1
+        kind: PersistentVolumeClaim
+        metadata:
+          name: ledger-data
+          namespace: volinc2
+        spec:
+          accessModes: ["ReadWriteOnce"]
+          storageClassName: volinc2
+          resources:
+            requests:
+              storage: 1Gi
+        ---
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: ledger-app
+          namespace: volinc2
+        spec:
+          containers:
+          - name: main
+            image: busybox:1.37
+            command: ["sleep", "3600"]
+            volumeMounts:
+            - name: data
+              mountPath: /var/ledger
+          volumes:
+          - name: data
+            persistentVolumeClaim:
+              claimName: ledger-data
+        EOF2
+      worker: |
+        mkdir -p /var/labpane/volinc2
+        echo orders-2026 > /var/labpane/volinc2/orders.db
+    checks:
+      - node: controlplane
+        command: kubectl get pv volinc2-pv -o jsonpath={.status.phase}/{.spec.claimRef.name}/{.metadata.annotations.ticket}
+        expect: '^Bound/ledger-data/t-4410$'
+        label: the original PV is Bound to the new claim
+      - node: controlplane
+        command: kubectl -n volinc2 get pod ledger-app -o jsonpath={.status.phase}
+        expect: '^Running$'
+        label: ledger-app is Running
+      - node: controlplane
+        command: kubectl -n volinc2 exec ledger-app -- cat /var/ledger/orders.db
+        expect: '^orders-2026$'
+        label: the old data is readable
+    hints:
+      - Look at the STATUS and CLAIM columns of kubectl get pv.
+      - The PV remembers the previous claim object, even though the name is the same.
+      - Clear spec.claimRef of the PV; the new claim will bind to it by itself.
+    cause: The PV has reclaim policy Retain and is Released; its spec.claimRef still points at the old PVC object (same name, old UID), so it is not offered to the new claim and the claim stays Pending.
+    find: |
+      kubectl -n volinc2 describe pvc ledger-data shows no volume found; kubectl get pv shows volinc2-pv Released with CLAIM volinc2/ledger-data. kubectl patch pv volinc2-pv --type=json -p='[{"op":"remove","path":"/spec/claimRef"}]' returns it to Available and the claim binds within seconds.
+    solution:
+      controlplane:
+        - k patch pv volinc2-pv --type=json -p='[{"op":"remove","path":"/spec/claimRef"}]'
+        - wait_for 90 k -n volinc2 exec ledger-app -- cat /var/ledger/orders.db
+
+  - id: k-vol-readonly-mount
+    title: Intake service crash-loops writing its state file
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Deployment `intake` in namespace `volinc3` keeps restarting (CrashLoopBackOff). Its log says the state file cannot be written, yet the claim `intake-data` is a normal read-write volume and shows Bound.
+      Make the Deployment healthy again. Do not delete the claim and keep the data directory at `/var/intake`.
+    setup:
+      controlplane: |
+        fresh_ns volinc3
+        k apply -f - <<'EOF2'
+        apiVersion: v1
+        kind: PersistentVolumeClaim
+        metadata:
+          name: intake-data
+          namespace: volinc3
+          annotations:
+            ticket: t-7019
+        spec:
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: 1Gi
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: intake
+          namespace: volinc3
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: intake
+          template:
+            metadata:
+              labels:
+                app: intake
+            spec:
+              containers:
+              - name: main
+                image: busybox:1.37
+                command: ["sh", "-c", "echo started > /var/intake/state && sleep 3600"]
+                volumeMounts:
+                - name: data
+                  mountPath: /var/intake
+                  readOnly: true
+              volumes:
+              - name: data
+                persistentVolumeClaim:
+                  claimName: intake-data
+        EOF2
+        sleep 15
+    checks:
+      - node: controlplane
+        command: kubectl -n volinc3 get deploy intake -o jsonpath={.status.readyReplicas}
+        expect: '^1$'
+        label: the intake Pod is ready
+      - node: controlplane
+        command: kubectl -n volinc3 get deploy intake -o jsonpath={.spec.template.spec.containers[0].volumeMounts[0].readOnly}
+        expect: 'true'
+        absent: true
+        label: the mount is no longer read-only
+      - node: controlplane
+        command: kubectl -n volinc3 get pvc intake-data -o jsonpath={.status.phase}/{.metadata.annotations.ticket}
+        expect: '^Bound/t-7019$'
+        label: the original claim is kept
+    hints:
+      - Read the Pod log and describe the Pod, then look at the volumeMounts of the container.
+      - A volume can be read-write while one mount of it is not.
+      - A JSON patch with op remove on the mount's readOnly field fixes it.
+    cause: The container's volumeMount has readOnly true, so every write to /var/intake fails with "Read-only file system" and the command exits.
+    find: |
+      kubectl -n volinc3 logs deploy/intake shows "can't create /var/intake/state: Read-only file system". kubectl -n volinc3 get deploy intake -o yaml shows readOnly true under volumeMounts. Remove it with a JSON patch on /spec/template/spec/containers/0/volumeMounts/0/readOnly and wait for the rollout.
+    solution:
+      controlplane:
+        - k -n volinc3 patch deploy intake --type=json -p='[{"op":"remove","path":"/spec/template/spec/containers/0/volumeMounts/0/readOnly"}]'
+        - k -n volinc3 rollout status deploy/intake --timeout=120s
+
+  - id: k-vol-secret-hides-nginx-config
+    title: Edge proxy crash-loops after the TLS Secret was added
+    level: medium
+    minutes: 20
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      After the security team added TLS material to the `edge` Deployment in namespace `volinc4`, the Pod crash-loops. It ran fine before. The certificates in Secret `edge-tls` are needed in the container, and the image's own nginx configuration must keep working.
+      Fix the Deployment without deleting it or the Secret.
+    setup:
+      controlplane: |
+        fresh_ns volinc4
+        k -n volinc4 create secret generic edge-tls --from-literal=cert.pem=dummy-cert --from-literal=key.pem=dummy-key
+        k apply -f - <<'EOF2'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: edge
+          namespace: volinc4
+          annotations:
+            ticket: t-2287
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: edge
+          template:
+            metadata:
+              labels:
+                app: edge
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+                volumeMounts:
+                - name: tls
+                  mountPath: /etc/nginx
+              volumes:
+              - name: tls
+                secret:
+                  secretName: edge-tls
+        EOF2
+        sleep 10
+    checks:
+      - node: controlplane
+        command: kubectl -n volinc4 get deploy edge -o jsonpath={.status.readyReplicas}/{.metadata.annotations.ticket}
+        expect: '^1/t-2287$'
+        label: the edge Deployment is ready (and is the original one)
+      - node: controlplane
+        command: kubectl -n volinc4 get deploy edge -o jsonpath={.spec.template.spec.volumes[*].secret.secretName}
+        expect: '^edge-tls$'
+        label: the TLS Secret is still mounted
+      - node: controlplane
+        command: kubectl -n volinc4 get deploy edge -o jsonpath={.spec.template.spec.containers[0].volumeMounts[*].mountPath}
+        expect: '^/etc/nginx$'
+        absent: true
+        label: nothing is mounted over /etc/nginx itself
+    hints:
+      - kubectl logs on the crashing Pod names a file nginx cannot open.
+      - A volume mounted on a directory replaces everything the image had in that directory.
+      - Pick a new sub-directory for the Secret, for example below /etc/nginx.
+    cause: The Secret volume is mounted on /etc/nginx, which hides nginx.conf and the rest of the image's configuration, so nginx exits at start.
+    find: |
+      kubectl -n volinc4 logs deploy/edge shows open() "/etc/nginx/nginx.conf" failed (No such file or directory). The Deployment mounts the Secret at /etc/nginx. Change the mountPath with a JSON patch (replace on /spec/template/spec/containers/0/volumeMounts/0/mountPath) to /etc/nginx/tls and wait for the rollout.
+    solution:
+      controlplane:
+        - k -n volinc4 patch deploy edge --type=json -p='[{"op":"replace","path":"/spec/template/spec/containers/0/volumeMounts/0/mountPath","value":"/etc/nginx/tls"}]'
+        - k -n volinc4 rollout status deploy/edge --timeout=120s
+
+  - id: k-vol-claim-stuck-terminating
+    title: Archive claim cannot be replaced, it just says Terminating
+    level: hard
+    minutes: 30
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      In namespace `volinc5`, claim `archive-store` (bound to PV `volinc5-pv`, reclaim policy Retain) was deleted this morning to re-create it with a cleaner manifest, but it still shows Terminating. Deployment `archive` (1 replica) uses it.
+      Goal: `archive-store` exists again, is not Terminating, is Bound to `volinc5-pv` (same class `volinc5`, 1Gi, ReadWriteOnce) and `archive` is running and reading `/archive/old.txt` from it. The PV must not be deleted and its data must stay.
+    setup:
+      controlplane: |
+        fresh_ns volinc5
+        k delete pv volinc5-pv --ignore-not-found
+        k apply -f - <<'EOF2'
+        apiVersion: v1
+        kind: PersistentVolume
+        metadata:
+          name: volinc5-pv
+        spec:
+          capacity:
+            storage: 1Gi
+          accessModes: ["ReadWriteOnce"]
+          persistentVolumeReclaimPolicy: Retain
+          storageClassName: volinc5
+          hostPath:
+            path: /var/labpane/volinc5
+        ---
+        apiVersion: v1
+        kind: PersistentVolumeClaim
+        metadata:
+          name: archive-store
+          namespace: volinc5
+        spec:
+          accessModes: ["ReadWriteOnce"]
+          storageClassName: volinc5
+          resources:
+            requests:
+              storage: 1Gi
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: archive
+          namespace: volinc5
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: archive
+          template:
+            metadata:
+              labels:
+                app: archive
+            spec:
+              containers:
+              - name: main
+                image: busybox:1.37
+                command: ["sleep", "3600"]
+                readinessProbe:
+                  exec:
+                    command: ["cat", "/archive/old.txt"]
+                  periodSeconds: 3
+                volumeMounts:
+                - name: data
+                  mountPath: /archive
+              volumes:
+              - name: data
+                persistentVolumeClaim:
+                  claimName: archive-store
+        EOF2
+        wait_rollout volinc5 deploy/archive
+        k -n volinc5 delete pvc archive-store --wait=false
+      worker: |
+        mkdir -p /var/labpane/volinc5
+        echo archive-data > /var/labpane/volinc5/old.txt
+    checks:
+      - node: controlplane
+        command: kubectl -n volinc5 get pvc archive-store -o jsonpath={.status.phase}/{.metadata.deletionTimestamp}/{.spec.volumeName}
+        expect: '^Bound//volinc5-pv$'
+        label: archive-store is Bound to volinc5-pv and no longer Terminating
+      - node: controlplane
+        command: kubectl -n volinc5 get deploy archive -o jsonpath={.status.readyReplicas}
+        expect: '^1$'
+        label: archive is ready (its readiness probe reads old.txt)
+      - node: worker
+        command: cat /var/labpane/volinc5/old.txt
+        expect: '^archive-data$'
+        label: the data is intact on the node
+    hints:
+      - A claim that is still used by a Pod cannot disappear. Find out who uses it.
+      - Once the claim is gone the PV will be Released, which blocks the new claim.
+      - Stop the Deployment, wait for the claim to vanish, clear the PV's claimRef, create the claim, start the Deployment.
+    cause: |
+      The kubernetes.io/pvc-protection finalizer kept the claim in Terminating while the Deployment's Pod used it. After the claim finally goes the Retain PV is Released with a stale claimRef, so a new claim stays Pending until the claimRef is cleared.
+    find: |
+      kubectl -n volinc5 get pvc archive-store -o yaml shows deletionTimestamp and the pvc-protection finalizer. kubectl -n volinc5 scale deploy archive --replicas=0 lets the claim finish. kubectl get pv shows volinc5-pv Released: remove spec.claimRef with a JSON patch, apply the claim again, scale the Deployment back to 1 and wait for it to be ready.
+    solution:
+      controlplane:
+        - k -n volinc5 scale deploy archive --replicas=0
+        - for i in $(seq 60); do kubectl -n volinc5 get pvc archive-store >/dev/null 2>&1 || break; sleep 1; done
+        - for i in $(seq 30); do [ "$(kubectl get pv volinc5-pv -o jsonpath={.status.phase})" = Released ] && break; sleep 1; done
+        - k patch pv volinc5-pv --type=json -p='[{"op":"remove","path":"/spec/claimRef"}]'
+        - |
+          k apply -f - <<'EOF2'
+          apiVersion: v1
+          kind: PersistentVolumeClaim
+          metadata:
+            name: archive-store
+            namespace: volinc5
+          spec:
+            accessModes: ["ReadWriteOnce"]
+            storageClassName: volinc5
+            resources:
+              requests:
+                storage: 1Gi
+          EOF2
+        - k -n volinc5 scale deploy archive --replicas=1
+        - k -n volinc5 rollout status deploy/archive --timeout=120s

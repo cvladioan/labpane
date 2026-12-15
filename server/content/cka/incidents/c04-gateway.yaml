@@ -1,0 +1,638 @@
+module: c04-gateway
+incidents:
+  - id: k-gw-listener-port-80
+    title: New storefront Gateway never goes live
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The shop team published `shop.inc1.test` through the new Gateway `public` in namespace `gw-inc1` yesterday. The HTTPRoute `shop` and its Service are fine, and the Deployment is Running, but requests with that Host header only return 404 and `kubectl get gateway` has been unhappy since the first minute.
+      Get `shop.inc1.test` serving again. Do not delete the Gateway or the route. A busybox Pod `client` exists in the namespace for tests.
+    setup:
+      controlplane: |
+        fresh_ns gw-inc1
+        app() { # ns name [port]: nginx app that answers "NAME uri=PATH env=HEADER"
+          sed "s/APPNAME/$2/g;s/SVCPORT/${3:-80}/g" <<'MANIFEST' | k -n "$1" apply -f -
+        apiVersion: v1
+        kind: ConfigMap
+        metadata:
+          name: APPNAME
+        data:
+          default.conf: |
+            server { listen 80; default_type text/plain; location / { return 200 "APPNAME uri=$uri env=$http_x_env"; } }
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: APPNAME
+        spec:
+          replicas: 1
+          selector:
+            matchLabels: {app: APPNAME}
+          template:
+            metadata:
+              labels: {app: APPNAME}
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+                volumeMounts: [{name: conf, mountPath: /etc/nginx/conf.d}]
+              volumes: [{name: conf, configMap: {name: APPNAME}}]
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: APPNAME
+        spec:
+          selector: {app: APPNAME}
+          ports: [{port: SVCPORT, targetPort: 80}]
+        MANIFEST
+          wait_rollout "$1" deploy/"$2"
+        }
+        client() { k -n "$1" run client --image=busybox:1.37 --command -- sleep 7200; wait_pod "$1" client; }
+        mkgw() { # ns name: Gateway with one HTTP listener on 8000
+          k -n "$1" apply -f - <<MANIFEST
+        apiVersion: gateway.networking.k8s.io/v1
+        kind: Gateway
+        metadata:
+          name: $2
+        spec:
+          gatewayClassName: traefik
+          listeners:
+          - name: web
+            protocol: HTTP
+            port: 8000
+        MANIFEST
+          kubectl -n "$1" wait --for=condition=Programmed gateway/"$2" --timeout=60s
+        }
+        app gw-inc1 shop
+        client gw-inc1
+        k -n gw-inc1 apply -f - <<'EOF2'
+        apiVersion: gateway.networking.k8s.io/v1
+        kind: Gateway
+        metadata:
+          name: public
+          annotations:
+            ticket: t-1201
+        spec:
+          gatewayClassName: traefik
+          listeners:
+          - name: web
+            protocol: HTTP
+            port: 80
+        ---
+        apiVersion: gateway.networking.k8s.io/v1
+        kind: HTTPRoute
+        metadata:
+          name: shop
+        spec:
+          parentRefs:
+          - name: public
+          hostnames: [shop.inc1.test]
+          rules:
+          - backendRefs:
+            - name: shop
+              port: 80
+        EOF2
+    checks:
+      - node: controlplane
+        command: kubectl -n gw-inc1 get gateway public -o jsonpath='{.status.conditions[?(@.type=="Programmed")].status}'
+        expect: '^True$'
+        label: Gateway public is Programmed
+      - node: controlplane
+        command: 'kubectl -n gw-inc1 exec client -- wget -qO- -T 3 --header "Host: shop.inc1.test" http://traefik.traefik.svc/'
+        expect: '^shop uri=/'
+        label: shop.inc1.test answers
+      - node: controlplane
+        command: kubectl -n gw-inc1 get gateway public -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-1201$'
+        label: the original Gateway is still there
+    hints:
+      - '`kubectl get gateway -n gw-inc1` and `describe` show the Programmed condition and its message.'
+      - A listener is only Programmed when the controller serves the port it names.
+      - Traefik's HTTP entrypoint listens on 8000 inside the container.
+    cause: The listener names port 80, which Traefik does not serve (its web entrypoint is 8000, behind Service port 80). The Gateway was never Programmed, so the route had nothing live to attach to.
+    find: |
+      `kubectl -n gw-inc1 get gateway public` shows PROGRAMMED False; `kubectl -n gw-inc1 describe gateway public` has the listener conditions. The route is Accepted, so the fault is on the Gateway side. Patch the listener port to 8000 with `kubectl patch gateway public --type=json -p '[{"op":"replace","path":"/spec/listeners/0/port","value":8000}]'` and wait for Programmed.
+    solution:
+      controlplane:
+        - kubectl -n gw-inc1 patch gateway public --type=json -p '[{"op":"replace","path":"/spec/listeners/0/port","value":8000}]'
+        - kubectl -n gw-inc1 wait --for=condition=Programmed gateway/public --timeout=60s
+        - "wait_for 60 kubectl -n gw-inc1 exec client -- wget -qO- -T 3 --header 'Host: shop.inc1.test' http://traefik.traefik.svc/"
+
+  - id: k-gw-listener-renamed
+    title: Portal vanished after the Gateway clean-up
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The platform team tidied up Gateway `main` in namespace `gw-inc2` this morning (the listener got a new, consistent name) and now `portal.inc2.test` returns 404. The Gateway itself is healthy and the operators insist their change is final.
+      The route `portal` and Deployment `portal` belong to the application team. Get `portal.inc2.test` working again without changing the Gateway and without recreating the route. A busybox Pod `client` is available.
+    setup:
+      controlplane: |
+        fresh_ns gw-inc2
+        app() { # ns name [port]: nginx app that answers "NAME uri=PATH env=HEADER"
+          sed "s/APPNAME/$2/g;s/SVCPORT/${3:-80}/g" <<'MANIFEST' | k -n "$1" apply -f -
+        apiVersion: v1
+        kind: ConfigMap
+        metadata:
+          name: APPNAME
+        data:
+          default.conf: |
+            server { listen 80; default_type text/plain; location / { return 200 "APPNAME uri=$uri env=$http_x_env"; } }
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: APPNAME
+        spec:
+          replicas: 1
+          selector:
+            matchLabels: {app: APPNAME}
+          template:
+            metadata:
+              labels: {app: APPNAME}
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+                volumeMounts: [{name: conf, mountPath: /etc/nginx/conf.d}]
+              volumes: [{name: conf, configMap: {name: APPNAME}}]
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: APPNAME
+        spec:
+          selector: {app: APPNAME}
+          ports: [{port: SVCPORT, targetPort: 80}]
+        MANIFEST
+          wait_rollout "$1" deploy/"$2"
+        }
+        client() { k -n "$1" run client --image=busybox:1.37 --command -- sleep 7200; wait_pod "$1" client; }
+        mkgw() { # ns name: Gateway with one HTTP listener on 8000
+          k -n "$1" apply -f - <<MANIFEST
+        apiVersion: gateway.networking.k8s.io/v1
+        kind: Gateway
+        metadata:
+          name: $2
+        spec:
+          gatewayClassName: traefik
+          listeners:
+          - name: web
+            protocol: HTTP
+            port: 8000
+        MANIFEST
+          kubectl -n "$1" wait --for=condition=Programmed gateway/"$2" --timeout=60s
+        }
+        app gw-inc2 portal
+        client gw-inc2
+        k -n gw-inc2 apply -f - <<'EOF2'
+        apiVersion: gateway.networking.k8s.io/v1
+        kind: Gateway
+        metadata:
+          name: main
+        spec:
+          gatewayClassName: traefik
+          listeners:
+          - name: web
+            protocol: HTTP
+            port: 8000
+        EOF2
+        kubectl -n gw-inc2 wait --for=condition=Programmed gateway/main --timeout=60s
+        k -n gw-inc2 apply -f - <<'EOF2'
+        apiVersion: gateway.networking.k8s.io/v1
+        kind: HTTPRoute
+        metadata:
+          name: portal
+          annotations:
+            ticket: t-2202
+        spec:
+          parentRefs:
+          - name: main
+            sectionName: http
+          hostnames: [portal.inc2.test]
+          rules:
+          - backendRefs:
+            - name: portal
+              port: 80
+        EOF2
+    checks:
+      - node: controlplane
+        command: kubectl -n gw-inc2 get httproute portal -o jsonpath='{.status.parents[*].conditions[?(@.type=="Accepted")].status}'
+        expect: '^True$'
+        label: route portal is Accepted
+      - node: controlplane
+        command: kubectl -n gw-inc2 get gateway main -o jsonpath='{.spec.listeners[*].name}'
+        expect: '^web$'
+        label: the Gateway keeps its new listener name
+      - node: controlplane
+        command: kubectl -n gw-inc2 get httproute portal -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-2202$'
+        label: the original route was edited, not recreated
+      - node: controlplane
+        command: 'kubectl -n gw-inc2 exec client -- wget -qO- -T 3 --header "Host: portal.inc2.test" http://traefik.traefik.svc/'
+        expect: '^portal uri=/'
+        label: portal.inc2.test answers
+    hints:
+      - The route's status has a parent entry with a reason; read it with describe.
+      - The reason is NoMatchingParent. Compare what the route asks for with what the Gateway offers.
+      - '`sectionName` in the parentRef must equal a listener name.'
+    cause: 'The operators renamed the listener from `http` to `web`, but the route still pins `sectionName: http`. No listener matches, so the route is not accepted by the Gateway.'
+    find: |
+      `kubectl -n gw-inc2 describe httproute portal` shows Accepted False, reason NoMatchingParent. `kubectl -n gw-inc2 get gateway main -o jsonpath='{.spec.listeners[*].name}'` prints `web`. Patch the route parentRef: `kubectl patch httproute portal --type=json -p '[{"op":"replace","path":"/spec/parentRefs/0/sectionName","value":"web"}]'`.
+    solution:
+      controlplane:
+        - kubectl -n gw-inc2 patch httproute portal --type=json -p '[{"op":"replace","path":"/spec/parentRefs/0/sectionName","value":"web"}]'
+        - "wait_for 60 kubectl -n gw-inc2 exec client -- wget -qO- -T 3 --header 'Host: portal.inc2.test' http://traefik.traefik.svc/"
+
+  - id: k-gw-grant-wrong-namespace
+    title: Catalog pages fail after the namespace split
+    level: medium
+    minutes: 20
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The web team moved its HTTPRoute `catalog` into namespace `gw-inc3-web` last week; the Service `catalog` stays in `gw-inc3-data`, owned by another team. Since the move the site at `catalog.inc3.test` fails. The data team swears that they "already created the grant".
+      Make `catalog.inc3.test` work. The Service, the Deployment and the route's backendRef must stay as they are. A Pod `client` exists in `gw-inc3-web`.
+    setup:
+      controlplane: |
+        fresh_ns gw-inc3-web gw-inc3-data
+        app() { # ns name [port]: nginx app that answers "NAME uri=PATH env=HEADER"
+          sed "s/APPNAME/$2/g;s/SVCPORT/${3:-80}/g" <<'MANIFEST' | k -n "$1" apply -f -
+        apiVersion: v1
+        kind: ConfigMap
+        metadata:
+          name: APPNAME
+        data:
+          default.conf: |
+            server { listen 80; default_type text/plain; location / { return 200 "APPNAME uri=$uri env=$http_x_env"; } }
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: APPNAME
+        spec:
+          replicas: 1
+          selector:
+            matchLabels: {app: APPNAME}
+          template:
+            metadata:
+              labels: {app: APPNAME}
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+                volumeMounts: [{name: conf, mountPath: /etc/nginx/conf.d}]
+              volumes: [{name: conf, configMap: {name: APPNAME}}]
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: APPNAME
+        spec:
+          selector: {app: APPNAME}
+          ports: [{port: SVCPORT, targetPort: 80}]
+        MANIFEST
+          wait_rollout "$1" deploy/"$2"
+        }
+        client() { k -n "$1" run client --image=busybox:1.37 --command -- sleep 7200; wait_pod "$1" client; }
+        mkgw() { # ns name: Gateway with one HTTP listener on 8000
+          k -n "$1" apply -f - <<MANIFEST
+        apiVersion: gateway.networking.k8s.io/v1
+        kind: Gateway
+        metadata:
+          name: $2
+        spec:
+          gatewayClassName: traefik
+          listeners:
+          - name: web
+            protocol: HTTP
+            port: 8000
+        MANIFEST
+          kubectl -n "$1" wait --for=condition=Programmed gateway/"$2" --timeout=60s
+        }
+        app gw-inc3-data catalog
+        client gw-inc3-web
+        mkgw gw-inc3-web edge
+        k -n gw-inc3-data annotate service catalog ticket=t-3303
+        k -n gw-inc3-data apply -f - <<'EOF2'
+        apiVersion: gateway.networking.k8s.io/v1beta1
+        kind: ReferenceGrant
+        metadata:
+          name: web-routes
+        spec:
+          from:
+          - group: gateway.networking.k8s.io
+            kind: HTTPRoute
+            namespace: gw-inc3-site
+          to:
+          - group: ""
+            kind: Service
+        EOF2
+        k -n gw-inc3-web apply -f - <<'EOF2'
+        apiVersion: gateway.networking.k8s.io/v1
+        kind: HTTPRoute
+        metadata:
+          name: catalog
+        spec:
+          parentRefs:
+          - name: edge
+          hostnames: [catalog.inc3.test]
+          rules:
+          - backendRefs:
+            - name: catalog
+              namespace: gw-inc3-data
+              port: 80
+        EOF2
+    checks:
+      - node: controlplane
+        command: kubectl -n gw-inc3-web get httproute catalog -o jsonpath='{.status.parents[*].conditions[?(@.type=="ResolvedRefs")].status}'
+        expect: '^True$'
+        label: the route resolves its backend
+      - node: controlplane
+        command: kubectl -n gw-inc3-web get httproute catalog -o jsonpath={.spec.rules[0].backendRefs[0].namespace}
+        expect: '^gw-inc3-data$'
+        label: the backendRef still points into gw-inc3-data
+      - node: controlplane
+        command: kubectl -n gw-inc3-data get service catalog -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-3303$'
+        label: the original Service is untouched
+      - node: controlplane
+        command: 'kubectl -n gw-inc3-web exec client -- wget -qO- -T 3 --header "Host: catalog.inc3.test" http://traefik.traefik.svc/'
+        expect: '^catalog uri=/'
+        label: catalog.inc3.test answers
+    hints:
+      - The route's ResolvedRefs reason says the reference is not permitted.
+      - A grant exists in the right namespace. Read it carefully, field by field.
+      - '`from.namespace` has to name the namespace the route lives in.'
+    cause: 'The ReferenceGrant in `gw-inc3-data` trusts HTTPRoutes from the old namespace `gw-inc3-site`, not from `gw-inc3-web` where the route lives now. So the cross-namespace reference is still not permitted.'
+    find: |
+      `kubectl -n gw-inc3-web describe httproute catalog` shows ResolvedRefs False (RefNotPermitted). `kubectl -n gw-inc3-data get referencegrant web-routes -o yaml` has `from[0].namespace: gw-inc3-site`. Patch it to `gw-inc3-web` (or create an additional grant) and wait for ResolvedRefs True.
+    solution:
+      controlplane:
+        - kubectl -n gw-inc3-data patch referencegrant web-routes --type=json -p '[{"op":"replace","path":"/spec/from/0/namespace","value":"gw-inc3-web"}]'
+        - kubectl -n gw-inc3-web annotate httproute catalog nudge=1 --overwrite
+        - "wait_for 60 kubectl -n gw-inc3-web exec client -- wget -qO- -T 3 --header 'Host: catalog.inc3.test' http://traefik.traefik.svc/"
+
+  - id: k-gw-canary-weight-zero
+    title: Canary version never sees a request
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The API team deployed `api-v2` next to `api-v1` in namespace `gw-inc4` and listed both in the HTTPRoute `api` (hostname `api.inc4.test`) so that v2 would get a share of the traffic. After a day the v2 logs are still empty.
+      Make v2 take one fifth of the requests and v1 the other four fifths, by editing the route in place. Both Deployments and the Gateway are fine.
+    setup:
+      controlplane: |
+        fresh_ns gw-inc4
+        app() { # ns name [port]: nginx app that answers "NAME uri=PATH env=HEADER"
+          sed "s/APPNAME/$2/g;s/SVCPORT/${3:-80}/g" <<'MANIFEST' | k -n "$1" apply -f -
+        apiVersion: v1
+        kind: ConfigMap
+        metadata:
+          name: APPNAME
+        data:
+          default.conf: |
+            server { listen 80; default_type text/plain; location / { return 200 "APPNAME uri=$uri env=$http_x_env"; } }
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: APPNAME
+        spec:
+          replicas: 1
+          selector:
+            matchLabels: {app: APPNAME}
+          template:
+            metadata:
+              labels: {app: APPNAME}
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+                volumeMounts: [{name: conf, mountPath: /etc/nginx/conf.d}]
+              volumes: [{name: conf, configMap: {name: APPNAME}}]
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: APPNAME
+        spec:
+          selector: {app: APPNAME}
+          ports: [{port: SVCPORT, targetPort: 80}]
+        MANIFEST
+          wait_rollout "$1" deploy/"$2"
+        }
+        client() { k -n "$1" run client --image=busybox:1.37 --command -- sleep 7200; wait_pod "$1" client; }
+        mkgw() { # ns name: Gateway with one HTTP listener on 8000
+          k -n "$1" apply -f - <<MANIFEST
+        apiVersion: gateway.networking.k8s.io/v1
+        kind: Gateway
+        metadata:
+          name: $2
+        spec:
+          gatewayClassName: traefik
+          listeners:
+          - name: web
+            protocol: HTTP
+            port: 8000
+        MANIFEST
+          kubectl -n "$1" wait --for=condition=Programmed gateway/"$2" --timeout=60s
+        }
+        app gw-inc4 api-v1
+        app gw-inc4 api-v2
+        client gw-inc4
+        mkgw gw-inc4 edge
+        k -n gw-inc4 apply -f - <<'EOF2'
+        apiVersion: gateway.networking.k8s.io/v1
+        kind: HTTPRoute
+        metadata:
+          name: api
+          annotations:
+            ticket: t-4404
+        spec:
+          parentRefs:
+          - name: edge
+          hostnames: [api.inc4.test]
+          rules:
+          - backendRefs:
+            - name: api-v1
+              port: 80
+              weight: 100
+            - name: api-v2
+              port: 80
+              weight: 0
+        EOF2
+    checks:
+      - node: controlplane
+        command: kubectl -n gw-inc4 get httproute api -o jsonpath='{.spec.rules[*].backendRefs[?(@.name=="api-v2")].weight}'
+        expect: '^([1-9][0-9]*)$'
+        label: api-v2 has a positive weight
+      - node: controlplane
+        command: kubectl -n gw-inc4 get httproute api -o jsonpath='{range .spec.rules[*].backendRefs[*]}{.weight}{" "}{end}'
+        expect: '^(80 20|4 1|8 2|16 4|40 10) ?$'
+        label: the split is four to one
+      - node: controlplane
+        command: kubectl -n gw-inc4 get httproute api -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-4404$'
+        label: the original route was edited, not recreated
+      - node: controlplane
+        command: kubectl -n gw-inc4 get httproute api -o jsonpath='{.status.parents[*].conditions[?(@.type=="ResolvedRefs")].status}'
+        expect: '^True$'
+        label: both backends resolve
+    hints:
+      - Look at the weights in the backendRefs, not at the Pods.
+      - A weight of 0 takes a backend out of the split.
+      - Weights are ratios; four to one can be 80 and 20.
+    cause: 'api-v2 has `weight: 0` in the route, which removes it from the traffic split; api-v1 takes everything.'
+    find: |
+      `kubectl -n gw-inc4 get httproute api -o yaml` shows `weight: 100` on api-v1 and `weight: 0` on api-v2. Patch the backendRefs to weights 80 and 20 (any 4:1 ratio works).
+    solution:
+      controlplane:
+        - kubectl -n gw-inc4 patch httproute api --type=json -p '[{"op":"replace","path":"/spec/rules/0/backendRefs/0/weight","value":80},{"op":"replace","path":"/spec/rules/0/backendRefs/1/weight","value":20}]'
+
+  - id: k-gw-two-gates
+    title: Booking service stays dark behind the shared Gateway
+    level: hard
+    minutes: 30
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The booking team in namespace `gw-inc5-team` onboarded to the shared Gateway `shared` (namespace `gw-inc5-infra`) with HTTPRoute `booking` for `booking.inc5.test`. After a week of tickets nothing works: the page returns 404 and nobody can say which of the two teams made the mistake.
+      Bring `booking.inc5.test` up. The platform team's policy must stay: only namespaces labelled `gateway-access=granted` may attach routes, so do not open the listener to everybody. Do not recreate the Gateway or the route. A Pod `client` runs in `gw-inc5-team`.
+    setup:
+      controlplane: |
+        fresh_ns gw-inc5-infra gw-inc5-team
+        app() { # ns name [port]: nginx app that answers "NAME uri=PATH env=HEADER"
+          sed "s/APPNAME/$2/g;s/SVCPORT/${3:-80}/g" <<'MANIFEST' | k -n "$1" apply -f -
+        apiVersion: v1
+        kind: ConfigMap
+        metadata:
+          name: APPNAME
+        data:
+          default.conf: |
+            server { listen 80; default_type text/plain; location / { return 200 "APPNAME uri=$uri env=$http_x_env"; } }
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: APPNAME
+        spec:
+          replicas: 1
+          selector:
+            matchLabels: {app: APPNAME}
+          template:
+            metadata:
+              labels: {app: APPNAME}
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+                volumeMounts: [{name: conf, mountPath: /etc/nginx/conf.d}]
+              volumes: [{name: conf, configMap: {name: APPNAME}}]
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: APPNAME
+        spec:
+          selector: {app: APPNAME}
+          ports: [{port: SVCPORT, targetPort: 80}]
+        MANIFEST
+          wait_rollout "$1" deploy/"$2"
+        }
+        client() { k -n "$1" run client --image=busybox:1.37 --command -- sleep 7200; wait_pod "$1" client; }
+        mkgw() { # ns name: Gateway with one HTTP listener on 8000
+          k -n "$1" apply -f - <<MANIFEST
+        apiVersion: gateway.networking.k8s.io/v1
+        kind: Gateway
+        metadata:
+          name: $2
+        spec:
+          gatewayClassName: traefik
+          listeners:
+          - name: web
+            protocol: HTTP
+            port: 8000
+        MANIFEST
+          kubectl -n "$1" wait --for=condition=Programmed gateway/"$2" --timeout=60s
+        }
+        app gw-inc5-team booking
+        client gw-inc5-team
+        k label namespace gw-inc5-team gateway-acces=granted --overwrite
+        k -n gw-inc5-infra apply -f - <<'EOF2'
+        apiVersion: gateway.networking.k8s.io/v1
+        kind: Gateway
+        metadata:
+          name: shared
+          annotations:
+            ticket: t-5505
+        spec:
+          gatewayClassName: traefik
+          listeners:
+          - name: web
+            protocol: HTTP
+            port: 8000
+            allowedRoutes:
+              namespaces:
+                from: Selector
+                selector:
+                  matchLabels:
+                    gateway-access: granted
+        EOF2
+        kubectl -n gw-inc5-infra wait --for=condition=Programmed gateway/shared --timeout=60s
+        k -n gw-inc5-team apply -f - <<'EOF2'
+        apiVersion: gateway.networking.k8s.io/v1
+        kind: HTTPRoute
+        metadata:
+          name: booking
+          annotations:
+            ticket: t-5506
+        spec:
+          parentRefs:
+          - name: shared
+            namespace: gw-inc5-infra
+          hostnames: [booking.inc5.test]
+          rules:
+          - backendRefs:
+            - name: booking-api
+              port: 80
+        EOF2
+    checks:
+      - node: controlplane
+        command: kubectl -n gw-inc5-team get httproute booking -o jsonpath='{.status.parents[*].conditions[?(@.type=="Accepted")].status}'
+        expect: '^True$'
+        label: route booking is Accepted by shared
+      - node: controlplane
+        command: kubectl -n gw-inc5-team get httproute booking -o jsonpath='{.status.parents[*].conditions[?(@.type=="ResolvedRefs")].status}'
+        expect: '^True$'
+        label: the backend resolves
+      - node: controlplane
+        command: kubectl -n gw-inc5-infra get gateway shared -o jsonpath='{.spec.listeners[0].allowedRoutes.namespaces.from} {.metadata.annotations.ticket}'
+        expect: '^Selector t-5505$'
+        label: the listener still uses a selector and is the original Gateway
+      - node: controlplane
+        command: kubectl -n gw-inc5-team get httproute booking -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-5506$'
+        label: the original route was edited, not recreated
+      - node: controlplane
+        command: 'kubectl -n gw-inc5-team exec client -- wget -qO- -T 3 --header "Host: booking.inc5.test" http://traefik.traefik.svc/'
+        expect: '^booking uri=/'
+        label: booking.inc5.test answers
+    hints:
+      - There are two independent faults; fix one and read the status again.
+      - One is on the Namespace object, one in the route's backendRef. Compare each with what the other side expects.
+      - 'The label key must be exactly `gateway-access`; the Service in the namespace is called `booking`.'
+    cause: 'The namespace label has a typo in its key (`gateway-acces`), so the listener''s selector does not match and the route is not allowed to attach (NotAllowedByListeners). Once attached, the route references Service `booking-api`, which does not exist (the Service is `booking`), so ResolvedRefs is False.'
+    find: |
+      `kubectl -n gw-inc5-team describe httproute booking` shows Accepted False (NotAllowedByListeners). `kubectl -n gw-inc5-infra get gateway shared -o yaml` shows the selector; `kubectl get ns gw-inc5-team --show-labels` shows `gateway-acces=granted`. Label the namespace correctly. The next status read then shows ResolvedRefs False BackendNotFound; `kubectl -n gw-inc5-team get svc` lists `booking`. Patch the backendRef name.
+    solution:
+      controlplane:
+        - kubectl label namespace gw-inc5-team gateway-access=granted --overwrite
+        - kubectl label namespace gw-inc5-team gateway-acces-
+        - kubectl -n gw-inc5-team patch httproute booking --type=json -p '[{"op":"replace","path":"/spec/rules/0/backendRefs/0/name","value":"booking"}]'
+        - "wait_for 60 kubectl -n gw-inc5-team exec client -- wget -qO- -T 3 --header 'Host: booking.inc5.test' http://traefik.traefik.svc/"

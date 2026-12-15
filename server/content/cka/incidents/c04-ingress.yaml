@@ -1,0 +1,471 @@
+module: c04-ingress
+incidents:
+  - id: k-ing-selector-drift
+    title: Storefront returns errors after the label cleanup
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Since yesterday's "label tidy-up" the shop front end behind `store.example.com` (namespace `ing-inc1`) answers with errors
+      from the ingress controller. The Pod of Deployment `storefront` is Running and Ready, and the Ingress `storefront` was not
+      touched. Get `store.example.com` working again. Do not recreate the Deployment or the Ingress.
+      A busybox Pod `client` in the namespace can be used for tests.
+    setup:
+      controlplane: |
+        fresh_ns ing-inc1
+        app() {
+          k -n "$1" apply -f - <<MANIFEST
+        apiVersion: v1
+        kind: ConfigMap
+        metadata:
+          name: $2
+        data:
+          default.conf: |
+            server { listen 80; default_type text/plain; location / { return 200 "$2"; } }
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: $2
+        spec:
+          replicas: 1
+          selector:
+            matchLabels: {app: $2}
+          template:
+            metadata:
+              labels: {app: $2}
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+                volumeMounts: [{name: conf, mountPath: /etc/nginx/conf.d}]
+              volumes: [{name: conf, configMap: {name: $2}}]
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: $2
+        spec:
+          selector: {app: $2}
+          ports: [{port: ${3:-80}, targetPort: 80}]
+        MANIFEST
+          wait_rollout "$1" deploy/"$2"
+        }
+        client() {
+          k -n "$1" run client --image=busybox:1.37 --command -- sleep 7200
+          wait_pod "$1" client
+        }
+        app ing-inc1 storefront
+        client ing-inc1
+        k -n ing-inc1 create ingress storefront --class=traefik --rule="store.example.com/*=storefront:80"
+        k -n ing-inc1 annotate deployment storefront ticket=t-9001
+        k -n ing-inc1 patch service storefront -p '{"spec":{"selector":{"app":"store-front"}}}'
+    checks:
+      - node: controlplane
+        command: 'kubectl -n ing-inc1 exec client -- wget -qO- -T 3 --header "Host: store.example.com" http://traefik.traefik.svc/'
+        expect: '^storefront$'
+        label: store.example.com answers through the Ingress
+      - node: controlplane
+        command: kubectl -n ing-inc1 get deploy storefront -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-9001$'
+        label: the original Deployment is still there
+      - node: controlplane
+        command: kubectl -n ing-inc1 get ingress storefront -o jsonpath={.spec.rules[0].host}
+        expect: '^store\.example\.com$'
+        label: the Ingress is intact
+    hints:
+      - The Ingress describes fine; look at what is behind its Service.
+      - 'Compare `kubectl get endpoints storefront -n ing-inc1` with the Pod labels.'
+      - 'The Service selector must match the Pod labels exactly.'
+    cause: The Service selector was changed to `app=store-front`, which no Pod carries (the Pod label is `app=storefront`). The Service had no endpoints, so the controller had no backend.
+    find: |
+      `kubectl -n ing-inc1 describe ingress storefront` shows the backend with no Pod IPs. `kubectl -n ing-inc1 get endpoints storefront` is empty. `kubectl -n ing-inc1 get pods --show-labels` shows `app=storefront` while `kubectl get svc storefront -o jsonpath={.spec.selector}` shows `app=store-front`. Fix the selector with `kubectl set selector` or `patch`.
+    solution:
+      controlplane:
+        - k -n ing-inc1 patch service storefront -p '{"spec":{"selector":{"app":"storefront"}}}'
+        - 'wait_for 60 kubectl -n ing-inc1 exec client -- wget -qO- -T 3 --header "Host: store.example.com" http://traefik.traefik.svc/'
+
+  - id: k-ing-host-typo
+    title: Reports portal hostname never matches
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Staff open `http://reports.example.com` and get a 404 page from the ingress controller. The Ingress `reports` in
+      namespace `ing-inc2` was written by an intern last Friday. The Service and Pod behind it are healthy. Make
+      `reports.example.com` serve the reports application. Do not delete the Ingress.
+    setup:
+      controlplane: |
+        fresh_ns ing-inc2
+        app() {
+          k -n "$1" apply -f - <<MANIFEST
+        apiVersion: v1
+        kind: ConfigMap
+        metadata:
+          name: $2
+        data:
+          default.conf: |
+            server { listen 80; default_type text/plain; location / { return 200 "$2"; } }
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: $2
+        spec:
+          replicas: 1
+          selector:
+            matchLabels: {app: $2}
+          template:
+            metadata:
+              labels: {app: $2}
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+                volumeMounts: [{name: conf, mountPath: /etc/nginx/conf.d}]
+              volumes: [{name: conf, configMap: {name: $2}}]
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: $2
+        spec:
+          selector: {app: $2}
+          ports: [{port: ${3:-80}, targetPort: 80}]
+        MANIFEST
+          wait_rollout "$1" deploy/"$2"
+        }
+        client() {
+          k -n "$1" run client --image=busybox:1.37 --command -- sleep 7200
+          wait_pod "$1" client
+        }
+        app ing-inc2 reports
+        client ing-inc2
+        k -n ing-inc2 create ingress reports --class=traefik --rule="reprots.example.com/*=reports:80"
+        k -n ing-inc2 annotate ingress reports ticket=t-2207
+    checks:
+      - node: controlplane
+        command: 'kubectl -n ing-inc2 exec client -- wget -qO- -T 3 --header "Host: reports.example.com" http://traefik.traefik.svc/summary'
+        expect: '^reports$'
+        label: reports.example.com is served
+      - node: controlplane
+        command: kubectl -n ing-inc2 get ingress reports -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-2207$'
+        label: the original Ingress was kept
+    hints:
+      - The controller answers 404, so it is running; the rule just does not match.
+      - 'Read `kubectl get ingress reports -n ing-inc2` and compare the HOSTS column letter by letter.'
+      - 'Patch the host in `spec.rules[0].host`.'
+    cause: The rule host is misspelled `reprots.example.com`, so requests with Host `reports.example.com` match no rule and get the controller 404.
+    find: |
+      `kubectl -n ing-inc2 get ingress reports` shows HOSTS `reprots.example.com`. Compare with the hostname in the ticket and patch it with `kubectl patch ingress reports --type=json -p '[{"op":"replace","path":"/spec/rules/0/host","value":"reports.example.com"}]'`.
+    solution:
+      controlplane:
+        - kubectl -n ing-inc2 patch ingress reports --type=json -p '[{"op":"replace","path":"/spec/rules/0/host","value":"reports.example.com"}]'
+        - 'wait_for 60 kubectl -n ing-inc2 exec client -- wget -qO- -T 3 --header "Host: reports.example.com" http://traefik.traefik.svc/summary'
+
+  - id: k-ing-wrong-namespace
+    title: Billing Ingress cannot find its Service
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The finance team's billing application runs in namespace `ing-inc3-fin` (Deployment and Service `billing`, port 80). Someone
+      from the web platform team created the Ingress `billing` for `billing.example.com`, but in namespace `ing-inc3-web`, and the
+      site is unreachable. Make `billing.example.com` work. Leave the application in its namespace.
+      The test Pod `client` is in `ing-inc3-fin`.
+    setup:
+      controlplane: |
+        fresh_ns ing-inc3-fin ing-inc3-web
+        app() {
+          k -n "$1" apply -f - <<MANIFEST
+        apiVersion: v1
+        kind: ConfigMap
+        metadata:
+          name: $2
+        data:
+          default.conf: |
+            server { listen 80; default_type text/plain; location / { return 200 "$2"; } }
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: $2
+        spec:
+          replicas: 1
+          selector:
+            matchLabels: {app: $2}
+          template:
+            metadata:
+              labels: {app: $2}
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+                volumeMounts: [{name: conf, mountPath: /etc/nginx/conf.d}]
+              volumes: [{name: conf, configMap: {name: $2}}]
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: $2
+        spec:
+          selector: {app: $2}
+          ports: [{port: ${3:-80}, targetPort: 80}]
+        MANIFEST
+          wait_rollout "$1" deploy/"$2"
+        }
+        client() {
+          k -n "$1" run client --image=busybox:1.37 --command -- sleep 7200
+          wait_pod "$1" client
+        }
+        app ing-inc3-fin billing
+        client ing-inc3-fin
+        k -n ing-inc3-fin annotate deployment billing ticket=t-3300
+        k -n ing-inc3-web create ingress billing --class=traefik --rule="billing.example.com/*=billing:80"
+    checks:
+      - node: controlplane
+        command: 'kubectl -n ing-inc3-fin exec client -- wget -qO- -T 3 --header "Host: billing.example.com" http://traefik.traefik.svc/invoices'
+        expect: '^billing$'
+        label: billing.example.com serves the application
+      - node: controlplane
+        command: kubectl -n ing-inc3-web get ingress -o name
+        expect: 'billing'
+        absent: true
+        label: the misplaced Ingress is gone
+      - node: controlplane
+        command: kubectl -n ing-inc3-fin get deploy billing -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-3300$'
+        label: the application was not moved or recreated
+    hints:
+      - An Ingress backend is resolved in the namespace of the Ingress itself.
+      - 'Look at which namespace holds the Service and which holds the Ingress: `kubectl get ingress,svc -A`.'
+      - 'Create the Ingress next to the Service, then remove the old one so two Ingresses do not claim the same host.'
+    cause: The Ingress lives in `ing-inc3-web` but its backend Service `billing` exists only in `ing-inc3-fin`. Backends are resolved in the Ingress namespace, so the backend never resolved.
+    find: |
+      `kubectl get ingress,svc -A | grep billing` shows the Ingress and the Service in different namespaces. Recreate the Ingress in `ing-inc3-fin` with `kubectl create ingress` and delete the one in `ing-inc3-web`.
+    solution:
+      controlplane:
+        - k -n ing-inc3-fin create ingress billing --class=traefik --rule="billing.example.com/*=billing:80"
+        - k -n ing-inc3-web delete ingress billing
+        - 'wait_for 60 kubectl -n ing-inc3-fin exec client -- wget -qO- -T 3 --header "Host: billing.example.com" http://traefik.traefik.svc/invoices'
+
+  - id: k-ing-port-name-mismatch
+    title: Catalog Ingress broke after the Service was renamed
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The catalog site `catalog.example.com` (namespace `ing-inc4`) stopped working after the Service team gave their port a
+      name. The Deployment `catalog` is healthy and the Service `catalog` still has the same single port. Restore
+      the site. The Service belongs to another team: change only the Ingress.
+    setup:
+      controlplane: |
+        fresh_ns ing-inc4
+        app() {
+          k -n "$1" apply -f - <<MANIFEST
+        apiVersion: v1
+        kind: ConfigMap
+        metadata:
+          name: $2
+        data:
+          default.conf: |
+            server { listen 80; default_type text/plain; location / { return 200 "$2"; } }
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: $2
+        spec:
+          replicas: 1
+          selector:
+            matchLabels: {app: $2}
+          template:
+            metadata:
+              labels: {app: $2}
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+                volumeMounts: [{name: conf, mountPath: /etc/nginx/conf.d}]
+              volumes: [{name: conf, configMap: {name: $2}}]
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: $2
+        spec:
+          selector: {app: $2}
+          ports: [{port: ${3:-80}, targetPort: 80}]
+        MANIFEST
+          wait_rollout "$1" deploy/"$2"
+        }
+        client() {
+          k -n "$1" run client --image=busybox:1.37 --command -- sleep 7200
+          wait_pod "$1" client
+        }
+        app ing-inc4 catalog
+        client ing-inc4
+        k -n ing-inc4 patch service catalog --type=json -p '[{"op":"add","path":"/spec/ports/0/name","value":"web"}]'
+        k -n ing-inc4 apply -f - <<EOF
+        apiVersion: networking.k8s.io/v1
+        kind: Ingress
+        metadata:
+          name: catalog
+          annotations:
+            ticket: t-4410
+        spec:
+          ingressClassName: traefik
+          rules:
+          - host: catalog.example.com
+            http:
+              paths:
+              - path: /
+                pathType: Prefix
+                backend:
+                  service:
+                    name: catalog
+                    port:
+                      name: http
+        EOF
+    checks:
+      - node: controlplane
+        command: 'kubectl -n ing-inc4 exec client -- wget -qO- -T 3 --header "Host: catalog.example.com" http://traefik.traefik.svc/items'
+        expect: '^catalog$'
+        label: catalog.example.com serves the application
+      - node: controlplane
+        command: kubectl -n ing-inc4 get ingress catalog -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-4410$'
+        label: the original Ingress was kept
+      - node: controlplane
+        command: kubectl -n ing-inc4 get service catalog -o jsonpath={.spec.ports[0].name}
+        expect: '^web$'
+        label: the Service was left alone
+    hints:
+      - 'Compare the port in the Ingress backend with `kubectl get svc catalog -o yaml`.'
+      - 'An Ingress backend can name the port by `number` or by `name`; the name must equal the Service port name.'
+      - 'Patch `spec.rules[0].http.paths[0].backend.service.port` of the Ingress.'
+    cause: 'The Ingress refers to Service port `name: http`, but the Service port is now named `web`. The name does not resolve, so the controller has no backend.'
+    find: |
+      `kubectl -n ing-inc4 get svc catalog -o jsonpath={.spec.ports}` shows `name: web`; `kubectl get ingress catalog -o yaml` shows `port.name: http`. Switch the Ingress to `name: web` (or to `number: 80`).
+    solution:
+      controlplane:
+        - kubectl -n ing-inc4 patch ingress catalog --type=json -p '[{"op":"replace","path":"/spec/rules/0/http/paths/0/backend/service/port/name","value":"web"}]'
+        - 'wait_for 60 kubectl -n ing-inc4 exec client -- wget -qO- -T 3 --header "Host: catalog.example.com" http://traefik.traefik.svc/items'
+
+  - id: k-ing-tls-secret-elsewhere
+    title: Secure site serves the wrong certificate and errors
+    level: hard
+    minutes: 25
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The relaunched site `site.example.com` (namespace `ing-inc5`, Ingress `site`, Service `site`) was meant to run over HTTPS
+      with the certificate Secret `site-tls`. Browsers get the controller's default certificate, and plain requests
+      through the Ingress fail as well. The certificate and key are also kept in `/opt/ingress-lab/tls.crt` and
+      `/opt/ingress-lab/tls.key` on this node. Repair it so the Ingress has a working TLS Secret and routes to the application.
+      Keep the Ingress object, its name and its `tls` block.
+    setup:
+      controlplane: |
+        fresh_ns ing-inc5 ing-inc5-certs
+        mkdir -p /opt/ingress-lab
+        cat > /opt/ingress-lab/tls.crt <<'PEM'
+        -----BEGIN CERTIFICATE-----
+        MIIBqDCCAU6gAwIBAgIUfMwKUwyZJTutBvzSwUNRi3BknDswCgYIKoZIzj0EAwIw
+        GzEZMBcGA1UEAwwQc2hvcC5leGFtcGxlLmNvbTAeFw0yNjEyMTUxMjIzMDFaFw0z
+        NjEyMTIxMjIzMDFaMBsxGTAXBgNVBAMMEHNob3AuZXhhbXBsZS5jb20wWTATBgcq
+        hkjOPQIBBggqhkjOPQMBBwNCAATxW63eRpMKMToY+DUW+4+38r379Wshr+Vuc78x
+        2npIugkRJ7mKpWGW9SkauQ0rXZfNPPNzuUrrCqLX2D7rylHQo3AwbjAdBgNVHQ4E
+        FgQUmk1seyU/kstFIBB1Vnp4zbGvLqQwHwYDVR0jBBgwFoAUmk1seyU/kstFIBB1
+        Vnp4zbGvLqQwDwYDVR0TAQH/BAUwAwEB/zAbBgNVHREEFDASghBzaG9wLmV4YW1w
+        bGUuY29tMAoGCCqGSM49BAMCA0gAMEUCICNF++p30I5IuCfBTZj6sVohkA5po9wp
+        efLZagAT1OVIAiEA+HfNJ/XbFNVEQiPp4WoWdcpMhpyZHkz5h0ADQbf86L8=
+        -----END CERTIFICATE-----
+        PEM
+        cat > /opt/ingress-lab/tls.key <<'PEM'
+        -----BEGIN PRIVATE KEY-----
+        MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg9OB4mJ5wWGnlum1/
+        t6QnPqKeYctBe98NyhmTYXSuaVOhRANCAATxW63eRpMKMToY+DUW+4+38r379Wsh
+        r+Vuc78x2npIugkRJ7mKpWGW9SkauQ0rXZfNPPNzuUrrCqLX2D7rylHQ
+        -----END PRIVATE KEY-----
+        PEM
+        app() {
+          k -n "$1" apply -f - <<MANIFEST
+        apiVersion: v1
+        kind: ConfigMap
+        metadata:
+          name: $2
+        data:
+          default.conf: |
+            server { listen 80; default_type text/plain; location / { return 200 "$2"; } }
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: $2
+        spec:
+          replicas: 1
+          selector:
+            matchLabels: {app: $2}
+          template:
+            metadata:
+              labels: {app: $2}
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+                volumeMounts: [{name: conf, mountPath: /etc/nginx/conf.d}]
+              volumes: [{name: conf, configMap: {name: $2}}]
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: $2
+        spec:
+          selector: {app: $2}
+          ports: [{port: ${3:-80}, targetPort: 80}]
+        MANIFEST
+          wait_rollout "$1" deploy/"$2"
+        }
+        client() {
+          k -n "$1" run client --image=busybox:1.37 --command -- sleep 7200
+          wait_pod "$1" client
+        }
+        app ing-inc5 site
+        client ing-inc5
+        k -n ing-inc5-certs create secret tls site-tls --cert=/opt/ingress-lab/tls.crt --key=/opt/ingress-lab/tls.key
+        k -n ing-inc5 create ingress site --class=traefik --rule="site.example.com/*=site:8081,tls=site-tls"
+        k -n ing-inc5 annotate ingress site ticket=t-5150
+    checks:
+      - node: controlplane
+        command: kubectl -n ing-inc5 get secret site-tls -o jsonpath={.type}
+        expect: '^kubernetes\.io/tls$'
+        label: the TLS Secret exists in the Ingress namespace
+      - node: controlplane
+        command: kubectl -n ing-inc5 get ingress site -o jsonpath={.spec.tls[0].secretName}
+        expect: '^site-tls$'
+        label: the Ingress still references site-tls
+      - node: controlplane
+        command: 'kubectl -n ing-inc5 exec client -- wget -qO- -T 3 --header "Host: site.example.com" http://traefik.traefik.svc/'
+        expect: '^site$'
+        label: the application answers through the Ingress
+      - node: controlplane
+        command: kubectl -n ing-inc5 get ingress site -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-5150$'
+        label: the original Ingress was kept
+    hints:
+      - There are two separate faults: one for the certificate and one for the routing.
+      - 'A TLS Secret is only looked up in the Ingress namespace. `kubectl get secret -A | grep site-tls`.'
+      - 'Compare the backend port of the Ingress with `kubectl get svc site -n ing-inc5`.'
+    cause: The Secret `site-tls` was created in `ing-inc5-certs`, not in the Ingress namespace, so the controller could not load it. Independently, the Ingress backend uses port 8081 while the Service listens on 80.
+    find: |
+      `kubectl get secret -A | grep site-tls` shows the Secret in `ing-inc5-certs`. Create it in `ing-inc5` with `kubectl create secret tls site-tls --cert --key` (or copy it). `kubectl -n ing-inc5 describe ingress site` shows backend `site:8081` with no endpoints, while the Service exposes 80; patch the Ingress port.
+    solution:
+      controlplane:
+        - k -n ing-inc5 create secret tls site-tls --cert=/opt/ingress-lab/tls.crt --key=/opt/ingress-lab/tls.key
+        - kubectl -n ing-inc5 patch ingress site --type=json -p '[{"op":"replace","path":"/spec/rules/0/http/paths/0/backend/service/port/number","value":80}]'
+        - 'wait_for 60 kubectl -n ing-inc5 exec client -- wget -qO- -T 3 --header "Host: site.example.com" http://traefik.traefik.svc/'

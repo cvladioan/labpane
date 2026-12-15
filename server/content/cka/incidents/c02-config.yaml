@@ -1,0 +1,402 @@
+module: c02-config
+incidents:
+  - id: k-cfg-secret-in-wrong-namespace
+    title: Queue worker will not start in production
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Deployment `worker` in namespace `cfg-inc-prod` has had no running Pod since it was rolled out this morning; its Pod
+      shows a configuration error and never starts. The developers say the queue credential Secret `queue-auth`
+      "was created last night during the staging run, so it should be there". Get the worker running
+      (1 replica). Do not delete or recreate the Deployment, and do not change its Pod template.
+    setup:
+      controlplane: |
+        fresh_ns cfg-inc-prod cfg-inc-stage
+        k -n cfg-inc-stage create secret generic queue-auth --from-literal=token=q-7f3a
+        k apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: worker
+          namespace: cfg-inc-prod
+          annotations:
+            ticket: t-7421
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: worker
+          template:
+            metadata:
+              labels:
+                app: worker
+            spec:
+              containers:
+              - name: main
+                image: busybox:1.37
+                command: ["sleep", "3600"]
+                env:
+                - name: AUTH
+                  valueFrom:
+                    secretKeyRef:
+                      name: queue-auth
+                      key: token
+        YAML
+        wait_for 60 k -n cfg-inc-prod get pods -o name
+    checks:
+      - node: controlplane
+        command: kubectl -n cfg-inc-prod get deploy worker -o jsonpath={.status.readyReplicas}
+        expect: '^1$'
+        label: the worker has a Ready Pod
+      - node: controlplane
+        command: kubectl exec deploy/worker -n cfg-inc-prod -- printenv AUTH
+        expect: '^q-7f3a$'
+        label: the worker received the queue token
+      - node: controlplane
+        command: kubectl -n cfg-inc-prod get deploy worker -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-7421$'
+        label: the original Deployment was kept
+    hints:
+      - kubectl describe pod on the worker Pod names the missing object in its events.
+      - A Pod only looks for Secrets in its own namespace. Search all namespaces with kubectl get secret -A.
+      - Create the Secret in the Pod's namespace with the same token value (read it from the other namespace if needed).
+    cause: The Secret `queue-auth` exists only in the namespace `cfg-inc-stage`. The Pod in `cfg-inc-prod` cannot see it, so its `secretKeyRef` fails with `CreateContainerConfigError`.
+    find: |
+      kubectl -n cfg-inc-prod describe pod -l app=worker shows `Error: secret "queue-auth" not found`. kubectl get secret -A | grep queue-auth shows it in cfg-inc-stage. Read the value with kubectl -n cfg-inc-stage get secret queue-auth -o jsonpath='{.data.token}' | base64 -d and create the Secret in cfg-inc-prod.
+    solution:
+      controlplane:
+        - k -n cfg-inc-prod create secret generic queue-auth --from-literal=token=q-7f3a
+        - k -n cfg-inc-prod rollout restart deploy/worker
+        - k -n cfg-inc-prod rollout status deploy/worker --timeout=120s
+
+  - id: k-cfg-subpath-never-refreshes
+    title: Portal still enforces the old client limit
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Two days ago the ConfigMap `limits-conf` in namespace `cfg-inc-sub` was edited to raise `max_clients` from 50 to 200.
+      `kubectl get cm` shows 200, yet the `portal` application still reads 50 from `/etc/portal/limits.conf` inside its Pod,
+      and users are being throttled. Make the running portal use the value 200. Keep the Deployment `portal` (do not delete it)
+      and keep 1 replica.
+    setup:
+      controlplane: |
+        fresh_ns cfg-inc-sub
+        k -n cfg-inc-sub create configmap limits-conf --from-literal=limits.conf=max_clients=50
+        k apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: portal
+          namespace: cfg-inc-sub
+          annotations:
+            ticket: t-8830
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: portal
+          template:
+            metadata:
+              labels:
+                app: portal
+            spec:
+              containers:
+              - name: main
+                image: busybox:1.37
+                command: ["sleep", "3600"]
+                volumeMounts:
+                - name: limits
+                  mountPath: /etc/portal/limits.conf
+                  subPath: limits.conf
+              volumes:
+              - name: limits
+                configMap:
+                  name: limits-conf
+        YAML
+        wait_rollout cfg-inc-sub deploy/portal
+        k -n cfg-inc-sub patch configmap limits-conf -p '{"data":{"limits.conf":"max_clients=200"}}'
+    checks:
+      - node: controlplane
+        command: kubectl exec deploy/portal -n cfg-inc-sub -- cat /etc/portal/limits.conf
+        expect: '^max_clients=200$'
+        label: the Pod reads max_clients=200
+      - node: controlplane
+        command: kubectl -n cfg-inc-sub get deploy portal -o jsonpath={.status.readyReplicas}
+        expect: '^1$'
+        label: the portal is Ready
+      - node: controlplane
+        command: kubectl -n cfg-inc-sub get deploy portal -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-8830$'
+        label: the original Deployment was kept
+      - node: controlplane
+        command: kubectl -n cfg-inc-sub get configmap limits-conf -o 'jsonpath={.data.limits\.conf}'
+        expect: '^max_clients=200$'
+        label: the ConfigMap still says 200
+    hints:
+      - Compare the file in the Pod with the ConfigMap and look at how the file is mounted.
+      - Files mounted with subPath are never updated by the kubelet.
+      - Replacing the Pod gives it the current content; a mount without subPath would avoid the problem next time.
+    cause: The ConfigMap key is mounted with `subPath`, which bypasses the kubelet's refresh of volume contents. The file inside the old Pod stays at its start-up value forever.
+    find: |
+      kubectl -n cfg-inc-sub exec deploy/portal -- cat /etc/portal/limits.conf shows 50 while kubectl get cm limits-conf -o yaml shows 200. kubectl -n cfg-inc-sub get deploy portal -o yaml shows `subPath: limits.conf` on the volumeMount. Restart the Pods with kubectl rollout restart deploy/portal.
+    solution:
+      controlplane:
+        - k -n cfg-inc-sub rollout restart deploy/portal
+        - k -n cfg-inc-sub rollout status deploy/portal --timeout=120s
+
+  - id: k-cfg-config-mounted-over-etc-nginx
+    title: Edge proxy crash-loops after a config rollout
+    level: medium
+    minutes: 20
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The `edge` Deployment (namespace `cfg-inc-mnt`, `nginx:1.27-alpine`, 1 replica) went into CrashLoopBackOff right after the
+      platform team moved its server block into the ConfigMap `edge-conf`. The ConfigMap content itself is correct: once running,
+      nginx must answer `edge-ok` on port 8080 inside the Pod. Get `edge` running again. Do not change the image or the ConfigMap,
+      and do not delete the Deployment.
+    setup:
+      controlplane: |
+        fresh_ns cfg-inc-mnt
+        k apply -f - <<'YAML'
+        apiVersion: v1
+        kind: ConfigMap
+        metadata:
+          name: edge-conf
+          namespace: cfg-inc-mnt
+        data:
+          default.conf: |
+            server {
+              listen 8080;
+              location / {
+                return 200 "edge-ok";
+              }
+            }
+        YAML
+        k apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: edge
+          namespace: cfg-inc-mnt
+          annotations:
+            ticket: t-9102
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: edge
+          template:
+            metadata:
+              labels:
+                app: edge
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+                volumeMounts:
+                - name: conf
+                  mountPath: /etc/nginx
+              volumes:
+              - name: conf
+                configMap:
+                  name: edge-conf
+        YAML
+        wait_for 60 k -n cfg-inc-mnt get pods -o name
+    checks:
+      - node: controlplane
+        command: kubectl -n cfg-inc-mnt get deploy edge -o jsonpath={.status.readyReplicas}
+        expect: '^1$'
+        label: edge has a Ready Pod
+      - node: controlplane
+        command: kubectl exec deploy/edge -n cfg-inc-mnt -- wget -qO- http://127.0.0.1:8080
+        expect: 'edge-ok'
+        label: nginx answers edge-ok on port 8080
+      - node: controlplane
+        command: kubectl -n cfg-inc-mnt get deploy edge -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-9102$'
+        label: the original Deployment was kept
+    hints:
+      - kubectl logs on the crashing Pod says which file nginx cannot open.
+      - Look at where the ConfigMap volume is mounted compared with where nginx keeps its main config.
+      - The ConfigMap only holds a server block; nginx includes the files of one specific sub-directory.
+    cause: The ConfigMap is mounted over the whole `/etc/nginx` directory, which hides `nginx.conf` and `mime.types` from the image. nginx cannot start without its main config.
+    find: |
+      kubectl -n cfg-inc-mnt logs deploy/edge shows `open() "/etc/nginx/nginx.conf" failed (2: No such file or directory)`. The Deployment mounts edge-conf at /etc/nginx. Mount it at /etc/nginx/conf.d instead, where only default.conf lives, e.g. patch containers[0].volumeMounts[0].mountPath.
+    solution:
+      controlplane:
+        - k -n cfg-inc-mnt patch deployment edge --type=json -p '[{"op":"replace","path":"/spec/template/spec/containers/0/volumeMounts/0/mountPath","value":"/etc/nginx/conf.d"}]'
+        - k -n cfg-inc-mnt rollout status deploy/edge --timeout=120s
+
+  - id: k-cfg-tls-secret-wrong-type
+    title: Portal Pods crash after the certificate was reissued
+    level: hard
+    minutes: 25
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The certificate for the `portal` Deployment (namespace `cfg-inc-tls`) was reissued today. The new certificate and key are in
+      `/opt/cfglab/inc-tls/server.crt` and `/opt/cfglab/inc-tls/server.key`. A script loaded them into the Secret
+      `portal-tls`, and since then the portal Pod crash-loops with "missing certs" in its log. The Deployment spec is correct and
+      must not be changed. The Secret has to be a proper TLS Secret that the Pod can use. Get the portal running (1 replica)
+      and keep the Deployment.
+    setup:
+      controlplane: |
+        fresh_ns cfg-inc-tls
+        mkdir -p /opt/cfglab/inc-tls
+        openssl req -x509 -newkey rsa:2048 -nodes -keyout /opt/cfglab/inc-tls/server.key -out /opt/cfglab/inc-tls/server.crt -subj /CN=portal.cfg.test -days 30 2>/dev/null
+        k -n cfg-inc-tls create secret generic portal-tls --from-file=crt=/opt/cfglab/inc-tls/server.crt --from-file=key=/opt/cfglab/inc-tls/server.key
+        k apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: portal
+          namespace: cfg-inc-tls
+          annotations:
+            ticket: t-9377
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: portal
+          template:
+            metadata:
+              labels:
+                app: portal
+            spec:
+              containers:
+              - name: main
+                image: busybox:1.37
+                command:
+                - sh
+                - -c
+                - 'if [ -s /certs/tls.crt ] && [ -s /certs/tls.key ]; then echo certs-loaded; sleep 3600; else echo missing certs >&2; exit 1; fi'
+                volumeMounts:
+                - name: tls
+                  mountPath: /certs
+                  readOnly: true
+              volumes:
+              - name: tls
+                secret:
+                  secretName: portal-tls
+        YAML
+        wait_for 60 k -n cfg-inc-tls get pods -o name
+    checks:
+      - node: controlplane
+        command: kubectl -n cfg-inc-tls get secret portal-tls -o jsonpath={.type}
+        expect: '^kubernetes\.io/tls$'
+        label: portal-tls is a kubernetes.io/tls Secret
+      - node: controlplane
+        command: kubectl -n cfg-inc-tls get secret portal-tls -o 'jsonpath={.data.tls\.crt}'
+        expect: '^LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0t'
+        label: tls.crt holds the certificate
+      - node: controlplane
+        command: kubectl -n cfg-inc-tls logs deploy/portal
+        expect: 'certs-loaded'
+        label: the portal logs that it loaded the certificates
+      - node: controlplane
+        command: kubectl -n cfg-inc-tls get deploy portal -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-9377$'
+        label: the original Deployment was kept
+    hints:
+      - kubectl logs shows the failure; kubectl describe secret portal-tls lists the keys it actually has.
+      - The Pod expects the file names tls.crt and tls.key, the key names of a specific Secret type.
+      - The type of a Secret cannot be edited; remove it and create it again with the dedicated subcommand.
+    cause: The script created `portal-tls` as an Opaque Secret with the keys `crt` and `key`, so the mounted files are named `crt` and `key`. The Pod needs `tls.crt` and `tls.key`, which a `kubernetes.io/tls` Secret provides. The type cannot be edited in place.
+    find: |
+      kubectl -n cfg-inc-tls describe secret portal-tls shows Type Opaque with keys crt and key. Delete it and recreate with kubectl -n cfg-inc-tls create secret tls portal-tls --cert=/opt/cfglab/inc-tls/server.crt --key=/opt/cfglab/inc-tls/server.key, then restart the Deployment so the container starts with the new files.
+    solution:
+      controlplane:
+        - k -n cfg-inc-tls delete secret portal-tls
+        - k -n cfg-inc-tls create secret tls portal-tls --cert=/opt/cfglab/inc-tls/server.crt --key=/opt/cfglab/inc-tls/server.key
+        - k -n cfg-inc-tls rollout restart deploy/portal
+        - k -n cfg-inc-tls rollout status deploy/portal --timeout=120s
+
+  - id: k-cfg-token-trailing-newline
+    title: Gateway rejects a token that looks correct
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The `gateway` Deployment (namespace `cfg-inc-tok`) crash-loops and logs "token rejected". Operations insist that the
+      API token is exactly `mint-4417`, and the Secret `api-creds` that holds it was prepared by hand last night. Get the gateway
+      running (1 replica) with the correct token. Keep the Deployment and do not change its Pod template.
+    setup:
+      controlplane: |
+        fresh_ns cfg-inc-tok
+        k apply -f - <<'YAML'
+        apiVersion: v1
+        kind: Secret
+        metadata:
+          name: api-creds
+          namespace: cfg-inc-tok
+        data:
+          API_TOKEN: bWludC00NDE3Cg==
+        YAML
+        k apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: gateway
+          namespace: cfg-inc-tok
+          annotations:
+            ticket: t-9540
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: gateway
+          template:
+            metadata:
+              labels:
+                app: gateway
+            spec:
+              containers:
+              - name: main
+                image: busybox:1.37
+                command:
+                - sh
+                - -c
+                - 'if [ "$API_TOKEN" = "mint-4417" ]; then echo token-ok; sleep 3600; else echo token rejected; exit 1; fi'
+                env:
+                - name: API_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: api-creds
+                      key: API_TOKEN
+        YAML
+        wait_for 60 k -n cfg-inc-tok get pods -o name
+    checks:
+      - node: controlplane
+        command: kubectl -n cfg-inc-tok get secret api-creds -o jsonpath={.data.API_TOKEN}
+        expect: '^bWludC00NDE3$'
+        label: the stored token is exactly mint-4417
+      - node: controlplane
+        command: kubectl -n cfg-inc-tok get deploy gateway -o jsonpath={.status.readyReplicas}
+        expect: '^1$'
+        label: the gateway is Ready
+      - node: controlplane
+        command: kubectl -n cfg-inc-tok logs deploy/gateway
+        expect: 'token-ok'
+        label: the gateway accepted its token
+      - node: controlplane
+        command: kubectl -n cfg-inc-tok get deploy gateway -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-9540$'
+        label: the original Deployment was kept
+    hints:
+      - Decode the Secret value and look at its exact bytes, not just how it reads.
+      - Compare the base64 string with the one for the plain token (printf, not echo, when encoding by hand).
+      - Write the correct value into the Secret (stringData avoids encoding mistakes) and make the Pod start again so it re-reads it.
+    cause: The Secret value was encoded with `echo` instead of `echo -n`, so the stored value is `mint-4417` followed by a newline. The script compares against the token without the newline and rejects it.
+    find: |
+      kubectl -n cfg-inc-tok get secret api-creds -o jsonpath='{.data.API_TOKEN}' | base64 -d | od -c shows a trailing \n. The correct base64 is bWludC00NDE3. Fix with kubectl -n cfg-inc-tok patch secret api-creds -p '{"stringData":{"API_TOKEN":"mint-4417"}}' and restart the Deployment.
+    solution:
+      controlplane:
+        - k -n cfg-inc-tok patch secret api-creds -p '{"stringData":{"API_TOKEN":"mint-4417"}}'
+        - k -n cfg-inc-tok rollout restart deploy/gateway
+        - k -n cfg-inc-tok rollout status deploy/gateway --timeout=120s

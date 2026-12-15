@@ -1,0 +1,222 @@
+# Prove it: held-out items for c04-coredns. Never shown in practice, exams or flashcards.
+items:
+  - id: p1
+    type: mcq
+    level: 4
+    shape: predict
+    concept: dns-ttl
+    read: CoreDNS and its Corefile
+    prompt: |
+      A headless Service `workers` has three ready Pods. You delete one Pod and, two seconds later, a client still gets its IP in the answer for `workers.jobs.svc.cluster.local`. The Corefile is the kubeadm default with `ttl 30` and `cache 30`.
+      What explains it?
+    options:
+      - Answers are cached up to their 30-second TTL, so old data lingers briefly
+      - CoreDNS only learns about deleted Pods when it is restarted
+      - The headless Service keeps every Pod IP until the Service is deleted
+      - kube-proxy keeps a copy of the DNS answers
+    answer: 0
+    notes:
+      - ''
+      - CoreDNS watches the API and updates by itself, but its cache can lag.
+      - Endpoints follow the Pods; the Service does not retain IPs of deleted Pods.
+      - kube-proxy handles Service traffic and never touches DNS.
+    explain: The kubernetes plugin sets a TTL on its answers and the cache plugin keeps them up to 30 seconds, so a change can take a short moment to show up. This is normal; wait and retry before suspecting a fault.
+
+  - id: p2
+    type: short
+    level: 3
+    shape: build
+    concept: dns-troubleshooting
+    read: Debugging DNS from inside a Pod
+    prompt: Show the details, including events and readiness probe results, of the CoreDNS Pods (label `k8s-app=kube-dns`) in `kube-system`. One command.
+    kind: kubectl
+    answer:
+      - kubectl describe pods -n kube-system -l k8s-app=kube-dns
+      - kubectl describe pod -n kube-system -l k8s-app=kube-dns
+    explain: '`describe` with a label selector prints every matching Pod, including `Readiness probe failed` events.'
+
+  - id: p3
+    type: order
+    level: 3
+    shape: order
+    concept: corefile-syntax
+    read: Changing the Corefile
+    prompt: A Corefile typo has left one new CoreDNS Pod in CrashLoopBackOff. Put the recovery steps in order.
+    steps:
+      - Read the logs of the crashing CoreDNS Pod
+      - Correct the Corefile in ConfigMap coredns
+      - Restart the coredns Deployment
+      - Wait for the rollout to complete
+      - Test a Service name from a client Pod
+    explain: The logs name the faulty line; after the fix a restart replaces the broken Pod, and only a lookup from a client proves the result.
+
+  - id: p4
+    type: multi
+    level: 3
+    shape: diagnose
+    concept: dns-symptoms
+    read: Debugging DNS from inside a Pod
+    prompt: |
+      A Pod gets a fast NXDOMAIN for `http://orders`. Which two explanations fit? (Choose two.)
+    options:
+      - Service orders lives in another namespace
+      - The Service was recreated under the name order
+      - Every CoreDNS Pod is unready and not serving
+      - An egress policy drops UDP port 53 to kube-system
+    answer: [0, 1]
+    notes:
+      - ''
+      - ''
+      - With no ready CoreDNS Pod, queries time out instead of answering.
+      - Dropped packets also lead to timeouts, not to an answer.
+    explain: |-
+      NXDOMAIN is an answer: the server was reached and the name is unknown. Timeouts point at reachability or at CoreDNS itself.
+
+  - id: p5
+    type: short
+    level: 3
+    shape: predict
+    concept: ndots
+    read: Search domains and ndots
+    prompt: |
+      A Pod in namespace `jobs` has this resolver file (the node contributed two search domains):
+      ```
+      search jobs.svc.cluster.local svc.cluster.local cluster.local lan home
+      nameserver 10.96.0.10
+      options ndots:5
+      ```
+      It looks up the external name `www.example.com`, which exists. For one record type, how many queries are sent in total until the answer arrives?
+    kind: number
+    answer:
+      - '6'
+    explain: Two dots is fewer than 5, so all five suffixes are tried first (five NXDOMAIN answers) and the sixth query, the name as typed, succeeds.
+
+  - id: p6
+    type: short
+    level: 3
+    shape: build
+    concept: query-server
+    read: Debugging DNS from inside a Pod
+    prompt: |
+      From Pod `t` in namespace `net`, ask the CoreDNS Pod with IP `10.244.1.5` directly for `orders.shop.svc.cluster.local`
+      with `nslookup`. One command.
+    kind: kubectl
+    answer:
+      - kubectl exec t -n net -- nslookup orders.shop.svc.cluster.local 10.244.1.5
+    explain: Querying one replica by its Pod IP tells you whether that replica answers correctly; the kube-dns ClusterIP would pick any replica.
+
+  - id: p7
+    type: mcq
+    level: 3
+    shape: fix
+    concept: hosts-plugin
+    read: Changing the Corefile
+    prompt: |
+      CoreDNS fails to start after this edit:
+      ```
+      hosts {
+         legacy-db.example.internal 192.0.2.50
+         fallthrough
+      }
+      ```
+      What is wrong?
+    options:
+      - The name comes before the IP; the IP must be first
+      - fallthrough must come before the entries
+      - hosts needs a zone argument in every block
+      - The name needs a trailing dot in the entry
+    answer: 0
+    notes:
+      - ''
+      - fallthrough comes after the entries, as in the usual form.
+      - The zone argument is optional.
+      - The trailing dot is not required in a hosts entry.
+    explain: |-
+      A hosts entry has the same order as /etc/hosts: the IP address, then one or more names.
+
+  - id: p8
+    type: free
+    level: 3
+    shape: explain
+    concept: lookup-flow
+    read: Names instead of IPs
+    prompt: |
+      A Pod in namespace `shop` runs `curl http://cart`. Explain how the name becomes a connection, naming the components involved.
+    points:
+      - The kubelet wrote resolv.conf at Pod start with the kube-dns ClusterIP as nameserver and a search list starting with shop.svc.cluster.local
+      - The resolver tries cart.shop.svc.cluster.local, sending the query to the kube-dns Service, which kube-proxy forwards to a CoreDNS Pod
+      - The kubernetes plugin answers from the API data with the ClusterIP of Service cart
+      - curl then connects to that ClusterIP, which kube-proxy rewrites to a ready backend Pod
+    explain: DNS only turns the name into the ClusterIP; the ClusterIP itself is handled by kube-proxy like any other Service traffic.
+
+  - id: p9
+    type: short
+    level: 3
+    shape: predict
+    concept: srv-records
+    read: Which names exist
+    prompt: |
+      Service `agent` in namespace `mon` has a port with `name: metrics`, `protocol: UDP`, `port: 8125`.
+      Give its SRV record name (cluster domain `cluster.local`).
+    kind: text
+    answer:
+      - _metrics._udp.agent.mon.svc.cluster.local
+      - _metrics._udp.agent.mon.svc.cluster.local.
+    explain: The protocol label follows the port's protocol, so a UDP port gives `_udp`, not `_tcp`.
+
+  - id: p10
+    type: mcq
+    level: 4
+    shape: predict
+    concept: resolv-conf
+    read: Search domains and ndots
+    prompt: |
+      A node's own resolver file contains `search lan.example`. A Pod with the default policy runs on it in namespace `team`.
+      Which search line does the Pod get?
+    options:
+      - search team.svc.cluster.local svc.cluster.local cluster.local lan.example
+      - search lan.example team.svc.cluster.local svc.cluster.local cluster.local
+      - search team.svc.cluster.local svc.cluster.local cluster.local
+      - search lan.example
+    answer: 0
+    notes:
+      - ''
+      - The cluster suffixes come first, the node's domains are appended.
+      - The kubelet keeps the node's search domains under ClusterFirst.
+      - That is what dnsPolicy Default would give, without the cluster suffixes.
+    explain: ClusterFirst builds the cluster search list first and appends the node's search domains at the end.
+
+  - id: p11
+    type: free
+    level: 4
+    shape: teach
+    concept: stub-zone
+    read: Changing the Corefile
+    prompt: |
+      A teammate must make everything under `partner.example` resolve through the partner's DNS server `10.30.0.2` for the whole cluster.
+      Teach them the change, how to make it live, and how to verify it.
+    points:
+      - Add a separate server block partner.example:53 with a forward line to 10.30.0.2 (and optionally errors and cache), outside the .:53 block
+      - Edit the coredns ConfigMap, key Corefile, in kube-system
+      - Restart the coredns Deployment and wait for the rollout (or wait for reload), and check the logs for parse errors
+      - Verify with nslookup of a name under partner.example from a client Pod, and check that a cluster name still resolves
+    explain: A more specific zone block takes those names away from the general block, so the rest of the cluster configuration stays unchanged.
+
+  - id: p12
+    type: short
+    level: 4
+    shape: diagnose
+    concept: kubelet-cluster-dns
+    read: Debugging DNS from inside a Pod
+    prompt: |
+      Pods on a rebuilt worker have this resolver file and cannot resolve any Service, although CoreDNS serves `cluster.local` correctly:
+      ```
+      search app.svc.corp.local svc.corp.local corp.local
+      nameserver 10.96.0.10
+      options ndots:5
+      ```
+      Which kubelet configuration field is wrong on that worker?
+    kind: text
+    answer:
+      - clusterDomain
+    explain: The search suffixes come from the kubelet's `clusterDomain`. It must equal the zone served by the kubernetes plugin (`cluster.local`).

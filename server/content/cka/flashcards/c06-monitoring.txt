@@ -1,0 +1,44 @@
+# Monitoring resource usage
+Which component serves the Metrics API behind `kubectl top`? :: metrics-server (Deployment in `kube-system`, APIService `v1beta1.metrics.k8s.io`)
+How often does metrics-server scrape the kubelets by default? :: Every 15 seconds; it keeps only the latest sample, no history
+Node usage of all nodes :: `kubectl top node`
+Pod usage in namespace shop :: `kubectl top pod -n shop`
+Pod usage in all namespaces :: `kubectl top pod -A` (adds a NAMESPACE column; the Pod name is column 2)
+Per-container usage of a Pod :: `kubectl top pod POD -n NS --containers` (columns POD, NAME, CPU, MEMORY)
+Heaviest CPU consumer first :: `kubectl top pod -n NS --sort-by=cpu` (descending)
+Heaviest memory consumer first :: `kubectl top pod -A --sort-by=memory`
+Which values does `top --sort-by` accept? :: Only `cpu` and `memory`
+Top Pods with a label :: `kubectl top pod -A -l tier=batch --sort-by=cpu`
+Write only the busiest Pod's name to a file :: `k top pod -n NS --sort-by=cpu --no-headers | awk 'NR==1{print $1}' > /opt/answers/x.txt`
+Pod name and namespace of the heaviest Pod, as one string :: `k top pod -A --sort-by=memory --no-headers | awk 'NR==1{print $1"/"$2}'`
+Why add `--no-headers` before piping? :: Without it the first line is the header (NAME, CPU...), not the heaviest Pod
+Awk column of the Pod name with `-A` :: `$2` (`$1` is the namespace)
+Awk column of the container name with `--containers` :: `$2` (`$1` is the Pod)
+What does `250m` mean? :: 250 millicores, a quarter of a CPU core
+What memory number does `top` show? :: The working set of the container, in Mi (not requests or limits)
+What is `CPU%` in `top node` relative to? :: The node's allocatable CPU, not the raw capacity
+Error: `Metrics not available for pod ... age: 9s` :: The Pod is too young to have a sample; wait 30 to 60 seconds
+Error: `Metrics API not available` :: The aggregated API or metrics-server is down: check APIService, Deployment, Pod, logs
+Check the Metrics API registration :: `k get apiservice v1beta1.metrics.k8s.io` (AVAILABLE must be True)
+metrics-server logs show x509 errors per node :: The kubelet serving certificate is not trusted; labs use `--kubelet-insecure-tls`
+Does a Completed Pod show up in `top`? :: No: only running containers have metrics
+Request versus limit versus usage :: Request: reserved by the scheduler. Limit: enforced ceiling. Usage: live value from `top`
+What happens above the CPU limit? :: The container is throttled (not killed)
+What happens above the memory limit? :: The container is OOMKilled (exit code 137)
+Do memory-backed emptyDir files count toward the memory limit? :: Yes, they are charged to the container that wrote them
+Capacity versus allocatable :: Capacity is the machine; allocatable is capacity minus kube-reserved, system-reserved and the eviction threshold
+What does the scheduler compare with allocatable? :: The sum of Pod requests, not live usage
+Where do you see node requests and limits as percentages? :: `kubectl describe node NODE`, block "Allocated resources"
+Allocatable CPU of node w1, one command :: `kubectl get node w1 -o jsonpath='{.status.allocatable.cpu}'`
+Table of node allocatable values :: `kubectl get node -o custom-columns=NAME:.metadata.name,CPU:.status.allocatable.cpu,MEM:.status.allocatable.memory`
+Can the Limits column in Allocated resources pass 100%? :: Yes, limits may be over-committed; requests may not
+Pod Pending but the node is idle (8% CPU) :: Requests fill allocatable; `FailedScheduling` says `Insufficient cpu` or memory
+Events of a namespace, sorted by time :: `kubectl events -n NS` or `kubectl get events -n NS --sort-by=.lastTimestamp`
+Only Warning events :: `kubectl events -n NS --types=Warning` or `kubectl get events --field-selector type=Warning`
+Events of one Pod :: `kubectl events -n NS --for pod/NAME` (or `describe pod`)
+Filter events by object and reason :: `kubectl get events --field-selector involvedObject.name=web-0,reason=BackOff`
+Default event lifetime :: About 1 hour, so read events soon
+Reason when the scheduler cannot place a Pod :: `FailedScheduling`
+What is Prometheus for, next to metrics-server? :: History, queries, alerts and application metrics; metrics-server gives only live CPU and memory
+Which components depend on metrics-server? :: `kubectl top` and the HorizontalPodAutoscaler (CPU and memory)
+Pod with no CPU request and an HPA at 50% :: HPA shows `<unknown>`: utilisation is a percentage of the request

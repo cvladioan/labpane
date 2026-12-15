@@ -1,0 +1,52 @@
+# Deployments, rolling updates and rollbacks
+What does a Deployment own directly? :: ReplicaSets, which in turn own the Pods
+Which label separates the ReplicaSets of one Deployment? :: `pod-template-hash`
+What creates a new ReplicaSet and revision? :: Any change under `spec.template`
+Does `kubectl scale` create a revision? :: No, it only resizes the current ReplicaSet
+Create deploy web, nginx:1.27-alpine, 3 replicas :: `kubectl create deployment web --image=nginx:1.27-alpine --replicas=3`
+Generate a Deployment manifest without creating it :: `kubectl create deployment web --image=nginx:1.27-alpine --dry-run=client -o yaml`
+Scale deploy web to 5 :: `kubectl scale deploy web --replicas=5`
+Which name does `create deployment` give the container? :: The image name without registry path or tag (nginx for nginx:1.27-alpine)
+Set the image of container nginx in deploy web :: `kubectl set image deploy/web nginx=nginx:1.28-alpine`
+Set the image of every container in a Deployment :: `kubectl set image deploy/web *=IMAGE`
+Wait for a rollout, give up after 60s :: `kubectl rollout status deploy/web --timeout=60s`
+What does `rollout status` return on failure? :: A non-zero exit code
+Default strategy type :: RollingUpdate
+The other strategy type and its cost :: Recreate: all old Pods stop first, so there is downtime
+Can Recreate have a rollingUpdate block? :: No, the API rejects it
+Default maxSurge and maxUnavailable :: Both 25%
+Rounding rule for the percentages :: maxSurge rounds up, maxUnavailable rounds down
+10 replicas, defaults: peak Pods and minimum available :: 13 and 8
+3 replicas, defaults: effective surge and unavailable :: Surge 1, unavailable 0
+Can maxSurge and maxUnavailable both be 0? :: No, the API refuses it
+Zero-downtime strategy that keeps full capacity :: `maxSurge: 1` with `maxUnavailable: 0`
+Strategy when there is no room for extra Pods :: `maxSurge: 0` with `maxUnavailable: 1`
+Patch the strategy to surge 1 and unavailable 0 :: `kubectl patch deploy web -p '{"spec":{"strategy":{"rollingUpdate":{"maxSurge":1,"maxUnavailable":0}}}}'`
+Field that delays a new Pod counting as available :: `minReadySeconds`
+Why do you want a readiness probe on a Deployment? :: A new Pod only counts as available when Ready, so bad versions do not replace good ones
+Show the revisions of deploy web :: `kubectl rollout history deploy/web`
+Show the template of revision 2 :: `kubectl rollout history deploy/web --revision=2`
+Roll back one revision :: `kubectl rollout undo deploy/web`
+Roll back to revision 2 :: `kubectl rollout undo deploy/web --to-revision=2`
+Which annotation fills CHANGE-CAUSE? :: `kubernetes.io/change-cause`
+Set the change cause after an update :: `kubectl annotate deploy/web kubernetes.io/change-cause="why"`
+Status of the `--record` flag :: Deprecated; use the change-cause annotation
+CHANGE-CAUSE shows `<none>`. Why? :: The annotation was never set
+After an undo to revision 2, what happens to the numbers? :: The old ReplicaSet gets a new highest number and revision 2 disappears from the list
+What does `rollout undo` restore? :: The Pod template only, not replicas or strategy
+Default revisionHistoryLimit :: 10 old ReplicaSets
+What does revisionHistoryLimit 0 do? :: Keeps no old ReplicaSets, so rollback is impossible
+Does a Deployment roll back by itself on failure? :: No, it stalls and keeps the old Pods serving
+Default progressDeadlineSeconds :: 600
+Condition when the deadline passes :: Progressing False, reason ProgressDeadlineExceeded
+Freeze a Deployment :: `kubectl rollout pause deploy/web`
+Release the stored edits :: `kubectl rollout resume deploy/web`
+Can you undo a paused Deployment? :: No, resume it first
+Does scaling work on a paused Deployment? :: Yes, only template-driven rollouts are held back
+Recycle all Pods without changing the image :: `kubectl rollout restart deploy/web`
+Which annotation does `rollout restart` write? :: `kubectl.kubernetes.io/restartedAt` in the Pod template
+READY 3/4, UP-TO-DATE 2 in `get deploy`. Meaning? :: 4 Pods exist, 3 are Ready, 2 run the newest template; rollout in progress
+New ReplicaSet has Pods but READY 0. What next? :: `kubectl describe pod` on the new Pod and read its events
+Which field of a Deployment cannot be changed after creation? :: `spec.selector`
+Where do you see strategy values in describe output? :: `RollingUpdateStrategy: 25% max unavailable, 25% max surge`
+Which command explains a field offline? :: `kubectl explain deploy.spec.strategy.rollingUpdate`

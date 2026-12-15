@@ -1,0 +1,47 @@
+# Pod connectivity and the network model
+The three rules of the Kubernetes network model :: Every Pod has its own IP; any Pod reaches any Pod without NAT; node agents reach all Pods on their node
+Does a Pod IP survive a Pod recreation? :: No. A new Pod gets a new IP, which is why Services exist
+Show Pod IPs and nodes of namespace `shop` :: `kubectl get pods -n shop -o wide`
+Which Node field holds its Pod slice? :: `spec.podCIDR`
+Print every node's Pod CIDR :: `kubectl get node -o custom-columns=NAME:.metadata.name,CIDR:.spec.podCIDR`
+Who cuts the cluster Pod CIDR into node slices? :: kube-controller-manager (needs `--allocate-node-cidrs=true` and `--cluster-cidr`)
+Default per-node mask size for IPv4 :: /24 (`--node-cidr-mask-size`)
+API server flag for the Service CIDR :: `--service-cluster-ip-range`
+Controller manager flag for the Pod CIDR :: `--cluster-cidr`
+Find both CIDR flags on a kubeadm control plane :: `grep -E 'service-cluster-ip-range|cluster-cidr' /etc/kubernetes/manifests/*.yaml`
+Same values in a ConfigMap :: `kubectl -n kube-system get cm kubeadm-config -o yaml` (`podSubnet`, `serviceSubnet`)
+Which address does the `kubernetes` Service take? :: The first usable address of the Service CIDR
+Can you ping a ClusterIP? :: No. It is only a rule match for the Service's ports; test with `wget -T 3 http://IP:PORT`
+Who does the wiring of a new Pod network? :: The CNI plugin, called by the container runtime with an ADD request
+What does the CNI plugin create for a Pod? :: A veth pair (one end `eth0` in the Pod, one on the node), an IP from IPAM and routes
+CNI config directory :: `/etc/cni/net.d`
+CNI binary directory :: `/opt/cni/bin`
+Which CNI file is used when several exist? :: The first in alphabetical order
+Node NotReady with "cni plugin not initialized" :: No CNI config on the node: check the CNI agent Pod there
+Find a Pod's host-side veth index :: `kubectl exec POD -- cat /sys/class/net/eth0/iflink`, then `ip -o link` on the node
+Routed versus overlay :: Routed forwards the unmodified Pod packet to the other node's IP; overlay wraps it in a node-to-node packet
+Typical route in a routed cluster :: `10.244.1.0/24 via 172.18.0.3 dev eth0`
+Which tool shows the per-node routes? :: `ip route` on the node
+Pod to Pod on a different node, in one line :: eth0, veth, node routing table, next hop = other node, other node routes to the veth, eth0 of the target
+Test Pod-to-Pod with a timeout :: `kubectl exec client -- wget -qO- -T 3 http://POD_IP`
+Same-node Pod calls work, cross-node fail :: Check routes in `ip route` and the CNI agent Pod on each node
+What does kube-proxy do? :: Programs node rules so that Service virtual IPs and NodePorts reach backend Pod IPs
+Does kube-proxy route Pod-to-Pod traffic? :: No. The node and the CNI plugin do
+Which kind runs kube-proxy? :: A DaemonSet in `kube-system`, one Pod per node, label `k8s-app=kube-proxy`
+kube-proxy modes :: iptables (default), nftables (GA since 1.33), ipvs (deprecated)
+iptables chains for a Service :: `KUBE-SERVICES` then `KUBE-SVC-*` (choose endpoint) then `KUBE-SEP-*` (DNAT)
+Where is kube-proxy configured? :: ConfigMap `kube-proxy` in `kube-system`, key `config.conf` (a KubeProxyConfiguration)
+Read the proxy mode :: `kubectl -n kube-system get cm kube-proxy -o jsonpath='{.data.config\.conf}'` and find `mode:`
+Apply a changed kube-proxy ConfigMap :: `kubectl -n kube-system rollout restart ds kube-proxy`
+kube-proxy crashes on one node :: Existing rules stay; new Services and endpoint changes do not reach that node
+New Service times out on one node, old ones work :: kube-proxy is not running or not syncing on that node
+`hostNetwork: true` :: Pod uses the node's network namespace; Pod IP = node IP; ports are node ports
+`hostPort: 8088` :: Node forwards its port 8088 to the container; the Pod keeps its own IP; one such Pod per node
+Two hostNetwork Pods on the same port :: Cannot share a node; the second stays Pending ("didn't have free ports")
+DNS for a hostNetwork Pod :: Set `dnsPolicy: ClusterFirstWithHostNet`
+Where does `hostNetwork` go in YAML? :: Under `spec` (Pod level), not inside a container
+Detect a hostNetwork Pod from output :: Its IP in `get pod -o wide` equals the node's IP
+Overlapping CIDRs :: Pod range, Service range and node network must be disjoint
+Nodes a /16 cluster CIDR holds with /24 slices :: 256
+Show the kube-proxy logs :: `kubectl -n kube-system logs ds/kube-proxy`
+Pin a test Pod to the control plane :: Set `nodeName: cka-control-plane` (skips the scheduler and the NoSchedule taint) or add a toleration

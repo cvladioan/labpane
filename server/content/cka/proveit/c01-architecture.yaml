@@ -1,0 +1,198 @@
+# Prove it: held-out items for c01-architecture. Never shown in practice, exams or flashcards.
+items:
+  - id: p1
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: kubelet-api-path
+    read: The components and their jobs
+    prompt: |
+      Pods on the worker show Running in `kubectl get pods`, but a colleague reports:
+      ```
+      $ kubectl logs web-6d7c9f5b8-kq2zn
+      Error from server: Get "https://172.18.0.3:10250/containerLogs/shop/web-6d7c9f5b8-kq2zn/nginx": dial tcp 172.18.0.3:10250: connect: connection refused
+      ```
+      What does this tell you?
+    options:
+      - The API server cannot reach the kubelet on that node
+      - The API server is down and kubectl used a cached answer
+      - The container runtime on the node deleted the container
+      - etcd rejected the read
+    answer: 0
+    notes:
+      - ''
+      - The error comes from the API server answering; it is up and reached the kubelet's port.
+      - A deleted container would give a different error from the kubelet, not a refused connection.
+      - etcd is not involved in streaming container logs.
+    explain: Logs and exec are streamed by the kubelet on port 10250. A refused connection there means the kubelet is not running or not listening, so check `systemctl status kubelet` on that node.
+
+  - id: p2
+    type: short
+    level: 3
+    shape: build
+    concept: inspect-components
+    read: Looking at a live cluster
+    prompt: Print the full YAML of the etcd mirror Pod `etcd-cka-control-plane` in namespace `kube-system` to read its command line flags. One command.
+    kind: kubectl
+    answer:
+      - kubectl get pod etcd-cka-control-plane -n kube-system -o yaml
+    explain: The mirror Pod carries the same spec as the manifest file, so the flags are visible through the API too.
+
+  - id: p3
+    type: order
+    level: 3
+    shape: order
+    concept: apply-path
+    read: From kubectl apply to a running container
+    prompt: An existing Deployment `web` is scaled with `kubectl scale deploy web --replicas=5` (from 3). Order what follows.
+    steps:
+      - The API server authenticates and authorizes the request and stores the new replica count
+      - The Deployment controller sees the change and resizes the current ReplicaSet
+      - The ReplicaSet controller creates two new Pods without a node
+      - The scheduler binds the two Pods to nodes
+      - The kubelets start the containers and report the Pods Ready
+    explain: Scaling needs no new ReplicaSet, but the rest of the chain is the same. Each step starts from a watch event produced by the step before.
+
+  - id: p4
+    type: mcq
+    level: 4
+    shape: predict
+    concept: request-path
+    read: From kubectl apply to a running container
+    prompt: A manifest sets `spec.replicas` to the string `"three"`. Where is the request rejected?
+    options:
+      - In the API server, during schema validation, before anything is stored
+      - By the Deployment controller when it reads the object
+      - By the kubelet when it tries to start the Pods
+      - By etcd, which refuses the wrong value type
+    answer: 0
+    notes:
+      - ''
+      - The controller never sees an object that failed validation.
+      - No Pods exist, since the Deployment was never stored.
+      - etcd stores opaque bytes; it knows nothing about Kubernetes types.
+    explain: The API server decodes and validates every object against its schema, so the error comes back to kubectl immediately.
+
+  - id: p5
+    type: multi
+    level: 3
+    shape: explain
+    concept: request-path
+    read: From kubectl apply to a running container
+    prompt: Which two statements about the API server request path are correct? (Choose two.)
+    options:
+      - Admission runs only after authentication and authorization succeeded
+      - Mutating admission runs before validating admission
+      - Validating admission may change the object it inspects
+      - Authorization runs before the request has an identity
+      - Every request is written to etcd, reads included
+    answer: [0, 1]
+    notes:
+      - ''
+      - ''
+      - Validating admission can only accept or reject; changing is the job of mutating admission.
+      - Authorization needs the identity that authentication established.
+      - Reads are served from etcd or its cache; only writes persist.
+    explain: Identity, permission, change, validate, store. The order guarantees that validation sees the final object.
+
+  - id: p6
+    type: short
+    level: 3
+    shape: recall
+    concept: kubeconfigs
+    read: Static Pods and the kubeadm file layout
+    prompt: On a kubeadm worker, which kubeconfig file does the kubelet use to reach the API server? Give the full path.
+    kind: text
+    answer:
+      - /etc/kubernetes/kubelet.conf
+    explain: kubeadm writes `kubelet.conf` at join time. Its client certificate is rotated under `/var/lib/kubelet/pki`.
+
+  - id: p7
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: scheduler-events
+    read: From kubectl apply to a running container
+    prompt: |
+      A new Pod stays Pending. The scheduler mirror Pod is Running with 0 restarts, and the Pod's events show:
+      ```
+      Warning  FailedScheduling  9s  default-scheduler  0/2 nodes are available: 2 node(s) didn't match Pod's node affinity/selector.
+      ```
+      Where is the problem?
+    options:
+      - In the Pod's own scheduling constraints
+      - In the scheduler, which needs a restart now
+      - In the kubelet of each of the nodes
+      - In etcd, which has lost track of nodes
+    answer: 0
+    notes:
+      - ''
+      - The scheduler worked and reported a precise reason; restarting it changes nothing.
+      - Kubelets are not asked until a node has been chosen.
+      - The nodes are listed in the message, so they are known to the cluster.
+    explain: 'A FailedScheduling event means the scheduler did its job. Read the message, because here a nodeSelector or affinity matches no node label.'
+
+  - id: p8
+    type: short
+    level: 3
+    shape: predict
+    concept: static-pods
+    read: Static Pods and the kubeadm file layout
+    prompt: A kubeadm cluster has 3 control plane nodes with stacked etcd. How many mirror Pods for the four control plane components exist in `kube-system`? Count the mirror Pods only.
+    kind: number
+    answer:
+      - '12'
+    explain: Each control plane node runs etcd, API server, scheduler and controller-manager as static Pods, so 3 x 4 = 12 mirror Pods.
+
+  - id: p9
+    type: free
+    level: 4
+    shape: explain
+    concept: apiserver-gateway
+    read: The components and their jobs
+    prompt: Explain why Kubernetes lets only the API server talk to etcd, and name two things that would be lost if the scheduler wrote to etcd directly.
+    points:
+      - A single gatekeeper means authentication, authorization and admission apply to every change.
+      - The API server validates objects against their schema, so etcd only ever holds valid data.
+      - It provides the watch mechanism and caching, so many components can follow changes cheaply.
+      - Auditing, RBAC and quotas would be bypassed, and etcd would need to be reachable from every component.
+
+  - id: p10
+    type: free
+    level: 4
+    shape: teach
+    concept: containercreating
+    read: Looking at a live cluster
+    prompt: Teach a colleague how to investigate a Pod that has been bound to a worker but stays in ContainerCreating. Name where you look first and which parts of the node are involved.
+    points:
+      - Start with `kubectl describe pod`; the events from the kubelet name the failing step such as sandbox, image pull or volume.
+      - The kubelet, the runtime and the CNI plugin each have a role; `journalctl -u kubelet` and `crictl` on the node show the details.
+      - A missing CNI configuration shows as a network-not-ready error and affects every Pod on that node.
+      - Check the node condition and compare with Pods on other nodes to decide whether it is the node or the Pod.
+
+  - id: p11
+    type: short
+    level: 3
+    shape: build
+    concept: component-logs
+    read: Looking at a live cluster
+    prompt: The API server container restarted. Print the log of the previous container of Pod `kube-apiserver-cka-control-plane` in namespace `kube-system`. One command.
+    kind: kubectl
+    answer:
+      - kubectl logs kube-apiserver-cka-control-plane -n kube-system --previous
+    explain: '`--previous` reads the log of the last terminated container, which holds the reason for the crash.'
+
+  - id: p12
+    type: match
+    level: 3
+    shape: compare
+    concept: tooling-layers
+    read: Do it fast
+    prompt: Match each tool to the layer it talks to.
+    pairs:
+      - ['`kubectl`', 'The API server over HTTPS']
+      - ['`crictl`', 'The container runtime over the CRI socket']
+      - ['`etcdctl`', 'etcd directly, with the etcd certificates']
+      - ['`journalctl -u kubelet`', 'The systemd journal of the node agent']
+      - ['`kubeadm certs check-expiration`', 'The certificate files under `/etc/kubernetes/pki`']
+    explain: Pick the lowest layer that still works. With the API server down only the last four help.

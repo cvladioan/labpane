@@ -1,0 +1,195 @@
+module: c03-etcd
+incidents:
+  - id: k-etcd-backup-dir-missing
+    title: Nightly etcd backup job fails on the new node image
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The nightly etcd backup (`/opt/scripts/etcd-nightly.sh` on the control plane node) has failed every night since the node image was rebuilt. The backup file `/opt/backup/nightly/etcd.db` is missing and the monitoring page is red.
+      Get a valid snapshot at `/opt/backup/nightly/etcd.db` now, and fix the script so that tomorrow's unattended run works too. Do not change etcd itself.
+    setup:
+      controlplane: |
+        mkdir -p /opt/scripts /opt/backup
+        rm -r /opt/backup/nightly 2>/dev/null || true
+        cat > /opt/scripts/etcd-nightly.sh <<'SCRIPT'
+        #!/bin/bash
+        ETCDCTL_API=3 etcdctl snapshot save /opt/backup/nightly/etcd.db \
+          --cacert=/etc/kubernetes/pki/etcd/ca.crt \
+          --cert=/etc/kubernetes/pki/etcd/server.crt \
+          --key=/etc/kubernetes/pki/etcd/server.key \
+          --endpoints=https://127.0.0.1:2379
+        SCRIPT
+        chmod +x /opt/scripts/etcd-nightly.sh
+    checks:
+      - node: controlplane
+        command: etcdutl snapshot status /opt/backup/nightly/etcd.db --write-out=json
+        expect: '"totalKey":[1-9][0-9]*'
+        label: a valid snapshot exists at /opt/backup/nightly/etcd.db
+      - node: controlplane
+        command: grep -c mkdir /opt/scripts/etcd-nightly.sh
+        expect: '^[1-9]'
+        label: the script creates its target directory
+      - node: controlplane
+        command: grep -c 'snapshot save' /opt/scripts/etcd-nightly.sh
+        expect: '^1$'
+        label: the script still takes the snapshot itself
+    hints:
+      - Run the script by hand and read the error.
+      - The error is about a file in the target directory, not about the connection.
+      - Add a mkdir -p for the directory before the snapshot save line, then run the script.
+    cause: The script writes into `/opt/backup/nightly`, which does not exist on the rebuilt node image. `etcdctl snapshot save` does not create directories, and it fails when it opens its temporary `.part` file.
+    find: |
+      Run `bash /opt/scripts/etcd-nightly.sh`. The error says `open /opt/backup/nightly/etcd.db.part: no such file or directory`. The certificates and endpoint are fine because the connection succeeded. Add `mkdir -p /opt/backup/nightly` before the save command and run the script again; confirm with `etcdutl snapshot status /opt/backup/nightly/etcd.db`.
+    solution:
+      controlplane:
+        - sed -i '2i mkdir -p /opt/backup/nightly' /opt/scripts/etcd-nightly.sh
+        - /opt/scripts/etcd-nightly.sh
+        - etcdutl snapshot status /opt/backup/nightly/etcd.db
+
+  - id: k-etcd-backup-wrong-ca
+    title: Pre-upgrade snapshot script cannot connect to etcd
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Before tomorrow's maintenance, the team lead wants a snapshot at `/opt/backup/preupgrade/etcd.db`. The helper script `/opt/scripts/etcd-preupgrade.sh` was written by a colleague who has left. It hangs for several seconds and then prints a timeout, although etcd is running and `kubectl` works.
+      Produce the snapshot with a working script. Do not touch the etcd manifest or any certificate.
+    setup:
+      controlplane: |
+        mkdir -p /opt/scripts /opt/backup/preupgrade
+        rm -f /opt/backup/preupgrade/etcd.db
+        cat > /opt/scripts/etcd-preupgrade.sh <<'SCRIPT'
+        #!/bin/bash
+        ETCDCTL_API=3 etcdctl snapshot save /opt/backup/preupgrade/etcd.db \
+          --cacert=/etc/kubernetes/pki/ca.crt \
+          --cert=/etc/kubernetes/pki/etcd/server.crt \
+          --key=/etc/kubernetes/pki/etcd/server.key \
+          --endpoints=https://127.0.0.1:2379
+        SCRIPT
+        chmod +x /opt/scripts/etcd-preupgrade.sh
+    checks:
+      - node: controlplane
+        command: etcdutl snapshot status /opt/backup/preupgrade/etcd.db --write-out=json
+        expect: '"totalKey":[1-9][0-9]*'
+        label: a valid snapshot exists
+      - node: controlplane
+        command: grep -c 'pki/ca.crt' /opt/scripts/etcd-preupgrade.sh
+        expect: '^0$'
+        label: the script no longer uses the Kubernetes CA
+      - node: controlplane
+        command: grep -c 'snapshot save' /opt/scripts/etcd-preupgrade.sh
+        expect: '^1$'
+        label: the script still saves the snapshot
+    hints:
+      - Run the script and read the first warning line, not only the last one.
+      - The warning mentions a certificate authority.
+      - Compare the --cacert value with the --trusted-ca-file in the etcd manifest.
+    cause: The script verifies etcd with the Kubernetes cluster CA (`/etc/kubernetes/pki/ca.crt`). etcd's certificates are signed by its own CA at `/etc/kubernetes/pki/etcd/ca.crt`, so the TLS handshake fails and etcdctl reports a deadline error.
+    find: |
+      Run the script and read the warning: `x509: certificate signed by unknown authority`. Then `grep -E 'trusted-ca|cert-file|key-file' /etc/kubernetes/manifests/etcd.yaml` shows the CA etcd trusts. Replace the `--cacert` value in the script and run it again.
+    solution:
+      controlplane:
+        - sed -i 's#--cacert=/etc/kubernetes/pki/ca.crt#--cacert=/etc/kubernetes/pki/etcd/ca.crt#' /opt/scripts/etcd-preupgrade.sh
+        - /opt/scripts/etcd-preupgrade.sh
+        - etcdutl snapshot status /opt/backup/preupgrade/etcd.db
+
+  - id: k-etcd-backup-wrong-port
+    title: Weekly etcd snapshot job reports connection refused
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The weekly etcd snapshot job (`/opt/scripts/etcd-weekly.sh`) was copied from another cluster last week and has never produced a file in `/opt/backup/weekly/`. The job log only says `connection refused`.
+      Make the script work and leave a valid snapshot at `/opt/backup/weekly/etcd.db`. Do not change etcd or its certificates.
+    setup:
+      controlplane: |
+        mkdir -p /opt/scripts /opt/backup/weekly
+        rm -f /opt/backup/weekly/etcd.db
+        cat > /opt/scripts/etcd-weekly.sh <<'SCRIPT'
+        #!/bin/bash
+        ETCDCTL_API=3 etcdctl snapshot save /opt/backup/weekly/etcd.db \
+          --cacert=/etc/kubernetes/pki/etcd/ca.crt \
+          --cert=/etc/kubernetes/pki/etcd/server.crt \
+          --key=/etc/kubernetes/pki/etcd/server.key \
+          --endpoints=https://127.0.0.1:2397
+        SCRIPT
+        chmod +x /opt/scripts/etcd-weekly.sh
+    checks:
+      - node: controlplane
+        command: etcdutl snapshot status /opt/backup/weekly/etcd.db --write-out=json
+        expect: '"totalKey":[1-9][0-9]*'
+        label: a valid snapshot exists
+      - node: controlplane
+        command: grep -c '2397' /opt/scripts/etcd-weekly.sh
+        expect: '^0$'
+        label: the wrong port is gone from the script
+      - node: controlplane
+        command: grep -c 'snapshot save' /opt/scripts/etcd-weekly.sh
+        expect: '^1$'
+        label: the script still saves the snapshot
+    hints:
+      - Connection refused means nothing listens on that address, which is not a certificate problem.
+      - Compare the port in the script with the one etcd listens on for clients.
+      - grep listen-client-urls /etc/kubernetes/manifests/etcd.yaml shows it.
+    cause: The script's `--endpoints` uses port 2397, a typo or leftover from another cluster. etcd listens for clients on 2379, so the connection is refused before any TLS happens.
+    find: |
+      Run the script: `dial tcp 127.0.0.1:2397: connect: connection refused`. Compare with `grep listen-client-urls /etc/kubernetes/manifests/etcd.yaml`, which lists port 2379. Change the endpoint in the script and run it again.
+    solution:
+      controlplane:
+        - sed -i 's#127.0.0.1:2397#127.0.0.1:2379#' /opt/scripts/etcd-weekly.sh
+        - /opt/scripts/etcd-weekly.sh
+        - etcdutl snapshot status /opt/backup/weekly/etcd.db
+
+  - id: k-etcd-pod-and-apiserver-broken
+    title: Control plane dead after the certificate maintenance window
+    level: hard
+    minutes: 30
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      After last night's certificate maintenance window `kubectl` on the control plane node answers "connection refused" and has done so for hours. Nobody remembers exactly which files were edited.
+      Bring the control plane back. The data in etcd (for example the ConfigMap `ticket` in namespace `etcdinc-ledger`) must be intact, so do not re-initialise etcd or move its data directory.
+    setup:
+      controlplane: |
+        fresh_ns etcdinc-ledger
+        k -n etcdinc-ledger create configmap ticket --from-literal=id=t-7314
+        sed -i 's#--trusted-ca-file=/etc/kubernetes/pki/etcd/ca.crt#--trusted-ca-file=/etc/kubernetes/pki/etcd/ca.crtt#' /etc/kubernetes/manifests/etcd.yaml
+        sed -i 's#--etcd-servers=https://127.0.0.1:2379#--etcd-servers=https://127.0.0.1:2389#' /etc/kubernetes/manifests/kube-apiserver.yaml
+        sleep 5
+    checks:
+      - node: controlplane
+        command: grep -c 'ca.crtt' /etc/kubernetes/manifests/etcd.yaml
+        expect: '^0$'
+        label: the etcd manifest has no bad CA path
+      - node: controlplane
+        command: etcdctl endpoint health --endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/healthcheck-client.crt --key=/etc/kubernetes/pki/etcd/healthcheck-client.key
+        expect: 'is healthy'
+        label: etcd is healthy
+      - node: controlplane
+        command: kubectl get node cka-control-plane -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'
+        expect: '^True$'
+        label: the API server answers and the control plane node is Ready
+      - node: controlplane
+        command: kubectl -n etcdinc-ledger get configmap ticket -o jsonpath={.data.id}
+        expect: '^t-7314$'
+        label: the data in etcd is intact
+      - node: controlplane
+        command: "grep -c '^ *path: /var/lib/etcd$' /etc/kubernetes/manifests/etcd.yaml"
+        expect: '^1$'
+        label: etcd still uses its original data directory
+    hints:
+      - kubectl cannot help yet. crictl ps -a on the node shows which control plane containers are running or exited.
+      - Read the log of the exited etcd container with crictl logs; fix what it names, then look at the API server again.
+      - After etcd is healthy the API server may still fail; compare its --etcd-servers value with etcd's --listen-client-urls.
+    cause: Two separate typos in static Pod manifests. etcd's `--trusted-ca-file` points to a CA file that does not exist (`ca.crtt`), so etcd exits at start. The API server's `--etcd-servers` uses port 2389 instead of 2379, so it would still be refused after etcd is fixed.
+    find: |
+      `crictl ps -a` shows etcd Exited and kube-apiserver restarting. `crictl logs <etcd-id>` ends with `open /etc/kubernetes/pki/etcd/ca.crtt: no such file or directory`. Fix the flag in `/etc/kubernetes/manifests/etcd.yaml`; the kubelet recreates etcd. Check `etcdctl endpoint health`. If kubectl is still down, `crictl logs` for kube-apiserver shows it dialing 127.0.0.1:2389; correct `--etcd-servers` in `/etc/kubernetes/manifests/kube-apiserver.yaml` to port 2379 and wait.
+    solution:
+      controlplane:
+        - sed -i 's#ca.crtt#ca.crt#' /etc/kubernetes/manifests/etcd.yaml
+        - sed -i 's#--etcd-servers=https://127.0.0.1:2389#--etcd-servers=https://127.0.0.1:2379#' /etc/kubernetes/manifests/kube-apiserver.yaml
+        - wait_for 300 kubectl -n etcdinc-ledger get configmap ticket

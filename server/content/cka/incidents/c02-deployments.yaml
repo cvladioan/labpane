@@ -1,0 +1,244 @@
+module: c02-deployments
+incidents:
+  - id: k-deploy-probe-404
+    title: New portal release never goes live
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Release 2 of the `portal` Deployment in namespace `web` was pushed an hour ago. Users still see the old
+      version, and the release dashboard shows the rollout as "in progress" forever. Nothing is down. Make the
+      Deployment healthy with all 3 replicas Ready and up to date. Do not delete or recreate the Deployment.
+    setup:
+      controlplane: |
+        fresh_ns web
+        k apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: portal
+          namespace: web
+          annotations:
+            labpane/original: "yes"
+        spec:
+          replicas: 3
+          selector:
+            matchLabels:
+              app: portal
+          template:
+            metadata:
+              labels:
+                app: portal
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+                readinessProbe:
+                  httpGet:
+                    path: /
+                    port: 80
+                  periodSeconds: 3
+        YAML
+        wait_rollout web deploy/portal
+        k -n web patch deploy portal --type=json -p '[{"op":"replace","path":"/spec/template/spec/containers/0/readinessProbe/httpGet/path","value":"/ready"},{"op":"replace","path":"/spec/template/spec/containers/0/image","value":"nginx:1.28-alpine"}]'
+        wait_for 40 k -n web get rs -o name
+    checks:
+      - node: controlplane
+        command: kubectl -n web get deploy portal -o jsonpath='{.status.readyReplicas} {.status.updatedReplicas} {.status.replicas}'
+        expect: '^3 3 3$'
+        label: 3 Pods Ready, updated and no leftovers
+      - node: controlplane
+        command: kubectl -n web get deploy portal -o jsonpath={.spec.template.spec.containers[0].readinessProbe.httpGet.path}
+        expect: '^/$'
+        label: the probe path serves a 200 again
+      - node: controlplane
+        command: kubectl -n web get deploy portal -o jsonpath='{.metadata.annotations.labpane/original}'
+        expect: '^yes$'
+        label: the original Deployment still exists
+    hints:
+      - Compare the ReplicaSets and look at the events of the Pod that is not Ready.
+      - The readiness probe fails with an HTTP status code. Check what path the previous revision used.
+      - Either restore the previous revision or correct the probe path in the template.
+    cause: The release changed the readiness probe path to `/ready`, which nginx answers with 404. The new Pod never becomes Ready, so the rollout stalls while old Pods keep serving.
+    find: '`kubectl -n web rollout status deploy/portal`, `kubectl -n web get rs`, then `kubectl -n web describe pod` on the new Pod shows the readiness probe returning 404. `rollout history --revision=1` and `--revision=2` show the path change.'
+    solution:
+      controlplane:
+        - k -n web rollout undo deploy/portal
+        - k -n web rollout status deploy/portal --timeout=120s
+
+  - id: k-deploy-forgotten-pause
+    title: Ledger image bump is not rolling out
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Someone changed the `ledger` Deployment in namespace `fin` to `nginx:1.28-alpine` this morning and
+      the change shows in the manifest, but every Pod still runs the old image and no rollout has started.
+      Get the new image running on all 3 replicas. Keep the existing Deployment object.
+    setup:
+      controlplane: |
+        fresh_ns fin
+        k -n fin create deployment ledger --image=nginx:1.27-alpine --replicas=3
+        wait_rollout fin deploy/ledger
+        k -n fin annotate deploy/ledger labpane/original=yes
+        k -n fin rollout pause deploy/ledger
+        k -n fin set image deploy/ledger nginx=nginx:1.28-alpine
+    checks:
+      - node: controlplane
+        command: kubectl -n fin get deploy ledger -o jsonpath='{.status.updatedReplicas} {.status.readyReplicas}'
+        expect: '^3 3$'
+        label: all 3 Pods are on the new template and Ready
+      - node: controlplane
+        command: kubectl -n fin get deploy ledger -o jsonpath='{.spec.paused}'
+        expect: '^(false)?$'
+        label: the Deployment is not paused
+      - node: controlplane
+        command: kubectl -n fin get deploy ledger -o jsonpath='{.spec.template.spec.containers[0].image} {.metadata.annotations.labpane/original}'
+        expect: '^nginx:1\.28-alpine yes$'
+        label: new image on the original object
+    hints:
+      - Look at the Conditions of `kubectl describe deploy ledger`.
+      - The Progressing condition has a reason that names the problem.
+      - There is a rollout subcommand that undoes the pause.
+    cause: The Deployment was paused with `kubectl rollout pause`. The image edit was stored in the template but a paused Deployment creates no new ReplicaSet.
+    find: '`kubectl -n fin describe deploy ledger` shows Progressing Unknown with reason DeploymentPaused; `kubectl -n fin get deploy ledger -o jsonpath={.spec.paused}` prints true.'
+    solution:
+      controlplane:
+        - k -n fin rollout resume deploy/ledger
+        - k -n fin rollout status deploy/ledger --timeout=120s
+
+  - id: k-deploy-quota-blocks-surge
+    title: Orders update hangs with no new Pods
+    level: hard
+    minutes: 25
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The `orders` Deployment in namespace `ops` was updated to `nginx:1.28-alpine` a few minutes ago, but the rollout
+      is stuck and no new Pod exists at all. The platform team says the namespace Pod limit is intentional and
+      must stay as it is. Finish the update so that all 3 replicas run `nginx:1.28-alpine` and are Ready, without
+      touching the quota.
+    setup:
+      controlplane: |
+        fresh_ns ops
+        k -n ops create quota pod-cap --hard=pods=3
+        k -n ops create deployment orders --image=nginx:1.27-alpine --replicas=3
+        wait_rollout ops deploy/orders
+        k -n ops set image deploy/orders nginx=nginx:1.28-alpine
+        wait_for 30 k -n ops get rs -o name
+    checks:
+      - node: controlplane
+        command: kubectl -n ops get deploy orders -o jsonpath='{.spec.template.spec.containers[0].image} {.status.readyReplicas} {.status.updatedReplicas}'
+        expect: '^nginx:1\.28-alpine 3 3$'
+        label: 3 Ready Pods on nginx:1.28-alpine
+      - node: controlplane
+        command: kubectl -n ops get resourcequota pod-cap -o jsonpath={.spec.hard.pods}
+        expect: '^3$'
+        label: the quota is unchanged
+    hints:
+      - Describe the newest ReplicaSet and read its events.
+      - The default strategy wants a fourth Pod while the quota allows three.
+      - Change the strategy so an old Pod goes away before its replacement is created.
+    cause: With 3 replicas the default strategy surges by 1 and forbids unavailability, so the new ReplicaSet needs a fourth Pod. The quota of 3 Pods rejects it, which deadlocks the rollout.
+    find: '`kubectl -n ops get rs`, then `kubectl -n ops describe rs <new>` shows FailedCreate with "exceeded quota: pod-cap". `kubectl -n ops describe deploy orders` shows the 25% surge settings.'
+    solution:
+      controlplane:
+        - k -n ops patch deploy orders -p '{"spec":{"strategy":{"rollingUpdate":{"maxSurge":0,"maxUnavailable":1}}}}'
+        - k -n ops rollout status deploy/orders --timeout=120s
+
+  - id: k-deploy-immutable-selector
+    title: Gallery relabel cannot be applied
+    level: medium
+    minutes: 20
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The media team prepared `/opt/answers/gallery-v2.yaml` (Deployment `gallery`, namespace `media`) that switches
+      the app to the `tier: front` label scheme. `kubectl apply -f` fails with an error and the live Deployment still
+      uses the old labels. A short interruption is acceptable. Get the Deployment from that file running with
+      both replicas Ready.
+    setup:
+      controlplane: |
+        mkdir -p /opt/answers
+        fresh_ns media
+        k -n media create deployment gallery --image=nginx:1.27-alpine --replicas=2
+        wait_rollout media deploy/gallery
+        cat > /opt/answers/gallery-v2.yaml <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: gallery
+          namespace: media
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              tier: front
+          template:
+            metadata:
+              labels:
+                tier: front
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+        YAML
+    checks:
+      - node: controlplane
+        command: kubectl -n media get deploy gallery -o jsonpath='{.spec.selector.matchLabels.tier} {.status.readyReplicas}'
+        expect: '^front 2$'
+        label: gallery uses the tier=front selector with 2 Pods Ready
+      - node: controlplane
+        command: kubectl -n media get pods -l tier=front -o jsonpath={.items[*].status.phase}
+        expect: '^Running Running$'
+        label: both Pods carry the new label and run
+    hints:
+      - Read the exact error text from `kubectl apply`.
+      - A Deployment selector is immutable once created.
+      - The object has to be replaced rather than patched.
+    cause: The `apps/v1` Deployment selector is immutable. The file changes it, so the update is rejected as "field is immutable".
+    find: '`kubectl apply -f /opt/answers/gallery-v2.yaml` prints `spec.selector ... field is immutable`; `kubectl -n media get deploy gallery -o yaml` shows the old `app: gallery` selector.'
+    solution:
+      controlplane:
+        - k delete -f /opt/answers/gallery-v2.yaml
+        - k apply -f /opt/answers/gallery-v2.yaml
+        - k -n media rollout status deploy/gallery --timeout=120s
+
+  - id: k-deploy-recreate-outage
+    title: Every gateway release causes a brief outage
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Each time the `gateway` Deployment in namespace `pay` is released, customers get errors for about 20 seconds.
+      The team wants future releases to keep all 3 replicas serving at every moment and to start at most
+      one extra Pod. Change the Deployment so that is true. Do not start a rollout yourself and keep the
+      existing object.
+    setup:
+      controlplane: |
+        fresh_ns pay
+        k -n pay create deployment gateway --image=nginx:1.27-alpine --replicas=3
+        wait_rollout pay deploy/gateway
+        k -n pay annotate deploy/gateway labpane/original=yes
+        k -n pay patch deploy gateway -p '{"spec":{"strategy":{"type":"Recreate","rollingUpdate":null}}}'
+    checks:
+      - node: controlplane
+        command: kubectl -n pay get deploy gateway -o jsonpath='{.spec.strategy.type} {.spec.strategy.rollingUpdate.maxUnavailable} {.spec.strategy.rollingUpdate.maxSurge}'
+        expect: '^RollingUpdate (0|0%) (1|[1-9]0?%)$'
+        label: RollingUpdate with no unavailability and a small surge
+      - node: controlplane
+        command: kubectl -n pay get deploy gateway -o jsonpath='{.metadata.annotations.labpane/original} {.status.readyReplicas}'
+        expect: '^yes 3$'
+        label: original Deployment, 3 Pods Ready
+    hints:
+      - Look at `spec.strategy` on the Deployment.
+      - The strategy type stops all old Pods before starting new ones.
+      - Switch the type and set the two rollingUpdate values in one patch.
+    cause: 'The Deployment uses `strategy.type: Recreate`, which stops every old Pod before any new Pod starts.'
+    find: '`kubectl -n pay describe deploy gateway` shows `StrategyType: Recreate`; the events during a release show the old ReplicaSet scaled to 0 before the new one scales up.'
+    solution:
+      controlplane:
+        - k -n pay patch deploy gateway -p '{"spec":{"strategy":{"type":"RollingUpdate","rollingUpdate":{"maxSurge":1,"maxUnavailable":0}}}}'

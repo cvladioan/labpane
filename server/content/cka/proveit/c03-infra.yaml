@@ -1,0 +1,235 @@
+# Prove it: held-out items for c03-infra. Never shown in practice, exams or flashcards.
+items:
+  - id: p1
+    type: short
+    level: 3
+    shape: diagnose
+    concept: br-netfilter
+    read: Kernel modules and sysctls
+    prompt: |
+      After a reboot, `sysctl --system` prints the first line below for a node where it worked before the reboot. Which exact command do you add to the boot configuration so it never recurs? Give the name of the directory that must hold the file.
+
+      ```
+      sysctl: cannot stat /proc/sys/net/bridge/bridge-nf-call-ip6tables: No such file or directory
+      ```
+    kind: text
+    answer:
+      - /etc/modules-load.d
+      - /etc/modules-load.d/
+    explain: The module `br_netfilter` was loaded by hand last time. A file in `/etc/modules-load.d/` loads it before the sysctls are applied.
+
+  - id: p2
+    type: mcq
+    level: 4
+    shape: predict
+    concept: swap-options
+    read: Swap, node identity and the cgroup driver
+    prompt: |
+      Node `edge1` has this kubelet configuration and an active swap file. What happens when the kubelet starts?
+
+      ```yaml
+      apiVersion: kubelet.config.k8s.io/v1beta1
+      kind: KubeletConfiguration
+      failSwapOn: false
+      memorySwap:
+        swapBehavior: NoSwap
+      ```
+    options:
+      - The kubelet starts, and workloads are not given swap
+      - The kubelet refuses to start because swap exists
+      - The kubelet starts and every Pod can use all the swap
+      - The kubelet starts but marks the node NotReady
+    answer: 0
+    notes:
+      - ''
+      - That would be the case with failSwapOn set to true.
+      - NoSwap keeps workloads off swap even though the node has some.
+      - Swap alone does not make a node NotReady.
+    explain: '`failSwapOn: false` lets the kubelet start, and `NoSwap` keeps Pods from using the swap.'
+
+  - id: p3
+    type: short
+    level: 3
+    shape: fix
+    concept: systemd-cgroup
+    read: Installing and configuring containerd
+    prompt: |
+      A teammate regenerated containerd's configuration from the default and restarted it. Pods now fail with cgroup path errors although nothing else changed. This is what you find; write the replacement for the line that is wrong.
+
+      ```
+      $ grep cgroupDriver /var/lib/kubelet/config.yaml
+      cgroupDriver: systemd
+      $ grep -n SystemdCgroup /etc/containerd/config.toml
+      98:            SystemdCgroup = false
+      ```
+    kind: text
+    answer:
+      - SystemdCgroup = true
+    explain: The generated default is `false`. Regenerating the file undid the earlier change, so set it again and restart containerd.
+
+  - id: p4
+    type: order
+    level: 3
+    shape: order
+    concept: containerd-install
+    read: Installing and configuring containerd
+    prompt: Order the steps for bringing up a node's runtime so the kubelet can start containers afterwards.
+    steps:
+      - Install containerd and runc
+      - Put the CNI plugin binaries into /opt/cni/bin
+      - Generate config.toml and set SystemdCgroup = true
+      - Run systemctl enable --now containerd
+      - Check systemctl is-active containerd and crictl ps
+    explain: The runtime needs its parts and its final configuration before it starts, then you confirm both the service and the CRI endpoint.
+
+  - id: p5
+    type: short
+    level: 4
+    shape: diagnose
+    concept: crictl-endpoint
+    read: crictl and the runtime endpoint
+    prompt: |
+      On a node that ran cri-dockerd before it was rebuilt with containerd, this fails while the kubelet runs fine:
+
+      ```
+      $ crictl pods
+      E0508 17:40:02.553 "Connect" err="... dial unix /var/run/cri-dockerd.sock: connect: no such file or directory"
+      $ systemctl is-active containerd kubelet
+      active
+      active
+      ```
+
+      Which value should the two endpoint lines of `/etc/crictl.yaml` have?
+    kind: text
+    answer:
+      - unix:///run/containerd/containerd.sock
+      - unix:///var/run/containerd/containerd.sock
+    explain: The leftover file still points at the old runtime's socket. Only crictl is affected, not the kubelet.
+
+  - id: p6
+    type: multi
+    level: 3
+    shape: diagnose
+    concept: ports
+    read: Ports and firewalls
+    prompt: |
+      A new control plane node joins, but two things fail afterwards: `kubectl logs` for Pods on it hangs, and the new etcd member cannot form a quorum with the first. The firewall on the new node allows only 22, 6443, 2379 and 10259. Which two ports must be added? (Choose two.)
+    options:
+      - 10250
+      - 2380
+      - 30000
+      - 10256
+    answer: [0, 1]
+    notes:
+      - ''
+      - ''
+      - Only the NodePort range as a whole is relevant, and it is irrelevant for these symptoms.
+      - kube-proxy health is a worker-node concern and not tied to either symptom.
+    explain: Logs go through the kubelet on 10250; etcd peers talk on 2380.
+
+  - id: p7
+    type: short
+    level: 4
+    shape: fix
+    concept: apt-install
+    read: Packages and the apt repository
+    prompt: |
+      This source line exists but `apt-get update` says the repository has no Release file for the 1.37 packages. What exact text is wrong, and what should it be? Write the corrected version label of the path segment after `stable:/`.
+
+      ```
+      deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v1.36/deb/ /
+      ```
+    kind: text
+    answer:
+      - v1.37
+    explain: Each minor version has its own repository path. To get 1.37 packages, the path must contain `v1.37`.
+
+  - id: p8
+    type: multi
+    level: 4
+    shape: justify
+    concept: runtime-choice
+    read: 'Runtimes: containerd and cri-dockerd'
+    prompt: |
+      A node must run `docker ps` for a legacy monitoring agent and also be a Kubernetes worker. Which two statements are correct? (Choose two.)
+    options:
+      - The kubelet needs cri-dockerd to reach Docker Engine
+      - kubeadm join should receive the cri-dockerd socket
+      - Installing containerd is not possible next to Docker
+      - The kubelet can use Docker Engine directly through dockershim
+    answer: [0, 1]
+    notes:
+      - ''
+      - ''
+      - Both can be installed; kubeadm then needs to be told which to use.
+      - Dockershim no longer exists in the kubelet.
+    explain: Keeping Docker on the node requires cri-dockerd for the kubelet; pass its socket to kubeadm.
+
+  - id: p9
+    type: free
+    level: 3
+    shape: explain
+    concept: node-prep
+    read: The node checklist
+    prompt: A cluster admin skips node preparation and runs `kubeadm init` on a fresh server. Explain which preflight failures you expect and what you would change for each.
+    points:
+      - ip_forward is 0, so preflight fails; set net.ipv4.ip_forward to 1 and persist it in /etc/sysctl.d
+      - swap is on, so the kubelet will refuse to start; swapoff -a and remove the fstab entry
+      - no container runtime or no usable CRI socket; install containerd and enable it, or pass --cri-socket
+      - modules and bridge sysctls are missing; load overlay and br_netfilter now and at boot
+    explain: kubeadm checks the basics before changing anything, so each failure points at one item on the node checklist.
+
+  - id: p10
+    type: free
+    level: 4
+    shape: teach
+    concept: crictl-endpoint
+    read: crictl and the runtime endpoint
+    prompt: Teach a junior engineer how to decide whether the container runtime is down or only the client is misconfigured, using three or four commands.
+    points:
+      - systemctl is-active containerd tells whether the runtime service is up
+      - crictl ps fails with a connection error when the endpoint is wrong; check /etc/crictl.yaml
+      - crictl --runtime-endpoint with the real socket proves the runtime is reachable without editing the file
+      - journalctl -u containerd shows startup errors such as a TOML parse failure
+    explain: Separating runtime health from client configuration avoids restarting a healthy daemon.
+
+  - id: p11
+    type: short
+    level: 3
+    shape: predict
+    concept: node-identity
+    read: Swap, node identity and the cgroup driver
+    prompt: |
+      Two nodes are compared before joining. Which value is the problem? Answer with the name of the file the second value came from.
+
+      ```
+      $ ssh n1 'hostname; ip -o link show eth0 | grep -o "link/ether [^ ]*"; cat /sys/class/dmi/id/product_uuid'
+      n1
+      link/ether 52:54:00:1a:2b:3c
+      4C4C4544-0042-5710-8051-C4C04F4D3532
+      $ ssh n2 'hostname; ip -o link show eth0 | grep -o "link/ether [^ ]*"; cat /sys/class/dmi/id/product_uuid'
+      n2
+      link/ether 52:54:00:9d:8e:7f
+      4C4C4544-0042-5710-8051-C4C04F4D3532
+      ```
+    kind: text
+    answer:
+      - /sys/class/dmi/id/product_uuid
+      - product_uuid
+    explain: The hostnames and MACs differ, but the identical product_uuid breaks the uniqueness requirement.
+
+  - id: p12
+    type: short
+    level: 4
+    shape: diagnose
+    concept: containerd-logs
+    read: Installing and configuring containerd
+    prompt: |
+      A node reports NotReady. On it, `systemctl is-active containerd` prints `inactive`, and the earlier failed start was fixed. Which single `systemctl` verb with the unit name starts it now? Write the full command.
+    kind: text
+    answer:
+      - systemctl start containerd
+      - sudo systemctl start containerd
+      - systemctl restart containerd
+      - sudo systemctl restart containerd
+    explain: Starting (or restarting) the unit brings the CRI socket back so the kubelet can report Ready again.

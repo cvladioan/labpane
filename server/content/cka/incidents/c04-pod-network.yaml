@@ -1,0 +1,219 @@
+module: c04-pod-network
+incidents:
+  - id: k-net-hostnet-port-clash
+    title: Second relay replica will not schedule
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The `relay` Deployment in namespace `net-relay` was scaled from 1 to 2 replicas yesterday, but only one Pod ever became Ready; the other one is Pending. There is a single worker node and nobody touched the nodes.
+      Get both replicas Ready. Keep the Deployment at 2 replicas and do not recreate it.
+    setup:
+      controlplane: |
+        fresh_ns net-relay
+        k -n net-relay apply -f - <<EOF
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: relay
+          annotations:
+            ticket: t-7410
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: relay
+          template:
+            metadata:
+              labels:
+                app: relay
+            spec:
+              hostNetwork: true
+              containers:
+              - name: relay
+                image: busybox:1.37
+                command: ["httpd", "-f", "-p", "8123"]
+                ports:
+                - containerPort: 8123
+        EOF
+        wait_for 90 bash -c '[ "$(kubectl -n net-relay get deploy relay -o jsonpath={.status.readyReplicas})" = "1" ]'
+    checks:
+      - node: controlplane
+        command: kubectl -n net-relay get deploy relay -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both replicas are Ready
+      - node: controlplane
+        command: kubectl -n net-relay get deploy relay -o jsonpath={.spec.replicas}
+        expect: '^2$'
+        label: the Deployment still asks for 2 replicas
+      - node: controlplane
+        command: kubectl -n net-relay get deploy relay -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-7410$'
+        label: the original Deployment was kept
+    hints:
+      - kubectl describe pod on the Pending Pod gives the scheduler's reason.
+      - The event talks about free ports. Look at how the Pod template gets its network.
+      - A hostNetwork Pod uses the node's ports, so two replicas with the same port cannot share one node.
+    cause: The Pod template sets hostNetwork true and declares container port 8123. Both replicas would bind port 8123 on the node, and only one worker is schedulable (the control plane is tainted), so the scheduler leaves the second Pod Pending with "didn't have free ports".
+    find: |
+      kubectl -n net-relay get pods -o wide shows one Running Pod whose IP equals the worker's IP. kubectl -n net-relay describe pod on the Pending one shows FailedScheduling with "didn't have free ports for the requested pod ports". kubectl -n net-relay get deploy relay -o yaml shows hostNetwork true. Set it to false (the service listens fine on its own Pod IP) and wait for the rollout.
+    solution:
+      controlplane:
+        - k -n net-relay patch deploy relay -p '{"spec":{"template":{"spec":{"hostNetwork":false}}}}'
+        - k -n net-relay rollout status deploy/relay --timeout=120s
+        - wait_for 60 bash -c '[ "$(kubectl -n net-relay get deploy relay -o jsonpath={.status.readyReplicas})" = "2" ]'
+
+  - id: k-net-hostnet-dns
+    title: Collector cannot resolve the store Service
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      In namespace `net-dns` the `collector` Deployment must push data to the Service `store` (`store.net-dns.svc.cluster.local`), but name lookups from its Pods fail while the `store` Service itself is healthy and other Pods resolve it without trouble.
+      The collector has to keep using the node's network namespace (it reads node-level metrics). Make name resolution work from its Pods without recreating the Deployment and without changing the Service.
+    setup:
+      controlplane: |
+        fresh_ns net-dns
+        k -n net-dns create deployment store --image=nginx:1.27-alpine
+        k -n net-dns expose deployment store --port=80
+        k -n net-dns apply -f - <<EOF
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: collector
+          annotations:
+            ticket: t-7522
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: collector
+          template:
+            metadata:
+              labels:
+                app: collector
+            spec:
+              hostNetwork: true
+              containers:
+              - name: box
+                image: busybox:1.37
+                command: ["sleep", "3600"]
+        EOF
+        wait_rollout net-dns deploy/store
+        wait_rollout net-dns deploy/collector
+    checks:
+      - node: controlplane
+        command: kubectl -n net-dns exec deploy/collector -- nslookup store.net-dns.svc.cluster.local
+        expect: '^Name:\s+store\.net-dns\.svc\.cluster\.local'
+        label: the collector resolves the Service name
+      - node: controlplane
+        command: kubectl -n net-dns get deploy collector -o jsonpath={.spec.template.spec.hostNetwork}
+        expect: '^true$'
+        label: the collector still uses the node network
+      - node: controlplane
+        command: kubectl -n net-dns get deploy collector -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-7522$'
+        label: the original Deployment was kept
+    hints:
+      - Compare how the collector Pod and a normal Pod get their resolver settings (cat /etc/resolv.conf inside each).
+      - Pods in the node's network namespace do not use cluster DNS by default.
+      - The Pod-level field dnsPolicy has a value made for hostNetwork Pods.
+    cause: A hostNetwork Pod with the default dnsPolicy ClusterFirst falls back to the node's resolver configuration, which knows nothing about cluster.local names. dnsPolicy ClusterFirstWithHostNet makes it use CoreDNS again.
+    find: |
+      kubectl -n net-dns exec deploy/collector -- cat /etc/resolv.conf shows the node's resolver and no cluster search domains, unlike a normal Pod. kubectl -n net-dns get deploy collector -o yaml shows hostNetwork true with no dnsPolicy. Patch the template with dnsPolicy ClusterFirstWithHostNet and wait for the rollout.
+    solution:
+      controlplane:
+        - k -n net-dns patch deploy collector -p '{"spec":{"template":{"spec":{"dnsPolicy":"ClusterFirstWithHostNet"}}}}'
+        - k -n net-dns rollout status deploy/collector --timeout=120s
+        - wait_for 60 kubectl -n net-dns exec deploy/collector -- nslookup store.net-dns.svc.cluster.local
+
+  - id: k-net-proxy-bad-bindaddr
+    title: kube-proxy crash-looping after a hardening change
+    level: medium
+    minutes: 20
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Since a "hardening" change last night, the kube-proxy Pods in `kube-system` keep crashing on both nodes. Existing Services still work for now, but the platform team will not accept a cluster where kube-proxy cannot stay up.
+      Find what is wrong and bring both kube-proxy Pods back to Ready. Do not delete the DaemonSet.
+    setup:
+      controlplane: |
+        k -n kube-system annotate ds kube-proxy labpane-ticket=t-7201 --overwrite
+        k -n kube-system get cm kube-proxy -o yaml | sed -E 's/^( *)bindAddress: .*/\1bindAddress: 999.0.0.1/' | k replace -f -
+        k -n kube-system delete pod -l k8s-app=kube-proxy --wait=false
+        wait_for 90 bash -c '[ "$(kubectl -n kube-system get ds kube-proxy -o jsonpath={.status.numberReady})" != "2" ]'
+    checks:
+      - node: controlplane
+        command: kubectl -n kube-system get ds kube-proxy -o jsonpath={.status.numberReady}
+        expect: '^2$'
+        label: both kube-proxy Pods are Ready
+      - node: controlplane
+        command: kubectl -n kube-system get cm kube-proxy -o 'jsonpath={.data.config\.conf}'
+        expect: '999\.0\.0\.1'
+        absent: true
+        label: the invalid address is gone from the ConfigMap
+      - node: controlplane
+        command: kubectl -n kube-system get ds kube-proxy -o jsonpath={.metadata.annotations.labpane-ticket}
+        expect: '^t-7201$'
+        label: the original DaemonSet was kept
+    hints:
+      - kubectl logs on a kube-proxy Pod says why it exits.
+      - The error is about a value in the configuration file, not about the node.
+      - The file is key config.conf of ConfigMap kube-proxy. After fixing it, the Pods must be recreated.
+    cause: The `bindAddress` field in the `config.conf` of the `kube-proxy` ConfigMap holds an invalid IP, so configuration validation fails and kube-proxy exits at start. Pods only read the ConfigMap at start, so they must also be restarted after the fix.
+    find: |
+      kubectl -n kube-system get pods -l k8s-app=kube-proxy shows CrashLoopBackOff; kubectl -n kube-system logs POD prints an "invalid configuration: bindAddress" error. kubectl -n kube-system get cm kube-proxy -o yaml shows bindAddress 999.0.0.1. Set it to 0.0.0.0, then delete the kube-proxy Pods or rollout restart the DaemonSet and wait until both are Ready.
+    solution:
+      controlplane:
+        - |
+          k -n kube-system get cm kube-proxy -o yaml | sed -E 's/^( *)bindAddress: .*/\1bindAddress: 0.0.0.0/' | k replace -f -
+        - k -n kube-system delete pod -l k8s-app=kube-proxy
+        - k -n kube-system rollout status ds/kube-proxy --timeout=120s
+
+  - id: k-net-proxy-ds-selector
+    title: New Service times out from every Pod
+    level: hard
+    minutes: 25
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The `vault` Service in namespace `net-newsvc` was created this morning. Its backing Pod is healthy, DNS resolves `vault`, but from the `probe` Pod in the same namespace a request to `http://vault` just hangs and times out. Services that existed before today still work.
+      Fix the cause so that `vault` answers. Do not recreate `vault`, its Service or the `probe` Pod.
+    setup:
+      controlplane: |
+        fresh_ns net-newsvc
+        k -n kube-system annotate ds kube-proxy labpane-ticket=t-7305 --overwrite
+        k -n kube-system patch ds kube-proxy -p '{"spec":{"template":{"spec":{"nodeSelector":{"kubernetes.io/os":"windows"}}}}}'
+        wait_for 90 bash -c '[ -z "$(kubectl -n kube-system get pod -l k8s-app=kube-proxy -o name)" ]'
+        k -n net-newsvc create deployment vault --image=nginx:1.27-alpine
+        k -n net-newsvc expose deployment vault --port=80
+        k -n net-newsvc run probe --image=busybox:1.37 -- sleep 3600
+        wait_rollout net-newsvc deploy/vault
+        k -n net-newsvc wait --for=condition=Ready pod/probe --timeout=90s
+    checks:
+      - node: controlplane
+        command: kubectl -n net-newsvc exec probe -- wget -qO- -T 5 http://vault
+        expect: 'Welcome to nginx'
+        label: the vault Service answers from the probe Pod
+      - node: controlplane
+        command: kubectl -n kube-system get ds kube-proxy -o jsonpath={.status.numberReady}
+        expect: '^2$'
+        label: kube-proxy runs on both nodes
+      - node: controlplane
+        command: kubectl -n kube-system get ds kube-proxy -o jsonpath={.metadata.annotations.labpane-ticket}
+        expect: '^t-7305$'
+        label: the original DaemonSet was kept
+    hints:
+      - Old Services work and new ones do not: something that keeps Service rules up to date has stopped.
+      - Check which Pods exist in kube-system for kube-proxy and what the DaemonSet reports as DESIRED.
+      - kubectl -n kube-system get ds kube-proxy shows a NODE SELECTOR that no node matches.
+    cause: The kube-proxy DaemonSet's nodeSelector was changed to `kubernetes.io/os=windows`, so no node matches and no kube-proxy Pod runs. Rules for existing Services stay in the kernel, but nobody programs rules for the new Service.
+    find: |
+      kubectl -n kube-system get ds,pods -l k8s-app=kube-proxy shows DESIRED 0 and no Pods. kubectl -n kube-system get ds kube-proxy -o wide shows the windows node selector. Patch it back to kubernetes.io/os=linux, wait for the rollout and retest the Service from the probe Pod.
+    solution:
+      controlplane:
+        - k -n kube-system patch ds kube-proxy -p '{"spec":{"template":{"spec":{"nodeSelector":{"kubernetes.io/os":"linux"}}}}}'
+        - k -n kube-system rollout status ds/kube-proxy --timeout=120s
+        - wait_for 60 kubectl -n net-newsvc exec probe -- wget -qO- -T 3 http://vault

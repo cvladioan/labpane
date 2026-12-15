@@ -1,0 +1,221 @@
+# Prove it: held-out items for c06-nodes. Never shown in practice, exams or flashcards.
+items:
+  - id: p1
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: kubelet-kubeconfig
+    read: The usual NotReady causes, in the order to check
+    prompt: |
+      A worker that was fine for a year goes `NotReady` after a long power-off. Its kubelet is running and logs:
+      ```
+      kubelet[771]: E0614 07:02:19 reflector.go:166] Failed to watch *v1.Node: Unauthorized
+      kubelet[771]: E0614 07:02:19 kubelet_node_status.go:107] "Unable to register node with API server" err="Unauthorized"
+      ```
+      Which cause fits best?
+    options:
+      - The kubelet's client certificate expired or was rejected
+      - containerd is stopped so the runtime is unavailable
+      - The drop-in contains an unknown kubelet flag
+      - The node has DiskPressure and cannot report
+    answer: 0
+    notes:
+      - ''
+      - A stopped runtime shows as "container runtime is down", not as an API authorisation error.
+      - An unknown flag stops the kubelet from starting at all; here it runs and talks to the API.
+      - Pressure is reported through the API; this kubelet cannot even authenticate.
+    explain: The API server answers but refuses the kubelet's credentials. Check the client certificate referenced by kubelet.conf and its validity.
+
+  - id: p2
+    type: short
+    kind: text
+    level: 3
+    shape: recall
+    concept: kubelet-files
+    read: Where the kubelet's configuration lives
+    prompt: |
+      Besides `kubeadm-flags.env`, the kubeadm drop-in reads one more optional file where an administrator can add last-resort kubelet flags (Debian family path). Which file?
+    answer: [/etc/default/kubelet]
+    explain: '`KUBELET_EXTRA_ARGS` is read from `/etc/default/kubelet` (`/etc/sysconfig/kubelet` on RPM systems).'
+
+  - id: p3
+    type: order
+    level: 3
+    shape: order
+    concept: node-triage
+    read: Do it fast
+    prompt: A worker is NotReady and `crictl ps` on it fails with "connection refused" on the containerd socket. Order the repair.
+    steps:
+      - systemctl status containerd shows it failed
+      - journalctl -u containerd names the faulty line
+      - Correct /etc/containerd/config.toml
+      - systemctl restart containerd
+      - crictl ps lists containers again
+      - kubectl get nodes shows Ready
+    explain: Fix the lowest broken layer first; the kubelet recovers once the runtime answers.
+
+  - id: p4
+    type: multi
+    level: 3
+    shape: diagnose
+    concept: eviction
+    read: Pressure, cordons and taints
+    prompt: A node is under memory pressure. Which two things happen as a consequence? (Choose two.)
+    options:
+      - The node gets a memory-pressure taint with NoSchedule
+      - The kubelet evicts Pods to reclaim memory
+      - The node object is deleted by the node controller
+      - containerd is restarted by the kubelet service
+    answer: [0, 1]
+    notes:
+      - ''
+      - ''
+      - The node object stays; pressure is a condition, not a deletion trigger.
+      - The kubelet never restarts the runtime service.
+    explain: New Pods are kept away by the taint and the kubelet evicts Pods according to its eviction signals.
+
+  - id: p5
+    type: mcq
+    level: 4
+    shape: predict
+    concept: node-heartbeat
+    read: How the control plane judges a node
+    prompt: |
+      ```
+      $ kubectl get pods -o wide
+      NAME                    READY   STATUS    RESTARTS   AGE   NODE
+      queue-7d5cc8c6b-4mzkx   1/1     Running   0          2h    cka-worker
+      $ kubectl get nodes
+      cka-worker   NotReady   <none>   9d   v1.37.0
+      ```
+      The Deployment `queue` has 1 replica and no custom tolerations. The kubelet on the worker died ten seconds ago and nobody touches anything. What does `get pods` show about ten minutes from now?
+    options:
+      - The old Pod is gone and its replacement is Pending
+      - The old Pod is still Running, because nothing ever evicts Pods
+      - A replacement is Running on the control plane node
+      - The same Pod, with RESTARTS increased to 1 by the kubelet
+    answer: 0
+    notes:
+      - ''
+      - After the 300 second toleration the node controller evicts the Pod.
+      - The control plane keeps its NoSchedule taint, so the replacement cannot land there.
+      - Restart counts come from the kubelet, which is dead.
+    explain: With only one other node (tainted), the replacement stays Pending until the worker returns.
+
+  - id: p6
+    type: short
+    kind: text
+    level: 3
+    shape: diagnose
+    concept: kubelet-crashloop
+    read: The usual NotReady causes, in the order to check
+    prompt: |
+      ```
+      kubelet[540]: E0614 "command failed" err="failed to run Kubelet: running with swap on is not supported,
+        please disable swap or set --fail-swap-on flag to false"
+      ```
+      Which command turns swap off for the running system?
+    answer: [swapoff -a]
+    explain: Run `swapoff -a` and comment the swap line in `/etc/fstab` so it stays off after a reboot, then restart the kubelet.
+
+  - id: p7
+    type: short
+    kind: kubectl
+    level: 3
+    shape: build
+    concept: taints
+    read: Pressure, cordons and taints
+    prompt: Remove the taint with key `freeze` (effect NoSchedule, no value) from every node in the cluster with a single command.
+    answer:
+      - kubectl taint nodes --all freeze:NoSchedule-
+      - kubectl taint nodes --all freeze-
+    explain: '`--all` selects every node; the trailing minus removes the taint.'
+
+  - id: p8
+    type: free
+    level: 4
+    shape: explain
+    concept: node-triage
+    read: Read the node first
+    prompt: Explain why you start a NotReady investigation with `kubectl describe node` even though the real fix will be made on the node, and name three things in its output you read.
+    points:
+      - The API is the cheapest source; it may name the cause directly (runtime down, CNI not ready, pressure) or show Unknown meaning silence.
+      - Conditions with reason and message, plus the Ready status True, False or Unknown.
+      - Taints and unschedulable show cordons or pressure and node controller taints.
+      - Events and the capacity or allocatable block add context before you ssh in.
+
+  - id: p9
+    type: free
+    level: 4
+    shape: teach
+    concept: container-runtime
+    read: The container runtime and crictl
+    prompt: Teach a colleague how to tell, on the node, whether a NotReady worker is a kubelet problem or a containerd problem, and which tool to use when kubectl does not answer.
+    points:
+      - systemctl status for both kubelet and containerd; which one is not active.
+      - journalctl -u for the failing unit and reading the first error.
+      - crictl ps or pods talks to containerd directly, so a failing crictl points at the runtime, a working one at the kubelet.
+      - A dead runtime keeps the kubelet running with Ready False; a dead kubelet gives Ready Unknown.
+
+  - id: p10
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: crictl
+    read: The container runtime and crictl
+    prompt: |
+      On the node:
+      ```
+      # crictl ps
+      E0614 FATA[0000] validate service connection: validate CRI v1 runtime API for endpoint
+        "unix:///run/containerd/containerd.sock": rpc error: code = Unavailable desc = connection error:
+        desc = "transport: Error while dialing: dial unix /run/containerd/containerd.sock: connect: no such file or directory"
+      ```
+      What is the most likely situation?
+    options:
+      - containerd is not running, so no socket exists
+      - The API server is down and crictl asks it for data
+      - crictl needs sudo for every command it runs
+      - The CNI config is missing from /etc/cni/net.d
+    answer: 0
+    notes:
+      - ''
+      - crictl never talks to the API server.
+      - The error is a missing socket, not a permission error.
+      - CNI is a different layer and would not stop crictl connecting.
+    explain: No socket means no running daemon. Start containerd (and check its config if it will not start).
+
+  - id: p11
+    type: match
+    level: 3
+    shape: compare
+    concept: node-triage
+    read: Do it fast
+    prompt: Match each situation to the command that fixes or reveals it.
+    pairs:
+      - [Worker is cordoned after maintenance, kubectl uncordon NODE]
+      - [A stray taint blocks scheduling, "kubectl taint node NODE key:effect-"]
+      - [A drop-in file was edited, systemctl daemon-reload]
+      - [The first error of a failed kubelet start, journalctl -u kubelet --no-pager]
+    explain: Pair the symptom with the narrowest tool.
+
+  - id: p12
+    type: multi
+    level: 4
+    shape: diagnose
+    concept: cni-not-ready
+    read: The usual NotReady causes, in the order to check
+    prompt: |
+      A node says `Ready False ... NetworkPluginNotReady ... cni plugin not initialized`. Which two checks are most useful? (Choose two.)
+    options:
+      - Whether /etc/cni/net.d on the node holds a CNI config
+      - Whether the CNI DaemonSet has a running Pod on that node
+      - Whether the kubelet client certificate is still valid
+      - Whether the Deployment replicas match the desired count
+    answer: [0, 1]
+    notes:
+      - ''
+      - ''
+      - A bad client certificate would stop status updates altogether; this node does report a reason.
+      - Deployment replicas are unrelated to node readiness.
+    explain: The CNI add-on writes the config file; if its Pod is not running there, the file never appears.

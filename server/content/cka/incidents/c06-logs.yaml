@@ -1,0 +1,278 @@
+module: c06-logs
+incidents:
+  - id: k-logs-ticker-bad-interval
+    title: Ticker service restarts all day
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The `ticker` Deployment in namespace `logs-inc3` has been restarting its Pod since yesterday's configuration change. The Pod shows CrashLoopBackOff and nobody knows why: whoever looked said "the logs are empty".
+      Make `ticker` run steadily again. Do not delete the Deployment.
+    setup:
+      controlplane: |
+        fresh_ns logs-inc3
+        k -n logs-inc3 apply -f - <<'EOF'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: ticker
+          annotations:
+            ticket: t-8841
+        spec:
+          replicas: 1
+          selector:
+            matchLabels: {app: ticker}
+          template:
+            metadata:
+              labels: {app: ticker}
+            spec:
+              containers:
+              - name: ticker
+                image: busybox:1.37
+                env:
+                - name: INTERVAL
+                  value: 5s
+                command: ["sh", "-c"]
+                args:
+                - |
+                  case "$INTERVAL" in
+                    ""|*[!0-9]*) echo "config error: INTERVAL must be a whole number of seconds, got [$INTERVAL]" >&2; exit 2 ;;
+                  esac
+                  while true; do echo tick; sleep "$INTERVAL"; done
+        EOF
+        for i in $(seq 1 60); do
+          rc=$(k -n logs-inc3 get pod -l app=ticker -o jsonpath='{.items[0].status.containerStatuses[0].restartCount}' 2>/dev/null || true)
+          [ "${rc:-0}" -ge 1 ] && break
+          sleep 2
+        done
+    checks:
+      - node: controlplane
+        command: kubectl -n logs-inc3 get deploy ticker -o jsonpath={.status.readyReplicas}
+        expect: '^1$'
+        label: the ticker Pod is ready
+      - node: controlplane
+        command: kubectl -n logs-inc3 get deploy ticker -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="INTERVAL")].value}'
+        expect: '^[0-9]+$'
+        label: INTERVAL is a whole number
+      - node: controlplane
+        command: kubectl -n logs-inc3 get deploy ticker -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-8841$'
+        label: the original Deployment is still there
+    hints:
+      - '`kubectl get pod -n logs-inc3` shows CrashLoopBackOff; the current instance may have no output.'
+      - Ask for the log of the instance that exited.
+      - The message names the setting and the bad value; `kubectl set env` changes it.
+    cause: The environment variable INTERVAL was set to `5s`, but the start script accepts only whole seconds and exits with code 2.
+    find: |
+      kubectl -n logs-inc3 get pods shows CrashLoopBackOff. kubectl -n logs-inc3 logs deploy/ticker --previous prints "config error: INTERVAL must be a whole number of seconds, got [5s]".
+      Fix with kubectl -n logs-inc3 set env deploy/ticker INTERVAL=5 and wait for the rollout.
+    solution:
+      controlplane:
+        - k -n logs-inc3 set env deploy/ticker INTERVAL=5
+        - k -n logs-inc3 rollout status deploy/ticker --timeout=120s
+
+  - id: k-logs-shipper-wrong-path
+    title: Log viewer shows nothing for invoices
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The central log viewer reads the container `shipper` of Deployment `invoices` in namespace `logs-inc1`. Since the last deployment it shows nothing for this service, although invoices are clearly being processed.
+      Make `kubectl logs deploy/invoices -c shipper` show the invoice lines again. Do not delete the Deployment and do not change the `app` container.
+    setup:
+      controlplane: |
+        fresh_ns logs-inc1
+        k -n logs-inc1 apply -f - <<'EOF'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: invoices
+          annotations:
+            ticket: t-3140
+        spec:
+          replicas: 1
+          selector:
+            matchLabels: {app: invoices}
+          template:
+            metadata:
+              labels: {app: invoices}
+            spec:
+              containers:
+              - name: app
+                image: busybox:1.37
+                command: ["sh", "-c"]
+                args:
+                - |
+                  i=0
+                  while true; do
+                    i=$((i+1))
+                    echo "order=$i status=shipped" >> /var/log/invoices/app.log
+                    sleep 2
+                  done
+                volumeMounts:
+                - {name: logs, mountPath: /var/log/invoices}
+              - name: shipper
+                image: busybox:1.37
+                command: ["sh", "-c", "echo shipper reading /var/log/invoice/app.log; tail -n+1 -F /var/log/invoice/app.log"]
+                volumeMounts:
+                - {name: logs, mountPath: /var/log/invoices}
+              volumes:
+              - name: logs
+                emptyDir: {}
+        EOF
+        wait_rollout logs-inc1 deploy/invoices
+    checks:
+      - node: controlplane
+        command: kubectl -n logs-inc1 logs deploy/invoices -c shipper --tail=-1
+        expect: 'order=\d+ status=shipped'
+        label: the shipper prints invoice lines
+      - node: controlplane
+        command: kubectl -n logs-inc1 get deploy invoices -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-3140$'
+        label: the original Deployment is still there
+      - node: controlplane
+        command: kubectl -n logs-inc1 get deploy invoices -o jsonpath={.status.readyReplicas}
+        expect: '^1$'
+        label: the Deployment is ready
+    hints:
+      - Read the shipper's own log first; it says what it is trying to read.
+      - Compare that path with the mount path and the file the app writes.
+      - The directory name differs by one letter. Patch the shipper's command.
+    cause: The shipper tails `/var/log/invoice/app.log`, but the shared volume is mounted at `/var/log/invoices`, so it follows a file that never appears.
+    find: |
+      kubectl -n logs-inc1 logs deploy/invoices -c shipper prints the path it reads and a "can't open" message. kubectl -n logs-inc1 get deploy invoices -o yaml shows the mount at /var/log/invoices.
+      Patch the container's command with the correct path and wait for the rollout.
+    solution:
+      controlplane:
+        - |
+          k -n logs-inc1 patch deploy invoices -p '{"spec":{"template":{"spec":{"containers":[{"name":"shipper","command":["sh","-c","tail -n+1 -F /var/log/invoices/app.log"]}]}}}}'
+        - k -n logs-inc1 rollout status deploy/invoices --timeout=120s
+        - sleep 5
+
+  - id: k-logs-init-missing-env
+    title: Docs portal stuck before startup
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The docs portal (Deployment `docs-portal`, namespace `logs-inc2`) has no ready Pod since this morning's rollout. Its Pod does not even start the web server.
+      Get one replica ready. The settings the team keeps live in the ConfigMap `site-settings` in the same namespace. Do not delete the Deployment.
+    setup:
+      controlplane: |
+        fresh_ns logs-inc2
+        k -n logs-inc2 create configmap site-settings --from-literal=region=eu-west --from-literal=theme=light
+        k -n logs-inc2 apply -f - <<'EOF'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: docs-portal
+          annotations:
+            ticket: t-7712
+        spec:
+          replicas: 1
+          selector:
+            matchLabels: {app: docs-portal}
+          template:
+            metadata:
+              labels: {app: docs-portal}
+            spec:
+              initContainers:
+              - name: check-env
+                image: busybox:1.37
+                command: ["sh", "-c"]
+                args:
+                - |
+                  if [ -z "$SITE_REGION" ]; then
+                    echo "FATAL SITE_REGION is not set" >&2
+                    exit 1
+                  fi
+                  echo "region $SITE_REGION ok"
+              containers:
+              - name: web
+                image: nginx:1.27-alpine
+        EOF
+        for i in $(seq 1 60); do
+          if k -n logs-inc2 logs deploy/docs-portal -c check-env 2>/dev/null | grep -q FATAL; then break; fi
+          sleep 2
+        done
+    checks:
+      - node: controlplane
+        command: kubectl -n logs-inc2 get deploy docs-portal -o jsonpath={.status.readyReplicas}
+        expect: '^1$'
+        label: one replica is ready
+      - node: controlplane
+        command: kubectl -n logs-inc2 get deploy docs-portal -o jsonpath='{.spec.template.spec.initContainers[0].env[*].name}'
+        expect: 'SITE_REGION'
+        label: the init container receives SITE_REGION
+      - node: controlplane
+        command: kubectl -n logs-inc2 get deploy docs-portal -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-7712$'
+        label: the original Deployment is still there
+    hints:
+      - '`kubectl get pod -n logs-inc2` shows an Init status. Which container is in trouble?'
+      - Read the log of the init container with `-c`.
+      - The log names a variable. Provide it to the init container, taking the value from the ConfigMap key `region`.
+    cause: A recent template change dropped the SITE_REGION variable from the init container. Its check fails, so the web container never starts.
+    find: |
+      kubectl -n logs-inc2 get pods shows Init:CrashLoopBackOff (or Init:Error). kubectl -n logs-inc2 logs deploy/docs-portal -c check-env prints "FATAL SITE_REGION is not set".
+      kubectl -n logs-inc2 get cm site-settings -o yaml has the key region. Patch the init container's env with a configMapKeyRef and wait for the rollout.
+    solution:
+      controlplane:
+        - |
+          k -n logs-inc2 patch deploy docs-portal -p '{"spec":{"template":{"spec":{"initContainers":[{"name":"check-env","env":[{"name":"SITE_REGION","valueFrom":{"configMapKeyRef":{"name":"site-settings","key":"region"}}}]}]}}}}'
+        - k -n logs-inc2 rollout status deploy/docs-portal --timeout=120s
+
+  - id: k-logs-apiserver-unknown-flag
+    title: kubectl refuses connections on the control plane
+    level: hard
+    minutes: 25
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      After a hardening change on the control plane this morning, every `kubectl` command on `controlplane` ends with "connection refused". The kubelet is running and nothing was changed on the worker.
+      Bring the API server back without reinstalling anything, and keep its authorization mode `Node,RBAC`.
+      For the change record, write the exact flag the API server rejected to `/opt/answers/logs-apiserver-flag.txt` (the flag name only, for example `--some-flag`).
+    setup:
+      controlplane: |
+        sed -i 's#^    - kube-apiserver$#&\n    - --authorization-modes=Node,RBAC#' /etc/kubernetes/manifests/kube-apiserver.yaml
+        for i in $(seq 1 45); do
+          if grep -rqs 'authorization-modes' /var/log/pods/kube-system_kube-apiserver-*/kube-apiserver/ 2>/dev/null; then break; fi
+          sleep 1
+        done
+    checks:
+      - node: controlplane
+        command: kubectl get nodes -o jsonpath='{.items[*].metadata.name}'
+        expect: 'cka-control-plane'
+        label: the API server answers again
+      - node: controlplane
+        command: grep -c authorization-modes /etc/kubernetes/manifests/kube-apiserver.yaml
+        expect: '^0$'
+        label: the rejected flag is gone from the manifest
+      - node: controlplane
+        command: grep -c -e --authorization-mode=Node,RBAC /etc/kubernetes/manifests/kube-apiserver.yaml
+        expect: '^1$'
+        label: the authorization mode is still Node,RBAC
+      - node: controlplane
+        command: cat /opt/answers/logs-apiserver-flag.txt
+        expect: '^--authorization-modes(=Node,RBAC)?$'
+        label: the rejected flag is recorded
+    hints:
+      - kubectl cannot help while the API is down. The container runtime on the node still knows every container, exited ones included.
+      - '`crictl ps -a --name kube-apiserver` finds the failed container; `crictl logs` reads its last lines. The same text is under `/var/log/pods/kube-system_kube-apiserver-*`.'
+      - The log says "unknown flag". Remove that line from the static Pod manifest in `/etc/kubernetes/manifests`; the kubelet restarts the Pod by itself.
+    cause: A new flag `--authorization-modes=Node,RBAC` (a typo of the real `--authorization-mode`) was added to the kube-apiserver static Pod manifest. The binary exits at start with "unknown flag".
+    find: |
+      kubectl fails, so use the node: crictl ps -a --name kube-apiserver shows an Exited container with a rising ATTEMPT, and crictl logs --tail=20 ID (or tail on /var/log/pods/kube-system_kube-apiserver-*/kube-apiserver/*.log) prints "unknown flag: --authorization-modes".
+      Delete that line from /etc/kubernetes/manifests/kube-apiserver.yaml, wait for the kubelet to recreate the Pod, check with kubectl get nodes and record the flag.
+    solution:
+      controlplane:
+        - sed -i '/--authorization-modes=/d' /etc/kubernetes/manifests/kube-apiserver.yaml
+        - printf '%s\n' --authorization-modes > /opt/answers/logs-apiserver-flag.txt
+        - |
+          for i in $(seq 1 60); do
+            kubectl get nodes >/dev/null 2>&1 && break
+            sleep 3
+          done

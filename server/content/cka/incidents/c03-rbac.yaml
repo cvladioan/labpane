@@ -1,0 +1,300 @@
+module: c03-rbac
+incidents:
+  - id: k-rbac-logs-forbidden
+    title: Pipeline can list Pods but not read their logs
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The build pipeline runs as ServiceAccount `ci-bot` in namespace `rbac-i1`. Since the access review last week it can still list and get Pods, but every
+      `kubectl logs` call from the pipeline fails with a Forbidden error. Restore log access for `ci-bot` in that namespace and nothing else. Keep the existing
+      Role and RoleBinding (they are referenced by the audit ticket) and do not widen access beyond reading logs.
+    setup:
+      controlplane: |
+        fresh_ns rbac-i1
+        k -n rbac-i1 create serviceaccount ci-bot
+        k -n rbac-i1 create role ci-read --verb=get,list,watch --resource=pods
+        k -n rbac-i1 annotate role ci-read ticket=t-7001
+        k -n rbac-i1 create rolebinding ci-bot-read --role=ci-read --serviceaccount=rbac-i1:ci-bot
+    checks:
+      - node: controlplane
+        command: kubectl auth can-i get pods --subresource=log -n rbac-i1 --as system:serviceaccount:rbac-i1:ci-bot
+        expect: '^yes$'
+        label: ci-bot can read Pod logs
+      - node: controlplane
+        command: kubectl auth can-i list pods -n rbac-i1 --as system:serviceaccount:rbac-i1:ci-bot
+        expect: '^yes$'
+        label: listing Pods still works
+      - node: controlplane
+        command: kubectl auth can-i delete pods -n rbac-i1 --as system:serviceaccount:rbac-i1:ci-bot
+        expect: '^no$'
+        label: ci-bot cannot delete Pods
+      - node: controlplane
+        command: kubectl -n rbac-i1 get role ci-read -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-7001$'
+        label: the original Role was kept
+    hints:
+      - Reproduce with kubectl auth can-i, asking about the log subresource.
+      - Look at the resources listed in the Role bound to ci-bot.
+      - Logs are the pods/log subresource; add a rule with verb get for it.
+    cause: The Role lists `pods` but not `pods/log`. Subresources are separate resources in RBAC, so reading logs was never allowed.
+    find: |
+      kubectl auth can-i get pods --subresource=log -n rbac-i1 --as system:serviceaccount:rbac-i1:ci-bot says no, while list pods says yes.
+      kubectl -n rbac-i1 describe role ci-read shows only `pods`. Add a rule for `pods/log` with `get` (kubectl patch role with a JSON patch that appends to /rules).
+    solution:
+      controlplane:
+        - kubectl -n rbac-i1 patch role ci-read --type=json -p '[{"op":"add","path":"/rules/-","value":{"apiGroups":[""],"resources":["pods/log"],"verbs":["get"]}}]'
+
+  - id: k-rbac-subject-namespace
+    title: Sync agent is forbidden although its binding exists
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Deployment `sync-agent` in namespace `rbac-i2` runs as ServiceAccount `sync` and logs "configmaps is forbidden ... cannot list resource configmaps".
+      The platform team insists a RoleBinding for it exists and that the Role is correct. Make the agent's ServiceAccount able to list ConfigMaps in `rbac-i2`.
+      Do not recreate the Deployment or the ServiceAccount, and do not grant more than listing ConfigMaps.
+    setup:
+      controlplane: |
+        fresh_ns rbac-i2
+        k -n rbac-i2 create serviceaccount sync
+        k -n rbac-i2 create role cm-reader --verb=list --resource=configmaps
+        k -n rbac-i2 create rolebinding sync-reads --role=cm-reader --serviceaccount=default:sync
+        k -n rbac-i2 create deployment sync-agent --image=nginx:1.27-alpine
+        k -n rbac-i2 set serviceaccount deployment/sync-agent sync
+        k -n rbac-i2 annotate deployment sync-agent ticket=t-7002
+        wait_rollout rbac-i2 deploy/sync-agent
+    checks:
+      - node: controlplane
+        command: kubectl auth can-i list configmaps -n rbac-i2 --as system:serviceaccount:rbac-i2:sync
+        expect: '^yes$'
+        label: the sync ServiceAccount can list configmaps
+      - node: controlplane
+        command: kubectl auth can-i delete configmaps -n rbac-i2 --as system:serviceaccount:rbac-i2:sync
+        expect: '^no$'
+        label: it cannot delete configmaps
+      - node: controlplane
+        command: kubectl -n rbac-i2 get deploy sync-agent -o jsonpath={.metadata.annotations.ticket}/{.spec.template.spec.serviceAccountName}
+        expect: '^t-7002/sync$'
+        label: the original Deployment still runs as sync
+    hints:
+      - Read the subjects of the RoleBinding carefully, character by character.
+      - 'kubectl -n rbac-i2 get rolebinding sync-reads -o yaml shows which namespace the ServiceAccount is taken from.'
+      - Subjects can be edited in place; only roleRef is immutable.
+    cause: The RoleBinding subject names ServiceAccount `sync` of namespace `default`. A ServiceAccount from another namespace is a different identity, so the real `rbac-i2:sync` has no grant.
+    find: |
+      kubectl auth can-i list configmaps -n rbac-i2 --as system:serviceaccount:rbac-i2:sync answers no. The Pod log gives the full user name system:serviceaccount:rbac-i2:sync,
+      while `kubectl -n rbac-i2 get rolebinding sync-reads -o yaml` lists namespace default. Patch the subject namespace.
+    solution:
+      controlplane:
+        - kubectl -n rbac-i2 patch rolebinding sync-reads --type=json -p '[{"op":"replace","path":"/subjects/0/namespace","value":"rbac-i2"}]'
+
+  - id: k-rbac-cert-group-mismatch
+    title: New engineer logs in but is refused everywhere
+    level: medium
+    minutes: 20
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Kai joined the SRE team. The kubeconfig at `/opt/answers/rbac-i3/kai.kubeconfig` was built from an approved certificate request and connects without
+      any login error, but `kubectl get pods -n rbac-i3` is Forbidden for Kai. The team's access was set up with RoleBinding `sre-read` in namespace `rbac-i3`.
+      Make Kai able to list Pods in `rbac-i3` (read only). Do not issue a new certificate and do not touch the kubeconfig.
+    setup:
+      controlplane: |
+        fresh_ns rbac-i3
+        rm -rf /opt/answers/rbac-i3
+        mkdir -p /opt/answers/rbac-i3
+        k delete csr rbac-i3-kai --ignore-not-found
+        openssl genrsa -out /opt/answers/rbac-i3/kai.key 2048
+        openssl req -new -key /opt/answers/rbac-i3/kai.key -out /opt/answers/rbac-i3/kai.csr -subj "/CN=rbac-i3-kai/O=rbac-i3-sre"
+        cat <<EOF | k apply -f -
+        apiVersion: certificates.k8s.io/v1
+        kind: CertificateSigningRequest
+        metadata:
+          name: rbac-i3-kai
+        spec:
+          request: $(base64 -w0 /opt/answers/rbac-i3/kai.csr)
+          signerName: kubernetes.io/kube-apiserver-client
+          usages: ["client auth"]
+          expirationSeconds: 86400
+        EOF
+        k certificate approve rbac-i3-kai
+        wait_for 60 bash -c '[ -n "$(kubectl get csr rbac-i3-kai -o jsonpath={.status.certificate})" ]'
+        kubectl get csr rbac-i3-kai -o jsonpath='{.status.certificate}' | base64 -d > /opt/answers/rbac-i3/kai.crt
+        SERVER="$(k config view --minify -o jsonpath='{.clusters[0].cluster.server}')"
+        k config set-credentials kai --client-certificate=/opt/answers/rbac-i3/kai.crt --client-key=/opt/answers/rbac-i3/kai.key --embed-certs=true --kubeconfig=/opt/answers/rbac-i3/kai.kubeconfig
+        k config set-cluster cka --server="$SERVER" --certificate-authority=/etc/kubernetes/pki/ca.crt --embed-certs=true --kubeconfig=/opt/answers/rbac-i3/kai.kubeconfig
+        k config set-context kai@cka --cluster=cka --user=kai --kubeconfig=/opt/answers/rbac-i3/kai.kubeconfig
+        k config use-context kai@cka --kubeconfig=/opt/answers/rbac-i3/kai.kubeconfig
+        k -n rbac-i3 create role pod-reader --verb=get,list --resource=pods
+        k -n rbac-i3 create rolebinding sre-read --role=pod-reader --group=rbac-i3-sres
+        k -n rbac-i3 run web --image=busybox:1.37 --command -- sleep 3600
+    checks:
+      - node: controlplane
+        command: kubectl --kubeconfig /opt/answers/rbac-i3/kai.kubeconfig get pods -n rbac-i3 -o jsonpath={.items[*].metadata.name}
+        expect: '^web$'
+        label: Kai can list Pods in rbac-i3
+      - node: controlplane
+        command: kubectl --kubeconfig /opt/answers/rbac-i3/kai.kubeconfig auth can-i delete pods -n rbac-i3
+        expect: '^no$'
+        label: Kai cannot delete Pods
+      - node: controlplane
+        command: openssl x509 -in /opt/answers/rbac-i3/kai.crt -noout -subject
+        expect: 'O ?= ?rbac-i3-sre'
+        label: the original certificate is still the one in use
+    hints:
+      - kubectl auth whoami with Kai's kubeconfig shows the user and the groups the API server sees.
+      - Compare the group in that output with the subjects of RoleBinding sre-read.
+      - One letter differs; correct the subject name in the binding.
+    cause: The certificate carries O=rbac-i3-sre, which is the group Kai belongs to, but RoleBinding `sre-read` names the group `rbac-i3-sres`. No binding matches Kai, so RBAC denies everything.
+    find: |
+      kubectl --kubeconfig /opt/answers/rbac-i3/kai.kubeconfig auth whoami shows Groups [rbac-i3-sre system:authenticated]. kubectl -n rbac-i3 get rolebinding sre-read -o yaml
+      has subject Group rbac-i3-sres. Patch the subject name (subjects are mutable).
+    solution:
+      controlplane:
+        - kubectl -n rbac-i3 patch rolebinding sre-read --type=json -p '[{"op":"replace","path":"/subjects/0/name","value":"rbac-i3-sre"}]'
+
+  - id: k-rbac-token-opt-out
+    title: Exporter Pods find no credentials in the container
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Deployment `exporter` in namespace `rbac-i4` (2 replicas, ServiceAccount `exporter`) reports that `/var/run/secrets/kubernetes.io/serviceaccount` does not exist
+      in its containers. The RBAC for the ServiceAccount was reviewed and is correct. Get its Pods a ServiceAccount token again.
+      Do not recreate the Deployment or the ServiceAccount, and keep it running as `exporter`.
+    setup:
+      controlplane: |
+        fresh_ns rbac-i4
+        k -n rbac-i4 create serviceaccount exporter
+        k -n rbac-i4 patch serviceaccount exporter -p '{"automountServiceAccountToken":false}'
+        k -n rbac-i4 create role pod-lister --verb=list --resource=pods
+        k -n rbac-i4 create rolebinding exporter-lists --role=pod-lister --serviceaccount=rbac-i4:exporter
+        k -n rbac-i4 create deployment exporter --image=nginx:1.27-alpine --replicas=2
+        k -n rbac-i4 set serviceaccount deployment/exporter exporter
+        k -n rbac-i4 annotate deployment exporter ticket=t-7004
+        wait_rollout rbac-i4 deploy/exporter
+    checks:
+      - node: controlplane
+        command: kubectl -n rbac-i4 get pods -l app=exporter -o jsonpath={.items[*].spec.volumes[*].name}
+        expect: 'kube-api-access'
+        label: Pods have the token volume
+      - node: controlplane
+        command: kubectl -n rbac-i4 get deploy exporter -o jsonpath={.metadata.annotations.ticket}/{.spec.template.spec.serviceAccountName}/{.status.readyReplicas}
+        expect: '^t-7004/exporter/2$'
+        label: the original Deployment runs as exporter with 2 ready replicas
+      - node: controlplane
+        command: kubectl auth can-i list pods -n rbac-i4 --as system:serviceaccount:rbac-i4:exporter
+        expect: '^yes$'
+        label: RBAC for exporter is intact
+    hints:
+      - Look for automountServiceAccountToken on the ServiceAccount and in the Pod template.
+      - The token volume is added when a Pod is created, so existing Pods are not affected by a later change.
+      - Set it to true on the ServiceAccount (or in the template) and restart the Deployment.
+    cause: 'ServiceAccount `exporter` has `automountServiceAccountToken: false`, so its Pods are created without the token volume.'
+    find: |
+      kubectl -n rbac-i4 get sa exporter -o yaml shows automountServiceAccountToken: false; kubectl -n rbac-i4 get deploy exporter -o yaml has no override.
+      Patch the ServiceAccount to true, then kubectl rollout restart so new Pods are created with the volume.
+    solution:
+      controlplane:
+        - kubectl -n rbac-i4 patch serviceaccount exporter -p '{"automountServiceAccountToken":true}'
+        - kubectl -n rbac-i4 rollout restart deploy/exporter
+        - kubectl -n rbac-i4 rollout status deploy/exporter --timeout=120s
+
+  - id: k-rbac-aggregate-labels
+    title: On-call group is missing nodes and events
+    level: hard
+    minutes: 25
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Group `rbac-i5-oncall` is bound to the aggregated ClusterRole `rbac-i5-oncall`, which should combine three part roles: `rbac-i5-oncall-pods`,
+      `rbac-i5-oncall-nodes` and `rbac-i5-oncall-events`. During an outage the on-call engineers could read Pods, but listing nodes and events was Forbidden.
+      Fix it so the group can list Pods, nodes and events cluster-wide, and nothing that can modify objects. Do not put rules directly into `rbac-i5-oncall` and do not delete the part roles.
+    setup:
+      controlplane: |
+        k delete clusterrolebinding rbac-i5-oncall --ignore-not-found
+        k delete clusterrole rbac-i5-oncall rbac-i5-oncall-pods rbac-i5-oncall-nodes rbac-i5-oncall-events --ignore-not-found
+        cat <<'EOF' | k apply -f -
+        apiVersion: rbac.authorization.k8s.io/v1
+        kind: ClusterRole
+        metadata:
+          name: rbac-i5-oncall
+        aggregationRule:
+          clusterRoleSelectors:
+          - matchLabels:
+              rbac.labpane.io/aggregate-to-i5-oncall: "true"
+        rules: []
+        ---
+        apiVersion: rbac.authorization.k8s.io/v1
+        kind: ClusterRole
+        metadata:
+          name: rbac-i5-oncall-pods
+          labels:
+            rbac.labpane.io/aggregate-to-i5-oncall: "true"
+        rules:
+        - apiGroups: [""]
+          resources: ["pods"]
+          verbs: ["get", "list", "watch"]
+        ---
+        apiVersion: rbac.authorization.k8s.io/v1
+        kind: ClusterRole
+        metadata:
+          name: rbac-i5-oncall-nodes
+          labels:
+            rbac.labpane.io/aggregate-to-i5-on-call: "true"
+        rules:
+        - apiGroups: [""]
+          resources: ["nodes"]
+          verbs: ["get", "list", "watch"]
+        ---
+        apiVersion: rbac.authorization.k8s.io/v1
+        kind: ClusterRole
+        metadata:
+          name: rbac-i5-oncall-events
+          labels:
+            rbac.labpane.io/aggregate-to-i5-oncall: "yes"
+        rules:
+        - apiGroups: [""]
+          resources: ["events"]
+          verbs: ["get", "list", "watch"]
+        EOF
+        k create clusterrolebinding rbac-i5-oncall --clusterrole=rbac-i5-oncall --group=rbac-i5-oncall
+    checks:
+      - node: controlplane
+        command: kubectl auth can-i list nodes --as responder --as-group rbac-i5-oncall
+        expect: '^yes$'
+        label: on-call can list nodes
+      - node: controlplane
+        command: kubectl auth can-i list events --all-namespaces --as responder --as-group rbac-i5-oncall
+        expect: '^yes$'
+        label: on-call can list events
+      - node: controlplane
+        command: kubectl auth can-i list pods --all-namespaces --as responder --as-group rbac-i5-oncall
+        expect: '^yes$'
+        label: on-call can still list pods
+      - node: controlplane
+        command: kubectl auth can-i delete pods --all-namespaces --as responder --as-group rbac-i5-oncall
+        expect: '^no$'
+        label: on-call cannot modify objects
+      - node: controlplane
+        command: kubectl get clusterrole rbac-i5-oncall -o jsonpath={.aggregationRule.clusterRoleSelectors[0].matchLabels}
+        expect: 'aggregate-to-i5-oncall'
+        label: the parent is still an aggregated role
+    hints:
+      - Compare the labels of the three part roles with the selector of the parent role.
+      - kubectl get clusterrole -l with the exact label shows which parts are actually selected.
+      - Fix the label key on the nodes role and the label value on the events role; remove the wrong key if you like.
+    cause: Aggregation selects by exact label. The nodes role has a misspelled key (`aggregate-to-i5-on-call`) and the events role has the value `yes` instead of `"true"`, so the controller left both out of the parent.
+    find: |
+      kubectl get clusterrole rbac-i5-oncall -o yaml shows rules from pods only. kubectl get clusterrole --show-labels lists the part roles with their labels, and the typo
+      and the wrong value stand out against the parent's matchLabels. Relabel with kubectl label --overwrite; the controller then refills the rules.
+    solution:
+      controlplane:
+        - kubectl label clusterrole rbac-i5-oncall-nodes rbac.labpane.io/aggregate-to-i5-oncall=true --overwrite
+        - kubectl label clusterrole rbac-i5-oncall-nodes rbac.labpane.io/aggregate-to-i5-on-call-
+        - kubectl label clusterrole rbac-i5-oncall-events rbac.labpane.io/aggregate-to-i5-oncall=true --overwrite
+        - until [ "$(kubectl auth can-i list events --all-namespaces --as responder --as-group rbac-i5-oncall)" = yes ]; do sleep 2; done

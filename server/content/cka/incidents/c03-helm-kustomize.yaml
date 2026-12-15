@@ -1,0 +1,347 @@
+module: c03-helm-kustomize
+incidents:
+  - id: k-helm-values-reset
+    title: Storefront lost its replicas and its NodePort after the chart update
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Yesterday the platform team updated the Helm release `storefront` (namespace `inc-helm-reset`) from chart 1.0.0 to chart 1.1.0 using
+      `/opt/charts/webapp-1.1.0.tgz`. Since then only one Pod serves traffic and the mobile app can no longer reach the Service on its node port.
+      The platform team swears they changed nothing but the chart version.
+      Restore three replicas and a NodePort Service. Keep it a Helm release: do not uninstall it, its history (including revision 2) must survive.
+    setup:
+      controlplane: |
+        fresh_ns inc-helm-reset
+        helm install storefront /opt/charts/webapp-1.0.0.tgz -n inc-helm-reset --set replicaCount=3 --set service.type=NodePort --wait --timeout 50s
+        helm upgrade storefront /opt/charts/webapp-1.1.0.tgz -n inc-helm-reset --wait --timeout 50s
+    checks:
+      - node: controlplane
+        command: kubectl -n inc-helm-reset get deploy storefront -o jsonpath={.status.readyReplicas}
+        expect: '^3$'
+        label: storefront has 3 ready replicas
+      - node: controlplane
+        command: kubectl -n inc-helm-reset get svc storefront -o jsonpath={.spec.type}
+        expect: '^NodePort$'
+        label: the Service is NodePort again
+      - node: controlplane
+        command: kubectl -n inc-helm-reset get secret sh.helm.release.v1.storefront.v2 -o name
+        expect: 'storefront\.v2'
+        label: the release history is intact (revision 2 exists)
+    hints:
+      - Compare what the release was given at install time with what it has now.
+      - '`helm history` and `helm get values storefront -n inc-helm-reset --revision 1` show the original overrides.'
+      - An upgrade without `--set` or `--reuse-values` resets overrides to chart defaults. Upgrade again with the old values, or roll back.
+    cause: The 1.1.0 upgrade was run without the earlier overrides, so Helm used the chart defaults again (1 replica, ClusterIP). Upgrades do not remember user values.
+    find: |
+      helm history storefront -n inc-helm-reset shows revisions 1 and 2. helm get values storefront -n inc-helm-reset prints null for revision 2, while
+      helm get values storefront -n inc-helm-reset --revision 1 shows replicaCount 3 and service.type NodePort. Upgrade again with those values.
+    solution:
+      controlplane:
+        - helm upgrade storefront /opt/charts/webapp-1.1.0.tgz -n inc-helm-reset --set replicaCount=3 --set service.type=NodePort --wait --timeout 90s
+
+  - id: k-helm-ignored-key
+    title: Catalog was scaled to 4 and still runs one Pod
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Release `catalog` in namespace `inc-helm-key` was supposed to be scaled to 4 replicas last night. The ops engineer says
+      `helm upgrade` finished with "Happy Helming" and revision 2 shows as deployed, yet `kubectl` shows a single Pod.
+      Get the release to 4 ready replicas through Helm. The Service must stay a NodePort Service and the release must keep its history.
+    setup:
+      controlplane: |
+        fresh_ns inc-helm-key
+        helm install catalog /opt/charts/webapp-1.1.0.tgz -n inc-helm-key --set service.type=NodePort --wait --timeout 50s
+        helm upgrade catalog /opt/charts/webapp-1.1.0.tgz -n inc-helm-key --reuse-values --set replicas=4 --wait --timeout 50s
+    checks:
+      - node: controlplane
+        command: kubectl -n inc-helm-key get deploy catalog -o jsonpath={.status.readyReplicas}
+        expect: '^4$'
+        label: catalog has 4 ready replicas
+      - node: controlplane
+        command: kubectl -n inc-helm-key get svc catalog -o jsonpath={.spec.type}
+        expect: '^NodePort$'
+        label: the Service is still NodePort
+      - node: controlplane
+        command: kubectl -n inc-helm-key get secret sh.helm.release.v1.catalog.v2 -o name
+        expect: 'catalog\.v2'
+        label: the release history is intact
+    hints:
+      - Look at the values the release really received with `helm get values catalog -n inc-helm-key`.
+      - Compare the key names with `helm show values /opt/charts/webapp-1.1.0.tgz`.
+      - The chart reads `replicaCount`, not `replicas`. Upgrade again, keeping the existing overrides.
+    cause: The upgrade used `--set replicas=4`, a key the chart never reads. Helm accepts unknown keys silently, so the upgrade succeeded and changed nothing.
+    find: |
+      helm get values catalog -n inc-helm-key shows `replicas: 4`, but helm show values lists replicaCount. Run
+      helm upgrade catalog /opt/charts/webapp-1.1.0.tgz -n inc-helm-key --reuse-values --set replicaCount=4 --wait.
+    solution:
+      controlplane:
+        - helm upgrade catalog /opt/charts/webapp-1.1.0.tgz -n inc-helm-key --reuse-values --set replicaCount=4 --wait --timeout 90s
+
+  - id: k-kust-namespace-missing
+    title: Billing pipeline fails on apply
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The billing team deploys from `/root/kustomize/inc-billing` with `kubectl apply -k`. Today the pipeline step fails and nothing is deployed.
+      Their application (Deployment `invoices` and Service `invoices`) must run in the namespace that the kustomization names.
+      Make the deployment work. Do not change the kustomization's namespace.
+    setup:
+      controlplane: |
+        k delete ns inc-kust-billing --ignore-not-found --wait=true
+        rm -rf /root/kustomize/inc-billing
+        mkdir -p /root/kustomize/inc-billing
+        cd /root/kustomize/inc-billing
+        cat > kustomization.yaml <<'EOF'
+        resources:
+        - deployment.yaml
+        - service.yaml
+        namespace: inc-kust-billing
+        EOF
+        cat > deployment.yaml <<'EOF'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: invoices
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: invoices
+          template:
+            metadata:
+              labels:
+                app: invoices
+            spec:
+              containers:
+              - name: invoices
+                image: nginx:1.27-alpine
+        EOF
+        cat > service.yaml <<'EOF'
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: invoices
+        spec:
+          selector:
+            app: invoices
+          ports:
+          - port: 80
+        EOF
+    checks:
+      - node: controlplane
+        command: kubectl -n inc-kust-billing get deploy invoices -o jsonpath={.status.readyReplicas}
+        expect: '^1$'
+        label: invoices is ready in inc-kust-billing
+      - node: controlplane
+        command: kubectl -n inc-kust-billing get svc invoices -o jsonpath={.spec.ports[0].port}
+        expect: '^80$'
+        label: the Service invoices exists
+      - node: controlplane
+        command: "grep -c 'namespace: inc-kust-billing' /root/kustomize/inc-billing/kustomization.yaml"
+        expect: '^1$'
+        label: the kustomization still names inc-kust-billing
+    hints:
+      - Run the apply yourself and read the error text.
+      - The kustomization sets a namespace for the objects but nothing creates it.
+      - Create the namespace (or add a Namespace manifest to resources), then apply again.
+    cause: The `namespace` transformer only sets `metadata.namespace`. The Namespace `inc-kust-billing` does not exist, so the API server rejects every object.
+    find: |
+      kubectl apply -k /root/kustomize/inc-billing fails with namespaces "inc-kust-billing" not found. kubectl get ns confirms it is missing.
+      kubectl create namespace inc-kust-billing, then apply again and wait for the rollout.
+    solution:
+      controlplane:
+        - kubectl create namespace inc-kust-billing
+        - kubectl apply -k /root/kustomize/inc-billing
+        - kubectl -n inc-kust-billing rollout status deploy/invoices --timeout=120s
+
+  - id: k-kust-patch-name
+    title: Black Friday scale-up never reaches the cluster
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The shop team prepared an overlay in `/root/kustomize/inc-patch/overlay` that should scale Deployment `orders-api` (namespace `inc-kust-patch`)
+      to 3 replicas for the sale. Their pipeline runs `kubectl apply -k` on that overlay and fails, so the Deployment still has one replica.
+      Fix the overlay so that the apply succeeds and 3 replicas are ready. Do not edit the base and do not delete the Deployment.
+    setup:
+      controlplane: |
+        fresh_ns inc-kust-patch
+        rm -rf /root/kustomize/inc-patch
+        mkdir -p /root/kustomize/inc-patch/base /root/kustomize/inc-patch/overlay
+        cd /root/kustomize/inc-patch
+        cat > base/kustomization.yaml <<'EOF'
+        resources:
+        - deployment.yaml
+        EOF
+        cat > base/deployment.yaml <<'EOF'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: orders-api
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: orders-api
+          template:
+            metadata:
+              labels:
+                app: orders-api
+            spec:
+              containers:
+              - name: api
+                image: nginx:1.27-alpine
+        EOF
+        cat > overlay/kustomization.yaml <<'EOF'
+        resources:
+        - ../base
+        namespace: inc-kust-patch
+        patches:
+        - path: scale-patch.yaml
+        EOF
+        cat > overlay/scale-patch.yaml <<'EOF'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: orders
+        spec:
+          replicas: 3
+        EOF
+        k apply -k base -n inc-kust-patch
+        wait_rollout inc-kust-patch deploy/orders-api
+        k -n inc-kust-patch annotate deploy orders-api ticket=t-7001
+    checks:
+      - node: controlplane
+        command: kubectl -n inc-kust-patch get deploy orders-api -o jsonpath={.status.readyReplicas}
+        expect: '^3$'
+        label: orders-api has 3 ready replicas
+      - node: controlplane
+        command: kubectl -n inc-kust-patch get deploy orders-api -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-7001$'
+        label: the original Deployment is still there
+      - node: controlplane
+        command: "grep -c 'replicas: 1' /root/kustomize/inc-patch/base/deployment.yaml"
+        expect: '^1$'
+        label: the base is unchanged
+    hints:
+      - Run `kubectl kustomize /root/kustomize/inc-patch/overlay` and read the error.
+      - A strategic merge patch finds its target by kind and metadata.name.
+      - The patch names a Deployment that does not exist in the base. Correct the name.
+    cause: 'The strategic merge patch says `metadata.name: orders`, but the base Deployment is called `orders-api`, so kustomize finds no resource to patch and the build fails.'
+    find: |
+      kubectl kustomize overlay prints "no resource matches strategic merge patch". Compare the name in scale-patch.yaml with the base deployment.yaml and
+      change it to orders-api (or replace the patch by a `replicas:` entry). Apply with kubectl apply -k and wait for the rollout.
+    solution:
+      controlplane:
+        - "sed -i 's/name: orders$/name: orders-api/' /root/kustomize/inc-patch/overlay/scale-patch.yaml"
+        - kubectl apply -k /root/kustomize/inc-patch/overlay
+        - kubectl -n inc-kust-patch rollout status deploy/orders-api --timeout=120s
+
+  - id: k-kust-static-config
+    title: Config change applied but the app still behaves the old way
+    level: hard
+    minutes: 25
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The app `web` in namespace `inc-kust-cfg` is deployed from `/root/kustomize/inc-cfg`. Yesterday the team changed its setting to `mode=fast`
+      in the kustomization and ran `kubectl apply -k` successfully, but the Pod's log still reports the old mode. The ConfigMap looks right.
+      Make the running Pods use `mode=fast` without recreating the Deployment, and make sure the same kind of change rolls out by itself next time.
+      The kustomization must keep `mode=fast`.
+    setup:
+      controlplane: |
+        fresh_ns inc-kust-cfg
+        rm -rf /root/kustomize/inc-cfg
+        mkdir -p /root/kustomize/inc-cfg
+        cd /root/kustomize/inc-cfg
+        cat > deployment.yaml <<'EOF'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: web
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: web
+          template:
+            metadata:
+              labels:
+                app: web
+            spec:
+              containers:
+              - name: web
+                image: busybox:1.37
+                command: ["sh", "-c", "echo MODE=$MODE; sleep 3600"]
+                envFrom:
+                - configMapRef:
+                    name: appcfg
+        EOF
+        cat > kustomization.yaml <<'EOF'
+        resources:
+        - deployment.yaml
+        namespace: inc-kust-cfg
+        configMapGenerator:
+        - name: appcfg
+          literals:
+          - mode=slow
+          options:
+            disableNameSuffixHash: true
+        EOF
+        k apply -k /root/kustomize/inc-cfg
+        wait_rollout inc-kust-cfg deploy/web
+        k -n inc-kust-cfg annotate deploy web ticket=t-9902
+        sed -i 's/mode=slow/mode=fast/' kustomization.yaml
+        k apply -k /root/kustomize/inc-cfg
+    checks:
+      - node: controlplane
+        command: kubectl -n inc-kust-cfg logs -l app=web
+        expect: '^MODE=fast$'
+        label: the Pod logs MODE=fast
+      - node: controlplane
+        command: kubectl -n inc-kust-cfg logs -l app=web
+        expect: '^MODE=slow$'
+        absent: true
+        label: no Pod still logs MODE=slow
+      - node: controlplane
+        command: kubectl -n inc-kust-cfg get deploy web -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-9902$'
+        label: the original Deployment was kept
+      - node: controlplane
+        command: kubectl -n inc-kust-cfg get deploy web -o jsonpath={.spec.template.spec.containers[0].envFrom[0].configMapRef.name}
+        expect: '^appcfg-[a-z0-9]{10}$'
+        label: the Deployment references a hashed ConfigMap name
+      - node: controlplane
+        command: grep -c 'mode=fast' /root/kustomize/inc-cfg/kustomization.yaml
+        expect: '^1$'
+        label: the kustomization still says mode=fast
+    hints:
+      - Environment variables from a ConfigMap are read when the container starts, not afterwards.
+      - Look at the options of the configMapGenerator and at the name of the ConfigMap in the Pod template.
+      - Without a hash suffix the Pod template never changes. Remove `disableNameSuffixHash` and apply again.
+    cause: '`disableNameSuffixHash: true` kept the ConfigMap name fixed. The ConfigMap content changed, but the Pod template did not, so no rollout happened and the running container kept its old environment.'
+    find: |
+      kubectl -n inc-kust-cfg get cm appcfg -o yaml shows mode: fast while kubectl logs shows MODE=slow. kubectl kustomize /root/kustomize/inc-cfg shows the
+      generator option disableNameSuffixHash. Remove the options block so kustomize adds a hash, re-apply (the Deployment now references the new name and rolls out)
+      and wait with kubectl rollout status.
+    solution:
+      controlplane:
+        - |
+          cat > /root/kustomize/inc-cfg/kustomization.yaml <<'EOF'
+          resources:
+          - deployment.yaml
+          namespace: inc-kust-cfg
+          configMapGenerator:
+          - name: appcfg
+            literals:
+            - mode=fast
+          EOF
+        - kubectl apply -k /root/kustomize/inc-cfg
+        - kubectl -n inc-kust-cfg rollout status deploy/web --timeout=120s

@@ -1,0 +1,128 @@
+module: c03-ha
+incidents:
+  - id: k-ha-ci-kubeconfig-port
+    title: The CI job cannot reach the cluster through the shared API address
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The deployment pipeline reads `/root/ha-ci.kubeconfig` on this node. It was generated from a template when the team moved to "the shared API address", and since then every job fails with "connection refused". The cluster itself is healthy and the admin kubeconfig works.
+      Make `kubectl --kubeconfig /root/ha-ci.kubeconfig get nodes` work again. Keep using the same credentials in that file; do not replace it with a copy of another kubeconfig.
+    setup:
+      controlplane: |
+        cp /etc/kubernetes/admin.conf /root/ha-ci.kubeconfig
+        sed -i 's#\(server: https://[^ ]*:\)[0-9]*#\16444#' /root/ha-ci.kubeconfig
+        chmod 600 /root/ha-ci.kubeconfig
+    checks:
+      - node: controlplane
+        command: kubectl --kubeconfig /root/ha-ci.kubeconfig get nodes -o name
+        expect: '^node/cka-control-plane$'
+        label: the CI kubeconfig can list nodes
+      - node: controlplane
+        command: grep -c -e ':6444' /root/ha-ci.kubeconfig
+        expect: '^0$'
+        label: the wrong port is gone from the file
+      - node: controlplane
+        command: grep -c -e 'client-certificate-data' /root/ha-ci.kubeconfig
+        expect: '^1$'
+        label: the credentials in the file are still there
+    hints:
+      - Run the failing command and read the error. It names the address and port it dials.
+      - Compare the server line of the CI kubeconfig with the one in /etc/kubernetes/kubelet.conf.
+      - Every client of the shared endpoint uses port 6443. Edit the server line of the file.
+    cause: The template wrote port 6444 into the server URL. The API server, and any balancer in front of it, listens on 6443, so every call is refused.
+    find: |
+      kubectl --kubeconfig /root/ha-ci.kubeconfig get nodes prints "dial tcp ...:6444: connect: connection refused". grep server /root/ha-ci.kubeconfig /etc/kubernetes/kubelet.conf shows 6444 against 6443. Fix the port with sed or kubectl config set-cluster.
+    solution:
+      controlplane:
+        - sed -i 's#:6444#:6443#' /root/ha-ci.kubeconfig
+        - kubectl --kubeconfig /root/ha-ci.kubeconfig get nodes
+
+  - id: k-ha-cm-kubeconfig-endpoint
+    title: New Deployments never get any Pods
+    level: medium
+    minutes: 20
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Since the last maintenance, a new Deployment is accepted but nothing follows: the Deployment `orders` in namespace `ha-orders` (2 replicas) has no ReplicaSet and no Pods. The API server answers normally and the scheduler looks fine. Existing workloads are unaffected.
+      Get both replicas of `orders` running. Do not recreate the Deployment.
+    setup:
+      controlplane: |
+        fresh_ns ha-orders
+        sed -i 's#\(server: https://[^ ]*:\)[0-9]*#\16444#' /etc/kubernetes/controller-manager.conf
+        mv /etc/kubernetes/manifests/kube-controller-manager.yaml /root/ha-cm-hold.yaml
+        wait_for 90 bash -c '[ -z "$(crictl ps --name kube-controller-manager -q)" ]'
+        mv /root/ha-cm-hold.yaml /etc/kubernetes/manifests/kube-controller-manager.yaml
+        k -n ha-orders create deployment orders --image=nginx:1.27-alpine --replicas=2
+        k -n ha-orders annotate deployment orders ticket=t-9101
+    checks:
+      - node: controlplane
+        command: kubectl -n ha-orders get deploy orders -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both replicas of orders are ready
+      - node: controlplane
+        command: grep -c -e ':6444' /etc/kubernetes/controller-manager.conf
+        expect: '^0$'
+        label: the wrong port is gone from the controller-manager kubeconfig
+      - node: controlplane
+        command: kubectl -n ha-orders get deploy orders -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-9101$'
+        label: the original Deployment is still there
+    hints:
+      - Something must create the ReplicaSet. Which control plane component does that, and what does its log say?
+      - crictl ps shows the controller-manager container; crictl logs prints connection errors about the API server address.
+      - The component reads /etc/kubernetes/controller-manager.conf only at start, so after fixing the server URL the container must be restarted.
+    cause: The `server:` URL in `/etc/kubernetes/controller-manager.conf` carries port 6444 instead of the API endpoint's 6443. The controller-manager cannot reach the API server and never becomes leader, so no controller acts and the Deployment gets no ReplicaSet.
+    find: |
+      kubectl -n ha-orders get deploy,rs shows no ReplicaSet. kubectl -n kube-system get lease kube-controller-manager shows a stale holder. On the node, crictl ps --name kube-controller-manager and crictl logs ID print "connection refused" for port 6444. grep server /etc/kubernetes/controller-manager.conf shows the port. Correct it, then make the kubelet restart the static Pod, for example by moving the manifest out of /etc/kubernetes/manifests and back.
+    solution:
+      controlplane:
+        - |-
+          sed -i 's#\(server: https://[^ ]*:\)6444#\16443#' /etc/kubernetes/controller-manager.conf
+        - mv /etc/kubernetes/manifests/kube-controller-manager.yaml /root/ha-cm-fix.yaml
+        - for i in $(seq 1 45); do [ -z "$(crictl ps --name kube-controller-manager -q)" ] && break; sleep 2; done
+        - mv /root/ha-cm-fix.yaml /etc/kubernetes/manifests/kube-controller-manager.yaml
+        - k -n ha-orders rollout status deploy/orders --timeout=180s
+
+  - id: k-ha-apiserver-etcd-peer-port
+    title: kubectl times out after the etcd endpoint "cleanup"
+    level: hard
+    minutes: 25
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      A colleague tidied the control plane flags in preparation for adding two more control plane nodes. Since then every `kubectl` call fails with a connection error, although the node is up and containerd is running.
+      Bring the API back. Data in the cluster must stay as it is: the ConfigMap `marker` in namespace `ha-ledger` has to survive.
+    setup:
+      controlplane: |
+        fresh_ns ha-ledger
+        k -n ha-ledger create configmap marker --from-literal=ticket=t-9207
+        sed -i 's#--etcd-servers=https://127.0.0.1:2379#--etcd-servers=https://127.0.0.1:2380#' /etc/kubernetes/manifests/kube-apiserver.yaml
+        wait_for 50 bash -c '! kubectl get --raw /readyz >/dev/null 2>&1'
+    checks:
+      - node: controlplane
+        command: kubectl get nodes -o name
+        expect: '^node/cka-control-plane$'
+        label: the API server answers and lists the node
+      - node: controlplane
+        command: grep -c -e '--etcd-servers=https://127.0.0.1:2380' /etc/kubernetes/manifests/kube-apiserver.yaml
+        expect: '^0$'
+        label: the API server no longer points at the etcd peer port
+      - node: controlplane
+        command: kubectl -n ha-ledger get configmap marker -o jsonpath={.data.ticket}
+        expect: '^t-9207$'
+        label: the data survived
+    hints:
+      - kubectl is down, so use crictl on the node. crictl ps -a lists the API server container and its state.
+      - crictl logs on the kube-apiserver container shows what it fails to reach. Compare the etcd URL with the etcd static Pod's ports.
+      - etcd clients use 2379 and members use 2380 for each other. Fix --etcd-servers in /etc/kubernetes/manifests/kube-apiserver.yaml; the kubelet restarts the Pod.
+    cause: The `--etcd-servers` flag of the kube-apiserver static Pod points at 2380, the etcd peer port, instead of the client port 2379. The API server cannot talk to its data store and never becomes ready.
+    find: |
+      kubectl fails, so go to the node. crictl ps -a --name kube-apiserver shows an exited or restarting container; crictl logs ID shows errors dialling 127.0.0.1:2380. grep etcd-servers /etc/kubernetes/manifests/kube-apiserver.yaml confirms it, and crictl ps --name etcd (or the etcd manifest) shows client URLs on 2379. Edit the flag back to 2379 and wait for the API server to return.
+    solution:
+      controlplane:
+        - sed -i 's#--etcd-servers=https://127.0.0.1:2380#--etcd-servers=https://127.0.0.1:2379#' /etc/kubernetes/manifests/kube-apiserver.yaml
+        - for i in $(seq 1 60); do kubectl get --raw /readyz >/dev/null 2>&1 && break; sleep 3; done
+        - kubectl get --raw /readyz

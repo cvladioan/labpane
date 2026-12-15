@@ -1,0 +1,57 @@
+# Scheduling: affinity, taints and priority
+Which component chooses the node for a new Pod? :: kube-scheduler: it filters the nodes, scores the rest and binds the Pod
+What does the scheduler compare against a node's free capacity? :: Pod requests (never limits or live usage)
+What happens when no node passes the filters? :: The Pod stays Pending and a `FailedScheduling` event is written
+Which Pod field bypasses the scheduler when set by hand? :: `spec.nodeName`
+Default value of `spec.schedulerName` :: `default-scheduler`
+Pod names a scheduler that does not exist: symptom? :: Pending with no events at all; recreate the Pod (the field is immutable)
+Add label `labpane/disk=ssd` to node cka-worker :: `kubectl label node cka-worker labpane/disk=ssd`
+Remove label `labpane/disk` from a node :: `kubectl label node cka-worker labpane/disk-`
+List nodes that have a label :: `kubectl get nodes -l labpane/disk=ssd`
+Which node label holds the node name? :: `kubernetes.io/hostname`
+Label on the control-plane node (empty value) :: `node-role.kubernetes.io/control-plane`
+How are several `nodeSelector` entries combined? :: AND: the node must have all of them
+Node affinity: hard rule field :: `requiredDuringSchedulingIgnoredDuringExecution`
+Node affinity: soft rule field and weight range :: `preferredDuringSchedulingIgnoredDuringExecution`, weight 1 to 100
+Node affinity operators :: `In`, `NotIn`, `Exists`, `DoesNotExist`, `Gt`, `Lt`
+Several `nodeSelectorTerms` combine how? :: OR; the `matchExpressions` inside one term are ANDed
+nodeSelector plus node affinity on one Pod :: Both must be satisfied
+What does `IgnoredDuringExecution` mean? :: The rule is checked at scheduling time only; label changes never evict a running Pod
+Taint syntax :: `key=value:effect`, for example `dedicated=gpu:NoSchedule`
+Add a taint to cka-worker :: `kubectl taint node cka-worker dedicated=gpu:NoSchedule`
+Remove that taint :: `kubectl taint node cka-worker dedicated=gpu:NoSchedule-`
+Remove all taints with key `maint` :: `kubectl taint node cka-worker maint-`
+Effect: NoSchedule :: New Pods without a toleration are refused; running Pods stay
+Effect: PreferNoSchedule :: The scheduler tries to avoid the node, no guarantee
+Effect: NoExecute :: Refuses new Pods and evicts running Pods that do not tolerate it
+Toleration operators :: `Equal` (default, value must match) and `Exists` (any value)
+Toleration that matches every taint :: `operator: Exists` with no key (and no effect)
+When is `tolerationSeconds` valid? :: Only with the `NoExecute` effect
+Does a toleration attract Pods to a node? :: No, it only removes the barrier; pair a label with a nodeSelector to attract
+Dedicate a node to one team :: Taint the node, label it, then give the team's Pods a toleration plus a nodeSelector
+Control-plane taint :: `node-role.kubernetes.io/control-plane:NoSchedule`
+Toleration for the control-plane node :: `key: node-role.kubernetes.io/control-plane`, `operator: Exists`, `effect: NoSchedule`
+Default tolerations every Pod gets :: `not-ready` and `unreachable` NoExecute for 300 seconds
+What does `kubectl cordon` add to a node? :: The taint `node.kubernetes.io/unschedulable:NoSchedule`
+Does a DaemonSet tolerate the control-plane taint by itself? :: No, add the toleration explicitly
+What is `topologyKey`? :: The node label whose equal values form one domain (hostname means one per node)
+Never two replicas on one node :: `podAntiAffinity` required, `labelSelector` on its own label, `topologyKey: kubernetes.io/hostname`
+Required anti-affinity with more replicas than nodes :: The surplus Pods stay Pending; use a preferred term instead
+Pod affinity selects what? :: Other Pods' labels (in the same namespace unless `namespaces` or `namespaceSelector` is set)
+Skew definition :: Pods in a domain minus Pods in the emptiest domain
+Topology spread fields :: `maxSkew`, `topologyKey`, `whenUnsatisfiable`, `labelSelector`
+`whenUnsatisfiable` values :: `DoNotSchedule` (hard) and `ScheduleAnyway` (soft)
+Why does a tainted control plane hurt a spread constraint? :: By default (`nodeTaintsPolicy: Ignore`) it still counts as an empty domain
+PriorityClass API group and kind :: `scheduling.k8s.io/v1` `PriorityClass`
+Create a PriorityClass quickly :: `kubectl create priorityclass NAME --value=1000 [--global-default] [--preemption-policy=Never]`
+Pod field that uses a PriorityClass :: `spec.priorityClassName`
+Priority of a Pod with no class and no global default :: 0
+Highest value for a user PriorityClass :: 1,000,000,000 (larger numbers are for system classes)
+Can you edit the `value` of a PriorityClass? :: No, it is immutable
+What does `preemptionPolicy: Never` do? :: The Pod is queued by priority but never evicts other Pods
+Status field set during preemption :: `status.nominatedNodeName`
+Phrase for a Pod that requests too much :: `0/2 nodes are available: 2 Insufficient cpu`
+Phrase for a failed nodeSelector or node affinity :: `didn't match Pod's node affinity/selector`
+Phrase for a taint problem :: `had untolerated taint {key: value}`
+List only scheduling failures in a namespace :: `kubectl get events -n NS --field-selector reason=FailedScheduling`
+List Pods on node cka-worker across namespaces :: `kubectl get pods -A -o wide --field-selector spec.nodeName=cka-worker`

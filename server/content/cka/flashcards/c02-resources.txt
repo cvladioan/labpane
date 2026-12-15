@@ -1,0 +1,49 @@
+# Requests, limits and quotas
+Which number does the scheduler add up to place a Pod? :: The requests of the Pods on a node, compared with the node's allocatable
+Who enforces limits while a container runs? :: The kubelet and container runtime, through cgroups
+What happens when a container passes its memory limit? :: The kernel kills it: reason `OOMKilled`, exit code 137
+What happens when a container passes its CPU limit? :: It is throttled (waits for the next 100 ms window); no kill, no restart
+Exit code 137 means what? :: 128 + 9, the process got SIGKILL; check the reason field to see if it was OOMKilled
+Limit set, request missing :: The request is copied from the limit
+Request set, limit missing :: No limit at all (unless a LimitRange default adds one)
+Can a request be larger than its limit? :: No, the API rejects it
+`500m` CPU means :: 0.5 core (500 thousandths); `cpu: 500` would be 500 cores
+`128Mi` versus `128M` :: Mi is 1024-based (134,217,728 bytes), M is 1000-based (128,000,000 bytes)
+What does `memory: 512m` mean? :: Half a byte (m is milli); you meant `512Mi`
+Are quantity suffixes case sensitive? :: Yes; `mi` is invalid and `Mi` is mebibytes
+Guaranteed QoS needs what? :: Every container (init too) with CPU and memory limits and requests, equal to each other
+Burstable QoS means :: At least one request or limit somewhere, but not Guaranteed
+BestEffort QoS means :: No request and no limit on any container
+Which field holds the QoS class? :: `status.qosClass`
+Print the QoS class of Pod web :: `kubectl get pod web -o jsonpath='{.status.qosClass}'`
+Can the QoS class of a Pod change? :: No; change the controller's template so new Pods replace it
+Which Pods are evicted first under memory pressure? :: BestEffort, then Burstable above their requests, Guaranteed last
+OOMKilled versus Evicted :: OOMKilled: one container hit its own limit and restarts. Evicted: the kubelet removed the whole Pod due to node pressure
+Set requests and limits on deploy web, container nginx :: `kubectl set resources deploy/web -c=nginx --requests=cpu=100m,memory=64Mi --limits=cpu=200m,memory=128Mi`
+Does `kubectl set resources` start a rollout? :: Yes, it edits the Pod template
+Show the live usage of Pods per container :: `kubectl top pod --containers -n NS`
+Show the live usage of nodes :: `kubectl top node`
+Where do you see what is already reserved on a node? :: `kubectl describe node NODE`, section "Allocated resources"
+Allocatable versus capacity :: Allocatable is capacity minus system and kubelet reservations and eviction thresholds
+Pending Pod, event says `Insufficient cpu` :: No node has enough unreserved CPU; lower the request, free some or add capacity
+Effective request of a Pod with init containers :: The larger of the biggest init container and the sum of the app containers
+Does the scheduler read `kubectl top` numbers? :: No, only declared requests
+Create a quota for 5 Pods in namespace dev :: `kubectl create quota q --hard=pods=5 -n dev`
+Quota keys for CPU and memory :: `requests.cpu`, `requests.memory`, `limits.cpu`, `limits.memory` (`cpu` and `memory` mean requests)
+Quota key for a Deployment count :: `count/deployments.apps`
+Read quota usage :: `kubectl describe quota -n NS` (Used against Hard)
+Print the number of Pods counted by quota q :: `kubectl get quota q -n dev -o jsonpath='{.status.used.pods}'`
+Quota tracks cpu and the Pod has no request :: Refused with `must specify requests.cpu`; fix the Pod or add a LimitRange default
+What does `exceeded quota` tell you? :: used + requested > hard for the key named after `limited:`
+Does lowering a quota kill running Pods? :: No, it only blocks new objects
+Do Succeeded or Failed Pods count against compute quota? :: No
+LimitRange field for the default limit :: `default`
+LimitRange field for the default request :: `defaultRequest`
+LimitRange fields for bounds :: `min`, `max` and `maxLimitRequestRatio`
+LimitRange types :: `Container`, `Pod` and `PersistentVolumeClaim`
+Does a LimitRange change running Pods? :: No, it acts at admission of new Pods only
+Deployment has 0 Pods and no events on it :: Run `kubectl describe rs`; admission failures (`FailedCreate`) are on the ReplicaSet
+Which Pod annotation shows a LimitRange changed it? :: `kubernetes.io/limit-ranger`
+Read why a container last died :: `kubectl get pod P -o jsonpath='{.status.containerStatuses[0].lastState.terminated.reason}'`
+Pod-level resources (also on the exam) :: `spec.resources` for the whole Pod, beta since 1.34
+Docs pages to search :: Resource Management for Pods and Containers, Limit Ranges, Resource Quotas

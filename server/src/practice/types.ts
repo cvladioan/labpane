@@ -1,5 +1,5 @@
 // Practice items: hand-written in the course YAML, or produced by generators.
-export type AnswerKind = 'text' | 'ip' | 'prefix' | 'number' | 'mac' | 'ipv6' | 'list';
+export type AnswerKind = 'text' | 'ip' | 'prefix' | 'number' | 'mac' | 'ipv6' | 'list' | 'kubectl';
 
 export interface LabCheck {
   node: string;

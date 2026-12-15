@@ -1,0 +1,63 @@
+# Building a cluster with kubeadm
+What kubeadm does not install :: A container runtime and a CNI plugin; you install them yourself
+Flag that sets the Pod range at init :: `--pod-network-cidr=10.244.0.0/16`
+Flag for the IP the API server announces :: `--apiserver-advertise-address`
+Flag for a stable shared API name (needed for HA later) :: `--control-plane-endpoint host:6443`
+Default Service CIDR of kubeadm :: `10.96.0.0/12`
+Default API server port :: `6443`
+Choose the runtime socket when two exist :: `--cri-socket unix:///var/run/containerd/containerd.sock`
+Init from a file instead of flags :: `kubeadm init --config kubeadm.yaml` (flags and --config do not mix)
+Print a default config to start from :: `kubeadm config print init-defaults`
+Test init without changing the node :: `kubeadm init --dry-run`
+Config kinds in a kubeadm init file :: `InitConfiguration` and `ClusterConfiguration`, separated by `---`
+Key that holds the Pod range in ClusterConfiguration :: `networking.podSubnet`
+Make kubectl work for your user after init :: `cp /etc/kubernetes/admin.conf ~/.kube/config`
+kubectl says `localhost:8080 was refused` :: No kubeconfig is loaded; use admin.conf or set `KUBECONFIG`
+Init phases in order (first five) :: preflight, certs, kubeconfig, etcd, control-plane
+Run one init phase alone :: `kubeadm init phase control-plane scheduler`
+Label and taint kubeadm puts on the control plane node :: `node-role.kubernetes.io/control-plane` and the `:NoSchedule` taint
+State of nodes right after init, before a CNI :: `NotReady`, with CoreDNS Pods `Pending`
+Install the Pod network :: `kubectl apply -f <cni-manifest>.yaml`
+Where CNI config and binaries live on a node :: `/etc/cni/net.d` and `/opt/cni/bin`
+Create a token and print the join line :: `kubeadm token create --print-join-command`
+Default lifetime of a bootstrap token :: 24 hours
+Token that never expires :: `--ttl 0`; a standing credential, avoid it
+Token format :: `abcdef.0123456789abcdef` (6 characters, dot, 16 characters)
+Where bootstrap tokens are stored :: Secrets `bootstrap-token-<id>` of type `bootstrap.kubernetes.io/token` in `kube-system`
+List tokens :: `kubeadm token list`
+Revoke a token :: `kubeadm token delete <id>`
+The join line needs :: API address:port, `--token`, and `--discovery-token-ca-cert-hash sha256:...`
+Flag that pins the cluster CA on join :: `--discovery-token-ca-cert-hash`
+Compute the CA hash by hand :: `openssl x509 -pubkey -in /etc/kubernetes/pki/ca.crt | openssl rsa -pubin -outform der | openssl dgst -sha256 -hex`
+ConfigMap a joining node downloads without credentials :: `cluster-info` in `kube-public`
+ROLES of a plain worker :: `<none>`; add `node-role.kubernetes.io/worker=` to show a role
+Join a second control plane node :: `--control-plane --certificate-key KEY` (key valid 2 hours)
+Directory the kubelet watches for static Pods :: `/etc/kubernetes/manifests` (`staticPodPath` in `/var/lib/kubelet/config.yaml`)
+Control plane manifests kubeadm writes :: `etcd.yaml`, `kube-apiserver.yaml`, `kube-controller-manager.yaml`, `kube-scheduler.yaml`
+Mirror Pod name of static Pod `web` on node `n1` :: `web-n1`
+Owner of a mirror Pod :: The Node
+Delete a static Pod for good :: Remove its manifest file; `kubectl delete` only removes the mirror
+Static Pods and taints :: The scheduler is not involved, so scheduling taints do not apply
+Static Pod limits :: No ConfigMaps, Secrets or ServiceAccounts
+Mirror Pod missing but container runs :: The namespace in the manifest does not exist; create it
+Static Pod file ignored :: The manifest is invalid; read `journalctl -u kubelet`
+Containers when the API is down :: `crictl ps -a`, then `crictl logs <id>`
+Kubeconfig the kubelet uses :: `/etc/kubernetes/kubelet.conf`
+Check all certificate expiry dates :: `kubeadm certs check-expiration`
+Validity of kubeadm leaf certificates and CAs :: 1 year and 10 years
+Renew everything / one certificate :: `kubeadm certs renew all` / `kubeadm certs renew apiserver`
+What must follow a certificate renewal :: Restart the control plane static Pods and refresh `~/.kube/config`
+Not renewed by `kubeadm certs renew` :: The CAs, and the kubelet's own client certificate (it rotates itself)
+CAs kubeadm creates :: `ca`, `etcd-ca` and `front-proxy-ca`
+Read a cert's expiry with openssl :: `openssl x509 -in apiserver.crt -noout -enddate`
+Read a cert's SANs with openssl :: `openssl x509 -in apiserver.crt -noout -ext subjectAltName`
+Service IP that is in the apiserver certificate SANs :: The first IP of the Service CIDR, `10.96.0.1` for `10.96.0.0/16`
+ConfigMap with the stored ClusterConfiguration :: `kubeadm-config` in `kube-system`
+Print only the stored ClusterConfiguration :: `kubectl -n kube-system get cm kubeadm-config -o jsonpath='{.data.ClusterConfiguration}'`
+ConfigMap with the shared kubelet settings :: `kubelet-config` in `kube-system`
+Undo init or join on a node :: `kubeadm reset`
+What reset leaves behind :: CNI config in `/etc/cni/net.d`, iptables rules and `~/.kube/config`
+Order to remove a worker :: `kubectl drain`, `kubectl delete node`, then `kubeadm reset` on the node
+Join fails with "already exists" preflight errors :: The machine still holds an old join; run `kubeadm reset` first
+Join fails: could not find a JWS signature for token ID :: The token expired; create a new one
+Join fails: none of the public keys are pinned :: The CA hash belongs to a different cluster

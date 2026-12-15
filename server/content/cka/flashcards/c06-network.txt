@@ -1,0 +1,57 @@
+# Troubleshooting services and networking
+The fixed order of checks for a broken Service :: Pod Ready, endpoints, Service ports and targetPort, DNS, NetworkPolicy, kube-proxy, CNI
+`wget: bad address 'web'` points at :: Name resolution (CoreDNS, resolv.conf, a policy blocking port 53)
+`download timed out` points at :: Dropped packets: NetworkPolicy, dead endpoint, kube-proxy or CNI
+`Connection refused` from a Service points at :: No endpoints at all, or nothing listening on the targetPort
+An HTTP 404 or 502 means :: The network works and you reached an application
+Service with Pods Running but `Endpoints: <none>` :: Selector mismatch or Pods not Ready (also a named targetPort that no container has)
+Label that links an EndpointSlice to its Service :: `kubernetes.io/service-name`
+List the slices of Service web in ns shop :: `kubectl get endpointslices -n shop -l kubernetes.io/service-name=web`
+Is a Pod with a failing readiness probe restarted? :: No. It stays Running, but is removed from the endpoints (liveness restarts)
+`0/1 Running` usually means :: A failing readiness probe; read the Events of `kubectl describe pod`
+Show selector, ports and endpoints of a Service :: `kubectl describe svc web -n shop`
+Compare Service selector with Pod labels :: `kubectl get pods -n shop --show-labels` and `kubectl get svc web -n shop -o jsonpath='{.spec.selector}'`
+Repair a Service selector in one command :: `kubectl set selector svc web app=web -n shop`
+Where to fix a Pod label for good :: `spec.template.metadata.labels` of the Deployment
+If `targetPort` is omitted :: It equals `port`
+Service uses `targetPort: http`, containers have no port named http :: Pods yield no endpoints; name the container port or use the number
+Wrong targetPort number, healthy Pods :: Endpoints are listed but connections are refused
+Which port must a NetworkPolicy name? :: The Pod port (after the Service translation), not the Service port
+Full DNS name of a Service :: `<svc>.<ns>.svc.cluster.local`
+Reach Service ledger in ns green from another ns, shortest :: `ledger.green`
+Default dnsPolicy :: `ClusterFirst`
+dnsPolicy for a hostNetwork Pod that needs cluster names :: `ClusterFirstWithHostNet`
+Default `ndots` in a Pod :: 5
+What does a healthy resolv.conf contain? :: The kube-dns ClusterIP as nameserver, search `<ns>.svc.cluster.local svc.cluster.local cluster.local`, `ndots:5`
+CoreDNS workload and namespace :: Deployment `coredns` in `kube-system`, Service `kube-dns`, label `k8s-app=kube-dns`
+Where is the CoreDNS configuration? :: ConfigMap `coredns`, key `Corefile`
+Corefile line that serves cluster names :: `kubernetes cluster.local in-addr.arpa ip6.arpa { ... }`
+Cluster names fail but external names work :: Check the zone in the `kubernetes` plugin line of the Corefile
+Restart CoreDNS after editing its ConfigMap :: `kubectl rollout restart deploy coredns -n kube-system`
+Bring CoreDNS back from zero :: `kubectl scale deploy coredns -n kube-system --replicas=2`
+CoreDNS logs by label :: `kubectl logs -n kube-system -l k8s-app=kube-dns`
+CoreDNS log line `Still waiting on: "kubernetes"` :: It cannot sync from the API server yet, so it is not Ready
+Test a name from inside the cluster :: `kubectl run tmp -n shop --image=busybox:1.37 --rm -it --restart=Never -- nslookup web`
+Fetch a URL from an existing Pod :: `kubectl exec -n shop client -- wget -qO- -T 3 http://web`
+Why use `-T 3` with wget? :: A dropped packet would otherwise hang the terminal
+Test order from a Pod :: Service name, then ClusterIP, then a Pod IP from `kubectl get pods -o wide`
+Name fails, ClusterIP works :: DNS is the fault
+Pod IP works, ClusterIP hangs :: Service, kube-proxy or policy on the Service path
+Add an ephemeral container to a Pod :: `kubectl debug -it POD --image=busybox:1.37 --target=CONTAINER`
+Where does `kubectl debug node/NAME` mount the host filesystem? :: Under `/host`
+Can an ephemeral container be removed? :: No, it stays in `spec.ephemeralContainers` until the Pod is gone
+Does a policy ever subtract access? :: No, policies are additive; allowed traffic is the union
+One `from` item with namespaceSelector and podSelector :: AND (both must match)
+Two separate `from` items :: OR (either matches), often far too open
+A bare `podSelector` in `from` selects :: Pods of the policy's own namespace only
+A deny-egress policy breaks names because :: Port 53 to CoreDNS (UDP and TCP) is no longer allowed
+Selectors for the DNS allowance :: namespaceSelector `kubernetes.io/metadata.name: kube-system` plus podSelector `k8s-app: kube-dns`
+List all policies :: `kubectl get netpol -A`
+Policy in words :: `kubectl describe netpol NAME -n NS`
+kube-proxy workload :: DaemonSet `kube-proxy` in `kube-system`, configured by the ConfigMap `kube-proxy`
+One kube-proxy Pod crashing means :: That node has no Service rules for new or changed Services
+Look for Service rules on a node :: `iptables-save | grep SERVICE-NAME` as root
+Pod stuck in ContainerCreating, "failed to setup network for sandbox" :: CNI problem on that node (plugin, podCIDR, runtime)
+Events of a namespace, newest last :: `kubectl get events -n NS --sort-by=.lastTimestamp`
+Per-Pod DNS names such as kv-0.kv need :: A headless Service (`clusterIP: None`) matching the StatefulSet's serviceName
+`clusterIP` of an existing Service :: Immutable; delete and recreate the Service

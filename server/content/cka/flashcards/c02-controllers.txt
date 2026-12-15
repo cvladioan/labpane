@@ -1,0 +1,60 @@
+# Self-healing primitives
+Which controller keeps one Pod on every eligible node? :: DaemonSet (no `replicas` field)
+Which controller gives Pods stable names and per-Pod storage? :: StatefulSet
+Which controller runs Pods until a number of them succeed? :: Job
+Which controller creates Jobs on a schedule? :: CronJob
+Who owns a ReplicaSet in normal use? :: A Deployment
+Can a ReplicaSet selector be changed after creation? :: No, it is immutable and must match the template labels
+Release a Pod from its ReplicaSet without deleting it :: `kubectl label pod POD app-` (remove the selected label)
+Scale ReplicaSet web-1 to 4 :: `kubectl scale rs web-1 --replicas=4`
+Does a DaemonSet Pod land on the control plane by default? :: No, it needs a toleration for `node-role.kubernetes.io/control-plane`
+Toleration that admits a Pod on the control plane :: `key: node-role.kubernetes.io/control-plane`, `operator: Exists`, `effect: NoSchedule`
+Which taints do DaemonSet Pods tolerate automatically? :: not-ready, unreachable, disk/memory/pid-pressure, unschedulable, network-unavailable
+DaemonSet update strategies :: `RollingUpdate` (default) and `OnDelete`
+Restrict a DaemonSet to some nodes :: `nodeSelector` (or affinity) in the Pod template
+Watch a DaemonSet rollout :: `kubectl rollout status ds/NAME`
+Roll back a DaemonSet :: `kubectl rollout undo ds/NAME`
+Is there a `kubectl create daemonset`? :: No; generate a Deployment with `--dry-run=client -o yaml` and change the kind
+Pod names of StatefulSet db with 3 replicas :: `db-0`, `db-1`, `db-2`
+What does `spec.serviceName` of a StatefulSet point to? :: A headless Service (`clusterIP: None`) that you create yourself
+Per-Pod DNS name of db-0 behind Service dbsvc in ns shop :: `db-0.dbsvc.shop.svc.cluster.local`
+PVC name for template `data`, set `db`, Pod 1 :: `data-db-1`
+Default podManagementPolicy :: `OrderedReady`; `Parallel` starts and stops Pods together
+Order of StatefulSet scale-down :: Highest ordinal first
+What happens to PVCs when a StatefulSet is deleted or scaled down? :: They are retained, unless `persistentVolumeClaimRetentionPolicy` says Delete
+Canary a StatefulSet update :: `updateStrategy.rollingUpdate.partition: N` updates only ordinals N and above
+Default Job completions and parallelism :: 1 and 1
+Default Job backoffLimit :: 6
+Which restartPolicy values may a Job use? :: `Never` or `OnFailure`, not `Always`
+Fail a Job after a wall-clock limit :: `activeDeadlineSeconds` (reason DeadlineExceeded)
+Auto-delete a finished Job :: `ttlSecondsAfterFinished`
+Create Job hello running echo hi :: `kubectl create job hello --image=busybox:1.37 -- echo hi`
+Run CronJob nightly once now as Job n1 :: `kubectl create job n1 --from=cronjob/nightly`
+Create a CronJob every 5 minutes :: `kubectl create cronjob NAME --image=busybox:1.37 --schedule='*/5 * * * *' -- date`
+CronJob concurrencyPolicy values :: `Allow` (default), `Forbid`, `Replace`
+Pause a CronJob :: `spec.suspend: true` (running Jobs keep going)
+CronJob history limits and defaults :: successfulJobsHistoryLimit 3, failedJobsHistoryLimit 1
+CronJob time zone field :: `spec.timeZone`, for example `Europe/Berlin`
+Read logs of the Pod behind Job import :: `kubectl logs job/import`
+Liveness probe failure does what? :: Restarts the container
+Readiness probe failure does what? :: Marks the Pod not Ready and removes it from Service endpoints; no restart
+Startup probe purpose :: Holds off liveness and readiness until a slow app has started
+Startup time budget :: `failureThreshold` x `periodSeconds`
+Probe handlers :: `exec`, `httpGet`, `tcpSocket`, `grpc`
+httpGet success range :: Status 200 to 399
+Probe defaults :: initialDelaySeconds 0, periodSeconds 10, timeoutSeconds 1, successThreshold 1, failureThreshold 3
+Which probes need successThreshold 1? :: Liveness and startup
+`READY 0/1`, `Running`, `RESTARTS 0` means? :: Readiness probe failing
+Events that show a liveness restart :: `Unhealthy: Liveness probe failed` then `Killing: ... will be restarted`
+Which restartPolicy do Deployment Pods need? :: `Always`
+CrashLoopBackOff delay :: 10s, 20s, 40s ... capped at 5 minutes, reset after 10 minutes of clean running
+What does a PodDisruptionBudget limit? :: Voluntary disruptions through the eviction API, such as `kubectl drain`
+Does a PDB stop node crashes or `kubectl delete pod`? :: No
+Does a PDB block a Deployment rollout? :: No, rollouts use the Deployment strategy
+PDB fields :: `minAvailable` or `maxUnavailable` (not both) plus `selector`, apiVersion `policy/v1`
+Create PDB web-pdb keeping 2 of app=web :: `kubectl create pdb web-pdb --selector=app=web --min-available=2`
+Column to watch on a PDB :: `ALLOWED DISRUPTIONS`
+Drain message when a PDB blocks it :: `Cannot evict pod as it would violate the pod's disruption budget`
+Which PDB setting blocks every drain? :: `maxUnavailable: 0`, or `minAvailable` equal to the replica count
+Drain a worker for maintenance :: `kubectl drain NODE --ignore-daemonsets --delete-emptydir-data`
+Make a drained node schedulable again :: `kubectl uncordon NODE`

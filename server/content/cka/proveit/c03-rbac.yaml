@@ -1,0 +1,213 @@
+# Prove it: held-out items for c03-rbac. Never shown in practice, exams or flashcards.
+items:
+  - id: p1
+    type: short
+    level: 3
+    shape: build
+    concept: create-clusterrole
+    read: Roles and ClusterRoles
+    prompt: Create ClusterRole `ns-reader` that allows get and list (written `get,list`) on namespaces. One imperative command.
+    kind: kubectl
+    answer:
+      - kubectl create clusterrole ns-reader --verb=get,list --resource=namespaces
+      - kubectl create clusterrole ns-reader --verb=list,get --resource=namespaces
+    explain: Namespaces are cluster-scoped, so the rule belongs in a ClusterRole and needs a ClusterRoleBinding to take effect.
+
+  - id: p2
+    type: mcq
+    level: 3
+    shape: predict
+    concept: builtin-roles
+    read: Bindings and subjects
+    prompt: |
+      User `tomas` receives the built-in ClusterRole `edit` through a RoleBinding in namespace `lab`. Which statement is true?
+    options:
+      - He can read and write Secrets in `lab` but cannot create RoleBindings there
+      - He can create RoleBindings in `lab` and so share his access
+      - He can read Secrets in every namespace
+      - He can edit nodes, because `edit` is a ClusterRole
+    answer: 0
+    notes:
+      - ''
+      - Editing roles and bindings is reserved for `admin` and `cluster-admin`.
+      - The RoleBinding limits the grant to `lab`.
+      - The binding kind limits the scope; `edit` has no node rules anyway.
+    explain: '`edit` covers most workload objects including Secrets, but leaves RBAC objects to `admin`. Scope comes from the RoleBinding.'
+
+  - id: p3
+    type: order
+    level: 3
+    shape: order
+    concept: revoke-access
+    read: Testing with kubectl auth can-i
+    prompt: A contractor's access to namespace `web` must be removed. Order the steps of a careful revoke.
+    steps:
+      - 'Confirm the current access with `kubectl auth can-i --list -n web --as contractor`'
+      - 'Find the grants with `kubectl get rolebindings,clusterrolebindings -A` and read their subjects'
+      - Delete the bindings that name the contractor or their group
+      - Repeat the `can-i --list` check as the contractor
+      - Check that no ClusterRoleBinding still gives access cluster-wide
+    explain: Look before deleting, remove only the grants that match, and verify from the outside. A forgotten ClusterRoleBinding would silently keep access alive.
+
+  - id: p4
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: api-group
+    read: Roles and ClusterRoles
+    prompt: |
+      A controller Pod running as ServiceAccount `shop:router` logs the error below. The Role bound to it grants `list` on `endpoints` in the core group. Which rule must be added?
+
+      ```
+      endpointslices.discovery.k8s.io is forbidden: User "system:serviceaccount:shop:router" cannot list resource "endpointslices" in API group "discovery.k8s.io" in the namespace "shop"
+      ```
+    options:
+      - apiGroups `discovery.k8s.io`, resources `endpointslices`, verb `list`
+      - apiGroups `""`, resources `endpointslices`, verb `list`
+      - apiGroups `discovery.k8s.io`, resources `endpoints`, verb `list`
+      - apiGroups `*`, resources `endpoints`, verb `watch`
+    answer: 0
+    notes:
+      - ''
+      - The empty group is only for core resources; EndpointSlices have their own group.
+      - Endpoints and EndpointSlices are different resources.
+      - Wrong resource and wrong verb; the error asks for list on endpointslices.
+    explain: The error message spells out group, resource and verb. Copy them into a new rule.
+
+  - id: p5
+    type: short
+    level: 3
+    shape: build
+    concept: create-crb
+    read: Bindings and subjects
+    prompt: Give group `sre` the built-in ClusterRole `view` in every namespace through a ClusterRoleBinding named `sre-view`. One command.
+    kind: kubectl
+    answer:
+      - kubectl create clusterrolebinding sre-view --clusterrole=view --group=sre
+    explain: A ClusterRoleBinding applies the ClusterRole in all namespaces. Use it for cluster-wide read access.
+
+  - id: p6
+    type: multi
+    level: 4
+    shape: explain
+    concept: csr-fields
+    read: Adding a user with a CSR
+    prompt: Which two statements about the `certificates.k8s.io/v1` CertificateSigningRequest are correct? (Choose two.)
+    options:
+      - '`spec.signerName` is required'
+      - '`spec.request` holds the base64-encoded PEM certificate request'
+      - It is a namespaced object and needs `metadata.namespace`
+      - The requester chooses `spec.username` in the manifest
+    answer: [0, 1]
+    notes:
+      - ''
+      - ''
+      - CSRs are cluster-scoped.
+      - The API server fills `username`, `groups` and `uid` from the requester.
+    explain: The requested identity comes from the request itself (CN, O). The API server records who submitted the object.
+
+  - id: p7
+    type: free
+    level: 4
+    shape: explain
+    concept: token-model
+    read: ServiceAccounts and tokens
+    prompt: |
+      A Pod in namespace `shop` calls the API server using the files under `/var/run/secrets/kubernetes.io/serviceaccount/`. Describe where that token comes from, how long it is valid, and two ways to give a workload no token at all.
+    points:
+      - The kubelet mounts a projected volume with a token requested from the TokenRequest API, not a long-lived Secret
+      - The token is bound to the Pod and ServiceAccount, has an audience and an expiry, and the kubelet refreshes it
+      - Opt out with automountServiceAccountToken false on the ServiceAccount or in the Pod spec (Pod spec wins)
+      - What the token may do depends only on RoleBindings for that ServiceAccount
+    explain: Short-lived bound tokens limit the damage of a leak; opting out removes the credential completely.
+
+  - id: p8
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: subresource
+    read: Roles and ClusterRoles
+    prompt: |
+      A Role gives user `ida` only `create` on `pods/exec` in namespace `dev`. `kubectl exec web-1 -- ls` still fails for her. What is the most likely missing piece?
+    options:
+      - '`get` on `pods`, which kubectl needs to look up the Pod'
+      - '`create` on `pods`'
+      - '`watch` on `pods/exec`, because exec holds a streaming connection'
+      - A ClusterRoleBinding instead of a RoleBinding
+    answer: 0
+    notes:
+      - ''
+      - Exec does not create a Pod.
+      - Exec is a request, not a watch.
+      - Namespaced exec works with a RoleBinding.
+    explain: kubectl first fetches the Pod and then opens the exec stream. It needs both `get` on `pods` and `create` on `pods/exec`.
+
+  - id: p9
+    type: short
+    level: 3
+    shape: build
+    concept: kubeconfig-user
+    read: Adding a user with a CSR
+    prompt: 'In kubeconfig file `pia.kubeconfig` (use `--kubeconfig`), create context `pia@cka` that joins existing cluster entry `cka` with user entry `pia`. One command.'
+    kind: kubectl
+    answer:
+      - kubectl config set-context pia@cka --cluster=cka --user=pia --kubeconfig=pia.kubeconfig
+    explain: A context only links a cluster and a user (and optionally a namespace). `use-context` then selects it.
+
+  - id: p10
+    type: free
+    level: 4
+    shape: teach
+    concept: rbac-scope
+    read: Bindings and subjects
+    prompt: |
+      A new admin mixes up the three combinations of role and binding. Explain what you get from Role plus RoleBinding, ClusterRole plus RoleBinding, and ClusterRole plus ClusterRoleBinding, with one use case for each.
+    points:
+      - Role plus RoleBinding gives namespaced rules inside that one namespace, for a team-specific permission
+      - ClusterRole plus RoleBinding reuses one rule set but applies it only in the binding's namespace, for example view or edit
+      - ClusterRole plus ClusterRoleBinding applies in every namespace and on cluster-scoped resources such as nodes
+      - A RoleBinding can never grant cluster-scoped resources
+    explain: The role kind says where the rules are defined; the binding kind says how far they reach.
+
+  - id: p11
+    type: order
+    level: 4
+    shape: order
+    concept: namespace-handover
+    read: Bindings and subjects
+    prompt: A pipeline will deploy into namespace `release`. Order the steps to give it only what it needs.
+    steps:
+      - 'Create ServiceAccount `pipeline` in `release`'
+      - 'Create Role `deployer` with get, list, create, patch on deployments in group `apps`'
+      - 'Create RoleBinding `pipeline-deploys` for the ServiceAccount'
+      - 'Check with `kubectl auth can-i create deployments -n release --as system:serviceaccount:release:pipeline`'
+      - 'Check that `delete deployments` and namespace `kube-system` are still denied'
+    explain: Identity, rules, binding, then a positive and a negative test. The negative checks prove the grant is as narrow as intended.
+
+  - id: p12
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: csr-state
+    read: Adding a user with a CSR
+    prompt: |
+      Ten minutes after approval, no certificate has been issued.
+
+      ```
+      $ kubectl get csr
+      NAME   AGE   SIGNERNAME           REQUESTOR          REQUESTEDDURATION   CONDITION
+      ravi   10m   example.com/staff    kubernetes-admin   <none>              Approved
+      ```
+      What is the cause?
+    options:
+      - No controller signs `example.com/staff`; the built-in signers are `kubernetes.io/*`
+      - The CSR must be approved twice before any signer reacts to the request
+      - The requestor must belong to `system:masters` for a certificate to be issued
+      - '`expirationSeconds` is missing, so the signer waits for a duration to appear'
+    answer: 0
+    notes:
+      - ''
+      - One approval is enough.
+      - The requestor only needs permission to create CSRs and the approver needs approve rights.
+      - The duration is optional.
+    explain: Approval is not signing. Only a signer controller for that signerName issues the certificate; use `kubernetes.io/kube-apiserver-client` for user certificates.

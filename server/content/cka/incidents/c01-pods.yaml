@@ -1,0 +1,341 @@
+module: c01-pods
+incidents:
+  - id: k-pods-busybox-exits
+    title: Ledger Pod restarts every few seconds
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The Pod `ledger` in namespace `pods-ledger` is supposed to stay up as a placeholder for the finance team's debugging
+      sessions. It shows a growing restart count and has been flapping since it was created. The image `busybox:1.37` pulls fine.
+      Get `ledger` to a stable `Running` state with no restarts, still on the `busybox:1.37` image.
+    setup:
+      controlplane: |
+        fresh_ns pods-ledger
+        k -n pods-ledger run ledger --image=busybox:1.37
+        for i in $(seq 40); do
+          n=$(kubectl -n pods-ledger get pod ledger -o jsonpath='{.status.containerStatuses[0].restartCount}' 2>/dev/null || true)
+          [ "${n:-0}" -ge 1 ] && break
+          sleep 2
+        done
+    checks:
+      - node: controlplane
+        command: kubectl -n pods-ledger get pod ledger -o jsonpath={.status.containerStatuses[0].state.running.startedAt}
+        expect: '^\d{4}-'
+        label: the container is running now
+      - node: controlplane
+        command: kubectl -n pods-ledger get pod ledger -o jsonpath={.status.containerStatuses[0].restartCount}
+        expect: '^0$'
+        label: the container has not restarted since the fix
+      - node: controlplane
+        command: kubectl -n pods-ledger get pod ledger -o jsonpath={.spec.containers[0].image}
+        expect: '^busybox:1\.37$'
+        label: the image is still busybox:1.37
+    hints:
+      - Look at the restart count and the state of the container with `kubectl describe pod ledger`.
+      - The container exits with code 0. Think about what busybox runs when you give it nothing to run.
+      - The command of a Pod cannot be changed in place. Recreate it with a command that does not end, such as `sleep 3600`.
+    cause: 'busybox has no long-running default process; its `sh` exits at once with no terminal, and the default `restartPolicy: Always` restarts it forever, which ends in CrashLoopBackOff.'
+    find: |
+      kubectl get pod ledger shows restarts and a Completed/CrashLoopBackOff status. kubectl describe pod ledger shows Terminated with Exit Code 0, so nothing crashed; the container just has no work. kubectl get pod ledger -o yaml has no command. Delete the Pod and run it again with `-- sleep 3600`.
+    solution:
+      controlplane:
+        - k -n pods-ledger delete pod ledger --force --grace-period=0
+        - k -n pods-ledger run ledger --image=busybox:1.37 -- sleep 3600
+        - k -n pods-ledger wait --for=condition=Ready pod/ledger --timeout=90s
+
+  - id: k-pods-command-replaces-entrypoint
+    title: Metrics echo Pod never starts
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      A teammate wrote a Pod `exporter` in namespace `pods-metrics` for a small test HTTP server (the image is
+      `registry.k8s.io/e2e-test-images/agnhost:2.53`, subcommand `netexec`, listening on port 8080). The Pod has been failing since it was
+      created and the team says "the image must be broken". The image is fine. Make the Pod run the server on port 8080 and stay
+      running.
+    setup:
+      controlplane: |
+        fresh_ns pods-metrics
+        k apply -f - <<'EOF'
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: exporter
+          namespace: pods-metrics
+        spec:
+          containers:
+          - name: server
+            image: registry.k8s.io/e2e-test-images/agnhost:2.53
+            command: ["netexec", "--http-port=8080"]
+        EOF
+        sleep 10
+    checks:
+      - node: controlplane
+        command: kubectl -n pods-metrics get pod exporter -o jsonpath={.status.containerStatuses[0].ready}
+        expect: '^true$'
+        label: the server container is ready
+      - node: controlplane
+        command: kubectl -n pods-metrics get pod exporter -o jsonpath={.status.containerStatuses[0].restartCount}
+        expect: '^0$'
+        label: the container is not restarting
+      - node: controlplane
+        command: kubectl -n pods-metrics get pod exporter -o jsonpath={.spec.containers[0].image}
+        expect: '^registry\.k8s\.io/e2e-test-images/agnhost:2\.53$'
+        label: the image is unchanged
+    hints:
+      - '`kubectl describe pod exporter` shows the reason the container could not start and the executable it tried to run.'
+      - The error names `netexec` as the program. Who is supposed to be the program?
+      - '`command` replaces the image ENTRYPOINT. Move the subcommand and flag to `args` (or put `/agnhost` first in `command`) and recreate the Pod.'
+    cause: The manifest put the subcommand and flags under `command`, which replaced the image's ENTRYPOINT (`/agnhost`). The runtime then tried to execute a program called `netexec`, which does not exist.
+    find: |
+      kubectl describe pod exporter shows the last state with `exec: "netexec": executable file not found in $PATH`. kubectl get pod exporter -o yaml shows `command: [netexec, ...]` and no `args`. Pod commands are immutable, so delete and recreate with `args: ["netexec", "--http-port=8080"]`.
+    solution:
+      controlplane:
+        - k -n pods-metrics delete pod exporter --force --grace-period=0
+        - |
+          k apply -f - <<'EOF'
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: exporter
+            namespace: pods-metrics
+          spec:
+            containers:
+            - name: server
+              image: registry.k8s.io/e2e-test-images/agnhost:2.53
+              args: ["netexec", "--http-port=8080"]
+          EOF
+        - k -n pods-metrics wait --for=condition=Ready pod/exporter --timeout=90s
+
+  - id: k-pods-orphaned-replica
+    title: Orders has a Pod nobody controls
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      In namespace `pods-orders` the Deployment `orders` is set to 2 replicas and reports 2/2 ready, but a colleague counted
+      three `orders` Pods and says one of them does not behave like the others (it keeps old behaviour and does not show
+      up in `kubectl get pods -l app=orders`). Leave exactly the two Pods that belong to the Deployment. Do not delete the
+      Deployment.
+    setup:
+      controlplane: |
+        fresh_ns pods-orders
+        k -n pods-orders create deployment orders --image=nginx:1.27-alpine --replicas=2
+        k -n pods-orders annotate deployment orders ticket=t-8842
+        wait_rollout pods-orders deploy/orders
+        pod=$(kubectl -n pods-orders get pods -o jsonpath='{.items[0].metadata.name}')
+        k -n pods-orders label pod "$pod" app-
+        for i in $(seq 30); do
+          [ "$(kubectl -n pods-orders get pods --no-headers | wc -l)" -ge 3 ] && break
+          sleep 2
+        done
+        wait_rollout pods-orders deploy/orders
+    checks:
+      - node: controlplane
+        command: kubectl -n pods-orders get pods -o custom-columns=APP:.metadata.labels.app --no-headers
+        expect: '<none>'
+        absent: true
+        label: no Pod without the app label remains
+      - node: controlplane
+        command: kubectl -n pods-orders get pods -l app=orders -o jsonpath='{.items[*].status.phase}'
+        expect: '^Running Running$'
+        label: exactly two orders Pods are running
+      - node: controlplane
+        command: kubectl -n pods-orders get deploy orders -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-8842$'
+        label: the original Deployment is untouched
+    hints:
+      - Compare the labels of all Pods with `kubectl get pods --show-labels`.
+      - Deployments and ReplicaSets own only the Pods that match their selector.
+      - One Pod has lost the `app` label. Delete that Pod (or give the label back and let the controller trim the extra one).
+    cause: Someone removed the `app` label from one orders Pod, probably to isolate it. The ReplicaSet no longer matched it, released it and started a replacement, leaving the orphan running outside any controller.
+    find: |
+      kubectl get pods --show-labels reveals one orders Pod without `app=orders`. kubectl get pod NAME -o jsonpath='{.metadata.ownerReferences}' is empty for it. Delete the orphan with kubectl delete pod NAME.
+    solution:
+      controlplane:
+        - |
+          orphan=$(kubectl -n pods-orders get pods -o custom-columns=N:.metadata.name,A:.metadata.labels.app --no-headers | awk '$2=="<none>"{print $1}')
+          kubectl -n pods-orders delete pod $orphan
+        - k -n pods-orders rollout status deploy/orders --timeout=90s
+
+  - id: k-pods-init-never-ends
+    title: Ingest Pod never leaves Init
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Pod `ingest` in namespace `pods-ingest` has shown `Init:0/1` for over an hour and its web container has never started. The
+      team says the `shipper` container is healthy and busy shipping logs. The shipper must keep running for the whole life of
+      the Pod, next to the web container, and the web container (`nginx:1.27-alpine`) must run too. Get the Pod fully
+      `Running`.
+    setup:
+      controlplane: |
+        fresh_ns pods-ingest
+        k apply -f - <<'EOF'
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: ingest
+          namespace: pods-ingest
+        spec:
+          initContainers:
+          - name: shipper
+            image: busybox:1.37
+            command: ["sh", "-c", "while true; do echo shipping; sleep 5; done"]
+          containers:
+          - name: web
+            image: nginx:1.27-alpine
+        EOF
+        sleep 8
+    checks:
+      - node: controlplane
+        command: kubectl -n pods-ingest get pod ingest -o jsonpath={.status.phase}
+        expect: '^Running$'
+        label: the Pod is Running
+      - node: controlplane
+        command: kubectl -n pods-ingest get pod ingest -o jsonpath={.status.containerStatuses[0].state.running.startedAt}
+        expect: '^\d{4}-'
+        label: the web container is running
+      - node: controlplane
+        command: kubectl -n pods-ingest get pod ingest -o jsonpath={.status.initContainerStatuses[0].state.running.startedAt}
+        expect: '^\d{4}-'
+        label: the shipper is still running beside it
+      - node: controlplane
+        command: kubectl -n pods-ingest get pod ingest -o jsonpath={.spec.initContainers[0].name}
+        expect: '^shipper$'
+        label: the shipper keeps its name
+    hints:
+      - '`kubectl describe pod ingest` shows the shipper running; the Pod is waiting for it.'
+      - A regular init container has to exit before the app starts.
+      - Since Kubernetes 1.33 an init container with `restartPolicy` set can run beside the app. Recreate the Pod with it.
+    cause: 'The `shipper` is a regular init container that loops forever, so the kubelet waits for it to finish before starting `web`. It needed `restartPolicy: Always` to be a native sidecar.'
+    find: |
+      kubectl get pod ingest shows Init:0/1. kubectl describe pod ingest shows the init container in state Running and the web container Waiting (PodInitializing). The init container never exits. Delete the Pod and recreate it with `restartPolicy: Always` on the shipper.
+    solution:
+      controlplane:
+        - k -n pods-ingest delete pod ingest --force --grace-period=0
+        - |
+          k apply -f - <<'EOF'
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: ingest
+            namespace: pods-ingest
+          spec:
+            initContainers:
+            - name: shipper
+              image: busybox:1.37
+              restartPolicy: Always
+              command: ["sh", "-c", "while true; do echo shipping; sleep 5; done"]
+            containers:
+            - name: web
+              image: nginx:1.27-alpine
+          EOF
+        - k -n pods-ingest wait --for=condition=Ready pod/ingest --timeout=90s
+
+  - id: k-pods-etl-two-faults
+    title: ETL Pod fails twice in a row
+    level: hard
+    minutes: 25
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The nightly extract Pod `etl` in namespace `pods-etl` was handed over by a colleague who left. It has never completed a run:
+      first it sticks in Init, and a previous attempt to patch things only moved the failure to a different container.
+      The `load` container should print `loaded-3` (the number of rows in the extract) and then keep running. Make the Pod
+      work, keeping the container names `extract` (init) and `load`, and the image `busybox:1.37` for both.
+    setup:
+      controlplane: |
+        fresh_ns pods-etl
+        k apply -f - <<'EOF'
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: etl
+          namespace: pods-etl
+        spec:
+          volumes:
+          - name: work
+            emptyDir: {}
+          initContainers:
+          - name: extract
+            image: busybox:1.37
+            command: ["sh", "-c", "printf 'a\\nb\\nc\\n' > /data/out.csv"]
+            volumeMounts:
+            - name: work
+              mountPath: /data
+              readOnly: true
+          containers:
+          - name: load
+            image: busybox:1.37
+            env:
+            - name: DATADIR
+              value: /data
+            command: ["sh", "-c", "test -s \"$DATA_DIR/out.csv\" && echo loaded-$(grep -c . \"$DATA_DIR/out.csv\") && sleep 3600"]
+            volumeMounts:
+            - name: work
+              mountPath: /data
+        EOF
+        sleep 12
+    checks:
+      - node: controlplane
+        command: kubectl -n pods-etl get pod etl -o jsonpath={.status.phase}
+        expect: '^Running$'
+        label: the Pod is Running
+      - node: controlplane
+        command: kubectl -n pods-etl logs etl -c load
+        expect: '^loaded-3$'
+        label: load counted three rows
+      - node: controlplane
+        command: kubectl -n pods-etl get pod etl -o jsonpath={.status.containerStatuses[0].restartCount}
+        expect: '^0$'
+        label: load runs without restarts
+      - node: controlplane
+        command: kubectl -n pods-etl get pod etl -o jsonpath={.spec.initContainers[0].name}
+        expect: '^extract$'
+        label: the init container keeps its name
+    hints:
+      - Read the logs of the init container first, then, once it passes, the logs of `load`.
+      - 'The init container writes to a volume that was mounted read-only. The second failure is a name that does not match: compare the env variable with the one the script reads.'
+      - Fix both problems in one manifest. `kubectl get pod etl -o yaml` gives you the base, and `kubectl replace --force -f` recreates the Pod.
+    cause: 'Two independent faults. The `extract` init container mounts the volume with `readOnly: true`, so it cannot write the file. After that is fixed, `load` fails because its env variable is spelled `DATADIR` while the script reads `$DATA_DIR`, so the path resolves to `/out.csv`.'
+    find: |
+      kubectl get pod etl shows Init:Error or Init:CrashLoopBackOff. kubectl logs etl -c extract says "Read-only file system". Fix that and recreate the Pod: now load goes into CrashLoopBackOff because `test -s "/out.csv"` fails. kubectl describe pod etl shows the env as DATADIR, while the command reads DATA_DIR. Rename the variable and recreate the Pod once more.
+    solution:
+      controlplane:
+        - k -n pods-etl delete pod etl --force --grace-period=0
+        - |
+          k apply -f - <<'EOF'
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: etl
+            namespace: pods-etl
+          spec:
+            volumes:
+            - name: work
+              emptyDir: {}
+            initContainers:
+            - name: extract
+              image: busybox:1.37
+              command: ["sh", "-c", "printf 'a\\nb\\nc\\n' > /data/out.csv"]
+              volumeMounts:
+              - name: work
+                mountPath: /data
+            containers:
+            - name: load
+              image: busybox:1.37
+              env:
+              - name: DATA_DIR
+                value: /data
+              command: ["sh", "-c", "test -s \"$DATA_DIR/out.csv\" && echo loaded-$(grep -c . \"$DATA_DIR/out.csv\") && sleep 3600"]
+              volumeMounts:
+              - name: work
+                mountPath: /data
+          EOF
+        - k -n pods-etl wait --for=condition=Ready pod/etl --timeout=90s

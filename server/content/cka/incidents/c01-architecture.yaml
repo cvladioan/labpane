@@ -1,0 +1,127 @@
+module: c01-architecture
+incidents:
+  - id: k-arch-scheduler-bad-flag
+    title: Nothing new gets scheduled after the maintenance window
+    level: medium
+    minutes: 20
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Since last night's maintenance, every new Pod in the cluster stays Pending. The Deployment `ledger` in namespace `arch-ledger` (2 replicas) was applied an hour ago and none of its Pods has a node. Running workloads are fine.
+      `kubectl describe pod` shows no events at all. Get both replicas of `ledger` running. Do not recreate the Deployment.
+    setup:
+      controlplane: |
+        fresh_ns arch-ledger
+        cp /etc/kubernetes/manifests/kube-scheduler.yaml /root/arch-scheduler.yaml.orig
+        sed -i 's/^\(    - kube-scheduler\)$/\1\n    - --leader-elct=true/' /etc/kubernetes/manifests/kube-scheduler.yaml
+        wait_for 90 bash -c '[ -z "$(crictl ps --name kube-scheduler -q)" ]'
+        k -n arch-ledger create deployment ledger --image=nginx:1.27-alpine --replicas=2
+        k -n arch-ledger annotate deployment ledger ticket=t-7312
+    checks:
+      - node: controlplane
+        command: kubectl -n arch-ledger get deploy ledger -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both replicas of ledger are ready
+      - node: controlplane
+        command: grep -c -e '--leader-elct' /etc/kubernetes/manifests/kube-scheduler.yaml
+        expect: '^0$'
+        label: the bad flag is gone from the scheduler manifest
+      - node: controlplane
+        command: kubectl -n arch-ledger get deploy ledger -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-7312$'
+        label: the original Deployment is still there
+    hints:
+      - The Pods have no node and no events, so nobody tried to schedule them. Look at the scheduler in kube-system.
+      - The scheduler runs as a static Pod. If kubectl shows it crash looping or missing, use crictl ps -a and crictl logs on the control plane node.
+      - The log names an unknown flag. Edit /etc/kubernetes/manifests/kube-scheduler.yaml and remove or correct it.
+    cause: A misspelled flag (--leader-elct) was added to the kube-scheduler static Pod manifest. The process exits at once, so the scheduler is never running and unscheduled Pods get no events.
+    find: |
+      kubectl -n arch-ledger describe pod shows Node none and no events. kubectl -n kube-system get pods -l component=kube-scheduler shows CrashLoopBackOff or no Pod. On the node, crictl ps -a --name kube-scheduler and crictl logs ID print "unknown flag: --leader-elct". Delete that line from the manifest; the kubelet recreates the container and the Pods are placed.
+    solution:
+      controlplane:
+        - sed -i '/--leader-elct/d' /etc/kubernetes/manifests/kube-scheduler.yaml
+        - k -n arch-ledger rollout status deploy/ledger --timeout=180s
+
+  - id: k-arch-coredns-zero
+    title: Services cannot be found by name any more
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Pods in namespace `arch-dns` can no longer resolve any Service name, including `kubernetes.default`, but connecting to IP addresses works. Nobody admits to touching DNS.
+      Restore name resolution for the whole cluster. Do not delete the probe Pod `probe` in `arch-dns`; test from it.
+    setup:
+      controlplane: |
+        fresh_ns arch-dns
+        k -n arch-dns run probe --image=busybox:1.37 --annotations=ticket=t-7408 -- sleep 3600
+        wait_pod arch-dns probe
+        k -n kube-system scale deployment coredns --replicas=0
+        wait_for 60 bash -c '[ -z "$(kubectl -n kube-system get pods -l k8s-app=kube-dns -o name)" ]'
+    checks:
+      - node: controlplane
+        command: kubectl -n kube-system get deployment coredns -o jsonpath={.status.readyReplicas}
+        expect: '^[1-9]'
+        label: CoreDNS has ready replicas
+      - node: controlplane
+        command: kubectl -n arch-dns exec probe -- nslookup kubernetes.default.svc.cluster.local
+        expect: '^Name:\s+kubernetes\.default\.svc\.cluster\.local'
+        label: the probe Pod resolves kubernetes.default
+      - node: controlplane
+        command: kubectl -n arch-dns get pod probe -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-7408$'
+        label: the original probe Pod was kept
+    hints:
+      - Compare what works (IPs) with what does not (names). Which component answers names?
+      - CoreDNS is a Deployment in kube-system. Look at its READY column.
+      - kubectl -n kube-system scale deployment coredns changes the replica count.
+    cause: The coredns Deployment was scaled to zero replicas, so the kube-dns Service has no endpoints and every DNS query times out.
+    find: |
+      kubectl -n kube-system get deploy coredns shows READY 0/0 and kubectl -n kube-system get endpoints kube-dns shows no addresses. kubectl -n kube-system scale deployment coredns --replicas=2 and wait for the rollout; a lookup from a Pod then works.
+    solution:
+      controlplane:
+        - k -n kube-system scale deployment coredns --replicas=2
+        - k -n kube-system rollout status deployment/coredns --timeout=120s
+
+  - id: k-arch-worker-cordoned
+    title: Only half of the new replicas started
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The Deployment `ledger-web` in namespace `arch-cordon` is meant to run 3 replicas spread over the cluster. Only the Pods that were placed before the weekend are running, and every new replica stays Pending. Both nodes show as Ready.
+      Find out why and get all 3 replicas running. Do not recreate the Deployment and do not edit its Pod template.
+    setup:
+      controlplane: |
+        fresh_ns arch-cordon
+        k -n arch-cordon create deployment ledger-web --image=nginx:1.27-alpine --replicas=1
+        wait_rollout arch-cordon deploy/ledger-web
+        k -n arch-cordon annotate deployment ledger-web ticket=t-7519
+        k cordon cka-worker
+        k -n arch-cordon scale deployment ledger-web --replicas=3
+    checks:
+      - node: controlplane
+        command: kubectl -n arch-cordon get deploy ledger-web -o jsonpath={.status.readyReplicas}
+        expect: '^3$'
+        label: all 3 replicas are ready
+      - node: controlplane
+        command: kubectl get node cka-worker -o jsonpath={.spec.unschedulable}
+        expect: '^true$'
+        absent: true
+        label: the worker accepts new Pods again
+      - node: controlplane
+        command: kubectl -n arch-cordon get deploy ledger-web -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-7519$'
+        label: the original Deployment is still there
+    hints:
+      - kubectl describe on a Pending Pod shows the scheduler's reason in its events.
+      - The event mentions an unschedulable node. kubectl get nodes shows the status column for it.
+      - kubectl uncordon NODE makes a node schedulable again.
+    cause: The worker was cordoned (spec.unschedulable true) and the control plane keeps its NoSchedule taint, so the scheduler finds no node for the additional replicas.
+    find: |
+      kubectl -n arch-cordon describe pod on a Pending Pod shows FailedScheduling with "1 node(s) were unschedulable" and the control plane taint. kubectl get nodes lists cka-worker as Ready,SchedulingDisabled. kubectl uncordon cka-worker and wait for the rollout.
+    solution:
+      controlplane:
+        - k uncordon cka-worker
+        - k -n arch-cordon rollout status deploy/ledger-web --timeout=120s

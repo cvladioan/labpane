@@ -1,0 +1,309 @@
+module: c01-kubectl
+incidents:
+  - id: k-kctl-stale-namespace
+    title: Ledger deployed into the retired namespace
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The ops team deploys with the kubeconfig `/root/kctl-ops.kubeconfig` (context `ops`). Since the namespace `kctl-inc-old` was retired, deployments should land in `kctl-inc-pay`, yet this morning's `kubectl apply -f /root/kctl-ledger.yaml` created Deployment `ledger` in `kctl-inc-old` again. Nobody changed the manifest.
+      Get `ledger` running with 2 ready replicas in `kctl-inc-pay`, leave nothing of it in `kctl-inc-old`, and make sure the next deployment with the ops kubeconfig lands in the right place without extra flags.
+    setup:
+      controlplane: |
+        fresh_ns kctl-inc-pay kctl-inc-old
+        CF=/root/kctl-ops.kubeconfig
+        cp /etc/kubernetes/admin.conf $CF
+        CL=$(kubectl --kubeconfig $CF config view -o jsonpath='{.clusters[0].name}')
+        US=$(kubectl --kubeconfig $CF config view -o jsonpath='{.users[0].name}')
+        kubectl --kubeconfig $CF config set-context ops --cluster=$CL --user=$US --namespace=kctl-inc-old
+        kubectl --kubeconfig $CF config use-context ops
+        cat > /root/kctl-ledger.yaml <<'EOF'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: ledger
+          labels:
+            app: ledger
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: ledger
+          template:
+            metadata:
+              labels:
+                app: ledger
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+        EOF
+        kubectl --kubeconfig $CF apply -f /root/kctl-ledger.yaml
+        wait_rollout kctl-inc-old deploy/ledger
+    checks:
+      - node: controlplane
+        command: kubectl --kubeconfig /root/kctl-ops.kubeconfig config view --minify -o jsonpath='{.contexts[0].context.namespace}'
+        expect: '^kctl-inc-pay$'
+        label: the ops context defaults to kctl-inc-pay
+      - node: controlplane
+        command: kubectl -n kctl-inc-pay get deploy ledger -o jsonpath='{.status.readyReplicas}'
+        expect: '^2$'
+        label: ledger has 2 ready replicas in kctl-inc-pay
+      - node: controlplane
+        command: kubectl -n kctl-inc-old get deploy -o name
+        expect: 'ledger'
+        absent: true
+        label: ledger is gone from kctl-inc-old
+    hints:
+      - Where does a kubectl command without -n put an object?
+      - kubectl config view --minify shows the namespace of the active context in the ops kubeconfig.
+      - The context has a stale default namespace. Fix it with set-context, apply again, then delete the stray Deployment.
+    cause: The ops context in the kubeconfig still had the retired namespace kctl-inc-old as its default, and the manifest has no metadata.namespace, so every apply landed there.
+    find: |
+      kubectl --kubeconfig /root/kctl-ops.kubeconfig config view --minify shows namespace kctl-inc-old. Fix: kubectl --kubeconfig /root/kctl-ops.kubeconfig config set-context ops --namespace=kctl-inc-pay, then apply the file again with that kubeconfig, delete the Deployment in kctl-inc-old (kubectl -n kctl-inc-old delete deploy ledger) and wait for the rollout.
+    solution:
+      controlplane:
+        - kubectl --kubeconfig /root/kctl-ops.kubeconfig config set-context ops --namespace=kctl-inc-pay
+        - kubectl --kubeconfig /root/kctl-ops.kubeconfig apply -f /root/kctl-ledger.yaml
+        - kubectl -n kctl-inc-old delete deploy ledger
+        - kubectl -n kctl-inc-pay rollout status deploy/ledger --timeout=120s
+
+  - id: k-kctl-removed-apiversions
+    title: Release script fails on three manifests
+    level: medium
+    minutes: 20
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The release script runs `kubectl apply -f /root/kctl-release/` for namespace `kctl-inc-rel` and has failed since the manifests were copied over from an old cluster. The directory holds three files: a web Deployment, a PodDisruptionBudget and a CronJob.
+      Make the script succeed so that Deployment `web` (2 replicas), PodDisruptionBudget `web-pdb` and CronJob `web-clean` exist in `kctl-inc-rel`. Keep the settings in the files (replicas, minAvailable, schedule); only repair what is broken.
+    setup:
+      controlplane: |
+        fresh_ns kctl-inc-rel
+        mkdir -p /root/kctl-release
+        cat > /root/kctl-release/web-deploy.yaml <<'EOF'
+        apiVersion: apps/v1beta2
+        kind: Deployment
+        metadata:
+          name: web
+          namespace: kctl-inc-rel
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: web
+          template:
+            metadata:
+              labels:
+                app: web
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+        EOF
+        cat > /root/kctl-release/web-pdb.yaml <<'EOF'
+        apiVersion: policy/v1beta1
+        kind: PodDisruptionBudget
+        metadata:
+          name: web-pdb
+          namespace: kctl-inc-rel
+        spec:
+          minAvailable: 1
+          selector:
+            matchLabels:
+              app: web
+        EOF
+        cat > /root/kctl-release/web-cron.yaml <<'EOF'
+        apiVersion: batch/v1beta1
+        kind: CronJob
+        metadata:
+          name: web-clean
+          namespace: kctl-inc-rel
+        spec:
+          schedule: "0 3 * * *"
+          jobTemplate:
+            spec:
+              template:
+                spec:
+                  restartPolicy: OnFailure
+                  containers:
+                  - name: clean
+                    image: busybox:1.37
+                    command: ["echo", "clean"]
+        EOF
+    checks:
+      - node: controlplane
+        command: kubectl -n kctl-inc-rel get deploy web -o jsonpath='{.spec.replicas} {.status.readyReplicas}'
+        expect: '^2 2$'
+        label: Deployment web has 2 ready replicas
+      - node: controlplane
+        command: kubectl -n kctl-inc-rel get pdb web-pdb -o jsonpath='{.spec.minAvailable}'
+        expect: '^1$'
+        label: web-pdb exists with minAvailable 1
+      - node: controlplane
+        command: kubectl -n kctl-inc-rel get cronjob web-clean -o jsonpath='{.spec.schedule}'
+        expect: '^0 3 \* \* \*$'
+        label: web-clean exists with the original schedule
+    hints:
+      - Read the error text for each file; they are not all the same kind of problem.
+      - The messages say that no matches were found for a kind in a version. Which versions does this cluster serve?
+      - kubectl api-resources shows the APIVERSION of Deployment, PodDisruptionBudget and CronJob. Change only the apiVersion lines.
+    cause: The manifests use API versions that were removed from Kubernetes (apps/v1beta2, policy/v1beta1, batch/v1beta1). The cluster serves apps/v1, policy/v1 and batch/v1, whose schemas are the same for these objects.
+    find: |
+      kubectl apply -f /root/kctl-release/ prints "no matches for kind ... in version ..." for each file. kubectl api-resources | grep -iE 'deployments|poddisruptionbudgets|cronjobs' shows apps/v1, policy/v1 and batch/v1. Replace the three apiVersion lines (sed -i), apply the directory again and wait for the Deployment.
+    solution:
+      controlplane:
+        - |
+          sed -i 's#^apiVersion:.*#apiVersion: apps/v1#' /root/kctl-release/web-deploy.yaml
+          sed -i 's#^apiVersion:.*#apiVersion: policy/v1#' /root/kctl-release/web-pdb.yaml
+          sed -i 's#^apiVersion:.*#apiVersion: batch/v1#' /root/kctl-release/web-cron.yaml
+        - kubectl apply -f /root/kctl-release/
+        - kubectl -n kctl-inc-rel rollout status deploy/web --timeout=120s
+
+  - id: k-kctl-report-empty-counts
+    title: Nightly restart report has no numbers
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The nightly script `/root/kctl-restarts.sh` should write one line per Pod of namespace `kctl-inc-rep` to `/opt/answers/kctl-restarts.txt`, in the form `POD RESTARTS` (for example `web 3`). Since it was handed over, the file contains the Pod names but the restart column is always empty, even though one Pod is clearly restarting.
+      Repair the script, run it, and leave the corrected script in place. The report must show the real counts.
+    setup:
+      controlplane: |
+        fresh_ns kctl-inc-rep
+        k -n kctl-inc-rep run steady --image=nginx:1.27-alpine
+        k -n kctl-inc-rep run flaky --image=busybox:1.37 -- sh -c 'sleep 3; exit 1'
+        wait_pod kctl-inc-rep steady
+        cat > /root/kctl-restarts.sh <<'EOF'
+        #!/bin/bash
+        # nightly report: Pod name and restart count of the first container
+        kubectl --kubeconfig /etc/kubernetes/admin.conf -n kctl-inc-rep get pods -o jsonpath='{range .items[*]}{.metadata.name} {.status.containerStatus[0].restartCount}{"\n"}{end}' > /opt/answers/kctl-restarts.txt
+        EOF
+        chmod +x /root/kctl-restarts.sh
+        wait_for 50 bash -c '[ "$(kubectl --kubeconfig /etc/kubernetes/admin.conf -n kctl-inc-rep get pod flaky -o jsonpath={.status.containerStatuses[0].restartCount})" -ge 1 ]'
+        /root/kctl-restarts.sh
+    checks:
+      - node: controlplane
+        command: cat /opt/answers/kctl-restarts.txt
+        expect: '^steady 0$'
+        label: steady is reported with 0 restarts
+      - node: controlplane
+        command: cat /opt/answers/kctl-restarts.txt
+        expect: '^flaky [1-9][0-9]*$'
+        label: flaky is reported with its real restart count
+      - node: controlplane
+        command: grep -c kubectl /root/kctl-restarts.sh
+        expect: '^[1-9]'
+        label: the script still queries the cluster
+    hints:
+      - Look at the file first. Which part of each line is missing?
+      - kubectl get -o jsonpath prints nothing for a path that does not exist, instead of an error.
+      - Compare the path in the script with kubectl explain pod.status or with kubectl get pod flaky -o yaml.
+    cause: The jsonpath uses .status.containerStatus, but the field is .status.containerStatuses. kubectl prints nothing for a missing path, so the numbers silently disappear.
+    find: |
+      Run the kubectl line by hand and then kubectl get pod flaky -o yaml; the restart count sits under status.containerStatuses[0].restartCount. Fix the path with sed -i 's/containerStatus\[/containerStatuses[/' /root/kctl-restarts.sh and run the script again.
+    solution:
+      controlplane:
+        - sed -i 's/containerStatus\[0\]/containerStatuses[0]/' /root/kctl-restarts.sh
+        - /root/kctl-restarts.sh
+
+  - id: k-kctl-ci-kubeconfig
+    title: CI cannot talk to the cluster any more
+    level: medium
+    minutes: 20
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The CI system uses the kubeconfig `/root/kctl-ci.kubeconfig`, which somebody hand-edited last week. Now every command, for example `kubectl --kubeconfig /root/kctl-ci.kubeconfig get nodes`, fails with a configuration error.
+      Repair the file in place so that the context `ci-deploy` (default namespace `kctl-ci`) is the active one and works against the cluster. Do not replace the file with a copy of the admin kubeconfig and do not rename the context.
+    setup:
+      controlplane: |
+        fresh_ns kctl-ci
+        CF=/root/kctl-ci.kubeconfig
+        cp /etc/kubernetes/admin.conf $CF
+        CL=$(kubectl --kubeconfig $CF config view -o jsonpath='{.clusters[0].name}')
+        US=$(kubectl --kubeconfig $CF config view -o jsonpath='{.users[0].name}')
+        OLD=$(kubectl --kubeconfig $CF config current-context)
+        kubectl --kubeconfig $CF config set-context ci-deploy --cluster=${CL}-prod --user=$US --namespace=kctl-ci
+        kubectl --kubeconfig $CF config delete-context $OLD
+        kubectl --kubeconfig $CF config set current-context ci-deplyo
+    checks:
+      - node: controlplane
+        command: kubectl --kubeconfig /root/kctl-ci.kubeconfig config current-context
+        expect: '^ci-deploy$'
+        label: ci-deploy is the active context
+      - node: controlplane
+        command: kubectl --kubeconfig /root/kctl-ci.kubeconfig get namespace kube-system -o name
+        expect: '^namespace/kube-system$'
+        label: the kubeconfig works against the cluster
+      - node: controlplane
+        command: kubectl --kubeconfig /root/kctl-ci.kubeconfig config view --minify -o jsonpath='{.contexts[0].context.namespace}'
+        expect: '^kctl-ci$'
+        label: the active context still defaults to kctl-ci
+    hints:
+      - kubectl config get-contexts and kubectl config get-clusters, both with --kubeconfig, show the names the file actually contains.
+      - There are two separate typos. One is in the pointer to the active context, one is inside a context.
+      - A context must name a cluster and a user that exist in the lists. Fix it with set-context ci-deploy --cluster=..., then use-context ci-deploy.
+    cause: The current-context field names ci-deplyo, which does not exist, and the context ci-deploy refers to a cluster name that is not defined in the clusters list.
+    find: |
+      With --kubeconfig, kubectl config get-contexts shows only ci-deploy (cluster ...-prod) and current-context points to a misspelled name; kubectl config get-clusters shows the real cluster name. Use set-context ci-deploy --cluster=REAL_NAME and use-context ci-deploy.
+    solution:
+      controlplane:
+        - kubectl --kubeconfig /root/kctl-ci.kubeconfig config set-context ci-deploy --cluster=$(kubectl --kubeconfig /root/kctl-ci.kubeconfig config view -o jsonpath='{.clusters[0].name}')
+        - kubectl --kubeconfig /root/kctl-ci.kubeconfig config use-context ci-deploy
+
+  - id: k-kctl-stuck-terminating
+    title: Cleanup job waits forever for a Pod
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      In namespace `kctl-inc-term`, the Pod `batch-writer` was deleted by the nightly cleanup an hour ago and still shows as Terminating, so the cleanup job times out every night. A colleague already tried `kubectl delete pod batch-writer --force --grace-period=0` and the Pod is still listed.
+      Get rid of `batch-writer` without deleting the namespace. The Pod `batch-reader` next to it must keep running.
+    setup:
+      controlplane: |
+        fresh_ns kctl-inc-term
+        k -n kctl-inc-term run batch-reader --image=nginx:1.27-alpine --labels=app=reader
+        cat <<'EOF' | k -n kctl-inc-term apply -f -
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: batch-writer
+          finalizers:
+          - kctl.example.com/flush
+        spec:
+          containers:
+          - name: writer
+            image: nginx:1.27-alpine
+        EOF
+        wait_pod kctl-inc-term batch-writer
+        wait_pod kctl-inc-term batch-reader
+        k -n kctl-inc-term delete pod batch-writer --wait=false
+    checks:
+      - node: controlplane
+        command: kubectl -n kctl-inc-term get pods -o name
+        expect: 'batch-writer'
+        absent: true
+        label: batch-writer is gone
+      - node: controlplane
+        command: kubectl -n kctl-inc-term get pod batch-reader -o jsonpath='{.status.phase}'
+        expect: '^Running$'
+        label: batch-reader is still running
+      - node: controlplane
+        command: kubectl get namespace kctl-inc-term -o jsonpath='{.status.phase}'
+        expect: '^Active$'
+        label: the namespace was not deleted
+    hints:
+      - Look at the whole object, not only the STATUS column.
+      - The YAML has a deletionTimestamp and something under metadata that is still waiting for somebody.
+      - Clear metadata.finalizers with a merge patch whose value is null.
+    cause: A finalizer (kctl.example.com/flush) on the Pod belongs to a controller that no longer exists, so the API server never completes the deletion. Force deletion does not bypass finalizers.
+    find: |
+      kubectl -n kctl-inc-term get pod batch-writer -o yaml shows deletionTimestamp and finalizers. Remove them with kubectl -n kctl-inc-term patch pod batch-writer --type=merge -p '{"metadata":{"finalizers":null}}'; the pending deletion then completes.
+    solution:
+      controlplane:
+        - kubectl -n kctl-inc-term patch pod batch-writer --type=merge -p '{"metadata":{"finalizers":null}}'
+        - kubectl -n kctl-inc-term wait --for=delete pod/batch-writer --timeout=60s

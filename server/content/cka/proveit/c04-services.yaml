@@ -1,0 +1,226 @@
+# Prove it: held-out items for c04-services. Never shown in practice, exams or flashcards.
+items:
+  - id: p1
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: readiness-gate
+    read: Endpoints and EndpointSlices
+    prompt: |
+      A Service `mailer` answers "connection refused". You read its Endpoints object:
+      ```yaml
+      kind: Endpoints
+      metadata:
+        name: mailer
+      subsets:
+      - notReadyAddresses:
+        - ip: 10.244.1.52
+          targetRef: {kind: Pod, name: mailer-5c8b-x7n2d}
+        - ip: 10.244.2.31
+          targetRef: {kind: Pod, name: mailer-5c8b-t4h9k}
+        ports:
+        - port: 2525
+      ```
+      What does this tell you?
+    options:
+      - The selector is right, but both Pods fail their readiness check
+      - The selector matches nothing
+      - kube-proxy removed the Pods because of a port clash
+      - The Service must be switched to a headless Service
+    answer: 0
+    notes:
+      - ''
+      - The Pods are listed, so the selector matched them.
+      - kube-proxy only reads endpoints; it does not edit them.
+      - Headless is about the virtual IP, not about readiness.
+    explain: Addresses under `notReadyAddresses` are selected Pods that are not Ready. Look at their probe and events.
+
+  - id: p2
+    type: short
+    kind: kubectl
+    level: 3
+    shape: build
+    concept: expose-nodeport
+    read: Do it fast
+    prompt: In namespace `mon`, Deployment `metrics` exports on port 9100. Create a NodePort Service named `metrics-np` for it on port 9100 with one imperative command.
+    answer:
+      - kubectl expose deployment metrics --name=metrics-np --port=9100 --type=NodePort -n mon
+    explain: '`--name` replaces the default Service name, `--type=NodePort` allocates the node port.'
+
+  - id: p3
+    type: free
+    level: 4
+    shape: explain
+    concept: loadbalancer-pending
+    read: The Service types
+    prompt: A teammate creates a `LoadBalancer` Service on a cluster without a cloud provider and says the Service is broken because `EXTERNAL-IP` stays `<pending>`. Explain what is going on and how you would test the Service anyway.
+    points:
+      - A LoadBalancer Service is a NodePort Service plus a request to a cloud controller; with no controller nothing fills the external IP.
+      - The ClusterIP and the node port are allocated and work, so nothing is broken.
+      - Test from a client Pod against the Service name or ClusterIP, or from outside against a node IP and the node port.
+      - Do not delete the Service; an external load balancer or a different type is a separate decision.
+
+  - id: p4
+    type: multi
+    level: 4
+    shape: fix
+    concept: named-port
+    read: Ports and selectors
+    prompt: |
+      Service `files` has `targetPort: http` and no endpoints. The Pods are Ready and selected, and their container declares `name: web`, `containerPort: 8080`. Which two changes give the Service endpoints? (Choose two.)
+    options:
+      - Set `targetPort` to `web`
+      - Rename the container port to `http`
+      - Set the Service `port` to 8080 as well
+      - 'Add `publishNotReadyAddresses: true`'
+      - 'Add `sessionAffinity: ClientIP`'
+    answer: [0, 1]
+    notes:
+      - ''
+      - ''
+      - '`port` is what clients dial; it does not change how the named target is resolved.'
+      - The Pods are already Ready.
+      - Affinity does not change endpoint creation.
+    explain: A named `targetPort` must equal a container port name. Change either side so both use the same name.
+
+  - id: p5
+    type: order
+    level: 4
+    shape: order
+    concept: named-port
+    read: Finding and testing a Service
+    prompt: Order the steps for repairing "connection refused" on Service `files` in namespace `docs`.
+    steps:
+      - '`kubectl -n docs describe svc files` and note `Selector:` and `Endpoints:`'
+      - '`kubectl -n docs get pods --show-labels` and compare with the selector'
+      - '`kubectl -n docs get pods` and confirm they are Ready'
+      - '`kubectl -n docs get endpointslices -l kubernetes.io/service-name=files` and read the PORTS column'
+      - Correct the selector or `targetPort`, then retest from a client Pod
+    explain: Selection first, readiness second, ports third, and the retest closes the loop.
+
+  - id: p6
+    type: short
+    kind: text
+    level: 4
+    shape: fix
+    concept: manual-slice
+    read: Services without a selector
+    prompt: |
+      A selectorless Service `warehouse-db` defines `ports: [{name: db, port: 5432}]`. Its hand-written EndpointSlice has `ports: [{protocol: TCP, port: 5432}]` and clients are refused. Which value must the `name` of the slice port have?
+    answer:
+      - db
+    explain: kube-proxy matches endpoint ports to Service ports by name, so a named Service port needs a slice port with the same name.
+
+  - id: p7
+    type: mcq
+    level: 3
+    shape: justify
+    concept: type-choice
+    read: The Service types
+    prompt: Each replica of a clustered database must find its peers by DNS and connect to a specific Pod, not to a random one. Which Service shape fits?
+    options:
+      - A headless Service selecting the Pods
+      - 'A ClusterIP Service with `sessionAffinity: ClientIP`'
+      - 'A NodePort Service with `externalTrafficPolicy: Local`'
+      - An ExternalName Service
+    answer: 0
+    notes:
+      - ''
+      - Affinity pins a client but still hides which Pod is behind a single virtual IP.
+      - That exposes the Pods to outside clients; it does not give peers individual addresses.
+      - An alias to an outside name does not address Pods.
+    explain: A headless Service publishes the Pod IPs through DNS, so a client sees each Pod and chooses.
+
+  - id: p8
+    type: free
+    level: 4
+    shape: teach
+    concept: symptom-cause
+    read: Finding and testing a Service
+    prompt: Teach a new colleague how to tell, in two commands, whether a refused Service connection is a selector problem or a port problem.
+    points:
+      - '`kubectl describe svc` (or the EndpointSlices) shows whether endpoints exist at all; none means selector or readiness.'
+      - '`kubectl get pods --show-labels` against `spec.selector` finds the label mismatch; check Ready too.'
+      - With endpoints present, compare the slice's port with the port the container listens on, which is the `targetPort` question.
+      - Retest with `kubectl exec client -- wget -T 3` against the Service name.
+
+  - id: p9
+    type: short
+    kind: number
+    level: 3
+    shape: predict
+    concept: endpointslice
+    read: Endpoints and EndpointSlices
+    prompt: |
+      ```yaml
+      kind: Endpoints
+      metadata:
+        name: queue
+      subsets:
+      - addresses:
+        - ip: 10.244.1.8
+        notReadyAddresses:
+        - ip: 10.244.1.9
+        - ip: 10.244.2.4
+        ports:
+        - port: 5672
+      ```
+      How many Pods will kube-proxy send traffic to?
+    answer:
+      - '1'
+    explain: Only addresses under `addresses` are ready. The two under `notReadyAddresses` get no traffic.
+
+  - id: p10
+    type: short
+    kind: kubectl
+    level: 4
+    shape: fix
+    concept: selector-mismatch
+    read: Ports and selectors
+    prompt: |
+      Service `web` in namespace `shop` selects `app=web`. Pod `web-3` carries `app=web-old`, and the other Pods are correct. Without touching the Service, correct the label on the Pod with one command.
+    answer:
+      - kubectl label pod web-3 app=web --overwrite -n shop
+    explain: '`--overwrite` is required to change an existing label value. The Pod becomes an endpoint as soon as it is Ready.'
+
+  - id: p11
+    type: mcq
+    level: 4
+    shape: justify
+    concept: external-traffic-policy
+    read: Readiness, affinity and traffic policies
+    prompt: An application behind a NodePort Service logs only node IP addresses as the client address. The security team needs real client IPs. What do you change?
+    options:
+      - 'Set `externalTrafficPolicy: Local` on it'
+      - 'Set `internalTrafficPolicy: Local` on the Service'
+      - Change the Service type to ClusterIP instead
+      - 'Set `sessionAffinity: ClientIP` on the Service'
+    answer: 0
+    notes:
+      - ''
+      - That policy governs traffic from inside the cluster, not external clients.
+      - ClusterIP is not reachable from outside the cluster at all.
+      - Affinity uses the source IP the Service sees; it does not preserve it.
+    explain: With `Cluster`, traffic may be forwarded to another node with source NAT. `Local` avoids the hop and keeps the client IP.
+
+  - id: p12
+    type: multi
+    level: 3
+    shape: explain
+    concept: externalname
+    read: The Service types
+    prompt: Which two statements about an ExternalName Service are true? (Choose two.)
+    options:
+      - It has no selector and no endpoints
+      - DNS answers its name with a CNAME to `spec.externalName`
+      - kube-proxy forwards its traffic to the outside host
+      - It gets a ClusterIP from the Service CIDR
+      - It can be given a node port
+    answer: [0, 1]
+    notes:
+      - ''
+      - ''
+      - The resolution happens in DNS; the client connects to the outside host itself.
+      - It has no virtual IP.
+      - Node ports belong to NodePort and LoadBalancer Services.
+    explain: ExternalName is a DNS alias only, so nothing in the data path belongs to the Service.

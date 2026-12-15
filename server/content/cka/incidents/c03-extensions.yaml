@@ -1,0 +1,468 @@
+module: c03-extensions
+incidents:
+  - id: k-ext-crd-version-not-served
+    title: Invoice pipeline fails with "no matches for kind"
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The billing pipeline applies `/root/inc1/invoice-v2.yaml` (an `Invoice` in apiVersion `inc1.c03.example.com/v2`) and fails with `no matches for kind "Invoice" in version "inc1.c03.example.com/v2"`. The CRD exists and the older `v1` invoices in namespace `c03-inc1` are fine.
+      Make the pipeline's file apply successfully. The existing v1 invoice and v1 clients must keep working, and the CRD must not be recreated.
+    setup:
+      controlplane: |
+        k delete crd invoices.inc1.c03.example.com --ignore-not-found
+        fresh_ns c03-inc1
+        k apply -f - <<'CRD'
+        apiVersion: apiextensions.k8s.io/v1
+        kind: CustomResourceDefinition
+        metadata:
+          name: invoices.inc1.c03.example.com
+        spec:
+          group: inc1.c03.example.com
+          scope: Namespaced
+          names: {plural: invoices, singular: invoice, kind: Invoice}
+          versions:
+          - name: v1
+            served: true
+            storage: true
+            schema:
+              openAPIV3Schema:
+                type: object
+                properties:
+                  spec:
+                    type: object
+                    properties:
+                      amount: {type: integer}
+          - name: v2
+            served: false
+            storage: false
+            schema:
+              openAPIV3Schema:
+                type: object
+                properties:
+                  spec:
+                    type: object
+                    properties:
+                      amount: {type: integer}
+        CRD
+        k wait --for=condition=Established crd/invoices.inc1.c03.example.com --timeout=60s
+        wait_for 30 k -n c03-inc1 get invoices.inc1.c03.example.com
+        k apply -f - <<'CR'
+        apiVersion: inc1.c03.example.com/v1
+        kind: Invoice
+        metadata: {name: inv-1001, namespace: c03-inc1}
+        spec: {amount: 40}
+        CR
+        mkdir -p /root/inc1
+        cat > /root/inc1/invoice-v2.yaml <<'CR'
+        apiVersion: inc1.c03.example.com/v2
+        kind: Invoice
+        metadata:
+          name: inv-2002
+          namespace: c03-inc1
+        spec:
+          amount: 75
+        CR
+    checks:
+      - node: controlplane
+        command: kubectl -n c03-inc1 get invoices.inc1.c03.example.com inv-2002 -o jsonpath={.spec.amount}
+        expect: '^75$'
+        label: the pipeline's Invoice inv-2002 exists
+      - node: controlplane
+        command: kubectl get crd invoices.inc1.c03.example.com -o jsonpath='{.spec.versions[?(@.name=="v1")].served}'
+        expect: '^true$'
+        label: v1 is still served
+      - node: controlplane
+        command: kubectl -n c03-inc1 get invoices.inc1.c03.example.com inv-1001 -o jsonpath={.spec.amount}
+        expect: '^40$'
+        label: the old v1 invoice is untouched
+    hints:
+      - The error is about discovery of the version, not about the object. Look at the CRD.
+      - kubectl get crd invoices.inc1.c03.example.com -o jsonpath='{.spec.versions[*].served}'
+      - A version with served false answers "no matches for kind".
+    cause: 'The CRD defines v2 but with `served: false`, so the API server does not expose it. Objects written in v2 are therefore unknown.'
+    find: |
+      kubectl api-resources --api-group=inc1.c03.example.com lists only v1; kubectl get crd invoices.inc1.c03.example.com -o yaml shows `served: false` on the v2 entry. Set it to true with a JSON patch (replace /spec/versions/1/served) and apply the file again.
+    solution:
+      controlplane:
+        - k patch crd invoices.inc1.c03.example.com --type=json -p '[{"op":"replace","path":"/spec/versions/1/served","value":true}]'
+        - wait_for 30 k apply -f /root/inc1/invoice-v2.yaml
+
+  - id: k-ext-sandbox-stuck-terminating
+    title: Sandbox environment cannot be deleted
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Platform asked for the cluster-wide `Sandbox` object `sbx-orders` (CRD `sandboxes.inc2.c03.example.com`) to be deleted days ago. `kubectl delete` returns, but the object is still listed and shows a deletion timestamp. The controller that managed Sandboxes was uninstalled long ago and nobody needs its cleanup any more.
+      Get `sbx-orders` removed. Do not delete the CRD and do not touch the other Sandbox, `sbx-billing`.
+    setup:
+      controlplane: |
+        if k get crd sandboxes.inc2.c03.example.com >/dev/null 2>&1; then
+          for n in $(k get sandboxes.inc2.c03.example.com -o name); do
+            k patch $n --type=merge -p '{"metadata":{"finalizers":null}}' || true
+          done
+        fi
+        k delete crd sandboxes.inc2.c03.example.com --ignore-not-found
+        k apply -f - <<'CRD'
+        apiVersion: apiextensions.k8s.io/v1
+        kind: CustomResourceDefinition
+        metadata:
+          name: sandboxes.inc2.c03.example.com
+        spec:
+          group: inc2.c03.example.com
+          scope: Cluster
+          names: {plural: sandboxes, singular: sandbox, kind: Sandbox}
+          versions:
+          - name: v1
+            served: true
+            storage: true
+            schema:
+              openAPIV3Schema:
+                type: object
+                x-kubernetes-preserve-unknown-fields: true
+        CRD
+        k wait --for=condition=Established crd/sandboxes.inc2.c03.example.com --timeout=60s
+        wait_for 30 k get sandboxes.inc2.c03.example.com
+        k apply -f - <<'CR'
+        apiVersion: inc2.c03.example.com/v1
+        kind: Sandbox
+        metadata:
+          name: sbx-orders
+          finalizers: [sandboxes.inc2.c03.example.com/cleanup]
+        spec: {owner: orders}
+        ---
+        apiVersion: inc2.c03.example.com/v1
+        kind: Sandbox
+        metadata:
+          name: sbx-billing
+        spec: {owner: billing}
+        CR
+        k delete sandboxes.inc2.c03.example.com sbx-orders --wait=false
+    checks:
+      - node: controlplane
+        command: kubectl get sandboxes.inc2.c03.example.com -o jsonpath={.items[*].metadata.name}
+        expect: 'sbx-orders'
+        absent: true
+        label: sbx-orders is gone
+      - node: controlplane
+        command: kubectl get sandboxes.inc2.c03.example.com -o jsonpath={.items[*].metadata.name}
+        expect: '^sbx-billing$'
+        label: sbx-billing is untouched and the CRD still works
+    hints:
+      - kubectl get sandbox sbx-orders -o yaml shows why it stays.
+      - A deletionTimestamp together with finalizers means a controller is expected to finish the job.
+      - Clear metadata.finalizers on that one object, for example with kubectl patch --type=merge.
+    cause: The object carries a finalizer that only the removed controller could clear, so the delete waits forever (deletionTimestamp set, object still present).
+    find: |
+      kubectl get sandboxes.inc2.c03.example.com sbx-orders -o yaml shows deletionTimestamp and finalizers: [sandboxes.inc2.c03.example.com/cleanup]. No controller runs, so remove the finalizer: kubectl patch sandboxes.inc2.c03.example.com sbx-orders --type=merge -p '{"metadata":{"finalizers":null}}'.
+    solution:
+      controlplane:
+        - k patch sandboxes.inc2.c03.example.com sbx-orders --type=merge -p '{"metadata":{"finalizers":null}}'
+        - wait_for 30 bash -c '! k get sandboxes.inc2.c03.example.com sbx-orders'
+
+  - id: k-ext-retention-field-vanishes
+    title: Backup retention days never show up
+    level: medium
+    minutes: 20
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The backup team sets `spec.retention` (days) on their `Backup` objects in namespace `c03-inc3`: 14 for `nightly` and 60 for `weekly`. The value is never there when they read the objects back, so the backup job falls back to its default and keeps data too long.
+      Make both objects hold their retention values (14 and 60) and make sure future Backups keep the field too. Keep the objects and the CRD (`backups.inc3.c03.example.com`).
+    setup:
+      controlplane: |
+        k delete crd backups.inc3.c03.example.com --ignore-not-found
+        fresh_ns c03-inc3
+        k apply -f - <<'CRD'
+        apiVersion: apiextensions.k8s.io/v1
+        kind: CustomResourceDefinition
+        metadata:
+          name: backups.inc3.c03.example.com
+        spec:
+          group: inc3.c03.example.com
+          scope: Namespaced
+          names: {plural: backups, singular: backup, kind: Backup}
+          versions:
+          - name: v1
+            served: true
+            storage: true
+            schema:
+              openAPIV3Schema:
+                type: object
+                properties:
+                  spec:
+                    type: object
+                    properties:
+                      target: {type: string}
+        CRD
+        k wait --for=condition=Established crd/backups.inc3.c03.example.com --timeout=60s
+        wait_for 30 k -n c03-inc3 get backups.inc3.c03.example.com
+        k apply --validate=ignore -f - <<'CR'
+        apiVersion: inc3.c03.example.com/v1
+        kind: Backup
+        metadata: {name: nightly, namespace: c03-inc3}
+        spec: {target: orders-db, retention: 14}
+        ---
+        apiVersion: inc3.c03.example.com/v1
+        kind: Backup
+        metadata: {name: weekly, namespace: c03-inc3}
+        spec: {target: orders-files, retention: 60}
+        CR
+    checks:
+      - node: controlplane
+        command: kubectl -n c03-inc3 get backups.inc3.c03.example.com nightly -o jsonpath={.spec.retention}-{.spec.target}
+        expect: '^14-orders-db$'
+        label: nightly has retention 14 and keeps its target
+      - node: controlplane
+        command: kubectl -n c03-inc3 get backups.inc3.c03.example.com weekly -o jsonpath={.spec.retention}-{.spec.target}
+        expect: '^60-orders-files$'
+        label: weekly has retention 60 and keeps its target
+      - node: controlplane
+        command: kubectl get crd backups.inc3.c03.example.com -o jsonpath={.spec.versions[0].schema.openAPIV3Schema.properties.spec.properties.retention.type}
+        expect: '^integer$'
+        label: the CRD schema knows retention as an integer
+    hints:
+      - kubectl get backup nightly -n c03-inc3 -o yaml and compare it with the manifest the team applies.
+      - A custom resource is pruned against the schema in the CRD when it is written.
+      - Add retention to the CRD schema first, then write the two values again.
+    cause: The CRD schema lists only `spec.target`. The API server prunes unknown fields on write, so `retention` was dropped silently when the objects were created.
+    find: |
+      kubectl get crd backups.inc3.c03.example.com -o yaml shows properties.spec.properties with only `target`. Add `retention: {type: integer}` to the version's schema (kubectl patch --type=json), then re-apply or patch the two Backups to set the values again. The old values are not recoverable from the cluster.
+    solution:
+      controlplane:
+        - |
+          k patch crd backups.inc3.c03.example.com --type=json -p '[{"op":"add","path":"/spec/versions/0/schema/openAPIV3Schema/properties/spec/properties/retention","value":{"type":"integer"}}]'
+        - sleep 3
+        - wait_for 30 k -n c03-inc3 patch backups.inc3.c03.example.com nightly --type=merge -p '{"spec":{"retention":14}}'
+        - k -n c03-inc3 patch backups.inc3.c03.example.com weekly --type=merge -p '{"spec":{"retention":60}}'
+
+  - id: k-ext-operator-no-serviceaccount
+    title: Report operator never starts after the install
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      After installing the report operator from the vendor bundle, `deploy/report-operator` in namespace `c03-inc4` stays at 0/1 and no Pod ever appears. The bundle's CRD, ClusterRole and ClusterRoleBinding were applied without errors.
+      Get the operator running with the permissions the bundle intended. Do not delete the Deployment (it carries the ticket annotation `t-4417`).
+    setup:
+      controlplane: |
+        k delete clusterrolebinding c03-inc4-report-operator --ignore-not-found
+        k delete clusterrole c03-inc4-report-operator --ignore-not-found
+        fresh_ns c03-inc4
+        k apply -f - <<'BUNDLE'
+        apiVersion: rbac.authorization.k8s.io/v1
+        kind: ClusterRole
+        metadata:
+          name: c03-inc4-report-operator
+        rules:
+        - 'apiGroups: [inc4.c03.example.com]'
+          resources: [reports, reports/status]
+          verbs: [get, list, watch, update, patch]
+        ---
+        apiVersion: rbac.authorization.k8s.io/v1
+        kind: ClusterRoleBinding
+        metadata:
+          name: c03-inc4-report-operator
+        roleRef:
+          apiGroup: rbac.authorization.k8s.io
+          kind: ClusterRole
+          name: c03-inc4-report-operator
+        subjects:
+        - kind: ServiceAccount
+          name: report-operator
+          namespace: c03-inc4
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: report-operator
+          namespace: c03-inc4
+          annotations:
+            ticket: t-4417
+        spec:
+          replicas: 1
+          selector:
+            matchLabels: {app: report-operator}
+          template:
+            metadata:
+              labels: {app: report-operator}
+            spec:
+              serviceAccountName: report-operator
+              containers:
+              - name: manager
+                image: registry.k8s.io/e2e-test-images/agnhost:2.53
+                args: [pause]
+        BUNDLE
+    checks:
+      - node: controlplane
+        command: kubectl -n c03-inc4 get deploy report-operator -o jsonpath={.status.availableReplicas}
+        expect: '^1$'
+        label: the operator Deployment is available
+      - node: controlplane
+        command: kubectl auth can-i list reports.inc4.c03.example.com -n c03-inc4 --as system:serviceaccount:c03-inc4:report-operator
+        expect: '^yes$'
+        label: the operator's ServiceAccount has the bundle's permissions
+      - node: controlplane
+        command: kubectl -n c03-inc4 get deploy report-operator -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-4417$'
+        label: the original Deployment was kept
+    hints:
+      - The Deployment has no Pods, so look one level down at its ReplicaSet.
+      - kubectl -n c03-inc4 describe rs shows why Pods cannot be created.
+      - The binding already points at a ServiceAccount; check that it exists.
+    cause: The bundle's ServiceAccount `report-operator` was never created, so the ReplicaSet cannot create Pods that reference it. The ClusterRoleBinding already names that account.
+    find: |
+      kubectl -n c03-inc4 describe rs -l app=report-operator shows `error looking up service account c03-inc4/report-operator: serviceaccount "report-operator" not found`. Create it with kubectl -n c03-inc4 create serviceaccount report-operator; the existing binding then grants it the operator permissions. Pointing the Deployment at `default` would run the Pod but without them.
+    solution:
+      controlplane:
+        - k -n c03-inc4 create serviceaccount report-operator
+        - k -n c03-inc4 rollout status deploy/report-operator --timeout=120s
+
+  - id: k-ext-crictl-wrong-socket
+    title: crictl on the worker cannot reach the runtime
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: worker
+    ticket: |
+      On `cka-worker`, `crictl ps` fails with a connection error, although the node is Ready and its Pods run fine and nobody touched containerd. An engineer copied a "docker era" snippet into the crictl configuration last week.
+      Make `crictl ps` list the node's containers again. Leave the kubelet and containerd configuration alone.
+    setup:
+      worker: |
+        sed -i 's#unix:///[^[:space:]]*#unix:///run/cri-dockerd.sock#g' /etc/crictl.yaml
+    checks:
+      - node: worker
+        command: crictl ps
+        expect: 'kube-proxy'
+        label: crictl lists the node's containers
+      - node: worker
+        command: grep -c cri-dockerd /etc/crictl.yaml
+        expect: '^0$'
+        label: the cri-dockerd endpoint is gone from crictl.yaml
+      - node: worker
+        command: systemctl is-active kubelet
+        expect: '^active$'
+        label: the kubelet is untouched and running
+    hints:
+      - The error message names the socket crictl tried to dial.
+      - cat /etc/crictl.yaml and compare with the socket containerd really listens on.
+      - ls /run/containerd shows the sockets that exist.
+    cause: /etc/crictl.yaml pointed `runtime-endpoint` and `image-endpoint` at the cri-dockerd socket, which does not exist on a containerd node, so crictl could not dial the runtime.
+    find: |
+      crictl ps prints the dial error for /run/cri-dockerd.sock; cat /etc/crictl.yaml confirms it; ls /run/containerd shows containerd.sock. Edit the file to unix:///run/containerd/containerd.sock (or test first with crictl --runtime-endpoint ...).
+    solution:
+      worker:
+        - sed -i 's#unix:///run/cri-dockerd.sock#unix:///run/containerd/containerd.sock#g' /etc/crictl.yaml
+
+  - id: k-ext-storage-driver-removed
+    title: Ledger Pod waits for a storage driver that is gone
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The Pod `ledger` in namespace `c03-inc6` has been Pending since the storage team "retired the old driver". Its PVC `ledger-data` is Pending too and nothing is being provisioned. There is no data worth keeping.
+      Get `ledger` Running with a PVC named `ledger-data` (1Gi, ReadWriteOnce) that is Bound, using storage that works on this cluster. Keep both names; the Pod must still mount the claim at `/data`.
+    setup:
+      controlplane: |
+        k delete sc c03-inc6-fast --ignore-not-found
+        fresh_ns c03-inc6
+        k apply -f - <<'YAML'
+        apiVersion: storage.k8s.io/v1
+        kind: StorageClass
+        metadata:
+          name: c03-inc6-fast
+        provisioner: fast.csi.c03.example.com
+        volumeBindingMode: WaitForFirstConsumer
+        ---
+        apiVersion: v1
+        kind: PersistentVolumeClaim
+        metadata:
+          name: ledger-data
+          namespace: c03-inc6
+        spec:
+          storageClassName: c03-inc6-fast
+          accessModes: [ReadWriteOnce]
+          resources:
+            requests:
+              storage: 1Gi
+        ---
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: ledger
+          namespace: c03-inc6
+        spec:
+          containers:
+          - name: app
+            image: busybox:1.37
+            command: [sh, -c, "echo ok > /data/f; sleep 3600"]
+            volumeMounts:
+            - name: d
+              mountPath: /data
+          volumes:
+          - name: d
+            persistentVolumeClaim:
+              claimName: ledger-data
+        YAML
+    checks:
+      - node: controlplane
+        command: kubectl -n c03-inc6 get pod ledger -o jsonpath={.status.phase}
+        expect: '^Running$'
+        label: the Pod ledger is Running
+      - node: controlplane
+        command: kubectl -n c03-inc6 get pvc ledger-data -o jsonpath={.status.phase}-{.spec.resources.requests.storage}
+        expect: '^Bound-1Gi$'
+        label: the PVC ledger-data is Bound with 1Gi
+      - node: controlplane
+        command: kubectl -n c03-inc6 get pod ledger -o jsonpath={.spec.volumes[0].persistentVolumeClaim.claimName}
+        expect: '^ledger-data$'
+        label: the Pod mounts ledger-data
+    hints:
+      - kubectl -n c03-inc6 describe pvc ledger-data shows which provisioner it waits for.
+      - Compare that name with kubectl get sc and kubectl get csidrivers.
+      - The class of a PVC cannot be changed, so the claim has to be recreated.
+    cause: The StorageClass `c03-inc6-fast` names the provisioner `fast.csi.c03.example.com`, but no driver serves that name any more. The PVC waits for an external provisioner that never answers, so the Pod stays Pending.
+    find: |
+      kubectl -n c03-inc6 describe pvc ledger-data: event `Waiting for a volume to be created either by the external provisioner 'fast.csi.c03.example.com'`. kubectl get csidrivers shows nothing and kubectl get sc lists `standard` (rancher.io/local-path). storageClassName is immutable, so delete the Pod and the PVC and recreate both with `standard` (or recreate the class with a working provisioner).
+    solution:
+      controlplane:
+        - k -n c03-inc6 delete pod ledger --wait=true
+        - k -n c03-inc6 delete pvc ledger-data --wait=true
+        - |
+          k apply -f - <<'YAML'
+          apiVersion: v1
+          kind: PersistentVolumeClaim
+          metadata:
+            name: ledger-data
+            namespace: c03-inc6
+          spec:
+            storageClassName: standard
+            accessModes: [ReadWriteOnce]
+            resources:
+              requests:
+                storage: 1Gi
+          ---
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: ledger
+            namespace: c03-inc6
+          spec:
+            containers:
+            - name: app
+              image: busybox:1.37
+              command: [sh, -c, "echo ok > /data/f; sleep 3600"]
+              volumeMounts:
+              - name: d
+                mountPath: /data
+            volumes:
+            - name: d
+              persistentVolumeClaim:
+                claimName: ledger-data
+          YAML
+        - k -n c03-inc6 wait --for=condition=Ready pod/ledger --timeout=120s

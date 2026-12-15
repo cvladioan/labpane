@@ -1,0 +1,375 @@
+module: c02-scheduling
+incidents:
+  - id: k-sched-oversized-request
+    title: Report generator never starts after the sizing review
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      After last night's "sizing review" the `report-gen` Deployment in namespace `sched-big` (2 replicas) has no running Pods at all.
+      The worker looks nearly idle in `kubectl top node`, so nobody understands why. The application needs very little CPU.
+      Get both replicas running. Do not delete the Deployment (its history matters to the auditors).
+    setup:
+      controlplane: |
+        fresh_ns sched-big
+        k -n sched-big apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: report-gen
+          annotations:
+            ticket: t-3310
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: report-gen
+          template:
+            metadata:
+              labels:
+                app: report-gen
+            spec:
+              containers:
+              - name: app
+                image: nginx:1.27-alpine
+                resources:
+                  requests:
+                    cpu: "300"
+                    memory: 64Mi
+        YAML
+    checks:
+      - node: controlplane
+        command: kubectl -n sched-big get deploy report-gen -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both replicas are Ready
+      - node: controlplane
+        command: kubectl -n sched-big get deploy report-gen -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-3310$'
+        label: the original Deployment is still there
+      - node: controlplane
+        command: kubectl -n sched-big get deploy report-gen -o jsonpath={.spec.template.spec.containers[0].image}
+        expect: '^nginx:1\.27-alpine$'
+        label: the image was not changed
+    hints:
+      - '`kubectl -n sched-big describe pod -l app=report-gen` ends with the scheduler''s reason.'
+      - The message says `Insufficient cpu`. The scheduler compares requests, not usage.
+      - Look at `resources.requests` in the Pod template.
+    cause: The sizing review set a CPU request of 300 cores in the Pod template. No node can reserve that, so the scheduler rejects every node with Insufficient cpu, whatever the real load is.
+    find: |
+      kubectl -n sched-big get pods shows Pending Pods. kubectl -n sched-big describe pod -l app=report-gen shows FailedScheduling with "Insufficient cpu" for the worker.
+      kubectl -n sched-big get deploy report-gen -o yaml shows requests.cpu: "300". Lower it, for example with kubectl set resources, and wait for the rollout.
+    solution:
+      controlplane:
+        - k -n sched-big set resources deploy/report-gen --requests=cpu=100m
+        - k -n sched-big rollout status deploy/report-gen --timeout=120s
+
+  - id: k-sched-affinity-value-case
+    title: Renderers stay Pending since they were moved to fast disks
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The `renderer` Deployment in namespace `sched-render` (2 replicas) was changed yesterday so that it only runs on nodes with fast disks.
+      Since then both Pods are Pending. The platform team confirms that the fast-disk node is labelled correctly and asks that nobody
+      changes node labels. Make the renderers run, without recreating the Deployment.
+    setup:
+      controlplane: |
+        k label node cka-worker labpane/disk=ssd --overwrite
+        fresh_ns sched-render
+        k -n sched-render apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: renderer
+          annotations:
+            ticket: t-4408
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: renderer
+          template:
+            metadata:
+              labels:
+                app: renderer
+            spec:
+              affinity:
+                nodeAffinity:
+                  requiredDuringSchedulingIgnoredDuringExecution:
+                    nodeSelectorTerms:
+                    - matchExpressions:
+                      - key: labpane/disk
+                        operator: In
+                        values: ["SSD"]
+              containers:
+              - name: app
+                image: nginx:1.27-alpine
+        YAML
+    checks:
+      - node: controlplane
+        command: kubectl -n sched-render get deploy renderer -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both replicas are Ready
+      - node: controlplane
+        command: kubectl get node cka-worker -o jsonpath={.metadata.labels}
+        expect: '"labpane/disk":"ssd"'
+        label: the node label was left alone
+      - node: controlplane
+        command: kubectl -n sched-render get deploy renderer -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-4408$'
+        label: the original Deployment is still there
+    hints:
+      - '`kubectl describe pod` names the node affinity as the reason; compare it with `kubectl get nodes --show-labels`.'
+      - Look closely at the letters of the value in the Deployment's affinity.
+      - Label values are case sensitive.
+    cause: The affinity expects the value `SSD` but the node label is `ssd`. Label matching is case sensitive, so no node qualifies.
+    find: |
+      kubectl -n sched-render describe pod -l app=renderer shows "didn't match Pod's node affinity/selector".
+      kubectl get nodes -L labpane/disk shows ssd in lower case on the worker. kubectl -n sched-render get deploy renderer -o yaml shows values: ["SSD"].
+      Fix the value in the Deployment (the node is correct) and wait for the rollout.
+    solution:
+      controlplane:
+        - |
+          k -n sched-render patch deploy renderer --type=json -p '[{"op":"replace","path":"/spec/template/spec/affinity/nodeAffinity/requiredDuringSchedulingIgnoredDuringExecution/nodeSelectorTerms/0/matchExpressions/0/values/0","value":"ssd"}]'
+        - k -n sched-render rollout status deploy/renderer --timeout=120s
+
+  - id: k-sched-toleration-effect
+    title: Training jobs cannot use the reserved GPU node
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Node `cka-worker` is reserved for GPU work and carries the taint `dedicated=gpu`. The `trainer` Deployment in namespace `sched-gpu`
+      (2 replicas) was given a toleration for it, yet the Pods are still Pending and the data scientists are waiting.
+      The taint is part of the reservation and must stay on the node. Get both replicas running on the worker, without recreating the Deployment.
+    setup:
+      controlplane: |
+        k taint node cka-worker dedicated=gpu:NoExecute --overwrite
+        fresh_ns sched-gpu
+        k -n sched-gpu apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: trainer
+          annotations:
+            ticket: t-5120
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: trainer
+          template:
+            metadata:
+              labels:
+                app: trainer
+            spec:
+              tolerations:
+              - key: dedicated
+                operator: Equal
+                value: gpu
+                effect: NoSchedule
+              containers:
+              - name: app
+                image: nginx:1.27-alpine
+        YAML
+    checks:
+      - node: controlplane
+        command: kubectl -n sched-gpu get deploy trainer -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both replicas are Ready
+      - node: controlplane
+        command: kubectl get node cka-worker -o jsonpath={.spec.taints[*].key}
+        expect: '\bdedicated\b'
+        label: the reservation taint is still on the worker
+      - node: controlplane
+        command: kubectl -n sched-gpu get pods -l app=trainer -o jsonpath={.items[*].spec.nodeName}
+        expect: '^cka-worker( cka-worker)*$'
+        label: the trainer Pods run on the worker
+      - node: controlplane
+        command: kubectl -n sched-gpu get deploy trainer -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-5120$'
+        label: the original Deployment is still there
+    hints:
+      - '`kubectl describe node cka-worker` and the Deployment''s toleration should agree in every field.'
+      - Compare the effect in the taint with the effect in the toleration.
+      - A toleration only matches a taint with the same effect unless it leaves the effect out.
+    cause: The node is tainted `dedicated=gpu:NoExecute` but the Deployment tolerates `dedicated=gpu:NoSchedule`. The effects differ, so the toleration never matches.
+    find: |
+      kubectl -n sched-gpu describe pod -l app=trainer shows "had untolerated taint {dedicated: gpu}". kubectl describe node cka-worker shows
+      Taints: dedicated=gpu:NoExecute. The Deployment's toleration has effect NoSchedule. Change it to NoExecute (or drop the effect) and wait for the rollout.
+    solution:
+      controlplane:
+        - |
+          k -n sched-gpu patch deploy trainer --type=json -p '[{"op":"replace","path":"/spec/template/spec/tolerations/0/effect","value":"NoExecute"}]'
+        - k -n sched-gpu rollout status deploy/trainer --timeout=120s
+
+  - id: k-sched-podaffinity-selector
+    title: Cache warmers will not start next to the cache
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      In namespace `sched-warm`, the `cache` Deployment runs fine. Its companion `warmer` (2 replicas) must always share a node with the cache
+      Pods, which the team implemented with a pod affinity rule, but both warmer Pods are Pending. Nobody touched the nodes.
+      Fix `warmer` so it runs next to the cache. Do not recreate either Deployment and keep the pod affinity rule.
+    setup:
+      controlplane: |
+        fresh_ns sched-warm
+        k -n sched-warm apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: cache
+          annotations:
+            ticket: t-6044
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: redis-main
+          template:
+            metadata:
+              labels:
+                app: redis-main
+                tier: cache
+            spec:
+              containers:
+              - name: redis
+                image: redis:7-alpine
+        YAML
+        wait_rollout sched-warm deploy/cache
+        k -n sched-warm apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: warmer
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: warmer
+          template:
+            metadata:
+              labels:
+                app: warmer
+            spec:
+              affinity:
+                podAffinity:
+                  requiredDuringSchedulingIgnoredDuringExecution:
+                  - labelSelector:
+                      matchLabels:
+                        app: redis
+                    topologyKey: kubernetes.io/hostname
+              containers:
+              - name: app
+                image: nginx:1.27-alpine
+        YAML
+    checks:
+      - node: controlplane
+        command: kubectl -n sched-warm get deploy warmer -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both warmer replicas are Ready
+      - node: controlplane
+        command: kubectl -n sched-warm get deploy warmer -o jsonpath={.spec.template.spec.affinity.podAffinity}
+        expect: 'kubernetes.io/hostname'
+        label: the pod affinity rule is still there
+      - node: controlplane
+        command: kubectl -n sched-warm get deploy cache -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-6044$'
+        label: the cache Deployment was not recreated
+    hints:
+      - The events of a warmer Pod say `didn't match pod affinity rules` for the worker.
+      - A pod affinity rule selects Pods by their labels. Look at the labels the cache Pods really have.
+      - '`kubectl -n sched-warm get pods --show-labels` shows them.'
+    cause: The pod affinity of `warmer` selects Pods with `app=redis`, but the cache Pods are labelled `app=redis-main`. No Pod matches, so no node can satisfy the required rule.
+    find: |
+      kubectl -n sched-warm describe pod -l app=warmer shows "didn't match pod affinity rules" for the worker (and a taint for the control plane).
+      kubectl -n sched-warm get pods --show-labels shows app=redis-main,tier=cache on the cache Pod. Change matchLabels in the warmer's affinity to a label the
+      cache Pods really carry, and wait for the rollout.
+    solution:
+      controlplane:
+        - |
+          k -n sched-warm patch deploy warmer --type=json -p '[{"op":"replace","path":"/spec/template/spec/affinity/podAffinity/requiredDuringSchedulingIgnoredDuringExecution/0/labelSelector/matchLabels","value":{"app":"redis-main"}}]'
+        - k -n sched-warm rollout status deploy/warmer --timeout=120s
+
+  - id: k-sched-spread-cp-domain
+    title: Only one grid worker runs although the node has room
+    level: hard
+    minutes: 25
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The `grid` Deployment in namespace `sched-grid` should run 4 replicas spread evenly across the nodes of the cluster. Only one replica is
+      running and three are Pending, while `cka-worker` has plenty of CPU and memory left. The platform team insists the even-spread rule
+      (a hard constraint with `maxSkew: 1`) stays in the Deployment and that no node taints are removed or changed.
+      Get all four replicas running without recreating the Deployment.
+    setup:
+      controlplane: |
+        fresh_ns sched-grid
+        k -n sched-grid apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: grid
+          annotations:
+            ticket: t-7203
+        spec:
+          replicas: 4
+          selector:
+            matchLabels:
+              app: grid
+          template:
+            metadata:
+              labels:
+                app: grid
+            spec:
+              topologySpreadConstraints:
+              - maxSkew: 1
+                topologyKey: kubernetes.io/hostname
+                whenUnsatisfiable: DoNotSchedule
+                labelSelector:
+                  matchLabels:
+                    app: grid
+              containers:
+              - name: app
+                image: nginx:1.27-alpine
+        YAML
+        wait_for 60 bash -c '[ "$(kubectl -n sched-grid get deploy grid -o jsonpath={.status.readyReplicas})" = 1 ]'
+    checks:
+      - node: controlplane
+        command: kubectl -n sched-grid get deploy grid -o jsonpath={.status.readyReplicas}
+        expect: '^4$'
+        label: all four replicas are Ready
+      - node: controlplane
+        command: kubectl -n sched-grid get deploy grid -o jsonpath={.spec.template.spec.topologySpreadConstraints[*].whenUnsatisfiable}
+        expect: '^DoNotSchedule$'
+        label: the hard spread constraint is still there
+      - node: controlplane
+        command: kubectl -n sched-grid get deploy grid -o jsonpath={.spec.template.spec.topologySpreadConstraints[*].maxSkew}
+        expect: '^1$'
+        label: maxSkew is still 1
+      - node: controlplane
+        command: kubectl get node cka-control-plane -o jsonpath={.spec.taints[*].key}
+        expect: 'node-role\.kubernetes\.io/control-plane'
+        label: the control-plane taint is untouched
+      - node: controlplane
+        command: kubectl -n sched-grid get deploy grid -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-7203$'
+        label: the original Deployment is still there
+    hints:
+      - The events say `didn't match pod topology spread constraints` for the worker. Count the Pods per node.
+      - Skew is measured against the emptiest domain, and a tainted node is still a domain unless you say otherwise.
+      - Either make the control plane usable for these Pods, or stop counting it (`nodeTaintsPolicy` on the constraint).
+    cause: 'With the default `nodeTaintsPolicy: Ignore` the tainted control plane counts as a domain with zero Pods although the Pods have no toleration for it. The worker may then hold only one Pod (skew 1), and the rest wait forever.'
+    find: |
+      kubectl -n sched-grid get pods -o wide shows one Running Pod on the worker and three Pending. describe pod shows "didn't match pod topology spread constraints" and
+      the control-plane taint. The constraint counts cka-control-plane as an empty domain. Fix in the template: either add a toleration for node-role.kubernetes.io/control-plane
+      (so two usable domains split 2 and 2), or set nodeTaintsPolicy: Honor in the constraint (the tainted node is no longer counted). Wait for the rollout.
+    solution:
+      controlplane:
+        - k -n sched-grid patch deploy grid -p '{"spec":{"template":{"spec":{"tolerations":[{"key":"node-role.kubernetes.io/control-plane","operator":"Exists","effect":"NoSchedule"}]}}}}'
+        - k -n sched-grid rollout status deploy/grid --timeout=150s

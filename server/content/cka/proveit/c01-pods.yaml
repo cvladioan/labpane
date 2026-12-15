@@ -1,0 +1,238 @@
+# Prove it: held-out items for c01-pods. Never shown in practice, exams or flashcards.
+items:
+  - id: p1
+    type: mcq
+    level: 3
+    shape: predict
+    concept: command-args
+    read: command, args and env
+    prompt: |
+      A container is defined as follows. What does it print?
+
+      ```yaml
+      image: busybox:1.37
+      env:
+      - name: MSG
+        value: "ready"
+      command: ["echo"]
+      args: ["status is $(MSG)"]
+      ```
+    options:
+      - status is ready
+      - status is $(MSG)
+      - status is
+      - It fails because `echo` is not a valid command
+    answer: 0
+    notes:
+      - ''
+      - Kubernetes expands `$(MSG)` in `args` before the process starts.
+      - The variable is defined, so the reference resolves to its value.
+      - '`echo` exists in busybox and `command` plus `args` is valid.'
+    explain: '`command` and `args` are joined into one command line, and `$(VAR)` references are filled in from the container env.'
+
+  - id: p2
+    type: short
+    level: 3
+    shape: build
+    concept: run-pod
+    read: The Pod and its manifest
+    prompt: |
+      In namespace `stage`, create Pod `store` from `redis:7-alpine` with the labels `app=store` and `tier=back` and the env var
+      `MAXMEM=64`. One imperative command.
+    kind: kubectl
+    answer:
+      - kubectl run store --image=redis:7-alpine --labels=app=store,tier=back --env=MAXMEM=64 -n stage
+    explain: '`kubectl run` takes `--labels` and `--env` directly, so no manifest is needed.'
+
+  - id: p3
+    type: multi
+    level: 3
+    shape: predict
+    concept: selector-and
+    read: Labels, selectors and annotations
+    prompt: |
+      ```
+      NAME   LABELS
+      q1     app=api,tier=web
+      q2     app=api,tier=db,canary=true
+      q3     app=ui,tier=web
+      q4     app=api,tier=cache
+      ```
+
+      Which Pods does `kubectl get pods -l 'app=api,!canary,tier notin (db)'` return? (Choose two.)
+    options:
+      - q1
+      - q4
+      - q2
+      - q3
+    answer: [0, 1]
+    notes:
+      - ''
+      - ''
+      - It has the `canary` label and its tier is db.
+      - Its app is `ui`, not `api`.
+    explain: q1 and q4 are `app=api`, have no `canary` and are not in tier db.
+
+  - id: p4
+    type: order
+    level: 3
+    shape: order
+    concept: sidecar-lifecycle
+    read: Init containers and native sidecars
+    prompt: |
+      A Pod with one regular init container `seed`, one native sidecar `agent` and one app container `api` is deleted.
+      Put the whole life of the Pod in order, from the start of the Pod to its removal.
+    steps:
+      - '`seed` runs and exits 0'
+      - '`agent` starts and keeps running'
+      - '`api` starts'
+      - Deletion begins and `api` is stopped
+      - '`agent` is stopped after `api` has terminated'
+    explain: Init containers start in order and the sidecar only has to start. At shutdown the app stops first and the sidecar last.
+
+  - id: p5
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: command-form
+    read: command, args and env
+    prompt: |
+      A Pod never starts its container.
+
+      ```
+      Warning  Failed   6s   kubelet  Error: failed to create containerd task: ... exec: "sleep 3600": executable file not found in $PATH
+      ```
+
+      The manifest has `command: ["sleep 3600"]`. What is the fix?
+    options:
+      - Split it into two list items, `["sleep", "3600"]`
+      - Switch the image to one that contains `sleep 3600`
+      - 'Add `args: ["3600"]` and keep the one-string command'
+      - 'Set `restartPolicy: OnFailure`'
+    answer: 0
+    notes:
+      - ''
+      - '`sleep` exists in busybox; the problem is how the command is written.'
+      - The string is still looked up as one executable name.
+      - The container never starts, so restarting changes nothing.
+    explain: Each list item is one argv entry. `"sleep 3600"` is taken as a program name containing a space.
+
+  - id: p6
+    type: free
+    level: 4
+    shape: explain
+    concept: restart-policy
+    read: Phases, container states and restartPolicy
+    prompt: |
+      A teammate asks why a Pod whose container runs `echo hello` shows `Completed` and then `CrashLoopBackOff` under the default
+      settings, while the same Pod with `restartPolicy: Never` shows `Completed` and stays. Explain both behaviours, name the
+      Pod phase each one ends up in, and what you would do for a one-shot task.
+    points:
+      - The default restartPolicy is Always, which restarts a container after any exit, even exit 0
+      - Repeated quick exits trigger the back-off delay, which is shown as CrashLoopBackOff
+      - With Never the kubelet leaves the container alone, so the Pod ends in phase Succeeded
+      - One-shot tasks use Never or OnFailure and the field is immutable, so the Pod is recreated
+
+  - id: p7
+    type: short
+    level: 3
+    shape: build
+    concept: set-image
+    read: The Pod and its manifest
+    prompt: |
+      Pod `gate` in namespace `edge` has a container named `proxy`. Move it to image `nginx:1.28-alpine` on the live Pod with
+      one command, without recreating the Pod.
+    kind: kubectl
+    answer:
+      - kubectl set image pod/gate proxy=nginx:1.28-alpine -n edge
+      - kubectl set image pod gate proxy=nginx:1.28-alpine -n edge
+    explain: The image is one of the few fields a Pod update may change. `set image` takes `CONTAINER=IMAGE` and works on Pods.
+
+  - id: p8
+    type: mcq
+    level: 4
+    shape: justify
+    concept: debug-ephemeral
+    read: Inspecting and debugging containers
+    prompt: |
+      A production Pod crashes quickly after start and you want to experiment with it without touching the original Pod or its
+      traffic. Which approach fits?
+    options:
+      - '`kubectl debug POD -it --copy-to=POD-dbg --image=busybox:1.37`, which works on a copy'
+      - '`kubectl edit pod POD` and change the `command`'
+      - Delete the Pod and let its controller recreate it with debug flags
+      - Add an ephemeral container and remove it afterwards
+    answer: 0
+    notes:
+      - ''
+      - '`command` is immutable on a live Pod, so the edit is rejected.'
+      - That changes the production workload and the new Pod gets the same spec.
+      - Ephemeral containers cannot be removed once added.
+    explain: '`--copy-to` clones the Pod under a new name with the changes you ask for, leaving the original alone.'
+
+  - id: p9
+    type: short
+    level: 3
+    shape: build
+    concept: label-select
+    read: Labels, selectors and annotations
+    prompt: |
+      In namespace `edge`, list Pods whose `tier` is `web` or `api` and that do not have a `canary` label. One command, one selector.
+    kind: kubectl
+    answer:
+      - kubectl get pods -n edge -l 'tier in (web,api),!canary'
+      - kubectl get pods -n edge -l 'tier in (web, api),!canary'
+      - kubectl get pods -n edge --selector 'tier in (web,api),!canary'
+    explain: A set requirement and an absence test joined by a comma, which means AND.
+
+  - id: p10
+    type: free
+    level: 4
+    shape: teach
+    concept: init-vs-sidecar
+    read: Init containers and native sidecars
+    prompt: |
+      A new teammate is building a Pod that must wait for a config file to be generated, then run an API, with a metrics exporter
+      running beside it the whole time. Teach them how to lay this out in the Pod spec and what the kubelet does at startup
+      and shutdown.
+    points:
+      - The config generator is a regular init container that runs to completion first
+      - The exporter is an initContainers entry with restartPolicy Always (native sidecar), listed so it starts before the API
+      - The API is a regular container, started after every init container has finished or, for a sidecar, started
+      - On shutdown the API stops first and the sidecar afterwards; a regular init container that never exits would block the Pod
+
+  - id: p11
+    type: short
+    level: 4
+    shape: predict
+    concept: sidecar-status
+    read: Init containers and native sidecars
+    prompt: |
+      A Pod declares two regular init containers, one native sidecar and two regular containers. How many entries does
+      `.status.initContainerStatuses` contain? (Native sidecars report their status there too.)
+    kind: number
+    answer:
+      - '3'
+    explain: The statuses list every entry of `spec.initContainers`, sidecars included, so 2 + 1 = 3. The two regular containers appear in `containerStatuses`.
+
+  - id: p12
+    type: mcq
+    level: 4
+    shape: predict
+    concept: default-container
+    read: Inspecting and debugging containers
+    prompt: |
+      Pod `hub` has containers `proxy` and `app`, in this order, and the annotation `kubectl.kubernetes.io/default-container: app`.
+      What does `kubectl logs hub` return?
+    options:
+      - The logs of `app`
+      - The logs of `proxy`, the first container
+      - An error asking you to pick a container
+      - The logs of both containers merged
+    answer: 0
+    notes:
+      - ''
+      - The annotation overrides the first-container default.
+      - kubectl prints a "Defaulted container" notice and carries on; it does not refuse.
+      - Output is per container unless you pass `--all-containers`.
+    explain: kubectl uses the default-container annotation when it is present, and the first container otherwise.

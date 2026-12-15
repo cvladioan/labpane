@@ -1,0 +1,410 @@
+module: c06-monitoring
+incidents:
+  - id: k-mon-uncapped-spinner
+    title: The worker is running hot and everything is slow
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Since the weekend the worker node feels slow and several teams complain about latency. In namespace `mon-spin` three Deployments run one Pod each. One of them is burning far more CPU than it should and nothing limits it.
+      Find the responsible Deployment and cap its container at no more than `200m` CPU. Do not delete it, do not scale it down, and leave the other Deployments alone.
+    setup:
+      controlplane: |
+        fresh_ns mon-spin
+        cat <<'EOF2' | kubectl apply -f -
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: invoice-sync
+          namespace: mon-spin
+          annotations:
+            ticket: t-7314
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: invoice-sync
+          template:
+            metadata:
+              labels:
+                app: invoice-sync
+            spec:
+              terminationGracePeriodSeconds: 3
+              containers:
+              - name: main
+                image: busybox:1.37
+                command: ["sh", "-c", "while true; do :; done"]
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: pdf-cache
+          namespace: mon-spin
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: pdf-cache
+          template:
+            metadata:
+              labels:
+                app: pdf-cache
+            spec:
+              terminationGracePeriodSeconds: 3
+              containers:
+              - name: main
+                image: busybox:1.37
+                command: ["sh", "-c", "sleep 36000"]
+                resources:
+                  limits:
+                    cpu: 100m
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: notify
+          namespace: mon-spin
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: notify
+          template:
+            metadata:
+              labels:
+                app: notify
+            spec:
+              terminationGracePeriodSeconds: 3
+              containers:
+              - name: main
+                image: busybox:1.37
+                command: ["sh", "-c", "sleep 36000"]
+        EOF2
+        wait_rollout mon-spin deploy/invoice-sync
+        wait_rollout mon-spin deploy/pdf-cache
+        wait_rollout mon-spin deploy/notify
+    checks:
+      - node: controlplane
+        command: kubectl -n mon-spin get deploy invoice-sync -o jsonpath={.spec.template.spec.containers[0].resources.limits.cpu}
+        expect: '^([1-9][0-9]?|1[0-9]{2}|200)m$'
+        label: invoice-sync has a CPU limit of 200m or less
+      - node: controlplane
+        command: kubectl -n mon-spin get deploy invoice-sync -o jsonpath={.status.readyReplicas}
+        expect: '^1$'
+        label: invoice-sync is running with one ready replica
+      - node: controlplane
+        command: kubectl -n mon-spin get deploy invoice-sync -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-7314$'
+        label: the original Deployment was kept
+    hints:
+      - '`kubectl top pod` ranks usage; look at the namespace, sorted by CPU.'
+      - The heaviest Pod's name starts with its Deployment name. Check what `resources` it has.
+      - '`kubectl set resources deploy NAME --limits=cpu=200m` changes the template and rolls the Pod.'
+    cause: The Deployment `invoice-sync` runs a busy loop with no resource limits, so it takes about a full core of the worker and competes with every other Pod.
+    find: |
+      kubectl top pod -n mon-spin --sort-by=cpu shows an invoice-sync Pod near 1000m while the others sit at 0m. kubectl get deploy invoice-sync -n mon-spin -o yaml shows no resources block. Add a limit with kubectl set resources and wait for the rollout.
+    solution:
+      controlplane:
+        - |
+          wait_for 120 bash -c 'kubectl top pod -n mon-spin --no-headers | grep -E "^invoice-sync-[a-z0-9-]+ +[1-9][0-9]{2,3}m" >/dev/null'
+        - |
+          pod=$(kubectl top pod -n mon-spin --no-headers --sort-by=cpu | awk 'NR==1{print $1}')
+          rs=$(kubectl -n mon-spin get pod "$pod" -o jsonpath='{.metadata.ownerReferences[0].name}')
+          dep=${rs%-*}
+          kubectl -n mon-spin set resources deploy "$dep" --limits=cpu=200m
+          kubectl -n mon-spin rollout status deploy/"$dep" --timeout=120s
+
+  - id: k-mon-sidecar-oomkill
+    title: Orders Pods are stuck at 1/2 and keep restarting
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      In namespace `mon-side` the Deployment `orders` has one Pod that shows `1/2` ready and a restart count that keeps growing. The order handling itself still answers. The team says the log shipping part needs roughly 60 MB of memory to buffer its data.
+      Make the Pod fully ready and stable again. Keep a memory limit on every container (do not remove limits), keep the Deployment, and do not change the container that is working.
+    setup:
+      controlplane: |
+        fresh_ns mon-side
+        cat <<'EOF2' | kubectl apply -f -
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: orders
+          namespace: mon-side
+          annotations:
+            ticket: t-5108
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: orders
+          template:
+            metadata:
+              labels:
+                app: orders
+            spec:
+              terminationGracePeriodSeconds: 3
+              containers:
+              - name: app
+                image: busybox:1.37
+                command: ["sh", "-c", "sleep 36000"]
+                resources:
+                  limits:
+                    memory: 64Mi
+              - name: shipper
+                image: busybox:1.37
+                command: ["sh", "-c", "dd if=/dev/zero of=/buf/data bs=1M count=60; sleep 36000"]
+                volumeMounts:
+                - name: buf
+                  mountPath: /buf
+                resources:
+                  limits:
+                    memory: 40Mi
+              volumes:
+              - name: buf
+                emptyDir:
+                  medium: Memory
+        EOF2
+        wait_for 60 bash -c 'kubectl -n mon-side get pod -l app=orders -o jsonpath="{.items[0].status.containerStatuses[*].restartCount}" | grep -E "[1-9]" >/dev/null'
+    checks:
+      - node: controlplane
+        command: kubectl -n mon-side get deploy orders -o jsonpath='{.spec.template.spec.containers[?(@.name=="shipper")].resources.limits.memory}'
+        expect: '^([1-9][0-9]{2}Mi|[0-9]+Gi)$'
+        label: the shipper container has a memory limit of at least 100Mi
+      - node: controlplane
+        command: kubectl -n mon-side get deploy orders -o jsonpath='{.spec.template.spec.containers[?(@.name=="app")].resources.limits.memory}'
+        expect: '^64Mi$'
+        label: the app container was left untouched
+      - node: controlplane
+        command: kubectl -n mon-side get pod -l app=orders -o jsonpath={.items[*].status.containerStatuses[*].ready}
+        expect: '^true true$'
+        label: both containers of the Pod are ready
+      - node: controlplane
+        command: kubectl -n mon-side get deploy orders -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-5108$'
+        label: the original Deployment was kept
+    hints:
+      - '`kubectl describe pod -n mon-side` lists each container separately. Compare their states.'
+      - One container reports Last State Terminated with reason OOMKilled. Read its Limits.
+      - '`kubectl set resources deploy orders -c shipper --limits=memory=160Mi` touches only that container.'
+    cause: The sidecar container `shipper` buffers about 60 MB in a memory-backed volume but has a memory limit of 40Mi, so the kernel kills it again and again (OOMKilled). The `app` container is healthy.
+    find: |
+      kubectl get pod -n mon-side shows 1/2 and rising restarts. kubectl describe pod shows app Running with 0 restarts and shipper in CrashLoopBackOff with Last State OOMKilled, exit code 137 and Limits memory 40Mi. Raise only the shipper limit with kubectl set resources -c shipper and wait for the rollout.
+    solution:
+      controlplane:
+        - kubectl -n mon-side set resources deploy orders -c shipper --limits=memory=160Mi
+        - kubectl -n mon-side rollout status deploy/orders --timeout=120s
+
+  - id: k-mon-hpa-no-requests
+    title: The autoscaler for frontend shows unknown
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      In namespace `mon-hpa`, the HorizontalPodAutoscaler `frontend` targets the Deployment `frontend` with a CPU utilisation target of 50%. Its TARGETS column shows `<unknown>/50%`, so autoscaling does nothing. `kubectl top pod -n mon-hpa` works fine and returns numbers for the Pods.
+      Make the HPA report a real CPU utilisation value. Do not change the HPA, do not delete the Deployment and keep 2 replicas.
+    setup:
+      controlplane: |
+        fresh_ns mon-hpa
+        cat <<'EOF2' | kubectl apply -f -
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: frontend
+          namespace: mon-hpa
+          annotations:
+            ticket: t-6644
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: frontend
+          template:
+            metadata:
+              labels:
+                app: frontend
+            spec:
+              terminationGracePeriodSeconds: 3
+              containers:
+              - name: web
+                image: busybox:1.37
+                command: ["sh", "-c", "sleep 36000"]
+        ---
+        apiVersion: autoscaling/v2
+        kind: HorizontalPodAutoscaler
+        metadata:
+          name: frontend
+          namespace: mon-hpa
+        spec:
+          scaleTargetRef:
+            apiVersion: apps/v1
+            kind: Deployment
+            name: frontend
+          minReplicas: 2
+          maxReplicas: 4
+          metrics:
+          - type: Resource
+            resource:
+              name: cpu
+              target:
+                type: Utilization
+                averageUtilization: 50
+        EOF2
+        wait_rollout mon-hpa deploy/frontend
+    checks:
+      - node: controlplane
+        command: kubectl -n mon-hpa get hpa frontend -o jsonpath={.status.currentMetrics[0].resource.current.averageUtilization}
+        expect: '^[0-9]+$'
+        label: the HPA reports a CPU utilisation number
+      - node: controlplane
+        command: kubectl -n mon-hpa get hpa frontend -o jsonpath={.spec.metrics[0].resource.target.averageUtilization}
+        expect: '^50$'
+        label: the HPA target was left at 50%
+      - node: controlplane
+        command: kubectl -n mon-hpa get deploy frontend -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-6644$'
+        label: the original Deployment was kept
+      - node: controlplane
+        command: kubectl -n mon-hpa get deploy frontend -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: two replicas are ready
+    hints:
+      - '`kubectl describe hpa -n mon-hpa frontend` lists conditions that explain why it cannot compute a value.'
+      - Utilisation is a percentage of something in the Pod spec. Does the container have it?
+      - '`kubectl set resources deploy frontend --requests=cpu=100m` adds it; give the HPA a minute or two afterwards.'
+    cause: The container of the Deployment has no CPU request. A utilisation target is a percentage of the request, so with no request the HPA cannot compute a ratio and shows `<unknown>`, even though metrics-server works.
+    find: |
+      kubectl top pod works, so the metrics pipeline is fine. kubectl describe hpa frontend shows the condition ScalingActive False with FailedGetResourceMetric and a message that the missing request prevents computing utilisation. kubectl get deploy frontend -o yaml shows no resources. Add a CPU request with kubectl set resources, wait for the rollout and for the next HPA sync.
+    solution:
+      controlplane:
+        - kubectl -n mon-hpa set resources deploy frontend --requests=cpu=100m
+        - kubectl -n mon-hpa rollout status deploy/frontend --timeout=120s
+        - |
+          wait_for 240 bash -c 'kubectl -n mon-hpa get hpa frontend -o jsonpath="{.status.currentMetrics[0].resource.current.averageUtilization}" | grep -E "^[0-9]+$" >/dev/null'
+
+  - id: k-mon-cron-pileup
+    title: Billing cannot get CPU although the worker is idle
+    level: hard
+    minutes: 25
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      In namespace `mon-cron`, the Deployment `billing` (2 replicas) has Pods that stay Pending since this morning, yet `kubectl top node` shows the worker almost idle. Two CronJobs live in the same namespace, `reconcile` and `digest`, and the team cannot say which one, if any, is involved.
+      Make `billing` healthy (2 ready replicas). Do not delete either CronJob, keep `digest` scheduled as it is, and make sure the cause cannot come back on its own while the platform team investigates.
+    setup:
+      controlplane: |
+        fresh_ns mon-cron
+        a=$(kubectl get node cka-worker -o jsonpath='{.status.allocatable.cpu}')
+        case "$a" in *m) m=${a%m};; *) m=$((a*1000));; esac
+        r=$((m*30/100))
+        b=$((m*25/100))
+        cat <<EOF2 | kubectl apply -f -
+        apiVersion: batch/v1
+        kind: CronJob
+        metadata:
+          name: reconcile
+          namespace: mon-cron
+          annotations:
+            ticket: t-8820
+        spec:
+          schedule: "* * * * *"
+          concurrencyPolicy: Allow
+          jobTemplate:
+            spec:
+              template:
+                spec:
+                  terminationGracePeriodSeconds: 3
+                  restartPolicy: Never
+                  containers:
+                  - name: main
+                    image: busybox:1.37
+                    command: ["sh", "-c", "sleep 36000"]
+                    resources:
+                      requests:
+                        cpu: ${r}m
+                      limits:
+                        cpu: ${r}m
+        ---
+        apiVersion: batch/v1
+        kind: CronJob
+        metadata:
+          name: digest
+          namespace: mon-cron
+        spec:
+          schedule: "17 3 * * *"
+          jobTemplate:
+            spec:
+              template:
+                spec:
+                  restartPolicy: Never
+                  containers:
+                  - name: main
+                    image: busybox:1.37
+                    command: ["sh", "-c", "echo digest"]
+        EOF2
+        for i in 1 2 3; do kubectl -n mon-cron create job seed-$i --from=cronjob/reconcile; done
+        wait_for 60 bash -c '[ "$(kubectl -n mon-cron get pods --field-selector=status.phase=Running -o name | wc -l)" -ge 3 ]'
+        cat <<EOF2 | kubectl apply -f -
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: billing
+          namespace: mon-cron
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: billing
+          template:
+            metadata:
+              labels:
+                app: billing
+            spec:
+              terminationGracePeriodSeconds: 3
+              containers:
+              - name: main
+                image: busybox:1.37
+                command: ["sh", "-c", "sleep 36000"]
+                resources:
+                  requests:
+                    cpu: ${b}m
+        EOF2
+    checks:
+      - node: controlplane
+        command: kubectl -n mon-cron get cronjob reconcile -o jsonpath={.spec.suspend}
+        expect: '^true$'
+        label: reconcile no longer starts new runs
+      - node: controlplane
+        command: kubectl -n mon-cron get pods -l job-name -o name
+        expect: 'pod/'
+        absent: true
+        label: no Job Pods are left behind
+      - node: controlplane
+        command: kubectl -n mon-cron get deploy billing -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: billing has two ready replicas
+      - node: controlplane
+        command: kubectl -n mon-cron get cronjob digest -o jsonpath={.spec.suspend}
+        expect: '^false$'
+        label: digest is still scheduled
+      - node: controlplane
+        command: kubectl -n mon-cron get cronjob reconcile -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-8820$'
+        label: the reconcile CronJob still exists
+    hints:
+      - '`kubectl describe pod` on a Pending billing Pod gives the scheduler''s reason, and `kubectl describe node cka-worker` shows who holds the requests.'
+      - Look at the Pods with a `job-name` label. Which CronJob owns their Jobs, and how many run at once?
+      - Suspend the CronJob that keeps adding runs, delete its Jobs (which removes their Pods) and wait for billing to schedule.
+    cause: The CronJob `reconcile` runs every minute with concurrencyPolicy Allow, and each run never finishes, so Job Pods pile up and reserve most of the worker's CPU through their requests. billing cannot be scheduled even though usage is low.
+    find: |
+      kubectl describe pod -n mon-cron on a Pending billing Pod shows FailedScheduling with Insufficient cpu. kubectl describe node cka-worker lists many reconcile or seed Job Pods under Non-terminated Pods and Allocated resources close to 100% while kubectl top node is low. kubectl get jobs,cronjob -n mon-cron shows reconcile as the owner of the Jobs. Suspend it with kubectl patch, delete its Jobs, wait for the Pods to disappear and for billing to become Ready.
+    solution:
+      controlplane:
+        - kubectl -n mon-cron patch cronjob reconcile -p '{"spec":{"suspend":true}}'
+        - kubectl -n mon-cron delete jobs --all --wait=false
+        - |
+          wait_for 120 bash -c '[ -z "$(kubectl -n mon-cron get pods -l job-name -o name)" ]'
+        - kubectl -n mon-cron rollout status deploy/billing --timeout=180s

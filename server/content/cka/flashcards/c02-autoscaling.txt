@@ -1,0 +1,57 @@
+# Workload autoscaling
+Which object changes the number of Pods automatically? :: The HorizontalPodAutoscaler (HPA), `autoscaling/v2`
+Which autoscaler changes the number of nodes? :: The Cluster Autoscaler, an add-on that talks to the infrastructure provider
+Which autoscaler tunes the CPU and memory requests of Pods? :: The VerticalPodAutoscaler (VPA), an add-on
+Autoscale deploy web in shop between 2 and 8 Pods at 60% CPU :: `kubectl autoscale deploy web --min=2 --max=8 --cpu=60% -n shop`
+Autoscale deploy api to an average of 500m CPU and 300Mi memory per Pod, max 6 :: `kubectl autoscale deploy api --max=6 --cpu=500m --memory=300Mi`
+Print the YAML of an HPA without creating it :: `kubectl autoscale deploy web --max=5 --dry-run=client -o yaml`
+Give the HPA a name different from its target :: `kubectl autoscale deploy api --max=5 --name=api-hpa`
+Which flag is required by `kubectl autoscale`? :: `--max`
+Default `minReplicas` of an HPA :: 1
+Which CPU target does an HPA get if you give no metric? :: Utilization of 80%
+Which field names the workload an HPA scales? :: `spec.scaleTargetRef` (apiVersion, kind, name)
+Which workloads can an HPA scale? :: Anything with a scale subresource: Deployment, ReplicaSet, StatefulSet. Not a DaemonSet or a Job
+Which component supplies CPU and memory to the HPA? :: metrics-server, through the Metrics API (`metrics.k8s.io`)
+Which APIService registers the Metrics API? :: `v1beta1.metrics.k8s.io`
+Check that the Metrics API is up :: `kubectl get apiservice v1beta1.metrics.k8s.io` and look for `AVAILABLE True`
+How often does metrics-server scrape the kubelets by default? :: Every 15 seconds, and it keeps only the latest sample
+Does metrics-server keep history? :: No, only the latest sample in memory; history needs a monitoring stack
+Show live CPU and memory per node :: `kubectl top nodes`
+Show Pods of namespace batch sorted by CPU :: `kubectl top pods -n batch --sort-by=cpu`
+Show usage per container :: `kubectl top pods -n shop --containers`
+What does `Metrics not available for pod` right after creation mean? :: No sample yet; wait a minute
+Utilization 60% means 60% of what? :: Of the Pod's CPU request (summed over its containers)
+`<unknown>` in TARGETS after several minutes: first suspect? :: A container without a CPU request, then metrics-server
+Which event names a missing request? :: `FailedGetResourceMetric ... missing request for cpu in container X`
+Set a CPU request of 200m on Deployment billing :: `kubectl set resources deploy billing --requests=cpu=200m`
+HPA formula :: desired = ceil( current * currentMetric / targetMetric )
+4 Pods at 90% CPU, target 60%: desired? :: ceil(4 * 90 / 60) = 6
+How wide is the HPA tolerance? :: 10%: if the ratio is within 0.9 to 1.1 nothing changes
+Several metrics in one HPA: which wins? :: The one that asks for the most replicas
+Read `cpu: 8%/60%` :: Current usage 8% of request, target 60%
+Which HPA condition shows metrics cannot be read? :: `ScalingActive` False
+What does `ScalingLimited True TooManyReplicas` mean? :: The computed count is above `maxReplicas`
+Default scale-down stabilization window :: 300 seconds
+Default scale-up stabilization window :: 0 seconds, scale up at once
+Default scale-up limit per 15 seconds :: 100% of Pods or 4 Pods, whichever allows more
+Field for a 10 minute scale-down delay :: `spec.behavior.scaleDown.stabilizationWindowSeconds: 600`
+Policy types in `behavior` :: `Pods` or `Percent`, with `value` and `periodSeconds`
+`selectPolicy` values :: `Max` (default), `Min`, `Disabled`
+Stop an HPA from ever scaling down :: `behavior.scaleDown.selectPolicy: Disabled`
+You `kubectl scale` an autoscaled Deployment: result? :: The HPA overwrites it at its next evaluation
+Raise the guaranteed minimum of an autoscaled Deployment :: Raise `minReplicas` of the HPA
+Scale an autoscaled Deployment to 0: result? :: Autoscaling is disabled (`ScalingDisabled`); the HPA does not bring it back
+Two HPAs target one Deployment: result? :: Both report `AmbiguousSelector` and neither scales
+`FailedGetScale ... not found` means? :: `scaleTargetRef` names an object that does not exist
+VPA `updateMode` values :: `Off`, `Initial`, `Recreate`, `Auto`
+Which VPA mode only gives recommendations? :: `Off`
+Why not combine HPA and VPA on CPU? :: VPA changes the requests the HPA percentage is based on, so they chase each other
+In-place resize command :: `kubectl patch pod NAME --subresource resize -p '{"spec":{"containers":[...]}}'`
+Since which version is in-place Pod resize on by default and GA? :: Beta and on by default from 1.33, GA in 1.35
+Container field that controls restart on resize :: `resizePolicy` with `resourceName` and `restartPolicy` (`NotRequired` or `RestartContainer`)
+Default resize restart policy :: `NotRequired`
+Which resources can be resized in place? :: Only CPU and memory
+Can a resize change the QoS class? :: No; a Guaranteed Pod must keep requests equal to limits
+Where do you read what the kubelet applied? :: `status.containerStatuses[].resources`, and the conditions `PodResizeInProgress` and `PodResizePending`
+`PodResizePending` reason `Deferred` vs `Infeasible` :: Deferred waits for room on the node; Infeasible will not fit that node
+Does a Deployment template edit use the resize subresource? :: No, it rolls out new Pods the normal way

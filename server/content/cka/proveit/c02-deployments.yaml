@@ -1,0 +1,218 @@
+# Prove it: held-out items for c02-deployments. Never shown in practice, exams or flashcards.
+items:
+  - id: p1
+    type: short
+    level: 3
+    shape: predict
+    concept: surge-math
+    read: Tuning maxSurge and maxUnavailable
+    prompt: |
+      Deployment `feed` has `replicas: 12`, `maxSurge: 25%` and `maxUnavailable: 25%`. How many Pods must stay available at all
+      times during a rollout?
+    kind: number
+    answer:
+      - '9'
+    explain: 25% of 12 is exactly 3, so at least 12 - 3 = 9 stay available. The peak is 15.
+
+  - id: p2
+    type: short
+    level: 3
+    shape: build
+    concept: set-image
+    read: Rolling updates
+    prompt: |
+      Deployment `notify` in namespace `comms` has a container named `worker`. Move it to image
+      `registry.k8s.io/e2e-test-images/agnhost:2.53` with one imperative command.
+    kind: kubectl
+    answer:
+      - kubectl set image deployment/notify worker=registry.k8s.io/e2e-test-images/agnhost:2.53 -n comms
+      - kubectl set image deployment notify worker=registry.k8s.io/e2e-test-images/agnhost:2.53 -n comms
+    explain: '`CONTAINER=IMAGE` with the full registry path; the container name is `worker`, not `notify`.'
+
+  - id: p3
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: stuck-rollout
+    read: Pause, restart and stuck rollouts
+    prompt: |
+      A deploy of `search` has been running for 25 minutes.
+
+      ```
+      $ kubectl -n lab rollout status deploy/search
+      Waiting for deployment "search" rollout to finish: 2 out of 4 new replicas have been updated...
+      $ kubectl -n lab get rs
+      NAME              DESIRED   CURRENT   READY   AGE
+      search-5f6b8c9d   3         3         3       3d
+      search-7c4d9b6f   2         2         1       25m
+      ```
+
+      Replicas is 4 and `minReadySeconds` is 0. What is happening?
+    options:
+      - 'One new Pod is not Ready, so the old ReplicaSet cannot shrink'
+      - 'The Deployment is paused and waiting for a resume'
+      - 'The rollout is done and the output is just stale'
+      - 'Two of the old Pods are stuck terminating right now'
+    answer: 0
+    notes:
+      - ''
+      - A paused Deployment would report that it is paused.
+      - Only 2 of 4 are updated, and the new ReplicaSet has an unready Pod.
+      - Nothing is terminating; the counts show a surge in a stuck state.
+    explain: 3 old plus 2 new makes 5 Pods, which fits maxSurge 1; the unready new Pod blocks the next step.
+
+  - id: p4
+    type: multi
+    level: 3
+    shape: explain
+    concept: history
+    read: Rollout history and rollbacks
+    prompt: Which two statements about `kubectl rollout history deploy/x --revision=3` are correct? (Choose two.)
+    options:
+      - 'It prints revision 3''s Pod template and changes nothing'
+      - 'It shows what a rollback to revision 3 would restore'
+      - 'It rolls the Deployment back to revision 3 right away'
+      - 'It deletes every revision older than revision 3'
+      - 'It prints the container logs from revision 3 Pods'
+    answer: [0, 1]
+    notes:
+      - ''
+      - ''
+      - That is `rollout undo --to-revision=3`.
+      - History is only pruned by `revisionHistoryLimit`.
+      - Logs come from `kubectl logs`.
+    explain: History is read-only inspection; combine it with undo only after you know what the revision contains.
+
+  - id: p5
+    type: order
+    level: 3
+    shape: order
+    concept: rollback-flow
+    read: Rollout history and rollbacks
+    prompt: Put the steps in order to ship a new image and leave an auditable trail.
+    steps:
+      - '`kubectl set image deploy/shop nginx=nginx:1.28-alpine`'
+      - '`kubectl rollout status deploy/shop --timeout=90s`'
+      - '`kubectl annotate deploy/shop kubernetes.io/change-cause="bump nginx to 1.28"`'
+      - '`kubectl rollout history deploy/shop`'
+    explain: Update, wait for success, label the revision, then confirm the label appears.
+
+  - id: p6
+    type: free
+    level: 4
+    shape: explain
+    concept: rollout-mechanics
+    read: Rolling updates
+    prompt: |
+      A Deployment with 4 replicas, `maxSurge: 1` and `maxUnavailable: 1` receives a new image. Describe step by step what the
+      controller does with the old and new ReplicaSets and what limits each step.
+    points:
+      - A new ReplicaSet is created for the new template and old and new coexist
+      - Total Pods never exceed replicas plus maxSurge (5)
+      - Available Pods never drop below replicas minus maxUnavailable (3)
+      - New Pods count as available only when Ready (and past minReadySeconds), which paces the old ReplicaSet scale-down
+    explain: The two limits form a window around the desired count; Ready status decides how fast the window moves.
+
+  - id: p7
+    type: short
+    level: 4
+    shape: fix
+    concept: surge-zero
+    read: Tuning maxSurge and maxUnavailable
+    prompt: |
+      A teammate patched a Deployment with `maxSurge: "0%"` and `maxUnavailable: 0`. The API server refuses it. Which single rule
+      from the lesson does this break? Answer with the two field names separated by a space in the order they appear
+      in the question.
+    kind: text
+    answer:
+      - maxSurge maxUnavailable
+    explain: Both cannot be zero, whether written as a number or a percent.
+
+  - id: p8
+    type: mcq
+    level: 4
+    shape: predict
+    concept: restart
+    read: Pause, restart and stuck rollouts
+    prompt: |
+      Deployment `app` is on revision 4. You run `kubectl rollout restart deploy/app`, wait for it to finish and then run
+      `kubectl rollout history deploy/app`. What do you see?
+    options:
+      - A new revision 5 with the same image
+      - 'Still only revision 4, as nothing changed'
+      - 'Revision 4 removed and replaced by a new entry'
+      - 'An error saying that nothing changed'
+    answer: 0
+    notes:
+      - ''
+      - The restart annotation changes the template, so a revision is created.
+      - Old revisions are kept up to the limit.
+      - The command succeeds.
+    explain: The `restartedAt` annotation is part of the Pod template, so it is a new revision.
+
+  - id: p9
+    type: short
+    level: 3
+    shape: build
+    concept: undo
+    read: Rollout history and rollbacks
+    prompt: |
+      Deployment `billing` in namespace `fin` released a bad version. Revision 6 is the broken one and revision 5 was fine.
+      Roll back to revision 5 explicitly, in one command.
+    kind: kubectl
+    answer:
+      - kubectl rollout undo deployment/billing --to-revision=5 -n fin
+      - kubectl rollout undo deployment billing --to-revision=5 -n fin
+    explain: Naming the revision protects you if more than one change has happened since.
+
+  - id: p10
+    type: free
+    level: 4
+    shape: teach
+    concept: stuck-rollout
+    read: Pause, restart and stuck rollouts
+    prompt: |
+      Your team lead says "the Deployment will roll itself back if the new version is bad, so we do not need to watch the rollout".
+      Correct this, explaining what actually happens and how you would detect and handle a failing release.
+    points:
+      - A Deployment never rolls back automatically; a stuck rollout leaves old Pods running within the surge and unavailable limits
+      - After progressDeadlineSeconds the condition Progressing becomes False with reason ProgressDeadlineExceeded
+      - kubectl rollout status (with a timeout) exits non-zero and can be used in scripts
+      - Inspect the new ReplicaSet and Pod events, then fix forward or use kubectl rollout undo
+    explain: The deadline reports failure; reacting to it is up to people or a pipeline.
+
+  - id: p11
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: selector
+    read: What a Deployment really is
+    prompt: |
+      Two Deployments in one namespace, `a` and `b`, were created from copy-pasted YAML and both use `selector.matchLabels: {app: shop}`.
+      Which problem can you expect?
+    options:
+      - Unpredictable behaviour, because overlapping selectors are unsupported
+      - Nothing; the pod-template-hash keeps everything separate
+      - The second `apply` is always refused
+      - Both Deployments merge into one
+    answer: 0
+    notes:
+      - ''
+      - The hash separates ReplicaSets, but the Deployment selectors still overlap.
+      - Overlap is not validated at create time.
+      - Objects stay separate, they just fight.
+    explain: Overlapping selectors are unsupported. Give every Deployment its own unique label set.
+
+  - id: p12
+    type: short
+    level: 4
+    shape: diagnose
+    concept: history-limit
+    read: Rollout history and rollbacks
+    prompt: |
+      A Deployment shows only revisions 5 to 15 after many releases. What is the Deployment's `revisionHistoryLimit` most
+      likely set to (the default)?
+    kind: number
+    answer:
+      - '10'
+    explain: Ten old ReplicaSets plus the current one means eleven revisions, 5 through 15.

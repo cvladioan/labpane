@@ -1,0 +1,46 @@
+# Troubleshooting clusters and nodes
+Which object does a kubelet renew every ~10 s as heartbeat? :: A Lease named after the node in `kube-node-lease`
+Default grace period before a silent node becomes Unknown :: 50 seconds (`node-monitor-grace-period`)
+Ready=False versus Ready=Unknown :: False: the kubelet reports a problem. Unknown: no reports arrive, so go onto the node.
+The four standard node conditions :: Ready, MemoryPressure, DiskPressure, PIDPressure
+Show conditions, taints and events of node w1 :: `kubectl describe node w1`
+Show nodes with IP, kernel and runtime :: `kubectl get nodes -o wide`
+Events for one node :: `kubectl events --for node/w1`
+Read the Lease of node w1 :: `kubectl get lease w1 -n kube-node-lease -o yaml`
+Print the Ready message of w1 :: `kubectl get node w1 -o jsonpath='{.status.conditions[?(@.type=="Ready")].message}'`
+Print taints of w1 :: `kubectl get node w1 -o jsonpath='{.spec.taints}'`
+Pods on node w1 in all namespaces :: `kubectl get pods -A --field-selector spec.nodeName=w1`
+Live kubelet config of w1 through the API :: `kubectl get --raw /api/v1/nodes/w1/proxy/configz`
+Status of the kubelet unit :: `systemctl status kubelet --no-pager`
+Last 50 kubelet log lines :: `journalctl -u kubelet --no-pager -n 50`
+Follow kubelet logs :: `journalctl -u kubelet -f`
+Only kubelet errors from the last 10 minutes :: `journalctl -u kubelet -p err --since "10 minutes ago" --no-pager`
+Which unit files and flags does the kubelet really use? :: `systemctl cat kubelet`
+Start kubelet now and at boot :: `systemctl enable --now kubelet`
+After editing a systemd drop-in :: `systemctl daemon-reload` and then `systemctl restart kubelet`
+After editing /var/lib/kubelet/config.yaml :: `systemctl restart kubelet` (no daemon-reload needed)
+Kubelet systemd drop-in on kubeadm nodes :: `/etc/systemd/system/kubelet.service.d/10-kubeadm.conf`
+KubeletConfiguration file :: `/var/lib/kubelet/config.yaml`
+Kubelet's kubeconfig (API server URL, credentials) :: `/etc/kubernetes/kubelet.conf`
+Extra kubelet flags written by kubeadm :: `/var/lib/kubelet/kubeadm-flags.env`
+Rotating kubelet client certificate path :: `/var/lib/kubelet/pki/kubelet-client-current.pem`
+containerd config and socket :: `/etc/containerd/config.toml` and `/run/containerd/containerd.sock`
+containerd will not start, where do you look? :: `journalctl -u containerd` and the line it names in config.toml
+List all containers including exited ones :: `crictl ps -a`
+List Pod sandboxes on a node :: `crictl pods`
+Print a container's log without the API :: `crictl logs <container-id>`
+Kubelet health endpoint :: `curl -s localhost:10248/healthz` answers `ok`
+Condition message "container runtime is down" :: containerd is stopped or unreachable
+Condition message "cni plugin not initialized" :: No config in `/etc/cni/net.d` or the CNI Pod is not running on the node
+Kubelet exits with "unknown flag" :: Remove the flag from the drop-in or env file, daemon-reload, restart
+Journal says "connection refused" to :6444 :: Wrong port in the `server:` line of kubelet.conf
+Cordon a node :: `kubectl cordon w1` (blocks new Pods, evicts nothing)
+Make a node schedulable again :: `kubectl uncordon w1`
+Add a NoExecute taint :: `kubectl taint node w1 key=value:NoExecute`
+Remove a taint :: `kubectl taint node w1 key:NoSchedule-`
+Taint key added by cordon :: `node.kubernetes.io/unschedulable`
+Default hard memory eviction threshold :: `memory.available<100Mi`
+Which one: cordon or NoExecute taint evicts running Pods? :: NoExecute (without a toleration); cordon never evicts
+Node Ready but Pods Pending, what to check on the node object :: `spec.unschedulable` and `spec.taints`
+Node says pods: 3 under Allocatable :: `maxPods: 3` in the kubelet config; remove it and restart the kubelet
+Why not kubeadm reset for a kubelet typo? :: It discards node state; a one-line fix is enough
