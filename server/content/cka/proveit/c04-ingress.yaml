@@ -1,18 +1,35 @@
 # Prove it: held-out items for c04-ingress. Never shown in practice, exams or flashcards.
 items:
   - id: p1
-    type: short
-    level: 3
-    shape: build
-    concept: create-ingress
-    read: Building and testing an Ingress fast
+    type: mcq
+    level: 4
+    shape: predict
+    concept: rule-matching
+    read: 'Rules: host, path and pathType'
     prompt: |
-      In namespace `media`, create Ingress `gallery` with class `traefik` that sends host `photos.example.net` and all
-      paths below `/albums` to Service `albums` port 3000. One imperative command.
-    kind: kubectl
-    answer:
-      - kubectl create ingress gallery -n media --class=traefik --rule="photos.example.net/albums*=albums:3000"
-    explain: The trailing star makes the path Prefix, so `/albums/2024` is routed as well.
+      ```
+      $ k -n ops describe ingress portal
+      Rules:
+        Host               Path  Backends
+        ----               ----  --------
+        console.example.net
+                           /     console:80 (10.244.1.20:80)
+                           /logs logs:80 (10.244.2.9:80)
+        *.example.net      /     wildcard:80 (10.244.1.31:80)
+      ```
+      (Both paths of the first host use `Prefix`.) Which request is answered by the Service `wildcard`?
+    options:
+      - Host `status.example.net`, path `/logs`
+      - Host `console.example.net`, path `/logs/today`
+      - Host `console.example.net`, path `/`
+      - Host `a.b.example.net`, path `/`
+    answer: 0
+    notes:
+      - ''
+      - The exact host rule `console.example.net` wins for its own host, so this goes to `logs`.
+      - That is the first host rule's `/` path, so it goes to `console`.
+      - A wildcard matches one extra label only, so `a.b.example.net` matches no rule.
+    explain: The wildcard rule serves hosts with exactly one extra label that have no more specific rule of their own.
 
   - id: p2
     type: short
@@ -38,8 +55,8 @@ items:
       Requests for `crm.example.net` return the controller's 404. `kubectl get ingress crm` shows CLASS `traefik`, and the
       rule has host `crm.example.net` with Prefix `/`. Which two things should you check next? (Choose two.)
     options:
-      - 'That the test request really sends Host crm.example.net'
-      - 'That the backend Service name and port in the rule exist'
+      - 'That the request sends Host crm.example.net'
+      - 'That the backend Service and port exist'
       - 'That the node has enough memory'
       - 'That the Secret type is kubernetes.io/tls'
     answer: [0, 1]
@@ -51,18 +68,40 @@ items:
     explain: A wrong Host header or an unresolved backend are the cheapest remaining explanations once class and rule look right.
 
   - id: p4
-    type: short
-    level: 3
-    shape: fix
-    concept: pathtype-choice
-    read: 'Rules: host, path and pathType'
+    type: mcq
+    level: 4
+    shape: predict
+    concept: tls-sni
+    read: TLS on an Ingress
     prompt: |
-      A rule `intranet.example.net/wiki=wiki:80` was created with `kubectl create ingress`. Users report that
-      `/wiki/Main_Page` is a 404. Write the corrected path as it must appear in the `--rule` argument (path only).
-    kind: text
-    answer:
-      - /wiki*
-    explain: The star in the rule string turns the path into Prefix.
+      ```yaml
+      spec:
+        ingressClassName: traefik
+        tls:
+        - hosts: [pay.example.net]
+          secretName: pay-cert
+        - hosts: [docs.example.net]
+          secretName: docs-cert
+        rules:
+        - host: pay.example.net
+          http: {paths: [{path: /, pathType: Prefix, backend: {service: {name: pay, port: {number: 80}}}}]}
+        - host: docs.example.net
+          http: {paths: [{path: /, pathType: Prefix, backend: {service: {name: docs, port: {number: 80}}}}]}
+      ```
+
+      Both Secrets exist in the namespace and are valid. Which certificate does a client get when it connects with the host name `docs.example.net`?
+    options:
+      - The one in `docs-cert`
+      - The one in `pay-cert`, because it is listed first
+      - The controller's default certificate, because only one `tls` entry is allowed
+      - Both, one after the other
+    answer: 0
+    notes:
+      - ''
+      - Order does not matter; the entry whose `hosts` match the requested name is used.
+      - '`spec.tls` is a list, so several entries are allowed.'
+      - A connection gets exactly one certificate.
+    explain: Each `tls` entry pairs hosts with a Secret, so the entry matching the requested name decides the certificate.
 
   - id: p5
     type: order
@@ -81,42 +120,44 @@ items:
   - id: p6
     type: short
     level: 4
-    shape: diagnose
-    concept: backend-port
-    read: Backends and the default backend
+    shape: predict
+    concept: longest-match
+    read: 'Rules: host, path and pathType'
     prompt: |
-      Read the exhibits.
+      One host has three paths, all for the same Ingress:
 
+      ```yaml
+      - path: /api
+        pathType: Prefix
+        backend: {service: {name: alpha, port: {number: 80}}}
+      - path: /api/v1
+        pathType: Exact
+        backend: {service: {name: beta, port: {number: 80}}}
+      - path: /
+        pathType: Prefix
+        backend: {service: {name: gamma, port: {number: 80}}}
       ```
-      $ k -n hr get svc payroll
-      NAME      TYPE        CLUSTER-IP     EXTERNAL-IP   PORT(S)   AGE
-      payroll   ClusterIP   10.96.12.200   <none>        8080/TCP  3d
 
-      $ k -n hr get pod payroll-7d9c8-x2kqp -o jsonpath='{.spec.containers[0].ports[0].containerPort}'
-      3000
-      ```
-
-      The Service forwards to the container port. The Ingress must reference which port number?
-    kind: number
+      Which Service receives `GET /api/v1/` (with the trailing slash)? Answer with the Service name.
+    kind: text
     answer:
-      - '8080'
-    explain: The Ingress points at the Service port (8080). The container port 3000 is the Service's targetPort, hidden from the Ingress.
+      - alpha
+    explain: '`Exact` `/api/v1` does not match `/api/v1/`, so the longest matching Prefix, `/api`, wins over `/`.'
 
   - id: p7
     type: free
     level: 4
     shape: explain
-    concept: class-vs-controller
-    read: 'IngressClass: picking the controller'
+    concept: path-rewrite
+    read: Annotations, ingress-nginx and the Gateway API
     prompt: |
-      Explain what happens to an Ingress that has no `ingressClassName` in a cluster where one IngressClass is marked as the
-      default, and what happens when no class is the default.
+      An Ingress sends `/shop/...` to Service `shop`, but the application only serves paths below `/` and answers every request from the Ingress with an application error page. Explain why this happens and how you would solve it with Traefik.
     points:
-      - With a default class, admission fills in `spec.ingressClassName` with the default class name.
-      - Without a default, the Ingress stays classless and most controllers ignore it (behaviour is controller-specific).
-      - Marking two classes as default makes the API server reject classless Ingresses.
-      - The explicit fix is to always set `ingressClassName`.
-    explain: The default annotation exists so that classless manifests keep working; being explicit avoids relying on it.
+      - A plain Ingress passes the path unchanged, so the backend receives `/shop/...` and not `/...`.
+      - Prefix stripping is controller-specific, not part of the Ingress API.
+      - With Traefik, create a Middleware with `stripPrefix` in the Ingress namespace.
+      - Reference it with the annotation `traefik.ingress.kubernetes.io/router.middlewares` in the form `namespace-name@kubernetescrd`.
+    explain: The Ingress API cannot rewrite paths, so the controller's own mechanism is needed.
 
   - id: p8
     type: mcq
@@ -141,16 +182,15 @@ items:
   - id: p9
     type: short
     level: 4
-    shape: diagnose
-    concept: tls-secret
-    read: TLS on an Ingress
+    shape: build
+    concept: middleware-reference
+    read: Annotations, ingress-nginx and the Gateway API
     prompt: |
-      The Ingress `mail` in namespace `comms` references Secret `mail-cert`. Browsers get the controller's default certificate.
-      You find the Secret in namespace `certs`. Which namespace must hold it? (One word.)
+      The Traefik Middleware `cut-v2` lives in namespace `retail`, where the Ingress `shop` also lives. Write the value of the annotation `traefik.ingress.kubernetes.io/router.middlewares` that attaches it to `shop`.
     kind: text
     answer:
-      - comms
-    explain: A TLS Secret is looked up in the Ingress namespace only.
+      - retail-cut-v2@kubernetescrd
+    explain: The reference is the namespace, a dash, the Middleware name and the suffix `@kubernetescrd`.
 
   - id: p10
     type: free
@@ -172,26 +212,26 @@ items:
     type: short
     level: 4
     shape: build
-    concept: tls-ingress
-    read: TLS on an Ingress
+    concept: default-backend
+    read: Building and testing an Ingress fast
     prompt: |
-      In namespace `crm`, create Ingress `desk` with class `traefik`, host `desk.example.net`, all paths Prefix, backend `desk:80`,
-      TLS using Secret `desk-tls`. Print the YAML only. One command.
+      In namespace `ops`, create Ingress `mix` with class `traefik` that sends host `ops.example.net` (all paths, Prefix) to `ops:80` and
+      everything else to the default backend `holding:80`. One imperative command.
     kind: kubectl
     answer:
-      - kubectl create ingress desk -n crm --class=traefik --rule="desk.example.net/*=desk:80,tls=desk-tls" --dry-run=client -o yaml
-    explain: The `,tls=desk-tls` suffix fills `spec.tls`; `--dry-run=client -o yaml` prints without creating.
+      - kubectl create ingress mix -n ops --class=traefik --rule="ops.example.net/*=ops:80" --default-backend=holding:80
+    explain: A single `create ingress` can carry both `--rule` and `--default-backend`.
 
   - id: p12
     type: order
-    level: 4
+    level: 3
     shape: order
-    concept: controller-migration
-    read: Annotations, ingress-nginx and the Gateway API
-    prompt: Order the steps for finding which Ingresses in a cluster still depend on the retired nginx class.
+    concept: nodeport-testing
+    read: Building and testing an Ingress fast
+    prompt: 'The task gives no in-cluster name. Order the steps for testing host `shop.example.net` of an existing Ingress from the control-plane shell.'
     steps:
-      - 'kubectl get ingressclass to see which classes exist'
-      - 'kubectl get ingress -A to list every Ingress with its CLASS column'
-      - 'Select the rows with CLASS nginx and read their annotations with -o yaml'
-      - 'Plan translation of each annotation to the new controller or to an HTTPRoute'
-    explain: Start with the classes, then the Ingresses that use the old one, then their controller-specific behaviour.
+      - 'kubectl get svc -n traefik and read the node port of the controller'
+      - 'kubectl get nodes -o wide and note a node IP'
+      - 'curl -H "Host: shop.example.net" http://NODE_IP:NODE_PORT/'
+      - 'kubectl describe ingress and compare the rule with what the request returned'
+    explain: Find the entry point of the controller first, send the request with the right Host header, then compare the answer with the rule.

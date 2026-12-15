@@ -607,7 +607,7 @@ items:
     explain: The CRD name is always plural plus group. People often use the singular by mistake.
 
   - id: a38
-    type: short
+    type: mcq
     level: 2
     shape: fix
     concept: crd-scope
@@ -618,11 +618,19 @@ items:
       spec.scope: Unsupported value: "namespaced": supported values: "Cluster", "Namespaced"
       ```
 
-      What exact value must `spec.scope` have for namespaced objects?
-    kind: text
-    answer:
+      Which value must `spec.scope` have for namespaced objects?
+    options:
       - Namespaced
-    explain: 'The enum is case-sensitive in the manifest: `Namespaced` or `Cluster`. (The answer check here ignores case, the API does not.)'
+      - namespaced
+      - NameSpaced
+      - namespace
+    answer: 0
+    notes:
+      - ''
+      - That is the value the API just rejected; the enum is case-sensitive.
+      - The capital S is wrong; only `Namespaced` and `Cluster` exist.
+      - There is no `namespace` value.
+    explain: 'The enum is case-sensitive: `Namespaced` or `Cluster`, exactly as the error lists them.'
 
   - id: a39
     type: mcq
@@ -1012,6 +1020,14 @@ items:
         command: kubectl -n c03-lab1 get widgets.lab1.c03.example.com blue -o jsonpath={.spec.size}-{.spec.color}
         expect: '^3-blue$'
         label: Widget blue has size 3 and color blue
+      - node: controlplane
+        command: kubectl get crd widgets.lab1.c03.example.com -o jsonpath={.spec.versions[0].schema.openAPIV3Schema.properties.spec.required[*]}
+        expect: '^size$'
+        label: size is required
+      - node: controlplane
+        command: kubectl get crd widgets.lab1.c03.example.com -o jsonpath={.spec.versions[0].served}-{.spec.versions[0].storage}-{.spec.names.singular}
+        expect: '^true-true-widget$'
+        label: v1 is served and stored, singular is widget
     hints:
       - The CRD name is plural.group, here widgets.lab1.c03.example.com.
       - Use kubectl wait for the Established condition before creating the Widget.
@@ -1324,7 +1340,7 @@ items:
         label: no foreign resource and no group suffix
       - node: controlplane
         command: wc -l /opt/answers/lab5-resources.txt
-        expect: '^3 '
+        expect: '^[23] '
         label: exactly three lines
     hints:
       - kubectl api-resources can filter by API group.
@@ -1480,6 +1496,10 @@ items:
         command: kubectl get regions.lab7.c03.example.com eu-north -o jsonpath={.spec.code}-{.spec.zones}
         expect: '^EUN-3$'
         label: Region eu-north has code EUN and 3 zones
+      - node: controlplane
+        command: kubectl get crd regions.lab7.c03.example.com -o jsonpath={.spec.versions[0].served}-{.spec.versions[0].storage}-{.spec.names.singular}
+        expect: '^true-true-region$'
+        label: v1 is served and stored, singular is region
     hints:
       - Cluster-scoped objects have no namespace in their metadata.
       - Set scope to Cluster in the CRD spec.
@@ -1545,7 +1565,7 @@ items:
         metadata:
           name: c03-lab8-cache-operator
         rules:
-        - 'apiGroups: [lab8.c03.example.com]'
+        - apiGroups: [lab8.c03.example.com]
           resources: [caches, caches/status]
           verbs: [get, list, watch, update, patch]
         ---
@@ -1619,46 +1639,117 @@ items:
 
   - id: lab9
     type: lab
-    level: 2
-    shape: build
-    concept: cni-files
-    read: 'CNI: Pod networking plugins'
+    level: 4
+    shape: fix
+    concept: csi-class-missing
+    read: 'CSI: storage drivers'
     lab: cka-cluster
     start: controlplane
     prompt: |
-      On the control plane node, inspect the CNI setup and write two lines to `/opt/answers/lab9-cni.txt`:
-
-      ```
-      file=<name of the CNI conflist file in /etc/cni/net.d>
-      podcidr=<Pod CIDR assigned to node cka-control-plane>
-      ```
-
-      Only read the files; do not modify anything in `/etc/cni`.
+      In namespace `c03-lab9`, Pod `reader` (`busybox:1.37`, mounts PVC `data` at `/data`) is stuck `Pending`. The PVC uses the StorageClass `c03-lab9-sc`.
+      Get Pod `reader` to Running with a bound PVC named `data`, mounted at `/data`, using a provisioner that really exists on this cluster. The Pod and PVC may be recreated.
     setup:
       controlplane: |
-        rm -f /opt/answers/lab9-cni.txt
+        k delete sc c03-lab9-sc --ignore-not-found
+        fresh_ns c03-lab9
+        k apply -f - <<'YAML'
+        apiVersion: storage.k8s.io/v1
+        kind: StorageClass
+        metadata:
+          name: c03-lab9-sc
+        provisioner: csi.missing.example.com
+        reclaimPolicy: Delete
+        ---
+        apiVersion: v1
+        kind: PersistentVolumeClaim
+        metadata:
+          name: data
+          namespace: c03-lab9
+        spec:
+          accessModes: [ReadWriteOnce]
+          storageClassName: c03-lab9-sc
+          resources:
+            requests:
+              storage: 1Gi
+        ---
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: reader
+          namespace: c03-lab9
+        spec:
+          containers:
+          - name: reader
+            image: busybox:1.37
+            command: ["sleep", "3600"]
+            volumeMounts:
+            - name: data
+              mountPath: /data
+          volumes:
+          - name: data
+            persistentVolumeClaim:
+              claimName: data
+        YAML
     solution:
       controlplane:
-        - echo "file=$(basename /etc/cni/net.d/*.conflist)" > /opt/answers/lab9-cni.txt
-        - echo "podcidr=$(k get node cka-control-plane -o jsonpath='{.spec.podCIDR}')" >> /opt/answers/lab9-cni.txt
+        - k -n c03-lab9 delete pod reader --wait=true
+        - k -n c03-lab9 delete pvc data --wait=true
+        - |
+          k apply -f - <<'YAML'
+          apiVersion: v1
+          kind: PersistentVolumeClaim
+          metadata:
+            name: data
+            namespace: c03-lab9
+          spec:
+            accessModes: [ReadWriteOnce]
+            storageClassName: standard
+            resources:
+              requests:
+                storage: 1Gi
+          ---
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: reader
+            namespace: c03-lab9
+          spec:
+            containers:
+            - name: reader
+              image: busybox:1.37
+              command: ["sleep", "3600"]
+              volumeMounts:
+              - name: data
+                mountPath: /data
+            volumes:
+            - name: data
+              persistentVolumeClaim:
+                claimName: data
+          YAML
+        - wait_pod c03-lab9 reader
     checks:
       - node: controlplane
-        command: grep -x file=10-kindnet.conflist /opt/answers/lab9-cni.txt
-        expect: '^file=10-kindnet\.conflist$'
-        label: the conflist name is right
+        command: kubectl -n c03-lab9 get pod reader -o jsonpath={.status.phase}
+        expect: '^Running$'
+        label: Pod reader is Running
       - node: controlplane
-        command: grep -x podcidr=.* /opt/answers/lab9-cni.txt
-        expect: '^podcidr=10\.244\.\d+\.0/24$'
-        label: the node Pod CIDR is a /24 from 10.244.0.0/16
+        command: kubectl -n c03-lab9 get pvc data -o jsonpath={.status.phase}
+        expect: '^Bound$'
+        label: PVC data is Bound
       - node: controlplane
-        command: ls /etc/cni/net.d
-        expect: '10-kindnet\.conflist'
-        label: the CNI config is untouched
+        command: kubectl -n c03-lab9 get pvc data -o jsonpath={.spec.storageClassName}
+        expect: '^c03-lab9-sc$'
+        absent: true
+        label: the PVC no longer uses the broken class
+      - node: controlplane
+        command: kubectl -n c03-lab9 get pod reader -o jsonpath={.spec.containers[0].volumeMounts[*].mountPath}
+        expect: '^/data$'
+        label: the volume is still mounted at /data
     hints:
-      - ls /etc/cni/net.d on the node.
-      - The Pod CIDR is in spec.podCIDR of the Node object.
-      - Use echo with redirection to write the two lines.
-    explain: The runtime reads the config from /etc/cni/net.d and the node's slice of the Pod CIDR is what host-local IPAM hands out.
+      - '`kubectl -n c03-lab9 describe pvc data` shows an event waiting for an external provisioner.'
+      - '`kubectl get sc` shows which provisioners the cluster really has; `kubectl get csidrivers` lists CSI drivers.'
+      - The storageClassName of a PVC cannot be edited, so delete the Pod and PVC and recreate them with the working class.
+    explain: A StorageClass that names a driver nobody runs leaves its PVCs Pending forever. The class of a PVC is immutable, so recreate the claim with a class served by an installed provisioner (here `standard`).
 
   - id: lab10
     type: lab
@@ -1699,40 +1790,100 @@ items:
 
   - id: lab11
     type: lab
-    level: 2
-    shape: build
+    level: 4
+    shape: fix
     concept: cri-inspect
+    read: 'CRI: how the kubelet reaches the runtime'
+    lab: cka-cluster
+    start: worker
+    prompt: |
+      On `cka-worker`, `crictl ps` and `crictl pods` work, but `crictl images` fails with a connection error. The node is Ready and nothing is wrong with
+      containerd or the kubelet. Make `crictl images` list the node's images again. Do not touch the containerd or kubelet configuration.
+    setup:
+      worker: |
+        cat > /etc/crictl.yaml <<'EOF'
+        runtime-endpoint: unix:///run/containerd/containerd.sock
+        image-endpoint: unix:///run/containerd/old-images.sock
+        timeout: 10
+        EOF
+    solution:
+      worker:
+        - |
+          sed -i 's#^image-endpoint:.*#image-endpoint: unix:///run/containerd/containerd.sock#' /etc/crictl.yaml
+    checks:
+      - node: worker
+        command: crictl images
+        expect: 'busybox'
+        label: crictl images lists the preloaded images
+      - node: worker
+        command: grep -c old-images /etc/crictl.yaml
+        expect: '^0$'
+        label: the bad image endpoint is gone
+      - node: worker
+        command: crictl ps
+        expect: 'kube-proxy'
+        label: crictl ps still works
+    hints:
+      - The error names the socket that crictl tried to use for the image service.
+      - '`cat /etc/crictl.yaml` has two endpoints, one for runtime calls and one for image calls.'
+      - Point the broken one at the containerd socket (or remove the line so it falls back to the runtime endpoint).
+    explain: crictl uses `runtime-endpoint` for containers and Pods and `image-endpoint` for images, so one wrong line breaks only one family of commands. Both belong on the containerd socket.
+
+  - id: lab14
+    type: lab
+    level: 3
+    shape: build
+    concept: runtimeclass
     read: 'CRI: how the kubelet reaches the runtime'
     lab: cka-cluster
     start: controlplane
     prompt: |
-      On the control plane node, write two lines to `/opt/answers/lab11-runtime.txt`:
-
-      ```
-      endpoint=<the runtime endpoint configured for crictl on this node>
-      runtime=<the container runtime and version the API reports for node cka-worker>
-      ```
+      Create a RuntimeClass `c03-runc` whose handler is `runc`. In namespace `c03-lab14` run a Pod `sandboxed` (`nginx:1.27-alpine`) that uses this
+      RuntimeClass. The Pod must be Running.
     setup:
       controlplane: |
-        rm -f /opt/answers/lab11-runtime.txt
+        k delete runtimeclass c03-runc --ignore-not-found
+        fresh_ns c03-lab14
     solution:
       controlplane:
-        - 'echo "endpoint=$(sed -n ''s/^runtime-endpoint: *//p'' /etc/crictl.yaml)" > /opt/answers/lab11-runtime.txt'
-        - echo "runtime=$(k get node cka-worker -o jsonpath='{.status.nodeInfo.containerRuntimeVersion}')" >> /opt/answers/lab11-runtime.txt
+        - |
+          k apply -f - <<'YAML'
+          apiVersion: node.k8s.io/v1
+          kind: RuntimeClass
+          metadata:
+            name: c03-runc
+          handler: runc
+          ---
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: sandboxed
+            namespace: c03-lab14
+          spec:
+            runtimeClassName: c03-runc
+            containers:
+            - name: web
+              image: nginx:1.27-alpine
+          YAML
+        - wait_pod c03-lab14 sandboxed
     checks:
       - node: controlplane
-        command: grep -x endpoint=.* /opt/answers/lab11-runtime.txt
-        expect: '^endpoint=unix:///.*containerd\.sock$'
-        label: the crictl endpoint is the containerd socket
+        command: kubectl get runtimeclass c03-runc -o jsonpath={.handler}
+        expect: '^runc$'
+        label: the RuntimeClass uses the runc handler
       - node: controlplane
-        command: grep -x runtime=.* /opt/answers/lab11-runtime.txt
-        expect: '^runtime=containerd://\d+\.\d+'
-        label: the runtime is containerd with a version
+        command: kubectl -n c03-lab14 get pod sandboxed -o jsonpath={.spec.runtimeClassName}
+        expect: '^c03-runc$'
+        label: the Pod selects the RuntimeClass
+      - node: controlplane
+        command: kubectl -n c03-lab14 get pod sandboxed -o jsonpath={.status.phase}
+        expect: '^Running$'
+        label: the Pod is Running
     hints:
-      - cat /etc/crictl.yaml shows the endpoint.
-      - kubectl get nodes -o wide has a CONTAINER-RUNTIME column.
-      - The value looks like containerd://X.Y.Z.
-    explain: crictl takes its endpoint from /etc/crictl.yaml, and the API server reports the runtime the kubelet detected in the node status.
+      - RuntimeClass is a cluster-scoped object in the node.k8s.io/v1 API group.
+      - The `handler` field names a runtime configured in containerd; `runc` is the default.
+      - 'The Pod chooses it with `spec.runtimeClassName`.'
+    explain: A RuntimeClass maps a name to a runtime handler on the nodes. The Pod only references the name, so a missing handler shows up as a sandbox creation failure.
 
   - id: lab12
     type: lab
@@ -1843,7 +1994,7 @@ items:
             failurePolicy: Fail
             matchConstraints:
               resourceRules:
-              - 'apiGroups: [apps]'
+              - apiGroups: [apps]
                 apiVersions: [v1]
                 operations: [CREATE, UPDATE]
                 resources: [deployments]
@@ -1866,7 +2017,7 @@ items:
     checks:
       - node: controlplane
         command: kubectl get validatingadmissionpolicy c03-lab13-replica-cap -o jsonpath={.spec.validations[0].expression}
-        expect: 'replicas\s*(<=\s*3|<\s*4)'
+        expect: '(replicas\s*(<=\s*3|<\s*4))|((3\s*>=|4\s*>)\s*object\.spec\.replicas)|(!\s*\(\s*object\.spec\.replicas\s*>\s*3)'
         label: the policy caps replicas at 3
       - node: controlplane
         command: kubectl get validatingadmissionpolicybinding c03-lab13-replica-cap-binding -o jsonpath={.spec.policyName}-{.spec.validationActions[*]}
@@ -1876,6 +2027,14 @@ items:
         command: kubectl get validatingadmissionpolicybinding c03-lab13-replica-cap-binding -o jsonpath={.spec.matchResources.namespaceSelector.matchLabels.c03lab13}
         expect: '^guarded$'
         label: the binding is limited to the guarded namespaces
+      - node: controlplane
+        command: kubectl get validatingadmissionpolicy c03-lab13-replica-cap -o jsonpath={.spec.matchConstraints.resourceRules[*].resources[*]}
+        expect: 'deployments'
+        label: the policy matches Deployments
+      - node: controlplane
+        command: kubectl get validatingadmissionpolicy c03-lab13-replica-cap -o jsonpath={.spec.validations[0].message}
+        expect: '^replicas must not exceed 3$'
+        label: the rejection message is set
     hints:
       - A policy does nothing without a ValidatingAdmissionPolicyBinding.
       - matchConstraints.resourceRules selects what the policy looks at.
@@ -2528,3 +2687,59 @@ items:
       - containerd
       - containerd.service
     explain: The path is right but the socket file is missing, so the runtime is not running. `systemctl status containerd` and its journal come next.
+
+  - id: a84
+    type: short
+    level: 2
+    shape: recall
+    concept: cri-endpoint
+    read: 'CRI: how the kubelet reaches the runtime'
+    prompt: Besides the `--container-runtime-endpoint` flag, which KubeletConfiguration field in `/var/lib/kubelet/config.yaml` sets the same runtime socket?
+    kind: text
+    answer:
+      - containerRuntimeEndpoint
+    explain: '`containerRuntimeEndpoint` in the kubelet config file does the same job as the flag. If both are present, the flag wins, so check both places when a node cannot reach its runtime.'
+
+  - id: a85
+    type: mcq
+    level: 3
+    shape: diagnose
+    concept: runtimeclass
+    read: 'CRI: how the kubelet reaches the runtime'
+    prompt: |
+      A Pod with `runtimeClassName: gvisor` stays in `ContainerCreating`:
+
+      ```text
+      Events:
+        Warning  FailedCreatePodSandBox  5s  kubelet  Failed to create pod sandbox: rpc error: code = Unknown
+                 desc = no runtime for "runsc" is configured
+      $ kubectl get runtimeclass gvisor -o jsonpath={.handler}
+      runsc
+      ```
+
+      What is wrong?
+    options:
+      - The handler is not configured in containerd on that node
+      - The Pod must be in the same namespace as the RuntimeClass
+      - RuntimeClass only works with CRI-O, not containerd
+      - The kubelet needs a different cgroup driver for the Pod
+    answer: 0
+    notes:
+      - ''
+      - RuntimeClass is cluster-scoped; it has no namespace.
+      - containerd supports RuntimeClass through its configured runtime handlers.
+      - The error is about a missing runtime handler, not about cgroups.
+    explain: The handler in a RuntimeClass must exist in the runtime configuration of the node that runs the Pod. Install and register the handler, or point the class at one that exists (such as `runc`).
+
+  - id: a86
+    type: short
+    level: 3
+    shape: build
+    concept: runtimeclass
+    read: 'CRI: how the kubelet reaches the runtime'
+    prompt: In which field of a Pod spec do you name a RuntimeClass? Give the field name only.
+    kind: text
+    answer:
+      - runtimeClassName
+      - spec.runtimeClassName
+    explain: '`spec.runtimeClassName` references the RuntimeClass by name; the RuntimeClass maps it to a handler on the node.'

@@ -2,31 +2,34 @@
 items:
   - id: p1
     type: mcq
-    level: 3
+    level: 4
     shape: diagnose
-    concept: cross-node-routing
-    read: Following a packet between two nodes
+    concept: slice-exhausted
+    read: Pod CIDRs, veth pairs and the CNI plugin
     prompt: |
-      A two-node routed cluster. Pods on node `n1` reach `n1` Pods but every request to a Pod on `n2` times out, in both directions. On `n1`:
+      New Pods scheduled to node `worker-3` stay in `ContainerCreating`, while the same Deployment places Pods on other nodes without trouble.
+
+      ```text
+      $ kubectl -n shop describe pod api-5c7d-q2x | grep -A2 Warning
+      Warning  FailedCreatePodSandBox  kubelet  failed to set up sandbox: plugin type="host-local" failed (add):
+               failed to allocate for range 0: no IP addresses available in range set: 10.244.2.1-10.244.2.254
+      $ kubectl get node worker-3 -o jsonpath={.spec.podCIDR}
+      10.244.2.0/24
       ```
-      $ ip route
-      default via 10.1.0.1 dev eth0
-      10.1.0.0/24 dev eth0 proto kernel scope link src 10.1.0.10
-      10.50.0.0/24 dev cni0 proto kernel scope link src 10.50.0.1
-      ```
-      Node `n2` owns `10.50.1.0/24`. What do you expect to find on `n1`?
+
+      What is the cause?
     options:
-      - A missing route for 10.50.1.0/24 via n2's IP
-      - A wrong default gateway for the node
-      - A missing route for the Service CIDR
-      - A missing kube-proxy rule for the slice
+      - The node's own /24 slice has no free addresses left
+      - The whole cluster CIDR is exhausted
+      - The CNI binaries are missing on the node
+      - kube-proxy cannot program rules on the node
     answer: 0
     notes:
       - ''
-      - The default route is not used for a more specific destination that has no entry, and it is not the missing piece here.
-      - Service addresses are not routed.
-      - kube-proxy has no rules for Pod slices.
-    explain: In a routed design every node needs a route to each peer's slice. Check the CNI agent that normally installs it.
+      - Other nodes still get addresses from their own slices.
+      - Missing binaries give a different error, not an address range message.
+      - kube-proxy deals with Services, not Pod IP allocation.
+    explain: Each node hands out addresses only from its own slice. Free the slice (finished or leaked Pods count) or spread the load; a larger node mask helps only for nodes added later.
 
   - id: p2
     type: short
@@ -62,28 +65,35 @@ items:
     type: mcq
     level: 4
     shape: diagnose
-    concept: proxy-selector
-    read: What kube-proxy does
+    concept: kubeadm-config-drift
+    read: Service CIDR versus Pod CIDR
     prompt: |
-      Services created before an incident work everywhere. Services created since then do not work from Pods on `cka-worker`.
+      An engineer wants the Pod range that the cluster actually uses.
+
+      ```text
+      $ kubectl -n kube-system get cm kubeadm-config -o yaml | grep podSubnet
+          podSubnet: 10.244.0.0/16
+      $ grep cluster-cidr /etc/kubernetes/manifests/kube-controller-manager.yaml
+          - --cluster-cidr=10.10.0.0/16
+      $ kubectl get node -o custom-columns=NAME:.metadata.name,CIDR:.spec.podCIDR
+      NAME      CIDR
+      cp        10.10.0.0/24
+      worker    10.10.1.0/24
       ```
-      $ kubectl -n kube-system get pods -l k8s-app=kube-proxy -o wide
-      NAME               READY   STATUS    RESTARTS   AGE   IP           NODE
-      kube-proxy-9f2rt   1/1     Running   0          40d   172.18.0.2   cka-control-plane
-      ```
-      What is the most likely cause?
+
+      Which range is in effect?
     options:
-      - kube-proxy is absent on the worker, so rules go stale
-      - The worker's Pod CIDR slice is exhausted already
-      - The CNI plugin has no config on the worker node
-      - CoreDNS has lost all of its endpoints
+      - 10.10.0.0/16, because the running controller manager cut the slices from it
+      - 10.244.0.0/16, because the kubeadm-config ConfigMap is the source of truth
+      - Both ranges, because a Pod may take its address from either of them
+      - Neither range, because the node slices are only a hint to the plugin
     answer: 0
     notes:
       - ''
-      - Old Services and Pods work, so addresses are fine.
-      - Without CNI config no Pod on the worker would work.
-      - The symptom is about Services by address, not names.
-    explain: Only one kube-proxy Pod exists. Existing rules persist on the worker but nothing updates them for new Services.
+      - kubeadm-config is a stored record for later kubeadm operations; it does not allocate anything.
+      - A Pod gets an address only from its node's slice.
+      - The slices in `spec.podCIDR` are exactly what is allocated.
+    explain: The live flag and the node slices show what is in use. The ConfigMap can drift from it, so trust the running components and fix the record afterwards.
 
   - id: p5
     type: order
@@ -101,42 +111,30 @@ items:
     explain: The overlay adds an encapsulation step between node 1's routing decision and node 2's delivery.
 
   - id: p6
-    type: multi
-    level: 4
-    shape: diagnose
-    concept: hostnetwork-conflict
-    read: hostNetwork and hostPort
+    type: short
+    level: 3
+    shape: build
+    concept: throwaway-client
+    read: Testing connectivity from a throwaway Pod
+    kind: kubectl
     prompt: |
-      A DaemonSet `node-probe` with `hostNetwork: true` and container port 9101 runs fine. A Deployment `sidecar-probe` with 3 replicas, `hostNetwork: true` and the same port 9101 shows only one Pod Running on the single worker. Which two statements are true? (Choose two.)
-    options:
-      - The scheduler counts a hostNetwork Pod's declared port as a host port
-      - The Pods compete for one port on the worker
-      - The Deployment Pods need a bigger Pod CIDR slice on the worker
-      - kube-proxy is limiting the Pod count on that node
-      - Setting `dnsPolicy` would let the other Pods run as well
-    answer: [0, 1]
-    notes:
-      - ''
-      - ''
-      - hostNetwork Pods do not use the Pod CIDR.
-      - kube-proxy does not schedule Pods.
-      - DNS policy is unrelated to port conflicts.
-    explain: Same port on the same node means only one Pod fits. Dropping hostNetwork (or the port) is the way out.
+      In namespace `lab`, resolve the name `cache.lab.svc.cluster.local` from a throwaway Pod `dns-t` (`busybox:1.37`) that is removed afterwards and prints the result in your terminal. One imperative command.
+    answer:
+      - kubectl run dns-t -n lab --rm -it --restart=Never --image=busybox:1.37 -- nslookup cache.lab.svc.cluster.local
+      - kubectl run dns-t -n lab --rm -i --restart=Never --image=busybox:1.37 -- nslookup cache.lab.svc.cluster.local
+    explain: '`kubectl run --rm -i --restart=Never` creates a one-shot Pod, shows its output and deletes it; `nslookup` tests cluster DNS from inside the network.'
 
   - id: p7
     type: short
-    level: 4
-    shape: fix
-    concept: proxy-restart
+    level: 3
+    shape: recall
+    concept: nft-rules
     read: What kube-proxy does
-    kind: kubectl
-    prompt: |
-      After you corrected the `kube-proxy` ConfigMap in `kube-system`, restart the kube-proxy DaemonSet. Write the single restart command using the resource form `daemonset/kube-proxy`.
+    kind: text
+    prompt: On a node that runs kube-proxy in nftables mode, which command (three words) lists the kernel's full ruleset so you can grep it for `KUBE`?
     answer:
-      - kubectl rollout restart daemonset/kube-proxy -n kube-system
-      - kubectl rollout restart ds/kube-proxy -n kube-system
-      - kubectl rollout restart daemonset kube-proxy -n kube-system
-    explain: '`rollout restart` stamps the Pod template and rolls the DaemonSet, so the Pods re-read the ConfigMap.'
+      - nft list ruleset
+    explain: '`nft list ruleset` prints every table. In iptables mode the equivalent is `iptables-save -t nat`.'
 
   - id: p8
     type: mcq
@@ -161,28 +159,46 @@ items:
   - id: p9
     type: short
     level: 4
-    shape: predict
-    concept: hostport-pending
-    read: hostNetwork and hostPort
-    kind: number
+    shape: build
+    concept: endpointslices-read
+    read: Testing connectivity from a throwaway Pod
+    kind: kubectl
     prompt: |
-      A cluster has 3 schedulable nodes. A Deployment with `replicas: 5` sets `hostPort: 8200` on its only container. How many replicas can run at most? Answer with a number.
+      Requests to Service `web` in namespace `shop` are refused immediately. List the EndpointSlices that belong to that Service with one kubectl command (use the label selector).
     answer:
-      - '3'
-    explain: One Pod per node and hostPort, so three nodes hold three Pods and the rest stay Pending.
+      - kubectl get endpointslices -n shop -l kubernetes.io/service-name=web
+      - kubectl get endpointslice -n shop -l kubernetes.io/service-name=web
+      - kubectl get endpointslices -n shop --selector kubernetes.io/service-name=web
+    explain: 'EndpointSlices carry the label `kubernetes.io/service-name`. An empty list (or no ready endpoints) explains an immediate "connection refused" on the ClusterIP.'
 
   - id: p10
-    type: short
+    type: mcq
     level: 4
     shape: diagnose
-    concept: dns-hostnet
-    read: hostNetwork and hostPort
-    kind: text
+    concept: refused-clusterip
+    read: Testing connectivity from a throwaway Pod
     prompt: |
-      A hostNetwork DaemonSet's Pods cannot resolve Service names, while normal Pods in the same namespace can. Which one-line change to the Pod template's `dnsPolicy` fixes it? Give the value.
-    answer:
-      - ClusterFirstWithHostNet
-    explain: With that policy a hostNetwork Pod uses the cluster DNS first, as normal Pods do.
+      From a throwaway Pod, `wget -T 3 http://10.96.30.5` fails instantly with `wget: can't connect to remote host: Connection refused`, not after a timeout.
+
+      ```text
+      $ kubectl -n shop get endpointslices -l kubernetes.io/service-name=web
+      NAME        ADDRESSTYPE   PORTS   ENDPOINTS   AGE
+      web-4kq2z   IPv4          80      <unset>     2d
+      ```
+
+      What is the most likely cause?
+    options:
+      - The Service selects no ready Pods, so nothing can receive the traffic
+      - kube-proxy is not running on the node that hosts the client Pod
+      - The Pod CIDR slice of the node that hosts the client is exhausted
+      - CoreDNS returned a wrong address when the client looked up `web`
+    answer: 0
+    notes:
+      - ''
+      - A missing kube-proxy would leave the request hanging until the timeout.
+      - Exhaustion stops Pods from starting; this client already runs.
+      - The request used an IP address, so DNS was not involved.
+    explain: With no ready endpoint the node rejects traffic to the ClusterIP at once. Check the selector and the Pods' readiness.
 
   - id: p11
     type: free

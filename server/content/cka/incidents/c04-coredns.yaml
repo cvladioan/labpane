@@ -483,76 +483,130 @@ incidents:
       kubectl -n kube-system rollout restart deploy coredns
       kubectl -n kube-system rollout status deploy coredns --timeout=120s
     - wait_for 90 kubectl -n dns-inc-parse exec probe -- nslookup intranet.example.internal
-- id: k-dns-short-name-other-namespace
-  title: Storefront reports the catalog as unreachable
+- id: k-dns-netpol-egress
+  title: Billing worker cannot reach the api after the lockdown
   level: medium
-  minutes: 15
+  minutes: 20
   lab: cka-cluster
   start: controlplane
   ticket: |-
-    The `storefront` Deployment in namespace `dns-inc-front` polls its catalog every few seconds and logs `ok` or `fail`. It has logged only `fail` since the catalog was moved into its own namespace `dns-inc-back` (Service `catalog`, the Pods are healthy).
-    Get `storefront` logging `ok` again. Keep the original Deployment and do not move the catalog.
+    After the security team applied a "tight egress" NetworkPolicy to namespace `dns-inc-pol`, Deployment `client` (it polls `http://api` every few seconds) only logs `fail`. The `api` Pods are healthy and the policy does allow traffic to them.
+    Get `client` talking to `api` again. The policy `lockdown` has to stay, and the namespace must not become open: `client` must still be unable to reach the `vault` Service.
   setup:
     controlplane: |-
-      fresh_ns dns-inc-front dns-inc-back
-      k -n dns-inc-back create deployment catalog --image=httpd:2.4-alpine
-      k -n dns-inc-back expose deployment catalog --port=80
-      k apply -f - <<'EOF'
+      fresh_ns dns-inc-pol
+      k -n dns-inc-pol create deployment api --image=httpd:2.4-alpine
+      k -n dns-inc-pol expose deployment api --port=80
+      k -n dns-inc-pol create deployment vault --image=httpd:2.4-alpine
+      k -n dns-inc-pol expose deployment vault --port=80
+      k -n dns-inc-pol apply -f - <<'EOF'
       apiVersion: apps/v1
       kind: Deployment
       metadata:
-        name: storefront
-        namespace: dns-inc-front
-        annotations:
-          ticket: t-8105
+        name: client
       spec:
         replicas: 1
         selector:
           matchLabels:
-            app: storefront
+            app: client
         template:
           metadata:
             labels:
-              app: storefront
+              app: client
           spec:
             containers:
             - name: poller
               image: busybox:1.37
-              env:
-              - name: CATALOG_URL
-                value: http://catalog
               command:
               - sh
               - -c
-              - 'while true; do if wget -q -T 3 -O /dev/null "$CATALOG_URL"; then echo ok; else echo fail; fi; sleep 3; done'
+              - 'while true; do if wget -q -T 3 -O /dev/null http://api; then echo ok; else echo fail; fi; sleep 3; done'
       EOF
-      wait_rollout dns-inc-back deploy/catalog
-      wait_rollout dns-inc-front deploy/storefront
-      sleep 8
+      wait_rollout dns-inc-pol deploy/api
+      wait_rollout dns-inc-pol deploy/vault
+      wait_rollout dns-inc-pol deploy/client
+      k -n dns-inc-pol apply -f - <<'EOF'
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata:
+        name: lockdown
+        annotations:
+          ticket: t-8107
+      spec:
+        podSelector: {}
+        policyTypes:
+        - Egress
+        egress:
+        - to:
+          - podSelector:
+              matchLabels:
+                app: api
+          ports:
+          - protocol: TCP
+            port: 80
+      EOF
+      sleep 5
   checks:
   - node: controlplane
-    command: kubectl -n dns-inc-front get deploy storefront -o jsonpath={.metadata.annotations.ticket}
-    expect: ^t-8105$
-    label: the original Deployment is kept
+    command: kubectl -n dns-inc-pol get networkpolicy lockdown -o jsonpath={.metadata.annotations.ticket}
+    expect: ^t-8107$
+    label: the original lockdown policy is kept
   - node: controlplane
-    command: kubectl -n dns-inc-front rollout status deploy/storefront --timeout=90s
-    expect: successfully rolled out
-    label: the storefront rollout has finished
+    command: kubectl -n dns-inc-pol exec deploy/client -- wget -qO- -T 3 http://api
+    expect: It works
+    label: client reaches api by name
   - node: controlplane
-    command: kubectl -n dns-inc-front logs deploy/storefront --tail=1
-    expect: ^ok$
-    label: the latest poll succeeded
+    command: kubectl -n dns-inc-pol exec deploy/client -- wget -qO- -T 3 http://vault
+    expect: It works
+    absent: true
+    label: client still cannot reach vault
+  - node: controlplane
+    command: kubectl -n dns-inc-pol get networkpolicy -o jsonpath='{.items[*].spec.egress[*].to[*].ipBlock.cidr}'
+    expect: 0\.0\.0\.0/0
+    absent: true
+    label: no allow-all CIDR was added
   hints:
-  - 'Read the logs and the environment of a storefront Pod: which URL does it call?'
-  - A bare Service name is searched in the Pod's own namespace only.
-  - Use the name service.namespace (or an ExternalName Service in dns-inc-front) and wait for a new poll.
-  cause: The poller used `http://catalog`, which the search list completes only inside namespace dns-inc-front. The Service now lives in dns-inc-back, so the name gives NXDOMAIN.
-  find: kubectl -n dns-inc-front logs deploy/storefront shows fail; kubectl -n dns-inc-front exec deploy/storefront -- nslookup catalog gives NXDOMAIN while catalog.dns-inc-back resolves. Patch the env var to http://catalog.dns-inc-back (kubectl set env), wait for the rollout and a new `ok` line.
+  - Run nslookup api from the client Pod and compare it with a lookup from a Pod in another namespace.
+  - A policy that selects Pods for Egress drops everything it does not list, including the lookups to CoreDNS.
+  - Allow UDP and TCP port 53 to the Pods labelled k8s-app=kube-dns in kube-system, using a namespaceSelector and a podSelector in the same `to` entry.
+  cause: The `lockdown` policy selects every Pod for Egress and lists only the api Pods on port 80. DNS queries to CoreDNS in kube-system (port 53) are dropped, so `api` never resolves even though the connection itself would be allowed.
+  find: kubectl -n dns-inc-pol exec deploy/client -- nslookup api times out, while the same lookup from a Pod in another namespace answers. kubectl -n dns-inc-pol get networkpolicy lockdown -o yaml shows no rule for port 53. Add an egress rule (in lockdown or in a second policy) to the kube-dns Pods in kube-system on UDP and TCP 53, then check that vault is still unreachable.
   solution:
     controlplane:
-    - kubectl -n dns-inc-front set env deploy/storefront CATALOG_URL=http://catalog.dns-inc-back
-    - kubectl -n dns-inc-front rollout status deploy/storefront --timeout=120s
-    - wait_for 60 sh -c 'kubectl -n dns-inc-front logs deploy/storefront --tail=1 | grep -qx ok'
+    - |
+      k -n dns-inc-pol apply -f - <<'EOF'
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata:
+        name: lockdown
+        annotations:
+          ticket: t-8107
+      spec:
+        podSelector: {}
+        policyTypes:
+        - Egress
+        egress:
+        - to:
+          - podSelector:
+              matchLabels:
+                app: api
+          ports:
+          - protocol: TCP
+            port: 80
+        - to:
+          - namespaceSelector:
+              matchLabels:
+                kubernetes.io/metadata.name: kube-system
+            podSelector:
+              matchLabels:
+                k8s-app: kube-dns
+          ports:
+          - protocol: UDP
+            port: 53
+          - protocol: TCP
+            port: 53
+      EOF
+    - wait_for 60 kubectl -n dns-inc-pol exec deploy/client -- wget -qO- -T 3 http://api
 - id: k-dns-kubelet-cluster-dns
   title: Scanner Pods on the worker cannot resolve anything in the cluster
   level: hard

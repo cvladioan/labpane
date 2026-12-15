@@ -55,7 +55,7 @@ items:
     kind: number
     answer:
       - '8000'
-    explain: The Traefik `web` entrypoint listens on 8000 inside the container (the Service shows it as 80). A listener must match a port the controller serves.
+    explain: A lab quirk. The Traefik `web` entrypoint listens on 8000 inside the container (the Service shows it as 80), and a listener must name a port the controller serves. On the exam, use whatever listener port the task states.
 
   - id: a5
     type: short
@@ -281,7 +281,7 @@ items:
     concept: listener-port
     read: GatewayClass and Gateway
     prompt: |
-      The operator created this Gateway in the lab cluster. It never becomes ready.
+      The operator created this Gateway in the lab cluster (Traefik). It never becomes ready.
 
       ```yaml
       spec:
@@ -299,17 +299,17 @@ items:
 
       What is the most likely cause?
     options:
-      - The listener port is not one the Traefik entrypoint serves; it must be 8000
+      - The port is not one Traefik serves; this lab uses 8000
       - HTTP listeners need a `hostname`
       - The `protocol` must be written in lower case
-      - GatewayClass `traefik` has to be created first by the learner
+      - The HTTPRoute must exist before a Gateway can be Programmed
     answer: 0
     notes:
       - ''
       - Hostname is optional on a listener.
       - 'The values are `HTTP`, `HTTPS`, `TLS`, `TCP`, `UDP` in capitals.'
-      - The class already exists and is Accepted.
-    explain: A listener is only Programmed when the controller really serves that port. Port 80 is the Service port; the entrypoint behind it listens on 8000.
+      - A Gateway becomes Programmed without any route attached.
+    explain: A listener is only Programmed when the controller really serves that port. In this lab that is 8000 (the entrypoint behind Service port 80); this is a lab quirk, and on the exam you use the port the task states and read the Programmed message if it is False.
 
   - id: b10
     type: short
@@ -875,7 +875,7 @@ items:
       - There is no such rule.
       - kube-proxy does not reserve ports for the Gateway.
       - The API server does not translate anything; the controller reads the number.
-    explain: Traefik can only program entrypoints it has. Clients use Service port 80 and kube-proxy forwards to 8000, which is what the listener must name.
+    explain: Traefik can only program entrypoints it has. Clients use Service port 80 and kube-proxy forwards to 8000, which is what the listener must name. That is lab-specific; on the exam use the listener port the task gives you.
 
   - id: c11
     type: short
@@ -1083,7 +1083,7 @@ items:
 
       `k get gatewayclass` lists only `traefik`, Accepted True. What is wrong?
     options:
-      - The class name does not exist, so no controller ever picks the Gateway up
+      - The class name does not exist, so nothing owns the Gateway
       - The Traefik controller crashed and has not restarted yet
       - The listener port is wrong, so Programmed shows False
       - The class must be Programmed first by the operator
@@ -1161,7 +1161,7 @@ items:
     prompt: |
       An HTTPRoute lists two `parentRefs` (`edge-a` and `edge-b`). `k get httproute -o yaml` shows two entries under `status.parents`, one with Accepted True and one with Accepted False. What does that mean?
     options:
-      - Status is per parent: the route works on one Gateway and is refused by the other
+      - 'Each parent reports on its own: one accepts the route, one refuses it'
       - The route is half accepted and receives half of the traffic
       - The controller reports each condition twice
       - One of the parentRefs is a duplicate
@@ -1182,7 +1182,7 @@ items:
     prompt: |
       Two HTTPRoutes in different namespaces both claim host `app.example.test` with PathPrefix `/` on the same listener. The older one was created Monday, the newer one today. Both are Accepted. Which one serves requests?
     options:
-      - The older one: with identical matches, the oldest creation timestamp wins
+      - 'The older one: the oldest creation time wins a tie'
       - The newer one, because it was applied last
       - Alphabetical order of namespaces always decides
       - Traffic is split evenly between them
@@ -1203,7 +1203,7 @@ items:
     prompt: |
       An Ingress carries the annotation `rewrite-target: /` of its controller so that `/legacy/items` reaches the backend as `/items`. How do you express that in an HTTPRoute?
     options:
-      - A URLRewrite filter (ReplacePrefixMatch `/`) on a rule matching PathPrefix `/legacy`
+      - A URLRewrite filter with ReplacePrefixMatch `/` on a `/legacy` rule
       - Copy the same annotation onto the HTTPRoute and hope it is read
       - Put the same annotation on the Gateway object instead
       - It cannot be expressed in the Gateway API at all
@@ -1248,7 +1248,7 @@ items:
       - The backend Service name has a typo
       - The backendRef points into another namespace and no ReferenceGrant exists
       - The listener hostname does not intersect the route hostnames
-      - The Gateway has `allowedRoutes.from: Same`
+      - 'The Gateway has `allowedRoutes.from: Same`'
     answer: [0, 1]
     notes:
       - ''
@@ -1598,10 +1598,10 @@ items:
         label: /api/users reaches api
       - node: controlplane
         command: 'kubectl -n gw-paths exec client -- wget -qO- -T 3 --header "Host: portal.paths.test" http://traefik.traefik.svc/'
-        expect: '^web uri=/$'
+        expect: '^web uri=/ '
         label: / reaches web
     hints:
-      - Two rules: one with a path match, one without any match.
+      - 'Two rules: one with a path match, one without any match.'
       - 'The path match is `path: {type: PathPrefix, value: /api}`.'
     explain: The rule without matches acts as the catch-all; the prefix rule is more specific and wins for `/api`.
 
@@ -2188,7 +2188,7 @@ items:
     start: controlplane
     prompt: |
       Route `ledger` in namespace `gw-xns-app` (Gateway `edge`, hostname `ledger.xns.test`) points at Service `ledger` in namespace `gw-xns-data`. Its ResolvedRefs condition is False, so the finance team gets errors.
-      Fix this without moving the Service and without editing the route: the owners of `gw-xns-data` allow HTTPRoutes from `gw-xns-app` to reference Services in their namespace. Create the object that grants this (any name).
+      Fix this without moving the Service and without changing where the route points: the owners of `gw-xns-data` allow HTTPRoutes from `gw-xns-app` to reference Services in their namespace. Create the object that grants this (any name).
     setup:
       controlplane: |
         fresh_ns gw-xns-app gw-xns-data
@@ -2303,7 +2303,7 @@ items:
     hints:
       - The status reason on the route tells you what is missing.
       - The grant is created in the namespace that owns the Service.
-      - '`from` names group, kind and namespace of the referrer; `to` names group and kind of the target.'
+      - '`from` names group, kind and namespace of the referrer; `to` names group and kind of the target. If ResolvedRefs stays False a while after the grant exists, touch the route (add an annotation) so the controller re-reads it.'
     explain: A ReferenceGrant in the target namespace is the only way to allow a cross-namespace backendRef, and it is written by the owner of the target.
 
   - id: lab9
@@ -2316,7 +2316,7 @@ items:
     start: controlplane
     prompt: |
       Gateway `edge` lives in namespace `gw-gate-infra`; its listener `web` accepts routes only from its own namespace. The team in `gw-gate-team` created HTTPRoute `blog` (hostname `blog.gate.test`) against it and it is not Accepted.
-      The platform team wants a restrictive solution: change the listener so that only namespaces labelled `gateway-access=granted` may attach routes, then give `gw-gate-team` that label. Do not edit the route and do not allow all namespaces.
+      The platform team wants a restrictive solution: change the listener so that only namespaces labelled `gateway-access=granted` may attach routes, then give `gw-gate-team` that label. Do not change the route's parent or hostname and do not allow all namespaces.
     setup:
       controlplane: |
         fresh_ns gw-gate-infra gw-gate-team
@@ -2434,7 +2434,7 @@ items:
     hints:
       - '`kubectl describe httproute blog -n gw-gate-team` names the reason: the namespace is not allowed.'
       - 'The setting is `allowedRoutes.namespaces` on the listener: `from: Selector` plus a `selector.matchLabels`.'
-      - The label goes on the Namespace object.
+      - The label goes on the Namespace object. If the route stays not Accepted for a while after both changes, touch the route (add an annotation) so the controller re-evaluates it.
     explain: Selector mode makes attachment an explicit decision controlled by namespace labels, which is stricter than `All`.
 
   - id: lab10
@@ -2912,6 +2912,126 @@ items:
 
 
   # ---------------- Chains on one exhibit ----------------
+  - id: lab14
+    type: lab
+    level: 4
+    shape: build
+    concept: tls
+    read: GatewayClass and Gateway
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      Namespace `gw-tls` has Gateway `edge` (one plain HTTP listener `web`), Service `blog` (port 80) and a certificate with its key in `/opt/answers/tls/blog.crt` and `/opt/answers/tls/blog.key`.
+      Publish the blog over HTTPS, terminating TLS at the Gateway:
+
+      1. Create TLS Secret `blog-cert` in `gw-tls` from those two files.
+      2. Add a second listener to `edge`: name `secure`, protocol HTTPS, port 8443 (the lab Traefik's secure entrypoint), hostname `blog.tls.test`, certificate `blog-cert`. Keep the `web` listener.
+      3. Create HTTPRoute `blog` attached to `edge` for hostname `blog.tls.test`, sending everything to Service `blog` port 80.
+    setup:
+      controlplane: |
+        fresh_ns gw-tls
+        app() { # ns name [port]: nginx app that answers "NAME uri=PATH env=HEADER"
+          sed "s/APPNAME/$2/g;s/SVCPORT/${3:-80}/g" <<'MANIFEST' | k -n "$1" apply -f -
+        apiVersion: v1
+        kind: ConfigMap
+        metadata:
+          name: APPNAME
+        data:
+          default.conf: |
+            server { listen 80; default_type text/plain; location / { return 200 "APPNAME uri=$uri env=$http_x_env"; } }
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: APPNAME
+        spec:
+          replicas: 1
+          selector:
+            matchLabels: {app: APPNAME}
+          template:
+            metadata:
+              labels: {app: APPNAME}
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+                volumeMounts: [{name: conf, mountPath: /etc/nginx/conf.d}]
+              volumes: [{name: conf, configMap: {name: APPNAME}}]
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: APPNAME
+        spec:
+          selector: {app: APPNAME}
+          ports: [{port: SVCPORT, targetPort: 80}]
+        MANIFEST
+          wait_rollout "$1" deploy/"$2"
+        }
+        client() { k -n "$1" run client --image=busybox:1.37 --command -- sleep 7200; wait_pod "$1" client; }
+        mkgw() { # ns name: Gateway with one HTTP listener on 8000
+          k -n "$1" apply -f - <<MANIFEST
+        apiVersion: gateway.networking.k8s.io/v1
+        kind: Gateway
+        metadata:
+          name: $2
+        spec:
+          gatewayClassName: traefik
+          listeners:
+          - name: web
+            protocol: HTTP
+            port: 8000
+        MANIFEST
+          kubectl -n "$1" wait --for=condition=Programmed gateway/"$2" --timeout=60s
+        }
+        app gw-tls blog
+        mkgw gw-tls edge
+        rm -rf /opt/answers/tls
+        mkdir -p /opt/answers/tls
+        openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=blog.tls.test" -keyout /opt/answers/tls/blog.key -out /opt/answers/tls/blog.crt
+    solution:
+      controlplane:
+        - kubectl -n gw-tls create secret tls blog-cert --cert=/opt/answers/tls/blog.crt --key=/opt/answers/tls/blog.key
+        - |
+          k -n gw-tls patch gateway edge --type=json -p '[{"op":"add","path":"/spec/listeners/-","value":{"name":"secure","protocol":"HTTPS","port":8443,"hostname":"blog.tls.test","tls":{"mode":"Terminate","certificateRefs":[{"name":"blog-cert"}]}}}]'
+        - |
+          k -n gw-tls apply -f - <<'EOF'
+          apiVersion: gateway.networking.k8s.io/v1
+          kind: HTTPRoute
+          metadata:
+            name: blog
+          spec:
+            parentRefs:
+            - name: edge
+            hostnames: [blog.tls.test]
+            rules:
+            - backendRefs:
+              - name: blog
+                port: 80
+          EOF
+    checks:
+      - node: controlplane
+        command: kubectl -n gw-tls get secret blog-cert -o jsonpath={.type}
+        expect: '^kubernetes\.io/tls$'
+        label: Secret blog-cert is a TLS Secret
+      - node: controlplane
+        command: kubectl -n gw-tls get gateway edge -o jsonpath='{.spec.listeners[?(@.name=="secure")].protocol} {.spec.listeners[?(@.name=="secure")].port} {.spec.listeners[?(@.name=="secure")].tls.certificateRefs[0].name}'
+        expect: '^HTTPS 8443 blog-cert$'
+        label: listener secure terminates TLS with blog-cert
+      - node: controlplane
+        command: kubectl -n gw-tls get gateway edge -o jsonpath='{.spec.listeners[?(@.name=="web")].port}'
+        expect: '^8000$'
+        label: the web listener is still there
+      - node: controlplane
+        command: kubectl -n gw-tls get httproute blog -o jsonpath='{.spec.parentRefs[0].name} {.spec.hostnames[0]} {.spec.rules[0].backendRefs[0].name}'
+        expect: '^edge blog\.tls\.test blog$'
+        label: route blog sends blog.tls.test to Service blog
+    hints:
+      - '`kubectl create secret tls NAME --cert=FILE --key=FILE` builds the Secret.'
+      - 'A listener has `protocol: HTTPS` and a `tls` block with `mode: Terminate` and `certificateRefs`.'
+      - 'Add the listener with `kubectl patch --type=json` (an `add` at `/spec/listeners/-`) or by re-applying the whole Gateway with both listeners.'
+    explain: An HTTPS listener names its certificate Secret in `tls.certificateRefs`; the Secret is a normal `kubernetes.io/tls` Secret in the Gateway namespace. Port 8443 is a lab detail (Traefik's secure entrypoint); on the exam use the port the task states.
+
   - id: e1
     type: short
     level: 3

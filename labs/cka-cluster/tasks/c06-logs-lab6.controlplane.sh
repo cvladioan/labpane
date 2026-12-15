@@ -1,4 +1,5 @@
 # items/c06-logs.yaml lab6
+rm -f /opt/answers/logs-lab6-keyid.txt
 fresh_ns logs-lab6
 k -n logs-lab6 apply -f - <<'EOF'
 apiVersion: v1

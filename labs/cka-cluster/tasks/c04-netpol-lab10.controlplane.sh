@@ -10,6 +10,8 @@ kind: NetworkPolicy
 metadata:
   name: db-lock
   namespace: np-db
+  annotations:
+    ticket: t-8010
 spec:
   podSelector:
     matchLabels:

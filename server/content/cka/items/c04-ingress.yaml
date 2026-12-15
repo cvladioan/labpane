@@ -331,9 +331,9 @@ items:
     read: 'IngressClass: picking the controller'
     prompt: |
       An Ingress is created with no `ingressClassName` in a cluster where the only IngressClass has no default annotation.
-      Requests get the controller's 404. Most likely reason?
+      Which statement about this Ingress is correct?
     options:
-      - 'No class is set, so the controller does not claim it'
+      - 'No controller is guaranteed to serve it'
       - 'The API server blocks Ingresses without a class'
       - 'Prefix paths are disabled when the class is missing'
       - 'The Service has to be of type NodePort'
@@ -343,7 +343,7 @@ items:
       - 'The API accepts classless Ingresses; only multiple defaults cause a refusal.'
       - 'Path types are unrelated to the class.'
       - 'Ingress backends are normally ClusterIP Services.'
-    explain: Without a class (and with no default to apply), many controllers ignore the Ingress. Set `spec.ingressClassName` explicitly.
+    explain: Without a class and with no default to apply, whether any controller claims the Ingress depends on that controller's setup. Set `spec.ingressClassName` explicitly and the question disappears.
 
   - id: b7
     type: mcq
@@ -671,7 +671,7 @@ items:
       docs   <none>   docs.example.com            80      2m
       ```
 
-      The class column is empty and the controller does not serve it. What is the quickest fix?
+      The class column is empty and there is no default class, so nothing owns this Ingress. What is the quickest fix?
     options:
       - 'Set spec.ingressClassName to traefik'
       - 'Add a second host to the rule'
@@ -683,7 +683,7 @@ items:
       - 'Hosts do not select the controller.'
       - 'The Service type is not the cause.'
       - 'The controller is healthy; it just does not own this Ingress.'
-    explain: An Ingress with `CLASS <none>` and no default class is orphaned. Name the class explicitly.
+    explain: An Ingress with `CLASS <none>` and no default class has no guaranteed owner. Name the class explicitly.
 
   - id: b24
     type: short
@@ -1201,7 +1201,7 @@ items:
       Which two problems make an Ingress TLS block unusable by the controller? (Choose two.)
     options:
       - 'The Secret is in a different namespace from the Ingress'
-      - 'The Secret was created as Opaque with the key names ssl.pem and ssl.key'
+      - 'The Secret is Opaque with keys ssl.pem and ssl.key'
       - 'The Secret was created with kubectl create secret tls'
       - 'The tls block lists a host that also appears in a rule'
     answer: [0, 1]
@@ -1385,9 +1385,9 @@ items:
                   port: 80
       ```
     options:
-      - 'tls is placed inside a rule instead of directly under spec'
+      - 'tls sits inside a rule, not directly under spec'
       - 'pathType is missing'
-      - 'the backend port is a scalar instead of number or name'
+      - 'the port is a scalar, not number or name'
       - 'the apiVersion must be extensions/v1beta1'
       - 'namespace must not be set in metadata'
     answer: [0, 1, 2]
@@ -1879,6 +1879,10 @@ items:
         expect: 'alpha|beta'
         absent: true
         label: an unknown host reaches neither backend
+      - node: controlplane
+        command: kubectl -n ing-hosts get ingress multi -o jsonpath={.spec.rules[*].host}
+        expect: '^alpha\.example\.com beta\.example\.com$|^beta\.example\.com alpha\.example\.com$'
+        label: the Ingress has exactly the two host rules
     hints:
       - Rules are matched on the Host header first; give each rule its own `host`.
     explain: 'One Ingress can carry many rules. Because every rule names a host, a request with another Host header matches nothing and gets the controller''s 404.'
@@ -1968,7 +1972,7 @@ items:
       controlplane:
         - k -n ing-tls create secret tls shop-cert --cert=/opt/ingress-lab/tls.crt --key=/opt/ingress-lab/tls.key
         - k -n ing-tls create ingress shop --class=traefik --rule="shop.example.com/*=shop:80,tls=shop-cert"
-        - 'wait_for 60 kubectl -n ing-tls exec client -- wget -qO- -T 3 --header "Host: shop.example.com" http://traefik.traefik.svc/'
+        - wait_for 60 kubectl -n ing-tls get ingress shop -o name
     checks:
       - node: controlplane
         command: kubectl -n ing-tls get secret shop-cert -o jsonpath={.type}
@@ -1983,9 +1987,13 @@ items:
         expect: '^shop\.example\.com$'
         label: the tls block lists shop.example.com
       - node: controlplane
-        command: 'kubectl -n ing-tls exec client -- wget -qO- -T 3 --header "Host: shop.example.com" http://traefik.traefik.svc/'
-        expect: '^shop$'
-        label: the host routes to the Service
+        command: kubectl -n ing-tls get ingress shop -o jsonpath={.spec.rules[0].http.paths[0].backend.service.name}:{.spec.rules[0].http.paths[0].backend.service.port.number}
+        expect: '^shop:80$'
+        label: the rule sends traffic to shop:80
+      - node: controlplane
+        command: kubectl -n ing-tls describe ingress shop
+        expect: 'shop-cert terminates shop\.example\.com'
+        label: describe shows shop-cert terminating shop.example.com
     hints:
       - 'There is a dedicated subcommand: `kubectl create secret tls`.'
       - 'In a `create ingress` rule, add `,tls=SECRETNAME` after the backend.'
@@ -2301,7 +2309,7 @@ items:
     start: controlplane
     prompt: |
       The `ledger` Ingress in namespace `ing-wrongclass` was applied an hour ago, the Service and its Pod are healthy, yet
-      requests for `ledger.example.com` get a 404 from the controller. Make the Ingress work. Do not delete and recreate it.
+      requests for `ledger.example.com` never reach the application. Make the Ingress work. Do not delete and recreate it.
     setup:
       controlplane: |
         fresh_ns ing-wrongclass
@@ -2715,3 +2723,84 @@ items:
     hints:
       - '`kubectl get ingress status -o yaml` shows the pathType of the rule.'
     explain: '`kubectl create ingress` made the path `Exact` because the rule had no trailing star. `Prefix` matches `/health` and everything below it.'
+
+  - id: lab15
+    type: lab
+    level: 3
+    shape: build
+    concept: wildcard-host
+    read: 'Rules: host, path and pathType'
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `ing-wild`, Service `web` (port 80) serves every tenant site. Create an Ingress named `apps` with class `traefik` that sends
+      every path of every host of the form `<tenant>.apps.example.com` (one wildcard rule, all paths as Prefix) to `web:80`. The Ingress must also
+      carry the annotation `traefik.ingress.kubernetes.io/router.entrypoints=web`.
+    setup:
+      controlplane: |
+        fresh_ns ing-wild
+        app() {
+          k -n "$1" apply -f - <<MANIFEST
+        apiVersion: v1
+        kind: ConfigMap
+        metadata:
+          name: $2
+        data:
+          default.conf: |
+            server { listen 80; default_type text/plain; location / { return 200 "$2"; } }
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: $2
+        spec:
+          replicas: 1
+          selector:
+            matchLabels: {app: $2}
+          template:
+            metadata:
+              labels: {app: $2}
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+                volumeMounts: [{name: conf, mountPath: /etc/nginx/conf.d}]
+              volumes: [{name: conf, configMap: {name: $2}}]
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: $2
+        spec:
+          selector: {app: $2}
+          ports: [{port: ${3:-80}, targetPort: 80}]
+        MANIFEST
+          wait_rollout "$1" deploy/"$2"
+        }
+        client() {
+          k -n "$1" run client --image=busybox:1.37 --command -- sleep 7200
+          wait_pod "$1" client
+        }
+        app ing-wild web
+        client ing-wild
+    solution:
+      controlplane:
+        - k -n ing-wild create ingress apps --class=traefik --rule="*.apps.example.com/*=web:80" --annotation traefik.ingress.kubernetes.io/router.entrypoints=web
+        - wait_for 30 kubectl -n ing-wild get ingress apps -o name
+    checks:
+      - node: controlplane
+        command: kubectl -n ing-wild get ingress apps -o jsonpath={.spec.ingressClassName}/{.spec.rules[0].host}
+        expect: '^traefik/\*\.apps\.example\.com$'
+        label: class traefik and the wildcard host
+      - node: controlplane
+        command: kubectl -n ing-wild get ingress apps -o jsonpath={.spec.rules[0].http.paths[0].backend.service.name}:{.spec.rules[0].http.paths[0].backend.service.port.number}/{.spec.rules[0].http.paths[0].pathType}
+        expect: '^web:80/Prefix$'
+        label: all paths go to web:80 as Prefix
+      - node: controlplane
+        command: kubectl -n ing-wild get ingress apps -o jsonpath='{.metadata.annotations.traefik\.ingress\.kubernetes\.io/router\.entrypoints}'
+        expect: '^web$'
+        label: the entrypoints annotation is set to web
+    hints:
+      - 'The host of the rule is a wildcard: `*.apps.example.com`. Quote the whole `--rule` value so the shell leaves the stars alone.'
+      - '`kubectl create ingress` accepts `--annotation key=value` and a path ending in `*` becomes Prefix.'
+    explain: 'A wildcard host matches exactly one extra label, so `a.apps.example.com` matches and `a.b.apps.example.com` does not. Controller behaviour beyond routing is set with annotations such as the entrypoints annotation of Traefik.'

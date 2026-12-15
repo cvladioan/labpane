@@ -3,49 +3,68 @@ items:
   - id: p1
     type: mcq
     level: 4
-    shape: diagnose
+    shape: predict
     concept: readiness-gate
     read: Endpoints and EndpointSlices
     prompt: |
-      A Service `mailer` answers "connection refused". You read its Endpoints object:
+      During a rolling update of Deployment `mailer`, you dump one EndpointSlice of its Service:
       ```yaml
-      kind: Endpoints
-      metadata:
-        name: mailer
-      subsets:
-      - notReadyAddresses:
-        - ip: 10.244.1.52
-          targetRef: {kind: Pod, name: mailer-5c8b-x7n2d}
-        - ip: 10.244.2.31
-          targetRef: {kind: Pod, name: mailer-5c8b-t4h9k}
-        ports:
-        - port: 2525
+      endpoints:
+      - addresses: ["10.244.1.52"]
+        conditions: {ready: true, serving: true, terminating: false}
+        targetRef: {kind: Pod, name: mailer-7d4f-a1b2c}
+      - addresses: ["10.244.2.31"]
+        conditions: {ready: false, serving: true, terminating: true}
+        targetRef: {kind: Pod, name: mailer-5c8b-t4h9k}
       ```
-      What does this tell you?
+      How does kube-proxy treat the second endpoint for new connections?
     options:
-      - The selector is right, but both Pods fail their readiness check
-      - The selector matches nothing
-      - kube-proxy removed the Pods because of a port clash
-      - The Service must be switched to a headless Service
+      - It sends no new connections there; the Pod is on its way out
+      - It sends half of the new connections there, because it is serving
+      - It removes the Service until the Pod is gone
+      - It keeps using it until the Pod has been deleted
     answer: 0
     notes:
       - ''
-      - The Pods are listed, so the selector matched them.
-      - kube-proxy only reads endpoints; it does not edit them.
-      - Headless is about the virtual IP, not about readiness.
-    explain: Addresses under `notReadyAddresses` are selected Pods that are not Ready. Look at their probe and events.
+      - '`serving` only matters to clients that deliberately fall back to terminating endpoints; the normal path uses `ready`.'
+      - Other ready endpoints keep the Service alive.
+      - A terminating Pod is no longer ready, so it receives no new connections.
+    explain: 'New connections go only to endpoints with `ready: true`. A terminating Pod can finish its work but is taken out of normal rotation.'
 
   - id: p2
-    type: short
-    kind: kubectl
-    level: 3
-    shape: build
-    concept: expose-nodeport
-    read: Do it fast
-    prompt: In namespace `mon`, Deployment `metrics` exports on port 9100. Create a NodePort Service named `metrics-np` for it on port 9100 with one imperative command.
-    answer:
-      - kubectl expose deployment metrics --name=metrics-np --port=9100 --type=NodePort -n mon
-    explain: '`--name` replaces the default Service name, `--type=NodePort` allocates the node port.'
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: symptom-cause
+    read: Finding and testing a Service
+    prompt: |
+      Clients of Service `ticketing` in namespace `box` are refused. You gather:
+      ```
+      $ k -n box describe svc ticketing | grep -E 'Selector|Port|Endpoints'
+      Selector:          app=ticketing
+      Port:              <unset>  80/TCP
+      TargetPort:        80/TCP
+      Endpoints:         10.244.1.17:80,10.244.2.9:80
+      $ k -n box get pods -o wide
+      NAME                READY   STATUS    NODE         IP
+      ticketing-6b-4hq7z  1/1     Running   cka-worker   10.244.1.17
+      ticketing-6b-xr2lm  1/1     Running   cka-worker   10.244.2.9
+      $ k -n box exec client -- wget -qO- -T 3 http://ticketing
+      wget: can't connect to remote host (10.96.140.12): Connection refused
+      ```
+      The container image is the standard `httpd:2.4-alpine`, which listens on port 80. Which cause fits best?
+    options:
+      - The Service is fine; check what really listens in the Pods
+      - The selector matches nothing, so the labels differ
+      - The Pods are not Ready, so they are missing from the endpoints
+      - The Service has a wrong `nodePort`
+    answer: 0
+    notes:
+      - ''
+      - The Endpoints line lists both Pod IPs, so the selector matched.
+      - Both Pods show 1/1 Ready and they are listed.
+      - The Service is a ClusterIP Service here; there is no node port.
+    explain: Endpoints present means the selector and readiness are fine. Refused with a correct port points at what listens inside the Pod (here, check the container with `exec` and the probe path), not at the Service selector.
 
   - id: p3
     type: free
@@ -145,30 +164,24 @@ items:
       - Retest with `kubectl exec client -- wget -T 3` against the Service name.
 
   - id: p9
-    type: short
-    kind: number
+    type: mcq
     level: 3
-    shape: predict
-    concept: endpointslice
-    read: Endpoints and EndpointSlices
-    prompt: |
-      ```yaml
-      kind: Endpoints
-      metadata:
-        name: queue
-      subsets:
-      - addresses:
-        - ip: 10.244.1.8
-        notReadyAddresses:
-        - ip: 10.244.1.9
-        - ip: 10.244.2.4
-        ports:
-        - port: 5672
-      ```
-      How many Pods will kube-proxy send traffic to?
-    answer:
-      - '1'
-    explain: Only addresses under `addresses` are ready. The two under `notReadyAddresses` get no traffic.
+    shape: compare
+    concept: traffic-distribution
+    read: Readiness, affinity and traffic policies
+    prompt: Service `search` has the field `trafficDistribution` set to `PreferClose`, and all its endpoints in the client's zone are gone. What happens to a request from that client?
+    options:
+      - It is sent to endpoints in other zones
+      - It is dropped, like with `internalTrafficPolicy` set to `Local`
+      - It is refused until a local endpoint returns
+      - It is sent to the Service's `externalName`
+    answer: 0
+    notes:
+      - ''
+      - Only the `Local` traffic policies drop traffic when there is no local endpoint.
+      - '`PreferClose` is a preference with a fallback, not a requirement.'
+      - '`externalName` belongs to a different Service type.'
+    explain: '`trafficDistribution: PreferClose` prefers close endpoints but falls back to the others, so it never strands the client.'
 
   - id: p10
     type: short
@@ -178,10 +191,10 @@ items:
     concept: selector-mismatch
     read: Ports and selectors
     prompt: |
-      Service `web` in namespace `shop` selects `app=web`. Pod `web-3` carries `app=web-old`, and the other Pods are correct. Without touching the Service, correct the label on the Pod with one command.
+      Service `web` in namespace `shop` selects `app=web`. One of its Pods, `web-3`, misbehaves and must stop receiving traffic, but the Pod must stay alive for debugging. With one command, change its `app` label to `web-debug`.
     answer:
-      - kubectl label pod web-3 app=web --overwrite -n shop
-    explain: '`--overwrite` is required to change an existing label value. The Pod becomes an endpoint as soon as it is Ready.'
+      - kubectl label pod web-3 app=web-debug --overwrite -n shop
+    explain: 'A Pod that no longer matches the selector leaves the endpoints at once, and `--overwrite` is required to change an existing label value.'
 
   - id: p11
     type: mcq

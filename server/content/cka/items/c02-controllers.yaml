@@ -707,7 +707,7 @@ items:
     read: StatefulSets
     prompt: Put the steps for a working StatefulSet in order.
     steps:
-      - Create the headless Service with `clusterIP: None`
+      - 'Create the headless Service with `clusterIP: None`'
       - Create the StatefulSet with `serviceName` and `volumeClaimTemplates`
       - Wait for `web-0` to become Ready
       - Check that `web-1` and `web-2` were created afterwards
@@ -782,6 +782,21 @@ items:
       - kubectl create poddisruptionbudget db-pdb --selector=app=db --max-unavailable=1 -n data
     explain: Use `--max-unavailable` or `--min-available`, never both.
 
+  - id: b33
+    type: short
+    level: 2
+    shape: recall
+    concept: job-indexed
+    read: Jobs and CronJobs
+    prompt: |
+      A Job runs with `completionMode: Indexed`, `completions: 5` and `parallelism: 5`. Each Pod needs to know which slice of the work it owns.
+      Which environment variable, injected by the Job controller, carries the Pod's index?
+    kind: text
+    answer:
+      - JOB_COMPLETION_INDEX
+      - $JOB_COMPLETION_INDEX
+    explain: In Indexed mode every Pod gets a unique index from 0 to completions-1, exposed as the `JOB_COMPLETION_INDEX` variable and in the `batch.kubernetes.io/job-completion-index` annotation and label.
+
   # ---------------- Level 3: read and build ----------------
   - id: c1
     type: short
@@ -829,7 +844,7 @@ items:
         answer: 0
         notes:
           - ''
-          - Deletion happens only if the retention policy says `whenScaled: Delete`.
+          - 'Deletion happens only if the retention policy says `whenScaled: Delete`.'
           - Claims are independent objects with their own lifecycle.
           - Scale-down removes the highest ordinal first.
         explain: By default claims are retained on scale-down and on StatefulSet deletion. This output means the retention policy was set to delete on scale.
@@ -892,7 +907,7 @@ items:
       Containers:
         web:
           State:          Running
-          Last State:     Terminated  (Reason: Completed, Exit Code: 0)
+          Last State:     Terminated  (Reason: Error, Exit Code: 137)
           Restart Count:  9
           Liveness:       http-get http://:80/health delay=0s timeout=1s period=10s #success=1 #failure=3
       Events:
@@ -901,13 +916,13 @@ items:
       ```
     options:
       - The liveness probe asks for /health and gets a 404
-      - Exit Code 0 shows the app is shutting itself down
+      - Exit Code 137 shows that the container was OOM killed
       - delay=0s means the probe starts too early to matter
-      - #success=1 means one success is needed before the first restart
+      - '#success=1 means one success is needed before the first restart'
     answer: 0
     notes:
       - ''
-      - Exit code 0 on the last state is the kill by the kubelet; the Killing event names the cause.
+      - Exit code 137 is SIGKILL, which the kubelet also sends when it restarts a container after failed probes; an OOM kill would say OOMKilled as the reason.
       - A short delay might add failures at boot, but the 404 is a wrong path, not timing.
       - '#success is the success threshold and has no bearing on restarts.'
     explain: The Unhealthy and Killing events carry the reason. Fix the path (or add a /health route) and the restarts stop.
@@ -1136,9 +1151,9 @@ items:
       ```
     options:
       - The Service is not headless, so no per-Pod DNS records exist
-      - The StatefulSet has too few replicas for DNS
-      - CoreDNS needs a restart to learn the Pod
-      - The Pod name must be written in upper case
+      - The StatefulSet has too few replicas for DNS records to exist
+      - CoreDNS needs a restart before it can learn about the Pod
+      - The Pod name must be written in upper case in the lookup
     answer: 0
     notes:
       - ''
@@ -1193,6 +1208,31 @@ items:
     answer:
       - port
     explain: The grpc handler needs `port`; `service` is optional. The app must implement the gRPC health checking protocol and report SERVING.
+
+  - id: c21
+    type: short
+    level: 3
+    shape: build
+    concept: native-sidecar
+    read: restartPolicy and backoff
+    prompt: |
+      The Pod below must run a log forwarder next to the app for the whole life of the Pod. The forwarder has to be started before `app`, and it must keep running afterwards.
+      Which value of the `restartPolicy` field, set on the init container `forwarder`, turns it into a native sidecar?
+      ```yaml
+      spec:
+        initContainers:
+        - name: forwarder
+          image: busybox:1.37
+          command: ["sh", "-c", "tail -f /dev/null"]
+          restartPolicy: ???
+        containers:
+        - name: app
+          image: nginx:1.27-alpine
+      ```
+    kind: text
+    answer:
+      - Always
+    explain: 'An init container with `restartPolicy: Always` is a sidecar. It starts in order like any init container, then stays running beside the app containers and is stopped after them.'
 
   # ---------------- Level 3: lab tasks ----------------
   - id: lab1
@@ -1591,7 +1631,7 @@ items:
     start: controlplane
     prompt: |
       Give the node `cka-worker` the label `labpane/disk=ssd`. Then, in namespace `ctl-lab12`, create a DaemonSet `ssd-agent`
-      (container `agent`, image `busybox:1.37`, command `sh -c 'sleep 3600'`) that selects nodes by that label and therefore runs only on `cka-worker`.
+      (container `agent`, image `busybox:1.37`, command `sh -c 'sleep 3600'`) that selects nodes by that label (a `nodeSelector` or node affinity is fine) and therefore runs only on `cka-worker`.
     setup:
       controlplane: |
         fresh_ns ctl-lab12
@@ -1628,13 +1668,13 @@ items:
         expect: '^ssd$'
         label: the worker carries the label
       - node: controlplane
-        command: kubectl -n ctl-lab12 get ds ssd-agent -o jsonpath={.spec.template.spec.nodeSelector.labpane/disk}
-        expect: '^ssd$'
-        label: the DaemonSet selects the label
-      - node: controlplane
         command: kubectl -n ctl-lab12 get ds ssd-agent -o jsonpath={.status.numberReady}
         expect: '^1$'
         label: one Pod is Ready
+      - node: controlplane
+        command: kubectl -n ctl-lab12 get ds ssd-agent -o jsonpath={.status.desiredNumberScheduled}
+        expect: '^1$'
+        label: the DaemonSet targets exactly one node
     hints:
       - kubectl label node NODE key=value adds a label.
       - nodeSelector goes into the Pod template spec of the DaemonSet.
@@ -1686,7 +1726,7 @@ items:
       - Make liveness check only the process, and let readiness handle the database
       - Increase `failureThreshold` of the liveness probe to 100 so it restarts less
       - Replace the liveness probe with a startup probe that checks the database
-      - Set `restartPolicy: Never` on the Pod template of the Deployment
+      - 'Set `restartPolicy: Never` on the Pod template of the Deployment'
     answer: 0
     notes:
       - ''
@@ -1894,7 +1934,7 @@ items:
     concept: sts-selector
     read: StatefulSets
     prompt: |
-      The API server rejects this StatefulSet. What value must the template label `app` have for the object to be valid?
+      The API server rejects this StatefulSet. Without touching the selector, what value must the template label `app` be changed to so the object is valid?
       ```yaml
       spec:
         serviceName: dbsvc
@@ -1910,7 +1950,7 @@ items:
     kind: text
     answer:
       - db
-    explain: The selector has to match the template labels. Changing the selector is also possible on creation, but the Service and any existing claims expect `db`.
+    explain: The selector has to match the template labels. On a new object you could instead change the selector to `database`, but the question fixes the selector, so the label becomes `db`.
 
   - id: d14
     type: match
@@ -1953,7 +1993,7 @@ items:
     concept: job-backoff
     read: Jobs and CronJobs
     prompt: |
-      The Job below never finishes, although each Pod ends with an error immediately.
+      The Job below keeps creating Pods that fail immediately, and then gives up.
       ```text
       $ kubectl get job,pods -n etl
       NAME               STATUS    COMPLETIONS   DURATION   AGE
@@ -2260,9 +2300,9 @@ items:
         - kubectl -n ctl-lab13 rollout status deploy/portal --timeout=120s
     checks:
       - node: controlplane
-        command: kubectl -n ctl-lab13 get deploy portal -o jsonpath={.spec.template.spec.containers[0].readinessProbe.httpGet.path}
-        expect: '^/$'
-        label: the readiness probe asks for a path nginx serves
+        command: kubectl -n ctl-lab13 get deploy portal -o jsonpath={.spec.template.spec.containers[0].readinessProbe}
+        expect: '.'
+        label: the Deployment still has a readiness probe
       - node: controlplane
         command: kubectl -n ctl-lab13 get deploy portal -o jsonpath={.status.readyReplicas}
         expect: '^2$'

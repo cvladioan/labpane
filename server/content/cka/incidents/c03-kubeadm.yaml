@@ -1,93 +1,20 @@
 module: c03-kubeadm
 incidents:
-  - id: k-kubeadm-mirror-missing-namespace
-    title: Audit agent runs on the worker but nobody can see it
-    level: easy
-    minutes: 10
-    lab: cka-cluster
-    start: controlplane
-    ticket: |
-      The platform team placed a static Pod manifest for the `audit-agent` on the node `cka-worker` and the node owners confirm with `crictl ps` that its container is running.
-      Yet `kubectl get pods -A` never lists it, so dashboards and alerts that rely on the API cannot see the agent. Make the Pod appear in the API as `audit-agent-cka-worker` in the namespace `c03-agents` and be Running there.
-      Do not delete or move the manifest and do not change its contents.
-    setup:
-      worker: |
-        cat > /etc/kubernetes/manifests/c03-agent.yaml <<'EOF'
-        apiVersion: v1
-        kind: Pod
-        metadata:
-          name: audit-agent
-          namespace: c03-agents
-        spec:
-          containers:
-          - name: agent
-            image: busybox:1.37
-            command: ["sleep", "3600"]
-        EOF
-      controlplane: |
-        kubectl delete namespace c03-agents --ignore-not-found --wait=true
-    checks:
-      - node: controlplane
-        command: kubectl -n c03-agents get pod audit-agent-cka-worker -o jsonpath={.status.phase}
-        expect: '^Running$'
-        label: the mirror Pod audit-agent-cka-worker is Running
-      - node: controlplane
-        command: kubectl -n c03-agents get pod audit-agent-cka-worker -o jsonpath={.metadata.ownerReferences[0].kind}
-        expect: '^Node$'
-        label: it is the static Pod's mirror
-      - node: worker
-        command: ls /etc/kubernetes/manifests
-        expect: 'c03-agent\.yaml'
-        label: the manifest was kept in place
-    hints:
-      - The container runs, so the kubelet is fine. Something the API needs for the Pod is missing.
-      - The kubelet log on the worker has a line about failing to create a mirror Pod.
-      - The manifest names a namespace. Does it exist?
-    cause: The manifest puts the static Pod into the namespace `c03-agents`, which did not exist. The kubelet ran the container but could not create the mirror Pod in the API.
-    find: |
-      On the worker, `crictl ps` shows the container and `journalctl -u kubelet --no-pager | grep -i mirror` shows `Failed creating a mirror pod ... namespaces "c03-agents" not found`. Create the namespace with `kubectl create namespace c03-agents`. The kubelet retries on its next sync, usually within a minute.
-    solution:
-      controlplane:
-        - kubectl create namespace c03-agents
-        - |
-          wait_for 240 bash -c '[ "$(kubectl -n c03-agents get pod audit-agent-cka-worker -o jsonpath={.status.phase})" = Running ]'
-
-  - id: k-kubeadm-static-path-moved
-    title: Edge log shipper vanished after a kubelet tuning
+  - id: k-kubeadm-kubelet-clientca-path
+    title: Worker kubelet keeps dying after a hardening pass
     level: medium
     minutes: 15
     lab: cka-cluster
     start: worker
     ticket: |
-      Last night someone tuned the kubelet on `cka-worker`. Since then the static Pod `c03-edge-log` (manifest `c03-edge-log.yaml` in `/etc/kubernetes/manifests`, namespace `default`) is gone and the file is still there, untouched.
-      The node itself is Ready and ordinary Pods run on it. Bring the log shipper back as the Pod `c03-edge-log-cka-worker` without recreating it by hand with kubectl.
+      After a hardening pass on `cka-worker` the node went NotReady and has stayed that way. Containerd is running, the machine has plenty of resources, and nobody touched the network.
+      Bring the node back to Ready without reinstalling the kubelet and without resetting or rejoining the node. Do not change the CA files themselves.
     setup:
       worker: |
-        cat > /etc/kubernetes/manifests/c03-edge-log.yaml <<'EOF'
-        apiVersion: v1
-        kind: Pod
-        metadata:
-          name: c03-edge-log
-          namespace: default
-        spec:
-          containers:
-          - name: shipper
-            image: busybox:1.37
-            command: ["sleep", "3600"]
-        EOF
-        sed -i 's#^staticPodPath:.*#staticPodPath: /etc/kubernetes/static-pods#' /var/lib/kubelet/config.yaml
-        systemctl restart kubelet
-      controlplane: |
-        wait_for 120 kubectl wait --for=condition=Ready node/cka-worker --timeout=10s
+        sed -i 's#^\( *clientCAFile:\).*#\1 /etc/kubernetes/pki/ca-bundle.crt#' /var/lib/kubelet/config.yaml
+        grep -q 'ca-bundle.crt' /var/lib/kubelet/config.yaml
+        systemctl restart kubelet || true
     checks:
-      - node: controlplane
-        command: kubectl -n default get pod c03-edge-log-cka-worker -o jsonpath={.status.phase}
-        expect: '^Running$'
-        label: the mirror Pod c03-edge-log-cka-worker is Running
-      - node: controlplane
-        command: kubectl -n default get pod c03-edge-log-cka-worker -o jsonpath={.metadata.ownerReferences[0].kind}
-        expect: '^Node$'
-        label: it is a static Pod again
       - node: worker
         command: systemctl is-active kubelet
         expect: '^active$'
@@ -96,26 +23,93 @@ incidents:
         command: kubectl get node cka-worker -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'
         expect: '^True$'
         label: cka-worker is Ready
+      - node: worker
+        command: grep -c ca-bundle /var/lib/kubelet/config.yaml
+        expect: '^0$'
+        label: the kubelet no longer references the missing bundle file
+      - node: worker
+        command: ls /etc/kubernetes/pki
+        expect: '^ca\.crt$'
+        label: the CA directory was left alone
     hints:
-      - A kubelet only runs static Pods from the one directory it is configured with.
-      - Compare `staticPodPath` in `/var/lib/kubelet/config.yaml` with the place where the file is.
-      - Either point the config back to `/etc/kubernetes/manifests` or move the file, and the kubelet needs a restart if you change its config.
-    cause: The kubelet config on the worker was changed so that `staticPodPath` points to `/etc/kubernetes/static-pods`, a directory that does not exist. The kubelet restarted with that value and stopped watching `/etc/kubernetes/manifests`.
+      - Look at the kubelet service state and log on the worker before anything else.
+      - journalctl -u kubelet names a file it cannot load while starting.
+      - The file is referenced under authentication.x509 in /var/lib/kubelet/config.yaml. Point it at the real cluster CA and restart the kubelet.
+    cause: The `authentication.x509.clientCAFile` entry in /var/lib/kubelet/config.yaml points to a file that does not exist. The kubelet exits at startup because it cannot load its client CA, so the node stops reporting.
     find: |
-      `grep staticPodPath /var/lib/kubelet/config.yaml` shows the wrong directory and `ls` of it fails. Put the value back to `/etc/kubernetes/manifests` and run `systemctl restart kubelet`; the kubelet reads its config only at start. Moving the manifest into the configured directory would also work.
+      systemctl status kubelet shows a restart loop and journalctl -u kubelet --no-pager -n 20 contains an error about loading the client CA file with a path.
+      grep clientCAFile /var/lib/kubelet/config.yaml shows the path and ls confirms it is missing, while /etc/kubernetes/pki/ca.crt exists. Restore the path to /etc/kubernetes/pki/ca.crt and run systemctl restart kubelet.
     solution:
       worker:
-        - |
-          sed -i 's#^staticPodPath:.*#staticPodPath: /etc/kubernetes/manifests#' /var/lib/kubelet/config.yaml
+        - sed -i 's#^\( *clientCAFile:\).*#\1 /etc/kubernetes/pki/ca.crt#' /var/lib/kubelet/config.yaml
         - systemctl restart kubelet
       controlplane:
+        - kubectl wait --for=condition=Ready node/cka-worker --timeout=150s
+
+  - id: k-kubeadm-static-hostpath-missing
+    title: Spool collector sits in ContainerCreating on the worker
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      A static Pod `c03-spool` (manifest `c03-spool.yaml` on `cka-worker`) shows up as `c03-spool-cka-worker` in namespace `default` but never leaves `ContainerCreating`.
+      The node is Ready and other Pods start fine. Make the Pod Running. The manifest must stay in place and keep mounting the host path `/var/lib/c03-spool` into the container.
+    setup:
+      worker: |
+        rm -rf /var/lib/c03-spool
+        cat > /etc/kubernetes/manifests/c03-spool.yaml <<'EOF'
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: c03-spool
+          namespace: default
+        spec:
+          containers:
+          - name: spooler
+            image: busybox:1.37
+            command: ["sleep", "3600"]
+            volumeMounts:
+            - name: spool
+              mountPath: /spool
+          volumes:
+          - name: spool
+            hostPath:
+              path: /var/lib/c03-spool
+              type: Directory
+        EOF
+    checks:
+      - node: controlplane
+        command: kubectl -n default get pod c03-spool-cka-worker -o jsonpath={.status.phase}
+        expect: '^Running$'
+        label: the mirror Pod c03-spool-cka-worker is Running
+      - node: controlplane
+        command: kubectl -n default get pod c03-spool-cka-worker -o jsonpath={.spec.volumes[0].hostPath.path}
+        expect: '^/var/lib/c03-spool$'
+        label: it still mounts /var/lib/c03-spool
+      - node: worker
+        command: ls /etc/kubernetes/manifests
+        expect: 'c03-spool\.yaml'
+        label: the manifest was kept in place
+    hints:
+      - kubectl describe pod shows events for the mirror Pod; read the volume-related one.
+      - A hostPath volume can demand that the path already exists as a certain type.
+      - Either create the directory on the worker, or relax the `type` in the manifest. Creating the directory keeps the manifest untouched.
+    cause: 'The manifest uses a hostPath volume of `type: Directory`, which requires the directory to exist already. `/var/lib/c03-spool` is missing on the worker, so the kubelet cannot set up the volume and the container never starts.'
+    find: |
+      kubectl -n default describe pod c03-spool-cka-worker lists a FailedMount event saying the hostPath type check failed because the path is not a directory.
+      On the worker, ls /var/lib/c03-spool fails. Run mkdir -p /var/lib/c03-spool; the kubelet retries the mount with a backoff, so give it a short while.
+    solution:
+      worker:
+        - mkdir -p /var/lib/c03-spool
+      controlplane:
         - |
-          wait_for 180 bash -c '[ "$(kubectl -n default get pod c03-edge-log-cka-worker -o jsonpath={.status.phase})" = Running ]'
+          timeout 240 bash -c 'until [ "$(kubectl -n default get pod c03-spool-cka-worker -o jsonpath={.status.phase})" = Running ]; do sleep 3; done'
 
   - id: k-kubeadm-scheduler-kubeconfig-port
     title: Ledger replicas stay Pending although the scheduler Pod is up
-    level: hard
-    minutes: 30
+    level: medium
+    minutes: 20
     lab: cka-cluster
     start: controlplane
     ticket: |
@@ -126,7 +120,7 @@ incidents:
         fresh_ns c03-ledger
         sed -i 's#\(server: https://[^ ]*\):6443#\1:6444#' /etc/kubernetes/scheduler.conf
         mv /etc/kubernetes/manifests/kube-scheduler.yaml /root/kube-scheduler.yaml.held
-        wait_for 90 bash -c '[ -z "$(crictl ps --name kube-scheduler -q)" ]'
+        wait_for 45 bash -c '[ -z "$(crictl ps --name kube-scheduler -q)" ]'
         mv /root/kube-scheduler.yaml.held /etc/kubernetes/manifests/kube-scheduler.yaml
         kubectl -n c03-ledger create deployment ledger --image=nginx:1.27-alpine --replicas=2
         kubectl -n c03-ledger annotate deployment ledger labpane/ticket=t-7402
@@ -156,75 +150,7 @@ incidents:
           sed -i 's#\(server: https://[^ ]*\):6444#\1:6443#' /etc/kubernetes/scheduler.conf
         - mv /etc/kubernetes/manifests/kube-scheduler.yaml /root/kube-scheduler.yaml.held
         - |
-          wait_for 90 bash -c '[ -z "$(crictl ps --name kube-scheduler -q)" ]'
+          timeout 90 bash -c 'until [ -z "$(crictl ps --name kube-scheduler -q)" ]; do sleep 2; done'
         - mv /root/kube-scheduler.yaml.held /etc/kubernetes/manifests/kube-scheduler.yaml
         - |
-          wait_for 240 bash -c '[ "$(kubectl -n c03-ledger get deploy ledger -o jsonpath={.status.readyReplicas})" = 2 ]'
-
-  - id: k-kubeadm-manifest-bad-indent
-    title: Relay Pod never starts on the worker
-    level: medium
-    minutes: 15
-    lab: cka-cluster
-    start: worker
-    ticket: |
-      A new static Pod `c03-relay` was added to `cka-worker` by copying `c03-relay.yaml` into the kubelet's manifest directory. Twenty minutes later there is no container and no Pod `c03-relay-cka-worker` in `default`.
-      The kubelet is healthy and other static Pods behave. Make the relay run, keeping the Pod name, the image `busybox:1.37` and the label `app=c03-relay`.
-    setup:
-      worker: |
-        cat > /etc/kubernetes/manifests/c03-relay.yaml <<'EOF'
-        apiVersion: v1
-        kind: Pod
-        metadata:
-          name: c03-relay
-          namespace: default
-          labels:
-            app: c03-relay
-        spec:
-          restartPolicy: Always
-        containers:
-        - name: relay
-          image: busybox:1.37
-          command: ["sleep", "3600"]
-        EOF
-    checks:
-      - node: controlplane
-        command: kubectl -n default get pod c03-relay-cka-worker -o jsonpath={.status.phase}
-        expect: '^Running$'
-        label: the mirror Pod c03-relay-cka-worker is Running
-      - node: controlplane
-        command: kubectl -n default get pod c03-relay-cka-worker -o jsonpath={.spec.containers[0].image}
-        expect: '^busybox:1\.37$'
-        label: it runs busybox:1.37
-      - node: controlplane
-        command: kubectl -n default get pod c03-relay-cka-worker -o jsonpath={.metadata.labels.app}
-        expect: '^c03-relay$'
-        label: it has the label app=c03-relay
-    hints:
-      - No container exists, so the kubelet never accepted the file. Where does it report why?
-      - '`journalctl -u kubelet` names the file it could not process.'
-      - Read the YAML structure: which key is not nested where a Pod spec expects it?
-    cause: In the manifest, `containers:` sits at the top level instead of under `spec:`. The kubelet cannot validate such a Pod, so it skips the file and only logs a message.
-    find: |
-      `crictl ps -a` shows no container. `journalctl -u kubelet --no-pager -n 50` has an error about processing `/etc/kubernetes/manifests/c03-relay.yaml`. Indent the `containers:` block under `spec:`; the kubelet notices the changed file by itself.
-    solution:
-      worker:
-        - |
-          cat > /etc/kubernetes/manifests/c03-relay.yaml <<'EOF'
-          apiVersion: v1
-          kind: Pod
-          metadata:
-            name: c03-relay
-            namespace: default
-            labels:
-              app: c03-relay
-          spec:
-            restartPolicy: Always
-            containers:
-            - name: relay
-              image: busybox:1.37
-              command: ["sleep", "3600"]
-          EOF
-      controlplane:
-        - |
-          wait_for 180 bash -c '[ "$(kubectl -n default get pod c03-relay-cka-worker -o jsonpath={.status.phase})" = Running ]'
+          timeout 240 bash -c 'until [ "$(kubectl -n c03-ledger get deploy ledger -o jsonpath={.status.readyReplicas})" = 2 ]; do sleep 2; done'

@@ -1,0 +1,31 @@
+{
+ "id": "k-arch-apiserver-etcd-port",
+ "source": "incidents/c01-architecture.yaml k-arch-apiserver-etcd-port",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl get nodes -o jsonpath={.items[*].metadata.name}",
+   "expect": "cka-control-plane",
+   "label": "the API server answers requests again"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n arch-api get deploy billing-api -o jsonpath={.metadata.annotations.ticket}",
+   "expect": "^t-7710$",
+   "label": "the original Deployment is still there"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n arch-api get deploy billing-api -o jsonpath={.status.readyReplicas}",
+   "expect": "^2$",
+   "label": "both replicas of billing-api are ready"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "sed -i 's#127.0.0.1:2397#127.0.0.1:2379#' /etc/kubernetes/manifests/kube-apiserver.yaml",
+   "timeout 180 bash -c 'until kubectl --request-timeout=5s get --raw=/readyz >/dev/null 2>&1; do sleep 3; done'",
+   "k -n arch-api rollout status deploy/billing-api --timeout=120s"
+  ]
+ }
+}

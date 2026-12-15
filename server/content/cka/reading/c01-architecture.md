@@ -51,6 +51,23 @@ Read the failure position from the symptom. Pod absent: stop before step 4 (cont
 
 A **static Pod** is defined by a manifest file on a node, not through the API. The kubelet watches the directory named by `staticPodPath` in `/var/lib/kubelet/config.yaml` (kubeadm: `/etc/kubernetes/manifests`) and runs whatever it finds, restarting it if it dies. This is how kubeadm starts the control plane before any API server exists. The kubelet also creates a read-only **mirror Pod** in the API, named `<pod-name>-<node-name>`, so you can see it. `kubectl delete` on a mirror Pod does nothing lasting; edit or remove the file instead.
 
+To run your own static Pod, drop a manifest into that directory on the node. The file name is free; the Pod name gets the node name appended:
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: probe
+  namespace: default
+spec:
+  containers:
+  - name: probe
+    image: busybox:1.37
+    command: ["sleep", "3600"]
+```
+
+Check with `ls /etc/kubernetes/manifests` on the node and `k get pod -n default` (the mirror is `probe-<node>`). Delete the file to remove the Pod.
+
 Where kubeadm puts things:
 
 ```bash
@@ -77,7 +94,9 @@ k get nodes -o wide
 k -n kube-system get pods -o wide
 k -n kube-system get ds,deploy
 k get lease -A
-k get events -A --sort-by=.lastTimestamp
+k get events -A --sort-by=.metadata.creationTimestamp
+k events -n shop --for pod/web          # time-sorted, filtered to one object
+k events -n shop --types=Warning
 k get --raw='/readyz?verbose'
 ```
 

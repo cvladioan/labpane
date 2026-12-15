@@ -367,7 +367,7 @@ incidents:
     hints:
       - The route's ResolvedRefs reason says the reference is not permitted.
       - A grant exists in the right namespace. Read it carefully, field by field.
-      - '`from.namespace` has to name the namespace the route lives in.'
+      - '`from.namespace` has to name the namespace the route lives in. If the status stays False after the fix, touch the route (for example add an annotation) so the controller re-reads it.'
     cause: 'The ReferenceGrant in `gw-inc3-data` trusts HTTPRoutes from the old namespace `gw-inc3-site`, not from `gw-inc3-web` where the route lives now. So the cross-namespace reference is still not permitted.'
     find: |
       `kubectl -n gw-inc3-web describe httproute catalog` shows ResolvedRefs False (RefNotPermitted). `kubectl -n gw-inc3-data get referencegrant web-routes -o yaml` has `from[0].namespace: gw-inc3-site`. Patch it to `gw-inc3-web` (or create an additional grant) and wait for ResolvedRefs True.
@@ -474,7 +474,7 @@ incidents:
         label: api-v2 has a positive weight
       - node: controlplane
         command: kubectl -n gw-inc4 get httproute api -o jsonpath='{range .spec.rules[*].backendRefs[*]}{.weight}{" "}{end}'
-        expect: '^(80 20|4 1|8 2|16 4|40 10) ?$'
+        expect: '^(80 20|4 1|8 2|16 4|40 10|160 40|400 100|800 200) ?$'
         label: the split is four to one
       - node: controlplane
         command: kubectl -n gw-inc4 get httproute api -o jsonpath={.metadata.annotations.ticket}
@@ -495,15 +495,15 @@ incidents:
       controlplane:
         - kubectl -n gw-inc4 patch httproute api --type=json -p '[{"op":"replace","path":"/spec/rules/0/backendRefs/0/weight","value":80},{"op":"replace","path":"/spec/rules/0/backendRefs/1/weight","value":20}]'
 
-  - id: k-gw-two-gates
-    title: Booking service stays dark behind the shared Gateway
-    level: hard
-    minutes: 30
+  - id: k-gw-hostname-zone
+    title: Booking site refuses to attach to the shared Gateway
+    level: medium
+    minutes: 15
     lab: cka-cluster
     start: controlplane
     ticket: |
-      The booking team in namespace `gw-inc5-team` onboarded to the shared Gateway `shared` (namespace `gw-inc5-infra`) with HTTPRoute `booking` for `booking.inc5.test`. After a week of tickets nothing works: the page returns 404 and nobody can say which of the two teams made the mistake.
-      Bring `booking.inc5.test` up. The platform team's policy must stay: only namespaces labelled `gateway-access=granted` may attach routes, so do not open the listener to everybody. Do not recreate the Gateway or the route. A Pod `client` runs in `gw-inc5-team`.
+      The booking team in namespace `gw-inc5-team` published HTTPRoute `booking` on the shared Gateway `shared` (namespace `gw-inc5-infra`). Customers must reach the site as `booking.apps.inc5.test`, but that name answers 404 and the team says the route "does not show up on the Gateway at all". The Service and Deployment are healthy.
+      Make `booking.apps.inc5.test` serve the booking application. Do not recreate the Gateway or the route. A Pod `client` runs in `gw-inc5-team`.
     setup:
       controlplane: |
         fresh_ns gw-inc5-infra gw-inc5-team
@@ -563,7 +563,6 @@ incidents:
         }
         app gw-inc5-team booking
         client gw-inc5-team
-        k label namespace gw-inc5-team gateway-acces=granted --overwrite
         k -n gw-inc5-infra apply -f - <<'EOF2'
         apiVersion: gateway.networking.k8s.io/v1
         kind: Gateway
@@ -577,12 +576,10 @@ incidents:
           - name: web
             protocol: HTTP
             port: 8000
+            hostname: "*.apps.inc5.test"
             allowedRoutes:
               namespaces:
-                from: Selector
-                selector:
-                  matchLabels:
-                    gateway-access: granted
+                from: All
         EOF2
         kubectl -n gw-inc5-infra wait --for=condition=Programmed gateway/shared --timeout=60s
         k -n gw-inc5-team apply -f - <<'EOF2'
@@ -599,7 +596,7 @@ incidents:
           hostnames: [booking.inc5.test]
           rules:
           - backendRefs:
-            - name: booking-api
+            - name: booking
               port: 80
         EOF2
     checks:
@@ -612,27 +609,25 @@ incidents:
         expect: '^True$'
         label: the backend resolves
       - node: controlplane
-        command: kubectl -n gw-inc5-infra get gateway shared -o jsonpath='{.spec.listeners[0].allowedRoutes.namespaces.from} {.metadata.annotations.ticket}'
-        expect: '^Selector t-5505$'
-        label: the listener still uses a selector and is the original Gateway
+        command: kubectl -n gw-inc5-infra get gateway shared -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-5505$'
+        label: the original Gateway is still in place
       - node: controlplane
         command: kubectl -n gw-inc5-team get httproute booking -o jsonpath={.metadata.annotations.ticket}
         expect: '^t-5506$'
         label: the original route was edited, not recreated
       - node: controlplane
-        command: 'kubectl -n gw-inc5-team exec client -- wget -qO- -T 3 --header "Host: booking.inc5.test" http://traefik.traefik.svc/'
+        command: 'kubectl -n gw-inc5-team exec client -- wget -qO- -T 3 --header "Host: booking.apps.inc5.test" http://traefik.traefik.svc/'
         expect: '^booking uri=/'
-        label: booking.inc5.test answers
+        label: booking.apps.inc5.test answers
     hints:
-      - There are two independent faults; fix one and read the status again.
-      - One is on the Namespace object, one in the route's backendRef. Compare each with what the other side expects.
-      - 'The label key must be exactly `gateway-access`; the Service in the namespace is called `booking`.'
-    cause: 'The namespace label has a typo in its key (`gateway-acces`), so the listener''s selector does not match and the route is not allowed to attach (NotAllowedByListeners). Once attached, the route references Service `booking-api`, which does not exist (the Service is `booking`), so ResolvedRefs is False.'
+      - Read the Accepted condition of the route under status.parents and note its reason.
+      - Compare the hostname on the Gateway listener with the hostname in the route.
+      - A route hostname must overlap the listener hostname; the listener covers `*.apps.inc5.test`.
+    cause: 'The listener only serves names under `*.apps.inc5.test`, but the route claims `booking.inc5.test`. The two hostnames do not intersect, so the route is not Accepted (NoMatchingListenerHostname) and the Gateway never serves it.'
     find: |
-      `kubectl -n gw-inc5-team describe httproute booking` shows Accepted False (NotAllowedByListeners). `kubectl -n gw-inc5-infra get gateway shared -o yaml` shows the selector; `kubectl get ns gw-inc5-team --show-labels` shows `gateway-acces=granted`. Label the namespace correctly. The next status read then shows ResolvedRefs False BackendNotFound; `kubectl -n gw-inc5-team get svc` lists `booking`. Patch the backendRef name.
+      `kubectl -n gw-inc5-team describe httproute booking` shows Accepted False with reason NoMatchingListenerHostname. `kubectl -n gw-inc5-infra get gateway shared -o yaml` shows `hostname: "*.apps.inc5.test"`. Change the route hostnames to `booking.apps.inc5.test` (loosening the listener hostname would also work, but the route is the owner's side to fix).
     solution:
       controlplane:
-        - kubectl label namespace gw-inc5-team gateway-access=granted --overwrite
-        - kubectl label namespace gw-inc5-team gateway-acces-
-        - kubectl -n gw-inc5-team patch httproute booking --type=json -p '[{"op":"replace","path":"/spec/rules/0/backendRefs/0/name","value":"booking"}]'
-        - "wait_for 60 kubectl -n gw-inc5-team exec client -- wget -qO- -T 3 --header 'Host: booking.inc5.test' http://traefik.traefik.svc/"
+        - kubectl -n gw-inc5-team patch httproute booking --type=json -p '[{"op":"replace","path":"/spec/hostnames","value":["booking.apps.inc5.test"]}]'
+        - "wait_for 60 kubectl -n gw-inc5-team exec client -- wget -qO- -T 3 --header 'Host: booking.apps.inc5.test' http://traefik.traefik.svc/"

@@ -110,15 +110,17 @@ items:
   - id: p6
     type: short
     level: 3
-    shape: build
-    concept: registry-email
+    shape: diagnose
+    concept: pull-secret-field
     read: Creating Secrets
     prompt: |
-      In namespace `ci`, create a docker-registry Secret `gh-pull` for server `ghcr.example.io`, user `puller`, password `tok-81` and email `ops@example.io`. One imperative command.
-    kind: kubectl
+      A Pod in namespace `ci` sits in `ImagePullBackOff`. The event says the registry answered `401 Unauthorized`. A docker-registry Secret
+      `gh-pull` with correct credentials exists in `ci`, but nothing references it. Which field of the Pod spec must list it? Field name only.
+    kind: text
     answer:
-      - kubectl create secret docker-registry gh-pull --docker-server=ghcr.example.io --docker-username=puller --docker-password=tok-81 --docker-email=ops@example.io -n ci
-    explain: The email flag is optional but accepted; all four values go into the generated `.dockerconfigjson`.
+      - imagePullSecrets
+      - spec.imagePullSecrets
+    explain: The kubelet only uses registry credentials that the Pod (or its ServiceAccount) names under `imagePullSecrets`.
 
   - id: p7
     type: mcq
@@ -159,20 +161,15 @@ items:
     type: short
     level: 3
     shape: predict
-    concept: from-file-count
-    read: Creating Secrets
+    concept: binary-data
+    read: Creating ConfigMaps
     prompt: |
-      The directory `./certs` holds four regular files. You run:
-
-      ```bash
-      kubectl create secret generic bundle --from-file=./certs --from-literal=pin=1
-      ```
-
-      How many keys does the Secret contain?
-    kind: number
+      You run `kubectl create configmap brand --from-file=/srv/logo.png`, where `logo.png` is a binary image. In which top-level field of the
+      resulting ConfigMap does the image end up? Field name only.
+    kind: text
     answer:
-      - '5'
-    explain: One key per file in the directory plus the literal makes 5.
+      - binaryData
+    explain: Text goes under `data`; content that is not valid UTF-8 is stored base64-encoded under `binaryData`, still keyed by the file name.
 
   - id: p10
     type: short
@@ -181,12 +178,12 @@ items:
     concept: octal-mode
     read: Using them as files
     prompt: |
-      A volume in `kubectl get pod -o yaml` output shows `defaultMode: 420`. Written in octal, which permissions do the mounted files have?
+      A Pod's volume shows `defaultMode: 256` in `kubectl get pod -o yaml` output. Written in octal, which permissions do the mounted files have?
     kind: number
     answer:
-      - '0644'
-      - '644'
-    explain: YAML and JSON show the mode in decimal; 420 decimal equals 0644 octal, the default. In a manifest you write octal with a leading 0 (0400).
+      - '0400'
+      - '400'
+    explain: The API shows the mode in decimal. 256 decimal is 0400 octal, readable by the owner only. In a manifest you would write `0400`.
 
   - id: p11
     type: free
@@ -203,14 +200,25 @@ items:
       - Keep ConfigMaps for small settings and config files only
 
   - id: p12
-    type: short
-    level: 3
-    shape: build
-    concept: delete-old-version
-    read: When the source changes
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: delete-referenced
+    read: Missing references
     prompt: |
-      Deployment `api` in namespace `prod` now uses `api-cfg-v2` and runs fine. Delete the old ConfigMap `api-cfg-v1` from that namespace. One command.
-    kind: kubectl
-    answer:
-      - kubectl delete configmap api-cfg-v1 -n prod
-    explain: The old version stays around until nothing references it; deleting it last keeps rollback possible during the migration.
+      Someone deleted ConfigMap `api-env` by mistake on Monday. The five Pods of Deployment `api`, which read it through `envFrom`, kept
+      running without a problem. On Friday one Pod crashes and its replacement sits in `CreateContainerConfigError`.
+
+      Why did only the new Pod fail?
+    options:
+      - Env vars are resolved each time a container starts, and running containers keep the values they started with
+      - The ConfigMap was restored automatically on Monday and deleted again on Friday
+      - Pods only read a ConfigMap when the Deployment is created, so replacements read a cached copy that expired
+      - Running Pods hold a lock on the ConfigMap, which Kubernetes released when the Pod crashed
+    answer: 0
+    notes:
+      - ''
+      - Nothing recreates a deleted ConfigMap; the reference simply resolves to nothing.
+      - There is no cache of the data; the kubelet looks the object up at every container start.
+      - Kubernetes has no such lock; deleting a referenced object is allowed.
+    explain: A deleted ConfigMap harms nobody until a container starts again, then the missing reference blocks it. Recreate the ConfigMap and the kubelet retries.

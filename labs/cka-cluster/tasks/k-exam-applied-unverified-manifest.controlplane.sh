@@ -21,7 +21,7 @@ spec:
     spec:
       containers:
       - name: httpd
-        image: httpd:2.4-alpne
+        image: httpd:2.4-alpine
         ports:
         - containerPort: 80
 ---
@@ -38,5 +38,6 @@ spec:
     targetPort: 8080
 YAML
 k apply -f /root/exam-app/app.yaml
+wait_rollout exam-app deploy/ledger-web
 k -n exam-app run exam-client --image=busybox:1.37 -- sleep 3600
 wait_pod exam-app exam-client

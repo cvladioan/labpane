@@ -341,7 +341,7 @@ incidents:
         addressType: IPv4
         ports:
         - protocol: TCP
-          port: 8080
+          port: 80
         endpoints:
         - addresses:
           - $IP
@@ -362,12 +362,108 @@ incidents:
     hints:
       - The Service has no selector, so the only endpoints are the ones in the hand-written slice. Does `kubectl -n svcinc-billing get endpointslices -l kubernetes.io/service-name=ledger-db` show it?
       - Read the labels of the slice carefully; the name of the Service is the value of one of them.
-      - After the slice is linked, check its port against the port nginx listens on.
-    cause: Two faults in the slice. Its `kubernetes.io/service-name` label says `ledgerdb`, so it is not linked to `ledger-db`; and its port is 8080 while the database (nginx) listens on 80.
+      - The value of `kubernetes.io/service-name` must equal the Service name character for character. Compare it with `kubectl -n svcinc-billing get svc`.
+    cause: The hand-written EndpointSlice carries the label `kubernetes.io/service-name=ledgerdb` instead of `ledger-db`, so it is not linked to the Service and the Service has no endpoints.
     find: |
-      `kubectl -n svcinc-billing describe svc ledger-db` shows no endpoints. `kubectl -n svcinc-billing get endpointslices --show-labels` shows the slice `ledger-db-1` with the wrong label value. Fix the label with `kubectl label endpointslice ledger-db-1 kubernetes.io/service-name=ledger-db --overwrite`; the connection is then refused until the slice port is changed from 8080 to 80.
+      `kubectl -n svcinc-billing describe svc ledger-db` shows no endpoints. `kubectl -n svcinc-billing get endpointslices --show-labels` shows the slice `ledger-db-1` with the wrong label value. Fix the label with `kubectl label endpointslice ledger-db-1 kubernetes.io/service-name=ledger-db --overwrite`, then retest from `client`.
     solution:
       controlplane:
         - k -n svcinc-billing label endpointslice ledger-db-1 kubernetes.io/service-name=ledger-db --overwrite
-        - k -n svcinc-billing patch endpointslice ledger-db-1 --type=json -p '[{"op":"replace","path":"/ports/0/port","value":80}]'
         - wait_for 60 k -n svcinc-billing exec client -- wget -qO- -T 3 http://ledger-db:5432
+
+  - id: k-svc-selector-too-broad
+    title: Portal sometimes shows the wrong website
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Users of the portal in namespace `svcinc-portal` report that about half of the page loads from `http://portal` show a plain "It works!" page instead of the portal. The Deployments `portal` and `docs` are both healthy, and nobody changed them. Last week the Service `portal` was rewritten by someone who wanted to "make it more generic".
+      Make `http://portal` always reach the portal Pods only. Do not delete either Deployment.
+    setup:
+      controlplane: |
+        fresh_ns svcinc-portal
+        k apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: portal
+          namespace: svcinc-portal
+          annotations:
+            ticket: t-6120
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: portal
+          template:
+            metadata:
+              labels:
+                app: portal
+                tier: web
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: docs
+          namespace: svcinc-portal
+          annotations:
+            ticket: t-6121
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: docs
+          template:
+            metadata:
+              labels:
+                app: docs
+                tier: web
+            spec:
+              containers:
+              - name: httpd
+                image: httpd:2.4-alpine
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: portal
+          namespace: svcinc-portal
+        spec:
+          selector:
+            tier: web
+          ports:
+          - port: 80
+        YAML
+        k -n svcinc-portal run client --image=busybox:1.37 --command -- sleep 3600
+        wait_rollout svcinc-portal deploy/portal
+        wait_rollout svcinc-portal deploy/docs
+        wait_pod svcinc-portal client
+    checks:
+      - node: controlplane
+        command: kubectl -n svcinc-portal get endpointslices -l kubernetes.io/service-name=portal -o jsonpath={.items[*].endpoints[*].targetRef.name}
+        expect: '^portal-[a-z0-9]+-[a-z0-9]+ portal-[a-z0-9]+-[a-z0-9]+$'
+        label: only the two portal Pods are endpoints
+      - node: controlplane
+        command: kubectl -n svcinc-portal exec client -- wget -qO- -T 3 http://portal
+        expect: 'Welcome to nginx'
+        label: http://portal serves the nginx page
+      - node: controlplane
+        command: kubectl -n svcinc-portal get deploy portal docs -o jsonpath={.items[*].metadata.annotations.ticket}
+        expect: '^t-6121 t-6120$|^t-6120 t-6121$'
+        label: both original Deployments are still there
+    hints:
+      - Look at which Pods are behind the Service, not only whether it has endpoints. `kubectl -n svcinc-portal get endpointslices` and `get pods -o wide` help.
+      - Compare the Service selector with the labels of both Deployments' Pods (`get pods --show-labels`).
+      - The selector `tier=web` matches Pods of both Deployments. A selector must contain a label that only the intended Pods carry.
+    cause: The Service selector was reduced to `tier=web`, a label shared by the portal Pods and the docs Pods, so the Service load-balances across both applications.
+    find: |
+      `kubectl -n svcinc-portal describe svc portal` lists four endpoints, and `kubectl -n svcinc-portal get pods --show-labels` shows that `docs` Pods also carry `tier=web`. Set the selector to `app=portal` (add `tier=web` as well if you like) with `kubectl set selector`, then repeat the request from `client`.
+    solution:
+      controlplane:
+        - k -n svcinc-portal set selector service portal app=portal,tier=web
+        - wait_for 60 k -n svcinc-portal exec client -- wget -qO- -T 3 http://portal

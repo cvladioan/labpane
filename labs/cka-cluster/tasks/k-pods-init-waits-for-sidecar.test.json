@@ -1,0 +1,31 @@
+{
+ "id": "k-pods-init-waits-for-sidecar",
+ "source": "incidents/c01-pods.yaml k-pods-init-waits-for-sidecar",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n pods-report get pod report -o jsonpath='{.status.containerStatuses[?(@.name==\"app\")].state.running.startedAt}'",
+   "expect": "^\\d{4}-",
+   "label": "the app container is running"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n pods-report exec report -c app -- wget -qO- http://localhost",
+   "expect": "Welcome to nginx",
+   "label": "the cache answers inside the Pod"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n pods-report get pod report -o jsonpath='{.status.initContainerStatuses[?(@.name==\"wait-cache\")].state.terminated.exitCode}'",
+   "expect": "^0$",
+   "label": "wait-cache finished successfully"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n pods-report delete pod report --force --grace-period=0",
+   "k apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: report\n  namespace: pods-report\nspec:\n  initContainers:\n  - name: cache\n    image: nginx:1.27-alpine\n    restartPolicy: Always\n  - name: wait-cache\n    image: busybox:1.37\n    command: [\"sh\", \"-c\", \"until wget -q -O /dev/null http://localhost:80; do sleep 2; done\"]\n  containers:\n  - name: app\n    image: busybox:1.37\n    command: [\"sleep\", \"3600\"]\nEOF\n",
+   "k -n pods-report wait --for=condition=Ready pod/report --timeout=120s"
+  ]
+ }
+}

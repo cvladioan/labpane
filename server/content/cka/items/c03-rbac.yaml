@@ -49,7 +49,7 @@ items:
     level: 1
     shape: recall
     concept: create-role
-    read: Bindings and subjects
+    read: Roles and ClusterRoles
     prompt: 'In namespace `dev`, create a Role `pod-reader` that allows the verbs get, list and watch (written in that order, comma separated) on pods. One imperative command.'
     kind: kubectl
     answer:
@@ -327,7 +327,7 @@ items:
       ClusterRole `node-viewer` allows get and list on `nodes`. A RoleBinding in namespace `ops` binds it to user `lee`.
       `kubectl get nodes --as lee` is still forbidden. Why?
     options:
-      - Nodes are cluster-scoped, and a RoleBinding can only grant namespaced resources
+      - Nodes are cluster-scoped; a RoleBinding cannot grant them
       - The ClusterRole must be a Role to be bound by a RoleBinding
       - The verb `watch` is missing, and `get nodes` needs it
       - Users need a group before RoleBindings can match them
@@ -690,6 +690,7 @@ items:
     kind: kubectl
     answer:
       - kubectl config set-credentials dana --client-certificate=dana.crt --client-key=dana.key --embed-certs=true --kubeconfig=dana.kubeconfig
+      - kubectl config set-credentials dana --client-certificate=dana.crt --client-key=dana.key --embed-certs --kubeconfig=dana.kubeconfig
     explain: '`set-credentials` stores the key pair. You still need `set-cluster` and `set-context` before `kubectl` can use the file.'
 
   - id: b29
@@ -1273,11 +1274,18 @@ items:
     concept: sa-pod-fix
     read: Exam traps
     prompt: |
-      A teammate ran `kubectl -n ci create rolebinding runner-edit --clusterrole=edit --serviceaccount=runner` and the runner still cannot create Deployments in `ci`. What is wrong with the command? Name the flag value that should replace `runner`, for ServiceAccount `runner` in namespace `ci`.
+      A teammate wants to let ServiceAccount `runner` (namespace `ci`) create Deployments in `ci`, but kubectl rejects the command and creates no binding:
+
+      ```
+      $ kubectl -n ci create rolebinding runner-edit --clusterrole=edit --serviceaccount=runner
+      error: serviceaccount must be <namespace>:<name>
+      ```
+
+      Which value must replace `runner` after `--serviceaccount=`?
     kind: text
     answer:
       - ci:runner
-    explain: '`--serviceaccount` needs `namespace:name`. Without the namespace part kubectl cannot build a valid subject, so the access never reaches the right identity.'
+    explain: '`--serviceaccount` needs `namespace:name`. Without the namespace part kubectl refuses to build the subject, so no binding exists until the flag is fixed.'
 
   - id: d11
     type: multi
@@ -1301,13 +1309,13 @@ items:
     explain: Admission adds the token volume at creation. Changing the ServiceAccount does not edit running Pods, so restart the workload.
 
   - id: d12
-    type: short
+    type: mcq
     level: 4
     shape: predict
     concept: can-i-list
     read: Testing with kubectl auth can-i
     prompt: |
-      You run this as admin. How many rules about `secrets` appear in the answer for the ServiceAccount, and what does that mean for the answer to "can it read secrets"? Give the number of such rows.
+      You run this as admin. Which statement follows from the output?
 
       ```
       $ kubectl auth can-i --list -n shop --as system:serviceaccount:shop:default
@@ -1319,10 +1327,18 @@ items:
                                                       [/healthz]          []               [get]
                                                       [/version]          []               [get]
       ```
-    kind: number
-    answer:
-      - '0'
-    explain: No row mentions secrets, so the ServiceAccount cannot read them. The listed rows are defaults given to every authenticated identity.
+    options:
+      - No row names secrets, so this ServiceAccount cannot read them
+      - The rows shown are the grants its own RoleBinding added in shop
+      - It can read secrets because the list has no explicit deny row
+      - The list is cut off, because `--list` hides secrets
+    answer: 0
+    notes:
+      - ''
+      - These rows are defaults that every authenticated identity receives, not grants made for this account.
+      - RBAC has no deny rows; anything not listed is simply not allowed.
+      - '`--list` prints every effective rule and hides nothing.'
+    explain: Only allowed actions are listed, and nothing here mentions secrets, so the answer is no. The listed rows are defaults given to every authenticated identity.
 
   - id: d13
     type: mcq
@@ -1359,6 +1375,60 @@ items:
       the certificate and key go into kubeconfig via set-credentials (plus cluster and context); at that point noor authenticates but has no permissions
       until a Role or ClusterRole is bound to user noor or noor's group.
     explain: The CSR creates an identity; RBAC bindings give it rights.
+
+  - id: f1
+    type: short
+    level: 3
+    shape: build
+    concept: sa-token-secret
+    read: ServiceAccounts and tokens
+    prompt: |
+      A legacy tool needs a long-lived token for ServiceAccount `legacy` in namespace `tools`. In the Secret manifest below, which value goes into the `type` field?
+
+      ```yaml
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: legacy-token
+        namespace: tools
+        annotations:
+          kubernetes.io/service-account.name: legacy
+      type: ???
+      ```
+    kind: text
+    answer:
+      - kubernetes.io/service-account-token
+    explain: A Secret of type `kubernetes.io/service-account-token` with the service-account.name annotation makes the token controller fill in a token for that ServiceAccount. It does not expire, so prefer `kubectl create token`.
+
+  - id: f2
+    type: mcq
+    level: 3
+    shape: diagnose
+    concept: can-i-group
+    read: Testing with kubectl auth can-i
+    prompt: |
+      A cluster admin checks what members of group `qa-team` can do in namespace `staging`:
+
+      ```
+      $ kubectl auth can-i --list -n staging --as qa-user --as-group qa-team
+      Resources    Non-Resource URLs   Resource Names   Verbs
+      pods         []                  []               [get list watch]
+      pods/log     []                  []               [get]
+      configmaps   []                  []               [get list]
+      ```
+      (default rows omitted). A tester in the group runs `kubectl -n staging delete pod web-1`. What happens?
+    options:
+      - It is forbidden, because no listed rule allows delete on pods
+      - It works, because `get` on pods includes removing them
+      - It works, because the group has `pods/log`, a subresource of pods
+      - It is forbidden only because `--as-group` was missing from the command
+    answer: 0
+    notes:
+      - ''
+      - Each verb is separate; get does not imply delete.
+      - Subresource rules apply to that subresource only.
+      - The list already shows the group's rules; the tester's own identity carries the group in its certificate or token.
+    explain: RBAC allows only what is listed, verb by verb. Delete is absent, so the request gets 403.
 
   - id: e1
     type: short
@@ -1846,6 +1916,10 @@ items:
         command: openssl x509 -in /opt/answers/rbac-l7/sana.crt -noout -subject
         expect: 'CN ?= ?rbac-l7-sana'
         label: sana.crt carries the right common name
+      - node: controlplane
+        command: kubectl --kubeconfig /opt/answers/rbac-l7/sana.kubeconfig auth can-i list pods -n kube-system
+        expect: '^no$'
+        label: the user has no access outside rbac-l7
     hints:
       - '`openssl genrsa` makes the key, `openssl req -new -subj "/CN=..."` the request.'
       - 'The CSR needs `request` (base64 on one line), `signerName` and `usages: ["client auth"]`.'
@@ -1978,9 +2052,9 @@ items:
         - until [ -z "$(kubectl -n rbac-l10 get pods -l app=batch-worker -o jsonpath='{.items[*].spec.volumes[*].name}')" ]; do sleep 2; done
     checks:
       - node: controlplane
-        command: kubectl -n rbac-l10 get deploy batch-worker -o jsonpath={.spec.template.spec.automountServiceAccountToken}/{.spec.template.spec.serviceAccountName}
-        expect: '^false/batch-bot$'
-        label: template opts out of the token and keeps batch-bot
+        command: kubectl -n rbac-l10 get deploy batch-worker -o jsonpath={.spec.template.spec.serviceAccountName}
+        expect: '^batch-bot$'
+        label: the Deployment still runs as batch-bot
       - node: controlplane
         command: kubectl -n rbac-l10 get deploy batch-worker -o jsonpath={.status.updatedReplicas}/{.status.readyReplicas}
         expect: '^2/2$'

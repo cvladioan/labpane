@@ -99,6 +99,10 @@ ports:
 
 An `ipBlock` stands alone in its item; it cannot share an item with a selector.
 
+Three practical caveats come with this. First, traffic from a Pod's own node (such as kubelet probes) is allowed by most network plugins whatever the policy says, so a default-deny does not break health checks. Second, `ipBlock` is unreliable for Pod addresses: they change, and a plugin may match a Pod's IP before or after Service translation differently, so use selectors for anything inside the cluster. Third, a named port such as `port: web` is resolved against each selected Pod's container port names, so it only works when the Pods really declare that name.
+
+One policy may also carry both an `ingress` and an `egress` section. Write `policyTypes: [Ingress, Egress]` and give each direction its own rules; the two halves are independent, like two separate policies in one object.
+
 ### Default deny and DNS
 
 The standard starting point for a locked-down namespace is a policy that selects every Pod and allows nothing.

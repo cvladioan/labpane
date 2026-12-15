@@ -88,7 +88,7 @@ items:
     read: Why configuration lives outside the image
     prompt: A Pod in namespace `blue` references a ConfigMap that only exists in namespace `green`. What happens?
     options:
-      - It fails: Pods can only use ConfigMaps from their own namespace
+      - 'It fails: Pods can only use ConfigMaps from their own namespace'
       - The kubelet finds it in `green` through the cluster-wide ConfigMap cache
       - It works, because ConfigMaps are cluster-scoped
       - It works only when the ConfigMap name is prefixed with `green/`
@@ -667,7 +667,7 @@ items:
       - Mount the ConfigMap as a volume without `subPath`
       - Inject the keys with `envFrom` into the container
       - Mount a single key with `subPath` on a file path
-      - Set `immutable: true` for faster updates
+      - 'Set `immutable: true` for faster updates'
     answer: 0
     notes:
       - ''
@@ -1098,7 +1098,7 @@ items:
 
       ```text
       drwxr-xr-x    2 root     root     4096 Dec 15 10:00 ..2026_12_15_10_00_00.482913
-      lrwxrwxrwx    1 root     root       31 Dec 15 10:00 ..data -> ..2026_12_15_10_00_00.482913
+      lrwxrwxrwx    1 root     root       28 Dec 15 10:00 ..data -> ..2026_12_15_10_00_00.482913
       lrwxrwxrwx    1 root     root       11 Dec 15 10:00 mode -> ..data/mode
       ```
 
@@ -1155,7 +1155,7 @@ items:
       - The API server rejects the change
       - The value changes but running Pods keep the old one
       - The ConfigMap is deleted and recreated automatically
-      - The change is accepted only if `immutable: false` is in the file too
+      - 'The change is accepted only if `immutable: false` is in the file too'
     answer: 0
     notes:
       - ''
@@ -1293,7 +1293,7 @@ items:
       What is the correct reading, and the correct fix?
     options:
       - The Secret is in `staging`, a Pod only sees its own namespace; create `queue-auth` in `batch`
-      - The Pod must set `namespace: staging` inside its `secretKeyRef`
+      - 'The Pod must set `namespace: staging` inside its `secretKeyRef`'
       - The Secret type is wrong and has to be changed to a cross-namespace type
       - The scheduler placed the Pod on a node that cannot see `staging`
     answer: 0
@@ -1533,7 +1533,7 @@ items:
     answer: 0
     notes:
       - ''
-      - That is the behaviour without `optional: true`.
+      - 'That is the behaviour without `optional: true`.'
       - That status belongs to env references, not volumes.
       - The API server does not check whether referenced objects exist.
     explain: An optional volume with a missing source mounts empty. If the ConfigMap is created later, the kubelet fills the directory.
@@ -1571,6 +1571,56 @@ items:
         answer:
           - pay-secrets
         explain: 'Only `pay-secrets` is listed with `Optional: true`; the others would give `CreateContainerConfigError` when missing.'
+
+  - id: c25
+    type: short
+    level: 3
+    shape: build
+    concept: set-env-from
+    read: Using them as environment variables
+    prompt: |
+      In namespace `web`, make Deployment `api` import every key of ConfigMap `app-cfg` as an environment variable, each name starting with `APP_`.
+      Use one imperative command and no manifest.
+    kind: kubectl
+    answer:
+      - kubectl set env deployment/api --from=configmap/app-cfg --prefix=APP_ -n web
+      - kubectl set env deployment/api --from=cm/app-cfg --prefix=APP_ -n web
+      - kubectl set env deployment api --from=configmap/app-cfg --prefix=APP_ -n web
+      - kubectl set env deployment api --from=cm/app-cfg --prefix=APP_ -n web
+    explain: '`kubectl set env --from=configmap/NAME` adds an `envFrom` entry to the Pod template, `--prefix` fills its `prefix`, and the template change rolls the Pods.'
+
+  - id: d14
+    type: mcq
+    level: 3
+    shape: predict
+    concept: sa-pull-secret
+    read: Creating Secrets
+    prompt: |
+      In namespace `ci`, the docker-registry Secret `regcred` exists and ServiceAccount `builder` was patched like this.
+
+      ```yaml
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata:
+        name: builder
+        namespace: ci
+      imagePullSecrets:
+      - name: regcred
+      ```
+
+      A new Pod in `ci` sets `serviceAccountName: builder` and has no `imagePullSecrets` of its own. Does it use `regcred` to pull its image?
+    options:
+      - Yes, a Pod gets the `imagePullSecrets` of its ServiceAccount
+      - No, each Pod must list `imagePullSecrets` itself
+      - Only if the Pod also mounts `regcred` as a volume
+      - Only for Pods created before the ServiceAccount was patched
+    answer: 0
+    notes:
+      - ''
+      - That works too, but it is not required when the ServiceAccount carries the Secret.
+      - Pull credentials are used by the kubelet, not by the container; no mount is needed.
+      - The ServiceAccount is read when the Pod is created, so new Pods get it.
+    explain: The ServiceAccount's `imagePullSecrets` are copied into every new Pod that uses it, which saves repeating them in each Pod spec.
 
   # ---------------- Lab tasks ----------------
   - id: lab1
@@ -1919,7 +1969,7 @@ items:
     hints:
       - Environment variables are read when a container starts.
       - Editing a ConfigMap does not change the Deployment's Pod template.
-      - '`kubectl rollout restart` replaces the Pods.'
+      - '`kubectl rollout restart` replaces the Pods. Wait for `kubectl rollout status` to finish before you check the value.'
     explain: Env vars never update in a running container, and a ConfigMap edit does not roll the Deployment. A restart creates Pods that read the current value.
 
   - id: lab8
@@ -2307,3 +2357,45 @@ items:
       - '`--from-file` accepts a directory and makes one key per file.'
       - 'Generate the Deployment YAML with `kubectl create deployment web ... --dry-run=client -o yaml -- sleep 3600`.'
     explain: A directory source gives one key per file named after it, which a plain volume mount turns back into files.
+
+  - id: lab15
+    type: lab
+    level: 3
+    shape: build
+    concept: set-env-from
+    read: Using them as environment variables
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `cfg-setenv`, Deployment `reports` runs with no configuration. ConfigMap `rep-cfg` and Secret `rep-sec` exist.
+      Without writing a manifest, make every key of `rep-cfg` appear in the container as an environment variable starting with `REP_`,
+      and every key of `rep-sec` appear under its own name. Wait for the rollout to finish.
+    setup:
+      controlplane: |
+        fresh_ns cfg-setenv
+        k -n cfg-setenv create configmap rep-cfg --from-literal=LOG_LEVEL=debug --from-literal=REGION=eu
+        k -n cfg-setenv create secret generic rep-sec --from-literal=TOKEN=t0k-9137
+        k -n cfg-setenv create deployment reports --image=busybox:1.37 --replicas=1 -- sleep 3600
+        wait_rollout cfg-setenv deploy/reports
+    solution:
+      controlplane:
+        - k -n cfg-setenv set env deployment/reports --from=configmap/rep-cfg --prefix=REP_
+        - k -n cfg-setenv set env deployment/reports --from=secret/rep-sec
+        - k -n cfg-setenv rollout status deploy/reports --timeout=120s
+    checks:
+      - node: controlplane
+        command: kubectl -n cfg-setenv rollout status deploy/reports --timeout=60s
+        expect: 'successfully rolled out'
+        label: the rollout has finished
+      - node: controlplane
+        command: kubectl -n cfg-setenv exec deploy/reports -- printenv
+        expect: '^REP_LOG_LEVEL=debug$'
+        label: the ConfigMap keys arrive with the REP_ prefix
+      - node: controlplane
+        command: kubectl -n cfg-setenv exec deploy/reports -- printenv
+        expect: '^TOKEN=t0k-9137$'
+        label: the Secret key arrives as TOKEN
+    hints:
+      - '`kubectl set env` has a `--from` flag that takes `configmap/NAME` or `secret/NAME`.'
+      - '`--prefix` applies to the keys of the resource given with `--from`.'
+    explain: '`kubectl set env --from` adds `envFrom` entries to the Pod template, the quickest way to wire a whole ConfigMap or Secret on the exam.'

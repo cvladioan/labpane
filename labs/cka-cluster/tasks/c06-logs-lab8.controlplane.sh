@@ -14,8 +14,8 @@ spec:
     args:
     - |
       echo "tick 1"
-      echo "warning code=1207"
-      echo "fault code=8841" >&2
+      echo "note code=1207"
+      echo "note code=8841" >&2
       echo "tick 2"
       sleep 3600
 EOF

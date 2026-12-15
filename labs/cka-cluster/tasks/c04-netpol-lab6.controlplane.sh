@@ -1,5 +1,4 @@
 # items/c04-netpol.yaml lab6
-k label ns kube-system name- >/dev/null 2>&1 || true
 fresh_ns np-dns
 k -n np-dns run web --image=nginx:1.27-alpine --port=80 -l app=web
 k -n np-dns expose pod web --port=80

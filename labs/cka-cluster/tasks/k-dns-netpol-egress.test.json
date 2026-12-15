@@ -1,0 +1,38 @@
+{
+ "id": "k-dns-netpol-egress",
+ "source": "incidents/c04-coredns.yaml k-dns-netpol-egress",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n dns-inc-pol get networkpolicy lockdown -o jsonpath={.metadata.annotations.ticket}",
+   "expect": "^t-8107$",
+   "label": "the original lockdown policy is kept"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n dns-inc-pol exec deploy/client -- wget -qO- -T 3 http://api",
+   "expect": "It works",
+   "label": "client reaches api by name"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n dns-inc-pol exec deploy/client -- wget -qO- -T 3 http://vault",
+   "expect": "It works",
+   "absent": true,
+   "label": "client still cannot reach vault"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n dns-inc-pol get networkpolicy -o jsonpath='{.items[*].spec.egress[*].to[*].ipBlock.cidr}'",
+   "expect": "0\\.0\\.0\\.0/0",
+   "absent": true,
+   "label": "no allow-all CIDR was added"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n dns-inc-pol apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: lockdown\n  annotations:\n    ticket: t-8107\nspec:\n  podSelector: {}\n  policyTypes:\n  - Egress\n  egress:\n  - to:\n    - podSelector:\n        matchLabels:\n          app: api\n    ports:\n    - protocol: TCP\n      port: 80\n  - to:\n    - namespaceSelector:\n        matchLabels:\n          kubernetes.io/metadata.name: kube-system\n      podSelector:\n        matchLabels:\n          k8s-app: kube-dns\n    ports:\n    - protocol: UDP\n      port: 53\n    - protocol: TCP\n      port: 53\nEOF\n",
+   "wait_for 60 kubectl -n dns-inc-pol exec deploy/client -- wget -qO- -T 3 http://api"
+  ]
+ }
+}

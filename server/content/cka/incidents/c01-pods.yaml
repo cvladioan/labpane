@@ -1,242 +1,272 @@
 module: c01-pods
 incidents:
-  - id: k-pods-busybox-exits
-    title: Ledger Pod restarts every few seconds
+  - id: k-pods-service-missing-pod
+    title: One catalog Pod never receives traffic
     level: easy
     minutes: 10
     lab: cka-cluster
     start: controlplane
     ticket: |
-      The Pod `ledger` in namespace `pods-ledger` is supposed to stay up as a placeholder for the finance team's debugging
-      sessions. It shows a growing restart count and has been flapping since it was created. The image `busybox:1.37` pulls fine.
-      Get `ledger` to a stable `Running` state with no restarts, still on the `busybox:1.37` image.
+      In namespace `pods-catalog` three Pods (`catalog-a`, `catalog-b`, `catalog-c`) back the Service `catalog`, and all three show Running. The load tests show that only two of them ever answer, and the Service lists only two addresses. Nobody changed the Service.
+      Make all three Pods receive traffic through the Service. Do not recreate the Pods or the Service.
     setup:
       controlplane: |
-        fresh_ns pods-ledger
-        k -n pods-ledger run ledger --image=busybox:1.37
-        for i in $(seq 40); do
-          n=$(kubectl -n pods-ledger get pod ledger -o jsonpath='{.status.containerStatuses[0].restartCount}' 2>/dev/null || true)
-          [ "${n:-0}" -ge 1 ] && break
-          sleep 2
+        fresh_ns pods-catalog
+        for n in a b c; do
+          k -n pods-catalog run catalog-$n --image=nginx:1.27-alpine --labels=app=catalog
+          k -n pods-catalog annotate pod catalog-$n ticket=t-8842-$n
         done
+        k -n pods-catalog expose pod catalog-a --port=80 --name=catalog --selector=app=catalog
+        for n in a b c; do wait_pod pods-catalog catalog-$n; done
+        k -n pods-catalog label pod catalog-c app-
+        k -n pods-catalog label pod catalog-c aap=catalog
     checks:
       - node: controlplane
-        command: kubectl -n pods-ledger get pod ledger -o jsonpath={.status.containerStatuses[0].state.running.startedAt}
-        expect: '^\d{4}-'
-        label: the container is running now
+        command: kubectl -n pods-catalog get endpointslices -l kubernetes.io/service-name=catalog -o jsonpath='{.items[*].endpoints[*].targetRef.name}'
+        expect: 'catalog-c'
+        label: catalog-c is behind the Service
       - node: controlplane
-        command: kubectl -n pods-ledger get pod ledger -o jsonpath={.status.containerStatuses[0].restartCount}
-        expect: '^0$'
-        label: the container has not restarted since the fix
+        command: kubectl -n pods-catalog get endpointslices -l kubernetes.io/service-name=catalog -o jsonpath='{.items[*].endpoints[*].addresses[*]}'
+        expect: '^\S+ \S+ \S+$'
+        label: the Service has three endpoints
       - node: controlplane
-        command: kubectl -n pods-ledger get pod ledger -o jsonpath={.spec.containers[0].image}
-        expect: '^busybox:1\.37$'
-        label: the image is still busybox:1.37
+        command: kubectl -n pods-catalog get pod catalog-c -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-8842-c$'
+        label: the original catalog-c Pod is still there
     hints:
-      - Look at the restart count and the state of the container with `kubectl describe pod ledger`.
-      - The container exits with code 0. Think about what busybox runs when you give it nothing to run.
-      - The command of a Pod cannot be changed in place. Recreate it with a command that does not end, such as `sleep 3600`.
-    cause: 'busybox has no long-running default process; its `sh` exits at once with no terminal, and the default `restartPolicy: Always` restarts it forever, which ends in CrashLoopBackOff.'
+      - Compare the labels of the three Pods with `kubectl get pods --show-labels`, and the Service selector with `kubectl get svc catalog -o wide`.
+      - A Service sends traffic only to Pods whose labels match its whole selector.
+      - One Pod carries a misspelled label key. Set the correct label on it with `kubectl label`; no recreation is needed.
+    cause: Pod `catalog-c` carries the label key `aap` instead of `app`, so the Service selector `app=catalog` does not match it and it never becomes an endpoint.
     find: |
-      kubectl get pod ledger shows restarts and a Completed/CrashLoopBackOff status. kubectl describe pod ledger shows Terminated with Exit Code 0, so nothing crashed; the container just has no work. kubectl get pod ledger -o yaml has no command. Delete the Pod and run it again with `-- sleep 3600`.
+      kubectl -n pods-catalog get pods --show-labels shows aap=catalog on catalog-c. kubectl -n pods-catalog get svc catalog -o jsonpath='{.spec.selector}' shows app=catalog. kubectl get endpointslices -l kubernetes.io/service-name=catalog lists two addresses. Labels are editable in place: kubectl -n pods-catalog label pod catalog-c app=catalog (and aap- to tidy up).
     solution:
       controlplane:
-        - k -n pods-ledger delete pod ledger --force --grace-period=0
-        - k -n pods-ledger run ledger --image=busybox:1.37 -- sleep 3600
-        - k -n pods-ledger wait --for=condition=Ready pod/ledger --timeout=90s
+        - k -n pods-catalog label pod catalog-c app=catalog
+        - k -n pods-catalog label pod catalog-c aap-
 
-  - id: k-pods-command-replaces-entrypoint
-    title: Metrics echo Pod never starts
+  - id: k-pods-shipper-wrong-volume
+    title: The log shipper sees an empty directory
     level: medium
     minutes: 15
     lab: cka-cluster
     start: controlplane
     ticket: |
-      A teammate wrote a Pod `exporter` in namespace `pods-metrics` for a small test HTTP server (the image is
-      `registry.k8s.io/e2e-test-images/agnhost:2.53`, subcommand `netexec`, listening on port 8080). The Pod has been failing since it was
-      created and the team says "the image must be broken". The image is fine. Make the Pod run the server on port 8080 and stay
-      running.
+      Pod `weblog` in namespace `pods-weblog` has two containers. `app` writes a line `tick` to `/out/app.log` every two seconds, and `shipper` is supposed to follow that file. Both containers are Running and Ready, yet the shipper's log stays empty and the file never shows up in it.
+      Make the shipper follow the file written by `app`. Keep both container names, their images and the paths `/out` (app) and `/in` (shipper).
     setup:
       controlplane: |
-        fresh_ns pods-metrics
+        fresh_ns pods-weblog
         k apply -f - <<'EOF'
         apiVersion: v1
         kind: Pod
         metadata:
-          name: exporter
-          namespace: pods-metrics
+          name: weblog
+          namespace: pods-weblog
         spec:
+          volumes:
+          - name: shared
+            emptyDir: {}
+          - name: scratch
+            emptyDir: {}
           containers:
-          - name: server
-            image: registry.k8s.io/e2e-test-images/agnhost:2.53
-            command: ["netexec", "--http-port=8080"]
+          - name: app
+            image: busybox:1.37
+            command: ["sh", "-c", "while true; do echo tick >> /out/app.log; sleep 2; done"]
+            volumeMounts:
+            - name: shared
+              mountPath: /out
+          - name: shipper
+            image: busybox:1.37
+            command: ["sh", "-c", "touch /in/ready; tail -F /in/app.log"]
+            volumeMounts:
+            - name: scratch
+              mountPath: /in
         EOF
-        sleep 10
+        wait_pod pods-weblog weblog
     checks:
       - node: controlplane
-        command: kubectl -n pods-metrics get pod exporter -o jsonpath={.status.containerStatuses[0].ready}
-        expect: '^true$'
-        label: the server container is ready
+        command: kubectl -n pods-weblog logs weblog -c shipper
+        expect: 'tick'
+        label: the shipper prints the lines written by app
       - node: controlplane
-        command: kubectl -n pods-metrics get pod exporter -o jsonpath={.status.containerStatuses[0].restartCount}
-        expect: '^0$'
-        label: the container is not restarting
+        command: kubectl -n pods-weblog get pod weblog -o jsonpath='{.spec.containers[*].name}'
+        expect: '^app shipper$'
+        label: both containers keep their names
       - node: controlplane
-        command: kubectl -n pods-metrics get pod exporter -o jsonpath={.spec.containers[0].image}
-        expect: '^registry\.k8s\.io/e2e-test-images/agnhost:2\.53$'
-        label: the image is unchanged
+        command: kubectl -n pods-weblog get pod weblog -o jsonpath='{.status.containerStatuses[*].ready}'
+        expect: '^true true$'
+        label: both containers are ready
     hints:
-      - '`kubectl describe pod exporter` shows the reason the container could not start and the executable it tried to run.'
-      - The error names `netexec` as the program. Who is supposed to be the program?
-      - '`command` replaces the image ENTRYPOINT. Move the subcommand and flag to `args` (or put `/agnhost` first in `command`) and recreate the Pod.'
-    cause: The manifest put the subcommand and flags under `command`, which replaced the image's ENTRYPOINT (`/agnhost`). The runtime then tried to execute a program called `netexec`, which does not exist.
+      - Both containers are healthy, so look at what each one mounts. `kubectl get pod weblog -o yaml` shows the volumes and the mounts.
+      - Two emptyDir volumes exist. Mounting works by volume name, and the paths inside the containers are independent of it.
+      - The shipper mounts `scratch` where it should mount `shared`. Pod volume mounts cannot be edited in place, so recreate the Pod.
+    cause: The shipper container mounts the emptyDir volume `scratch` at `/in`, while app writes into the volume `shared`. Containers share data only when they mount the same volume, so the shipper never sees app.log.
     find: |
-      kubectl describe pod exporter shows the last state with `exec: "netexec": executable file not found in $PATH`. kubectl get pod exporter -o yaml shows `command: [netexec, ...]` and no `args`. Pod commands are immutable, so delete and recreate with `args: ["netexec", "--http-port=8080"]`.
+      kubectl -n pods-weblog exec weblog -c shipper -- ls /in shows only its own file, while kubectl exec weblog -c app -- cat /out/app.log shows the ticks. kubectl get pod weblog -o yaml shows different volume names under volumeMounts. Recreate the Pod with the shipper mounting `shared`.
     solution:
       controlplane:
-        - k -n pods-metrics delete pod exporter --force --grace-period=0
+        - k -n pods-weblog delete pod weblog --force --grace-period=0
         - |
           k apply -f - <<'EOF'
           apiVersion: v1
           kind: Pod
           metadata:
-            name: exporter
-            namespace: pods-metrics
+            name: weblog
+            namespace: pods-weblog
           spec:
+            volumes:
+            - name: shared
+              emptyDir: {}
             containers:
-            - name: server
-              image: registry.k8s.io/e2e-test-images/agnhost:2.53
-              args: ["netexec", "--http-port=8080"]
+            - name: app
+              image: busybox:1.37
+              command: ["sh", "-c", "while true; do echo tick >> /out/app.log; sleep 2; done"]
+              volumeMounts:
+              - name: shared
+                mountPath: /out
+            - name: shipper
+              image: busybox:1.37
+              command: ["sh", "-c", "touch /in/ready; tail -F /in/app.log"]
+              volumeMounts:
+              - name: shared
+                mountPath: /in
           EOF
-        - k -n pods-metrics wait --for=condition=Ready pod/exporter --timeout=90s
+        - k -n pods-weblog wait --for=condition=Ready pod/weblog --timeout=90s
+        - sleep 6
 
-  - id: k-pods-orphaned-replica
-    title: Orders has a Pod nobody controls
+  - id: k-pods-env-not-string
+    title: Gateway release is rejected by the API
     level: easy
     minutes: 10
     lab: cka-cluster
     start: controlplane
     ticket: |
-      In namespace `pods-orders` the Deployment `orders` is set to 2 replicas and reports 2/2 ready, but a colleague counted
-      three `orders` Pods and says one of them does not behave like the others (it keeps old behaviour and does not show
-      up in `kubectl get pods -l app=orders`). Leave exactly the two Pods that belong to the Deployment. Do not delete the
-      Deployment.
+      The release step `kubectl apply -f /root/pods-gateway.yaml` for namespace `pods-gateway` fails with a decoding error and the Pod `gateway` does not exist. The file was edited by hand yesterday.
+      Make the apply work so that Pod `gateway` is Running, and its container logs the single line `port=8080 verbose=true`. Keep the Pod name and image.
     setup:
       controlplane: |
-        fresh_ns pods-orders
-        k -n pods-orders create deployment orders --image=nginx:1.27-alpine --replicas=2
-        k -n pods-orders annotate deployment orders ticket=t-8842
-        wait_rollout pods-orders deploy/orders
-        pod=$(kubectl -n pods-orders get pods -o jsonpath='{.items[0].metadata.name}')
-        k -n pods-orders label pod "$pod" app-
-        for i in $(seq 30); do
-          [ "$(kubectl -n pods-orders get pods --no-headers | wc -l)" -ge 3 ] && break
-          sleep 2
-        done
-        wait_rollout pods-orders deploy/orders
+        fresh_ns pods-gateway
+        cat > /root/pods-gateway.yaml <<'EOF'
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: gateway
+          namespace: pods-gateway
+        spec:
+          containers:
+          - name: gateway
+            image: busybox:1.37
+            env:
+            - name: PORT
+              value: 8080
+            - name: VERBOSE
+              value: true
+            command: ["sh", "-c", "echo port=$PORT verbose=$VERBOSE; sleep 3600"]
+        EOF
+        k apply -f /root/pods-gateway.yaml || true
     checks:
       - node: controlplane
-        command: kubectl -n pods-orders get pods -o custom-columns=APP:.metadata.labels.app --no-headers
-        expect: '<none>'
-        absent: true
-        label: no Pod without the app label remains
+        command: kubectl -n pods-gateway get pod gateway -o jsonpath={.status.phase}
+        expect: '^Running$'
+        label: the Pod is Running
       - node: controlplane
-        command: kubectl -n pods-orders get pods -l app=orders -o jsonpath='{.items[*].status.phase}'
-        expect: '^Running Running$'
-        label: exactly two orders Pods are running
+        command: kubectl -n pods-gateway logs gateway
+        expect: '^port=8080 verbose=true$'
+        label: the container logs the expected line
       - node: controlplane
-        command: kubectl -n pods-orders get deploy orders -o jsonpath={.metadata.annotations.ticket}
-        expect: '^t-8842$'
-        label: the original Deployment is untouched
+        command: kubectl -n pods-gateway get pod gateway -o jsonpath={.spec.containers[0].image}
+        expect: '^busybox:1\.37$'
+        label: the image is unchanged
     hints:
-      - Compare the labels of all Pods with `kubectl get pods --show-labels`.
-      - Deployments and ReplicaSets own only the Pods that match their selector.
-      - One Pod has lost the `app` label. Delete that Pod (or give the label back and let the controller trim the extra one).
-    cause: Someone removed the `app` label from one orders Pod, probably to isolate it. The ReplicaSet no longer matched it, released it and started a replacement, leaving the orphan running outside any controller.
+      - Read the first line of the apply error; it names the field and the type it expected.
+      - Env values in a manifest must be strings. YAML reads 8080 and true as a number and a boolean.
+      - Quote both values in the file, then apply it again.
+    cause: The env values `8080` and `true` are unquoted, so YAML turns them into a number and a boolean. The API requires strings and rejects the manifest before anything is created.
     find: |
-      kubectl get pods --show-labels reveals one orders Pod without `app=orders`. kubectl get pod NAME -o jsonpath='{.metadata.ownerReferences}' is empty for it. Delete the orphan with kubectl delete pod NAME.
+      kubectl apply -f /root/pods-gateway.yaml prints "cannot unmarshal number into Go struct field EnvVar.value of type string" (and a similar line for the boolean). Put quotes around both values and apply again.
     solution:
       controlplane:
         - |
-          orphan=$(kubectl -n pods-orders get pods -o custom-columns=N:.metadata.name,A:.metadata.labels.app --no-headers | awk '$2=="<none>"{print $1}')
-          kubectl -n pods-orders delete pod $orphan
-        - k -n pods-orders rollout status deploy/orders --timeout=90s
+          sed -i -e 's/value: 8080$/value: "8080"/' -e 's/value: true$/value: "true"/' /root/pods-gateway.yaml
+        - k apply -f /root/pods-gateway.yaml
+        - k -n pods-gateway wait --for=condition=Ready pod/gateway --timeout=90s
 
-  - id: k-pods-init-never-ends
-    title: Ingest Pod never leaves Init
+  - id: k-pods-init-waits-for-sidecar
+    title: Report Pod waits forever for its cache
     level: medium
-    minutes: 15
+    minutes: 20
     lab: cka-cluster
     start: controlplane
     ticket: |
-      Pod `ingest` in namespace `pods-ingest` has shown `Init:0/1` for over an hour and its web container has never started. The
-      team says the `shipper` container is healthy and busy shipping logs. The shipper must keep running for the whole life of
-      the Pod, next to the web container, and the web container (`nginx:1.27-alpine`) must run too. Get the Pod fully
-      `Running`.
+      Pod `report` in namespace `pods-report` shows `Init:0/1` for an hour. Its init container `wait-cache` polls `http://localhost:80` until a cache answers, and the cache (an nginx container named `cache` in the same Pod) is running only on paper: it never starts either.
+      The `app` container must start once the cache answers, so keep `wait-cache` as an init container that finishes successfully. Get `report` fully started: `app` running, and `wget -qO- http://localhost` inside `app` must return the nginx page.
     setup:
       controlplane: |
-        fresh_ns pods-ingest
+        fresh_ns pods-report
         k apply -f - <<'EOF'
         apiVersion: v1
         kind: Pod
         metadata:
-          name: ingest
-          namespace: pods-ingest
+          name: report
+          namespace: pods-report
         spec:
           initContainers:
-          - name: shipper
+          - name: wait-cache
             image: busybox:1.37
-            command: ["sh", "-c", "while true; do echo shipping; sleep 5; done"]
+            command: ["sh", "-c", "until wget -q -O /dev/null http://localhost:80; do sleep 2; done"]
           containers:
-          - name: web
+          - name: app
+            image: busybox:1.37
+            command: ["sleep", "3600"]
+          - name: cache
             image: nginx:1.27-alpine
         EOF
         sleep 8
     checks:
       - node: controlplane
-        command: kubectl -n pods-ingest get pod ingest -o jsonpath={.status.phase}
-        expect: '^Running$'
-        label: the Pod is Running
-      - node: controlplane
-        command: kubectl -n pods-ingest get pod ingest -o jsonpath={.status.containerStatuses[0].state.running.startedAt}
+        command: kubectl -n pods-report get pod report -o jsonpath='{.status.containerStatuses[?(@.name=="app")].state.running.startedAt}'
         expect: '^\d{4}-'
-        label: the web container is running
+        label: the app container is running
       - node: controlplane
-        command: kubectl -n pods-ingest get pod ingest -o jsonpath={.status.initContainerStatuses[0].state.running.startedAt}
-        expect: '^\d{4}-'
-        label: the shipper is still running beside it
+        command: kubectl -n pods-report exec report -c app -- wget -qO- http://localhost
+        expect: 'Welcome to nginx'
+        label: the cache answers inside the Pod
       - node: controlplane
-        command: kubectl -n pods-ingest get pod ingest -o jsonpath={.spec.initContainers[0].name}
-        expect: '^shipper$'
-        label: the shipper keeps its name
+        command: kubectl -n pods-report get pod report -o jsonpath='{.status.initContainerStatuses[?(@.name=="wait-cache")].state.terminated.exitCode}'
+        expect: '^0$'
+        label: wait-cache finished successfully
     hints:
-      - '`kubectl describe pod ingest` shows the shipper running; the Pod is waiting for it.'
-      - A regular init container has to exit before the app starts.
-      - Since Kubernetes 1.33 an init container with `restartPolicy` set can run beside the app. Recreate the Pod with it.
-    cause: 'The `shipper` is a regular init container that loops forever, so the kubelet waits for it to finish before starting `web`. It needed `restartPolicy: Always` to be a native sidecar.'
+      - '`kubectl describe pod report` shows the init container Running and `app` and `cache` Waiting. Who has to start first?'
+      - Regular containers start only after all init containers finished, so nothing can answer on port 80 while the waiter loops.
+      - "Move the cache into `initContainers`, before `wait-cache`, and give it `restartPolicy: Always` so it keeps running as a native sidecar. Recreate the Pod."
+    cause: The cache that wait-cache is waiting for is a regular container, and regular containers start only after every init container has finished. The waiter and the cache wait for each other. The cache must be a native sidecar, an init container with restartPolicy Always listed before the waiter.
     find: |
-      kubectl get pod ingest shows Init:0/1. kubectl describe pod ingest shows the init container in state Running and the web container Waiting (PodInitializing). The init container never exits. Delete the Pod and recreate it with `restartPolicy: Always` on the shipper.
+      kubectl get pod report shows Init:0/1. kubectl logs report -c wait-cache prints nothing and kubectl describe shows cache in PodInitializing. The dependency is circular. Delete the Pod and recreate it with cache under initContainers with restartPolicy Always, before wait-cache.
     solution:
       controlplane:
-        - k -n pods-ingest delete pod ingest --force --grace-period=0
+        - k -n pods-report delete pod report --force --grace-period=0
         - |
           k apply -f - <<'EOF'
           apiVersion: v1
           kind: Pod
           metadata:
-            name: ingest
-            namespace: pods-ingest
+            name: report
+            namespace: pods-report
           spec:
             initContainers:
-            - name: shipper
-              image: busybox:1.37
-              restartPolicy: Always
-              command: ["sh", "-c", "while true; do echo shipping; sleep 5; done"]
-            containers:
-            - name: web
+            - name: cache
               image: nginx:1.27-alpine
+              restartPolicy: Always
+            - name: wait-cache
+              image: busybox:1.37
+              command: ["sh", "-c", "until wget -q -O /dev/null http://localhost:80; do sleep 2; done"]
+            containers:
+            - name: app
+              image: busybox:1.37
+              command: ["sleep", "3600"]
           EOF
-        - k -n pods-ingest wait --for=condition=Ready pod/ingest --timeout=90s
+        - k -n pods-report wait --for=condition=Ready pod/report --timeout=120s
 
   - id: k-pods-etl-two-faults
     title: ETL Pod fails twice in a row

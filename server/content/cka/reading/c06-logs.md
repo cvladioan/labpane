@@ -82,7 +82,15 @@ crictl logs --tail=30 <container-id>
 crictl logs -f <container-id>
 ```
 
-If a control plane static Pod will not start, `crictl ps -a` shows the exited container and `crictl logs` its last words. Daemon logs, such as those of the kubelet and containerd, are in the journal (`journalctl -u kubelet`).
+If a control plane static Pod will not start, `crictl ps -a` shows the exited container and `crictl logs` its last words. Daemon logs, such as those of the kubelet and containerd, are in the journal:
+
+```bash
+journalctl -u kubelet -n 50 --no-pager
+journalctl -u kubelet --since "10 min ago" --no-pager
+journalctl -u containerd -p err --no-pager
+```
+
+`-n` limits the lines, `--since` the time window and `-p err` the severity. Run these on the node, as root.
 
 **Rotation.** The kubelet rotates container logs. The settings are `containerLogMaxSize` (default `10Mi`) and `containerLogMaxFiles` (default `5`) in the kubelet configuration, normally `/var/lib/kubelet/config.yaml`. After rotation `kubectl logs` returns only the newest file, so older lines exist only as rotated files on the node.
 

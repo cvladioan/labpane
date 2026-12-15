@@ -18,6 +18,18 @@ Helm 3 has no server component. It stores each revision as a Secret of type `hel
 
 A **repository** is an HTTP index of charts. `helm repo add NAME URL` registers one, `helm repo update` refreshes the local index and `helm search repo KEYWORD` (add `--versions` for all versions) searches it. Charts then have names like `bitnami/nginx`. In the labs there is no internet, so you install from a local directory or `.tgz` path instead: the commands are identical.
 
+A typical exam task starts from a repository, so know this sequence:
+
+```bash
+helm repo add shop https://charts.example.com/stable
+helm search repo shop/webapp --versions       # pick a CHART VERSION (not the APP VERSION)
+helm show chart shop/webapp --version 1.1.0   # metadata, dependencies
+helm install blog shop/webapp --version 1.1.0 -n web
+helm pull shop/webapp --version 1.1.0 --untar # download and unpack to edit locally
+```
+
+Two columns in `helm search repo` are easy to mix up: `CHART VERSION` is the version of the package (what `--version` takes), `APP VERSION` is the version of the software inside. When you author a chart, `helm lint DIR` checks it for mistakes and `helm package DIR` produces the versioned `.tgz`.
+
 ### Install, upgrade and uninstall
 
 ```bash
@@ -52,6 +64,8 @@ service:
 ```
 
 `--set a.b=c` sets nested keys; `--set-string` forces a string (use it for values such as `true` or `12345` that must stay text). An upgrade does **not** remember earlier overrides: values you pass on `helm upgrade` replace the previous user values and everything else falls back to the chart's defaults. Repeat your `--set` flags, pass the same `-f` file, or add `--reuse-values` to carry over the overrides of the last revision. `--reset-values` is the explicit opposite.
+
+`--reuse-values` has a catch when you upgrade to a **different chart version**: it reuses the whole set of values computed for the old revision, including the old chart's defaults. If the new chart changed a default (say `image.tag`), you keep the stale one. To get the new defaults and still keep your own overrides, use `--reset-then-reuse-values`, or simply pass `--set image.tag=...` again.
 
 ### Inspect, history and rollback
 
@@ -130,6 +144,7 @@ That one is a JSON 6902 patch (a list of `op`/`path`/`value`). A strategic merge
 - `helm get values` shows only user-supplied values; add `--all` for defaults.
 - Without `--wait` a Helm "success" proves nothing about the Pods.
 - A `--set` key that does not exist in the chart is accepted silently and does nothing. Check `helm show values`.
+- Older kustomizations use `commonLabels`, `patchesStrategicMerge` and `patchesJson6902`; they still build but are deprecated. Write `labels` and `patches` instead. `kubectl kustomize --enable-helm` renders a `helmCharts` entry, if a task needs it.
 - Kustomize `namespace:` does not create the namespace, and `includeSelectors: true` changes a Deployment's immutable selector, so applying it over an existing Deployment fails.
 - A kustomization that references a missing file fails at build time: run `kubectl kustomize` before `apply -k`.
 - `kubectl apply -k` on a directory without a `kustomization.yaml` fails; `-f` on it applies raw files.

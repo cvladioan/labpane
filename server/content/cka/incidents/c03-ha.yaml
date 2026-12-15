@@ -1,18 +1,18 @@
 module: c03-ha
 incidents:
-  - id: k-ha-ci-kubeconfig-port
-    title: The CI job cannot reach the cluster through the shared API address
+  - id: k-ha-ci-kubeconfig-san
+    title: The CI job fails with a certificate error after the DNS cleanup
     level: easy
     minutes: 10
     lab: cka-cluster
     start: controlplane
     ticket: |
-      The deployment pipeline reads `/root/ha-ci.kubeconfig` on this node. It was generated from a template when the team moved to "the shared API address", and since then every job fails with "connection refused". The cluster itself is healthy and the admin kubeconfig works.
-      Make `kubectl --kubeconfig /root/ha-ci.kubeconfig get nodes` work again. Keep using the same credentials in that file; do not replace it with a copy of another kubeconfig.
+      The deployment pipeline reads `/root/ha-ci.kubeconfig` on this node. After last week's DNS cleanup somebody edited its server line to a local alias address, and since then every job fails with a TLS certificate error. The cluster itself is healthy and the admin kubeconfig works.
+      Make `kubectl --kubeconfig /root/ha-ci.kubeconfig get nodes` work again, with certificate verification still switched on. Keep using the same credentials in that file; do not replace it with a copy of another kubeconfig.
     setup:
       controlplane: |
         cp /etc/kubernetes/admin.conf /root/ha-ci.kubeconfig
-        sed -i 's#\(server: https://[^ ]*:\)[0-9]*#\16444#' /root/ha-ci.kubeconfig
+        sed -i 's#server: https://.*#server: https://127.0.0.2:6443#' /root/ha-ci.kubeconfig
         chmod 600 /root/ha-ci.kubeconfig
     checks:
       - node: controlplane
@@ -20,23 +20,25 @@ incidents:
         expect: '^node/cka-control-plane$'
         label: the CI kubeconfig can list nodes
       - node: controlplane
-        command: grep -c -e ':6444' /root/ha-ci.kubeconfig
+        command: grep -c -e 'insecure-skip-tls-verify' /root/ha-ci.kubeconfig
         expect: '^0$'
-        label: the wrong port is gone from the file
+        label: certificate verification is still on
       - node: controlplane
         command: grep -c -e 'client-certificate-data' /root/ha-ci.kubeconfig
         expect: '^1$'
         label: the credentials in the file are still there
     hints:
-      - Run the failing command and read the error. It names the address and port it dials.
-      - Compare the server line of the CI kubeconfig with the one in /etc/kubernetes/kubelet.conf.
-      - Every client of the shared endpoint uses port 6443. Edit the server line of the file.
-    cause: The template wrote port 6444 into the server URL. The API server, and any balancer in front of it, listens on 6443, so every call is refused.
+      - Run the failing command and read the error. It lists the names the API server certificate is valid for.
+      - The address in the server line is not one of those names. Compare it with the server line in /etc/kubernetes/admin.conf.
+      - Point the server line at a name or address the certificate covers. Do not turn verification off.
+    cause: The CI kubeconfig dials `https://127.0.0.2:6443`, an address that is not among the API server certificate's SANs. The TLS handshake succeeds but verification fails, so every client call is rejected.
     find: |
-      kubectl --kubeconfig /root/ha-ci.kubeconfig get nodes prints "dial tcp ...:6444: connect: connection refused". grep server /root/ha-ci.kubeconfig /etc/kubernetes/kubelet.conf shows 6444 against 6443. Fix the port with sed or kubectl config set-cluster.
+      kubectl --kubeconfig /root/ha-ci.kubeconfig get nodes prints "x509: certificate is valid for ..., not 127.0.0.2". The names in that message are the SANs. grep server /etc/kubernetes/admin.conf shows the endpoint the certificate was made for. Put that value in the server line of the CI file (kubectl config set-cluster with --kubeconfig works too).
     solution:
       controlplane:
-        - sed -i 's#:6444#:6443#' /root/ha-ci.kubeconfig
+        - |
+          S=$(awk '/server:/{print $2}' /etc/kubernetes/admin.conf)
+          sed -i "s#server: https://127.0.0.2:6443#server: $S#" /root/ha-ci.kubeconfig
         - kubectl --kubeconfig /root/ha-ci.kubeconfig get nodes
 
   - id: k-ha-cm-kubeconfig-endpoint
@@ -74,7 +76,7 @@ incidents:
       - Something must create the ReplicaSet. Which control plane component does that, and what does its log say?
       - crictl ps shows the controller-manager container; crictl logs prints connection errors about the API server address.
       - The component reads /etc/kubernetes/controller-manager.conf only at start, so after fixing the server URL the container must be restarted.
-    cause: The `server:` URL in `/etc/kubernetes/controller-manager.conf` carries port 6444 instead of the API endpoint's 6443. The controller-manager cannot reach the API server and never becomes leader, so no controller acts and the Deployment gets no ReplicaSet.
+    cause: The `server:` URL in `/etc/kubernetes/controller-manager.conf` (which points at this node's own API server) carries port 6444 instead of 6443. The controller-manager cannot reach the API server and never becomes leader, so no controller acts and the Deployment gets no ReplicaSet.
     find: |
       kubectl -n ha-orders get deploy,rs shows no ReplicaSet. kubectl -n kube-system get lease kube-controller-manager shows a stale holder. On the node, crictl ps --name kube-controller-manager and crictl logs ID print "connection refused" for port 6444. grep server /etc/kubernetes/controller-manager.conf shows the port. Correct it, then make the kubelet restart the static Pod, for example by moving the manifest out of /etc/kubernetes/manifests and back.
     solution:
@@ -86,43 +88,49 @@ incidents:
         - mv /root/ha-cm-fix.yaml /etc/kubernetes/manifests/kube-controller-manager.yaml
         - k -n ha-orders rollout status deploy/orders --timeout=180s
 
-  - id: k-ha-apiserver-etcd-peer-port
-    title: kubectl times out after the etcd endpoint "cleanup"
-    level: hard
-    minutes: 25
+  - id: k-ha-worker-kubelet-endpoint
+    title: Worker dropped out of the cluster after the kubelet config tidy-up
+    level: medium
+    minutes: 15
     lab: cka-cluster
-    start: controlplane
+    start: worker
     ticket: |
-      A colleague tidied the control plane flags in preparation for adding two more control plane nodes. Since then every `kubectl` call fails with a connection error, although the node is up and containerd is running.
-      Bring the API back. Data in the cluster must stay as it is: the ConfigMap `marker` in namespace `ha-ledger` has to survive.
+      After a tidy-up of node configuration files, `cka-worker` is going NotReady and stays that way. Its Pods are still running locally, but the node no longer reports in. The control plane node is healthy and other clients reach the API server fine.
+      Bring `cka-worker` back to Ready. Do not delete or re-join the node and do not reinstall the kubelet.
     setup:
+      worker: |
+        sed -i -E 's#(server: https://)[^:/]+:#\1cka-control-plan:#' /etc/kubernetes/kubelet.conf
+        grep -q 'cka-control-plan:' /etc/kubernetes/kubelet.conf
+        systemctl restart kubelet
       controlplane: |
-        fresh_ns ha-ledger
-        k -n ha-ledger create configmap marker --from-literal=ticket=t-9207
-        sed -i 's#--etcd-servers=https://127.0.0.1:2379#--etcd-servers=https://127.0.0.1:2380#' /etc/kubernetes/manifests/kube-apiserver.yaml
-        wait_for 50 bash -c '! kubectl get --raw /readyz >/dev/null 2>&1'
+        k label node cka-worker labpane/ticket=t-6630 --overwrite
     checks:
-      - node: controlplane
-        command: kubectl get nodes -o name
-        expect: '^node/cka-control-plane$'
-        label: the API server answers and lists the node
-      - node: controlplane
-        command: grep -c -e '--etcd-servers=https://127.0.0.1:2380' /etc/kubernetes/manifests/kube-apiserver.yaml
+      - node: worker
+        command: grep -c 'cka-control-plan:' /etc/kubernetes/kubelet.conf
         expect: '^0$'
-        label: the API server no longer points at the etcd peer port
+        label: the kubelet kubeconfig no longer names the unknown host
+      - node: worker
+        command: systemctl is-active kubelet
+        expect: '^active$'
+        label: kubelet is running
       - node: controlplane
-        command: kubectl -n ha-ledger get configmap marker -o jsonpath={.data.ticket}
-        expect: '^t-9207$'
-        label: the data survived
+        command: kubectl get node cka-worker -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'
+        expect: '^True$'
+        label: cka-worker is Ready
+      - node: controlplane
+        command: kubectl get node -l labpane/ticket=t-6630 -o name
+        expect: '^node/cka-worker$'
+        label: the original node object was kept
     hints:
-      - kubectl is down, so use crictl on the node. crictl ps -a lists the API server container and its state.
-      - crictl logs on the kube-apiserver container shows what it fails to reach. Compare the etcd URL with the etcd static Pod's ports.
-      - etcd clients use 2379 and members use 2380 for each other. Fix --etcd-servers in /etc/kubernetes/manifests/kube-apiserver.yaml; the kubelet restarts the Pod.
-    cause: The `--etcd-servers` flag of the kube-apiserver static Pod points at 2380, the etcd peer port, instead of the client port 2379. The API server cannot talk to its data store and never becomes ready.
+      - The kubelet is running, so read its log with journalctl -u kubelet -n 30. Look at the address it fails to reach.
+      - The log says a host name cannot be resolved. Compare that name with the server line of /etc/kubernetes/kubelet.conf on the control plane node.
+      - Correct the server line in /etc/kubernetes/kubelet.conf on the worker and restart the kubelet.
+    cause: The `server:` line of the worker's `/etc/kubernetes/kubelet.conf` names a host that does not exist (`cka-control-plan`, one letter short). The kubelet cannot reach any API server, so it stops updating its Node status and the node turns NotReady.
     find: |
-      kubectl fails, so go to the node. crictl ps -a --name kube-apiserver shows an exited or restarting container; crictl logs ID shows errors dialling 127.0.0.1:2380. grep etcd-servers /etc/kubernetes/manifests/kube-apiserver.yaml confirms it, and crictl ps --name etcd (or the etcd manifest) shows client URLs on 2379. Edit the flag back to 2379 and wait for the API server to return.
+      kubectl get nodes shows NotReady. On the worker, journalctl -u kubelet shows "no such host" for the API server name. grep server /etc/kubernetes/kubelet.conf shows the misspelled name; the control plane's kubelet.conf has the right one. Fix the line, run systemctl restart kubelet and wait for the node to report Ready.
     solution:
+      worker:
+        - sed -i 's#cka-control-plan:#cka-control-plane:#' /etc/kubernetes/kubelet.conf
+        - systemctl restart kubelet
       controlplane:
-        - sed -i 's#--etcd-servers=https://127.0.0.1:2380#--etcd-servers=https://127.0.0.1:2379#' /etc/kubernetes/manifests/kube-apiserver.yaml
-        - for i in $(seq 1 60); do kubectl get --raw /readyz >/dev/null 2>&1 && break; sleep 3; done
-        - kubectl get --raw /readyz
+        - wait_for 150 bash -c '[ "$(kubectl get node cka-worker -o jsonpath={.status.conditions[?\(@.type==\"Ready\"\)].status})" = True ]'

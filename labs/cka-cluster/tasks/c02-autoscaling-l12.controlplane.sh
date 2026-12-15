@@ -26,4 +26,4 @@ spec:
             cpu: 100m
 YAML
 wait_rollout hpa-pin deploy/batchui
-k -n hpa-pin autoscale deployment batchui --min=1 --max=4 --cpu=60%
+k -n hpa-pin autoscale deployment batchui --min=1 --max=4 --cpu-percent=60

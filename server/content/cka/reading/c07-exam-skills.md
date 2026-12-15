@@ -1,6 +1,6 @@
 ### How the exam terminal works
 
-The exam is two hours of real work in a remote desktop (PSI). You get a terminal, one browser tab limited to kubernetes.io/docs, kubernetes.io/blog, helm.sh/docs and github.com/kubernetes, and 15 to 20 tasks. You need 66%. Nobody passes by knowing more than the next person; people pass by losing fewer minutes to friction.
+The exam is two hours of real work in a remote desktop (PSI). You get a terminal, one browser tab limited to kubernetes.io/docs, kubernetes.io/blog, helm.sh/docs and github.com/kubernetes, and 15 to 20 tasks. You need 66%. People pass by losing fewer minutes to friction.
 
 The environment is the same shape every time:
 
@@ -17,11 +17,11 @@ A kubeconfig **context** bundles a cluster, a user and a default namespace. The 
 ```bash
 k config use-context kubernetes-admin@cka     # the line the task gives you
 k config current-context                      # confirm
-k config set-context --current --namespace=blue
+k config set-context --current --namespace=blue   # optional, never required
 k config view --minify                        # shows cluster, user and namespace in use
 ```
 
-Two ways to handle the namespace, and you should pick one per task and stick to it. Either put `-n blue` on every command, or set it once with `set-context --current --namespace=blue`. The second is faster for a task with many commands, but it persists in the kubeconfig: the next task's `use-context` may switch cluster and leave you with a stale namespace if the new context has its own. Whenever the task names a namespace, `-n` on each command is harder to get wrong. Whenever it names none, remember that you are in `default`.
+The safe habit is `-n blue` on every command whenever the task names a namespace. Setting a default with `set-context --current --namespace=blue` is an optional shortcut that persists in the kubeconfig, so if you use it, confirm with `config view --minify` and undo it when the task ends. When the task names no namespace, remember that you are in `default`.
 
 When a manifest file carries `metadata.namespace`, `kubectl apply -f` honours it. If you pass `-n other` and the file says `blue`, kubectl refuses with an error saying the namespace of the object does not match the one on the command line. If the file has no namespace, the object goes to whatever namespace your context or `-n` selects.
 
@@ -47,6 +47,8 @@ k replace --force -f /tmp/kubectl-edit-1234.yaml
 ```
 
 `replace --force` **deletes the object and creates it again**. The name is the same but the UID is new, Pods are restarted, and any Pods managed by it go away briefly. Use it when the task allows the object to be recreated, never on something that must stay up, and never when the task says "without recreating".
+
+Other generators save typing as well: `k create role`, `k create rolebinding`, `k create configmap` and `k create secret generic` build the object in one command, and `k run NAME --image=IMG --command -- sleep 3600` puts the words after `--` into `command` instead of `args`. To fill an answer file, pick the field with `-o jsonpath='{.items[*].metadata.name}'`, `-o custom-columns=NAME:.metadata.name` or `--sort-by=.metadata.creationTimestamp` and redirect it to the path the task names. To remove a Pod without waiting, `k delete pod NAME --now` skips the grace period.
 
 `apply` is declarative and merges; `create` fails with `AlreadyExists` if the object is there; `replace` overwrites the whole object. Running `apply` on something first made imperatively prints a harmless warning about a missing `last-applied-configuration` annotation.
 
@@ -111,12 +113,12 @@ A task is done when you have seen the end state, not when the command returned. 
 ```bash
 k -n blue get deploy,pod,svc -o wide
 k -n blue rollout status deploy/api --timeout=60s
-k -n blue get endpoints api
+k -n blue get endpointslices -l kubernetes.io/service-name=api
 k -n blue describe pod <name> | tail -20
 k -n blue get events --sort-by=.lastTimestamp | tail
 ```
 
-Read the status, not just the existence. `Pending`, `ImagePullBackOff` and `CrashLoopBackOff` mean the object exists and is still wrong. A Service with no endpoints means a selector or Pod problem. If the task asked for a file at `/opt/answers/x.txt`, `cat` it. And re-read the task one last time against what you produced: the namespace, the exact name, the image tag, the port.
+Read the status, not just the existence. `Pending`, `ImagePullBackOff` and `CrashLoopBackOff` mean the object exists and is still wrong. A Service with no endpoints means a selector or Pod problem. `k get ep` still works, but the Endpoints API is deprecated and prints a warning, so prefer EndpointSlices or the `Endpoints:` line of `describe svc`. If the task asked for a file at `/opt/answers/x.txt`, `cat` it. And re-read the task one last time against what you produced: the namespace, the exact name, the image tag, the port.
 
 ### Budgeting two hours
 
@@ -149,9 +151,11 @@ k config set-context --current --namespace=<ns>      # or -n on each command
 k create deployment NAME --image=IMG --replicas=N --dry-run=client -o yaml > FILE
 k apply -f FILE
 k replace --force -f FILE                            # immutable field, recreation allowed
+k delete pod NAME --now                              # no grace-period wait
+k get pods -o jsonpath='{.items[*].metadata.name}' > /opt/answers/pods.txt
 k explain pod.spec.containers --recursive | less
 k api-resources | grep -i NAME
-k -n NS get deploy,pod,svc,ep ; k -n NS get events --sort-by=.lastTimestamp
+k -n NS get deploy,pod,svc,endpointslices ; k -n NS get events --sort-by=.lastTimestamp
 ```
 
 Docs search terms: "kubectl cheat sheet", "kubectl quick reference", plus the object's name for any manifest you need.

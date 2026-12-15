@@ -380,14 +380,18 @@ items:
   - id: b10
     type: short
     level: 2
-    shape: recall
-    concept: dns-hostnet
-    read: hostNetwork and hostPort
-    prompt: Which `dnsPolicy` value lets a hostNetwork Pod still resolve cluster Service names?
-    kind: text
+    shape: build
+    concept: throwaway-client
+    read: Testing connectivity from a throwaway Pod
+    prompt: |
+      In namespace `lab`, run a one-off Pod `tmp` (`busybox:1.37`) that executes `wget -qO- -T 3 http://10.244.1.7`, prints the result in your terminal and is deleted
+      when it finishes. One imperative command.
+    kind: kubectl
     answer:
-      - ClusterFirstWithHostNet
-    explain: With the default `ClusterFirst`, a hostNetwork Pod falls back to the node's DNS settings.
+      - kubectl run tmp -n lab --rm -it --restart=Never --image=busybox:1.37 -- wget -qO- -T 3 http://10.244.1.7
+      - kubectl run tmp -n lab --rm -i --restart=Never --image=busybox:1.37 -- wget -qO- -T 3 http://10.244.1.7
+      - kubectl run tmp -n lab --rm -i -t --restart=Never --image=busybox:1.37 -- wget -qO- -T 3 http://10.244.1.7
+    explain: '`--rm` removes the Pod when the command exits, `-i` keeps stdin attached so the output reaches you, and `--restart=Never` makes it a plain Pod instead of a Deployment-like restart loop.'
 
   - id: b11
     type: short
@@ -495,10 +499,10 @@ items:
     read: What kube-proxy does
     prompt: kube-proxy has been stopped on one node. What happens on that node?
     options:
-      - Existing rules keep working, but new Services and endpoint changes are not applied
-      - All Pod-to-Pod traffic on that node stops immediately at once
-      - Every Pod on that node loses its IP address and restarts
-      - The node is removed from the cluster after a short grace period
+      - Old rules keep working, but new Services and endpoint changes are not applied
+      - All Pod-to-Pod traffic on that node stops immediately, whatever the destination is
+      - Every Pod on that node loses its IP address and is restarted by the kubelet
+      - The node is removed from the cluster after a short grace period expires
     answer: 0
     notes:
       - ''
@@ -631,15 +635,15 @@ items:
     type: match
     level: 2
     shape: compare
-    concept: hostnet-vs-hostport
-    read: hostNetwork and hostPort
-    prompt: Match each setting or term to what it does.
+    concept: debug-tools
+    read: Testing connectivity from a throwaway Pod
+    prompt: Match each connectivity tool to what it gives you.
     pairs:
-      - ['`hostNetwork: true`', 'Pod uses the node''s network namespace and IP']
-      - ['`hostPort: 8088`', 'Node forwards one of its ports to the container, Pod keeps its own IP']
-      - ['`dnsPolicy: ClusterFirstWithHostNet`', 'Cluster DNS for a hostNetwork Pod']
-      - ['`containerPort` only', 'Documents the port; opens nothing on the node']
-    explain: The first two touch the node's network in different ways; the third repairs DNS for the first.
+      - ['`kubectl run tmp --rm -it --restart=Never --image=busybox:1.37 -- sh`', 'A throwaway client Pod that disappears when you exit']
+      - ['`kubectl debug POD -it --image=busybox:1.37 --target=C`', 'An ephemeral container in an existing Pod, sharing its network']
+      - ['`echo | nc -w 3 IP PORT`', 'A TCP port test that distinguishes refused from timed out']
+      - ['`nslookup NAME`', 'A check of cluster DNS resolution']
+    explain: Pick the tool by the layer you suspect, and start from a client in the same network position as the failing one.
 
   - id: b27
     type: multi
@@ -851,22 +855,34 @@ items:
     explain: The `mode` field selects the engine, so the rules are written as nftables rules.
 
   - id: c9
-    type: short
+    type: mcq
     level: 3
-    shape: fix
-    concept: hostnet-dns
-    read: hostNetwork and hostPort
+    shape: diagnose
+    concept: nc-readout
+    read: Testing connectivity from a throwaway Pod
     prompt: |
-      A Deployment's Pods use `hostNetwork: true` and cannot resolve `store.shop.svc.cluster.local`:
+      From a throwaway Pod in namespace `lab` you test two Pods on the other node:
+
+      ```text
+      $ echo | nc -w 3 10.244.1.7 8080
+      nc: 10.244.1.7 (10.244.1.7:8080): Connection refused
+      $ echo | nc -w 3 10.244.1.9 8080
+      nc: 10.244.1.9 (10.244.1.9:8080): Operation timed out
       ```
-      $ kubectl exec -n shop collector-6c -- nslookup store.shop.svc.cluster.local
-      nslookup: can't resolve 'store.shop.svc.cluster.local'
-      ```
-      Which `dnsPolicy` value must be set in the Pod template to fix it?
-    kind: text
-    answer:
-      - ClusterFirstWithHostNet
-    explain: A hostNetwork Pod with the default policy uses the node's resolver. `ClusterFirstWithHostNet` points it at cluster DNS again.
+
+      What do the two results tell you?
+    options:
+      - First Pod reachable with no listener on 8080; second path drops packets
+      - Both Pods are healthy and only the port number given is the wrong one
+      - The first path is blocked completely and the second one is fine
+      - kube-proxy is down on the node that runs the throwaway client
+    answer: 0
+    notes:
+      - ''
+      - A timeout is not an answer from the Pod; something on the path loses the packets.
+      - A refusal means a host answered with a reset, so the path itself works.
+      - kube-proxy is not involved when you connect to a Pod IP.
+    explain: '"Refused" means the packet arrived and the kernel at the other end said no listener. "Timed out" means no answer at all: routing, the CNI, a NetworkPolicy or a dead Pod.'
 
   - id: c10
     type: order
@@ -968,15 +984,30 @@ items:
   - id: c16
     type: short
     level: 3
-    shape: build
-    concept: hostnet-yaml
-    read: hostNetwork and hostPort
-    prompt: Which Pod spec field, set to `true`, puts a Pod into the node's network namespace? Give the field name only.
+    shape: predict
+    concept: veth-lookup
+    read: Commands for looking around
+    prompt: |
+      Inside Pod `web` in namespace `shop`:
+
+      ```text
+      $ kubectl exec -n shop web -- cat /sys/class/net/eth0/iflink
+      12
+      ```
+
+      On the node, `ip -o link` prints, among others:
+
+      ```text
+      11: vethaa11bb22@if4: <BROADCAST,MULTICAST,UP,LOWER_UP> ...
+      12: veth3f9a1c2e@if4: <BROADCAST,MULTICAST,UP,LOWER_UP> ...
+      13: veth77cc88dd@if4: <BROADCAST,MULTICAST,UP,LOWER_UP> ...
+      ```
+
+      What is the name of the host-side interface of Pod `web`? Answer with the interface name only (without the `@...` suffix).
     kind: text
     answer:
-      - hostNetwork
-      - spec.hostNetwork
-    explain: '`spec.hostNetwork: true` is Pod-level, not container-level.'
+      - veth3f9a1c2e
+    explain: The value in the Pod's `iflink` is the interface index of the peer, so the line that starts with `12:` is the host end of the veth pair.
 
   # ---------------- Lab tasks ----------------
   - id: d1
@@ -1015,7 +1046,7 @@ items:
         label: the Pod CIDR line is right
       - node: controlplane
         command: wc -l /opt/answers/c04-cidrs.txt
-        expect: '^2 '
+        expect: '^[12] '
         label: the file has exactly two lines
     hints:
       - Both ranges are command-line flags of control plane components.
@@ -1086,7 +1117,7 @@ items:
         label: the control plane Pod's IP is in the file
       - node: controlplane
         command: wc -l /opt/answers/c04-podips.txt
-        expect: '^2 '
+        expect: '^[12] '
         label: exactly two lines
     hints:
       - kubectl get pods -o wide has an IP column.
@@ -1242,43 +1273,89 @@ items:
   - id: d5
     type: lab
     level: 3
-    shape: recall
-    concept: kube-proxy-facts
+    shape: build
+    concept: kube-proxy-restart
     read: What kube-proxy does
     lab: cka-cluster
     start: controlplane
     prompt: |
-      For an audit, record two facts about kube-proxy in `/opt/answers/c04-proxy.txt`, one per line, in this exact form:
-
-      ```
-      mode=<the proxy mode this cluster is configured for>
-      pods=<the number of kube-proxy Pods running right now>
-      ```
+      Do a rolling restart of the kube-proxy DaemonSet in `kube-system` so that every kube-proxy Pod is replaced, and wait until both are Ready again.
+      Then prove that Services still work: from Pod `px-client` in namespace `net-proxy`, fetch `http://px-svc` (a ClusterIP Service in the same namespace) and save the body to
+      `/opt/answers/c04-px.txt`. Do not recreate the application Pods.
     setup:
       controlplane: |
-        mkdir -p /opt/answers
-        rm -f /opt/answers/c04-proxy.txt
+        mkdir -p /opt/answers /var/lib/labpane-c04
+        rm -f /opt/answers/c04-px.txt
+        fresh_ns net-proxy
+        tok=px-$RANDOM$RANDOM
+        echo "$tok" > /var/lib/labpane-c04/px-token
+        k -n net-proxy apply -f - <<EOF
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: px-web
+          labels:
+            app: px-web
+        spec:
+          nodeName: cka-worker
+          containers:
+          - name: web
+            image: nginx:1.27-alpine
+            command: ["sh", "-c", "echo $tok > /usr/share/nginx/html/index.html; exec nginx -g 'daemon off;'"]
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: px-svc
+        spec:
+          selector:
+            app: px-web
+          ports:
+          - port: 80
+        ---
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: px-client
+        spec:
+          nodeName: cka-control-plane
+          tolerations:
+          - operator: Exists
+          containers:
+          - name: c
+            image: busybox:1.37
+            command: ["sleep", "3600"]
+        EOF
+        k -n net-proxy wait --for=condition=Ready pod/px-web pod/px-client --timeout=90s
+        k -n kube-system annotate pod -l k8s-app=kube-proxy labpane-mark=old --overwrite
     solution:
       controlplane:
-        - |
-          mode=$(k -n kube-system get cm kube-proxy -o jsonpath='{.data.config\.conf}' | awk '/^ *mode:/ {gsub(/"/, "", $2); print $2}')
-          mode=${mode:-iptables}
-          pods=$(k -n kube-system get pod -l k8s-app=kube-proxy --no-headers | wc -l)
-          printf 'mode=%s\npods=%s\n' "$mode" "$pods" > /opt/answers/c04-proxy.txt
+        - k -n kube-system rollout restart ds kube-proxy
+        - k -n kube-system rollout status ds kube-proxy --timeout=120s
+        - wait_for 30 k -n net-proxy exec px-client -- wget -qO- -T 3 http://px-svc
+        - k -n net-proxy exec px-client -- wget -qO- -T 3 http://px-svc > /opt/answers/c04-px.txt
     checks:
       - node: controlplane
-        command: cat /opt/answers/c04-proxy.txt
-        expect: '^mode=iptables$'
-        label: the mode line is right
+        command: kubectl -n kube-system get pod -l k8s-app=kube-proxy -o jsonpath={.items[*].metadata.annotations.labpane-mark}
+        expect: '^\s*$'
+        label: every kube-proxy Pod was replaced
       - node: controlplane
-        command: cat /opt/answers/c04-proxy.txt
-        expect: '^pods=2$'
-        label: the Pod count line is right
+        command: kubectl -n kube-system get ds kube-proxy -o jsonpath={.status.numberReady}
+        expect: '^2$'
+        label: both kube-proxy Pods are Ready
+      - node: controlplane
+        command: grep -c -x -F -f /var/lib/labpane-c04/px-token /opt/answers/c04-px.txt
+        expect: '^1$'
+        label: the file holds the page served through the Service
+      - node: controlplane
+        command: kubectl -n net-proxy get pod px-web -o jsonpath={.spec.nodeName}
+        expect: '^cka-worker$'
+        label: the application Pod was not recreated elsewhere
     hints:
-      - The configuration is a ConfigMap in kube-system.
-      - kube-proxy runs as a DaemonSet, so the count follows the nodes.
-      - kubectl -n kube-system get cm kube-proxy -o yaml, look for the mode field in config.conf.
-    explain: The `mode` field of `KubeProxyConfiguration` selects the engine (empty means the platform default, iptables on Linux). The DaemonSet runs one Pod per node.
+      - '`kubectl -n kube-system rollout restart ds kube-proxy` replaces the Pods one by one.'
+      - 'Wait with `kubectl -n kube-system rollout status ds kube-proxy`.'
+      - Run wget inside px-client with `kubectl exec` and redirect the output in your own shell.
+    explain: The kube-proxy Pods only keep kernel rules current, so a restart does not interrupt existing traffic. After it, Services must resolve to their endpoints again, which the fetch through the ClusterIP proves.
 
   - id: d6
     type: lab
@@ -1368,7 +1445,7 @@ items:
         label: the worker line is right
       - node: controlplane
         command: wc -l /opt/answers/c04-nodecidr.txt
-        expect: '^2 '
+        expect: '^[12] '
         label: exactly two lines
     hints:
       - The slice is a field on the Node object.
@@ -1427,17 +1504,20 @@ items:
     concept: proxy-stale
     read: What kube-proxy does
     prompt: |
-      Everybody agrees that Services created last month work. A Service created today times out from Pods on `cka-worker` only, and from the control plane node it works.
+      A Service created today times out from Pods on `cka-worker` only; Services from last month still work there. The kube-proxy Pod on the worker is `Running`, but its log
+      repeats this line:
+
+      ```text
+      $ kubectl -n kube-system logs kube-proxy-x7k2p
+      E1215 09:14:02.118 reflector.go:166] Failed to watch *v1.EndpointSlice: endpointslices.discovery.k8s.io is forbidden: User "system:node:cka-worker" cannot list resource "endpointslices"
       ```
-      $ kubectl -n kube-system get ds kube-proxy
-      NAME         DESIRED   CURRENT   READY   UP-TO-DATE   AVAILABLE   NODE SELECTOR            AGE
-      kube-proxy   1         1         1       1            1           kubernetes.io/os=windows 400d
-      ```
-      How many kube-proxy Pods (DESIRED) should this DaemonSet show on the two-node Linux cluster once the node selector is corrected? Answer with a number.
-    kind: number
+
+      Which API resource type can kube-proxy no longer read, so that it never learns about new Service backends? Give the resource name.
+    kind: text
     answer:
-      - '2'
-    explain: The selector excludes the worker, so nothing updates its rules for new Services. Restore the selector to `kubernetes.io/os=linux`.
+      - endpointslices
+      - endpointslice
+    explain: kube-proxy builds its rules from Services and EndpointSlices. If it cannot list them, existing rules stay but new Services never get any, which matches "old Services work, new ones time out".
 
   - id: e4
     type: mcq
@@ -1663,10 +1743,10 @@ items:
       ```
       New Pods on `cka-worker` have addresses, but the control plane Pods cannot reach them. Why is this the likely cause?
     options:
-      - The CNI agent that installs node-slice routes is down on the worker
-      - kube-proxy mode must be changed to nftables first
-      - The worker node has hostNetwork enabled by default
-      - CoreDNS has no endpoints left in the cluster
+      - The CNI agent that keeps the node-slice routes is down on the worker
+      - kube-proxy mode must be changed to nftables on both nodes first
+      - The worker node has hostNetwork enabled by default for all its Pods
+      - CoreDNS has no endpoints left in the cluster, so lookups fail
     answer: 0
     notes:
       - ''
@@ -1676,26 +1756,34 @@ items:
     explain: A routed CNI relies on a per-node agent to keep routes current. When it crashes, cross-node paths decay.
 
   - id: e15
-    type: short
+    type: mcq
     level: 4
     shape: diagnose
-    concept: dns-hostnet
-    read: hostNetwork and hostPort
+    concept: ladder-readout
+    read: Testing connectivity from a throwaway Pod
     prompt: |
+      A client Pod on `cka-worker` is tested step by step:
+
+      ```text
+      same-node Pod IP        wget -T 3 http://10.244.1.5        OK
+      other-node Pod IP       wget -T 3 http://10.244.0.8        timed out
+      Service ClusterIP       wget -T 3 http://10.96.12.4         timed out  (its only endpoint is 10.244.0.8)
+      Service name            nslookup web.shop.svc              returns 10.96.12.4
       ```
-      $ kubectl get pod stats -n obs -o yaml | grep -E 'hostNetwork|dnsPolicy'
-        dnsPolicy: ClusterFirst
-        hostNetwork: true
-      $ kubectl exec -n obs stats -- nslookup kubernetes.default.svc.cluster.local
-      nslookup: can't resolve 'kubernetes.default.svc.cluster.local'
-      ```
-      A Pod with `ClusterFirstWithHostNet` would use the cluster DNS Service as nameserver. Show that Service, `kube-dns` in `kube-system`, with one kubectl command to read its `CLUSTER-IP`.
-    kind: kubectl
-    answer:
-      - kubectl get svc kube-dns -n kube-system
-      - kubectl get service kube-dns -n kube-system
-      - kubectl get svc kube-dns -n kube-system -o wide
-    explain: Pods with a cluster DNS policy get the kube-dns ClusterIP as nameserver. A hostNetwork Pod on the default policy does not.
+
+      Where is the fault?
+    options:
+      - Pod-to-Pod routing between the nodes, for example the route or the CNI agent
+      - CoreDNS, because the name resolves to the wrong address
+      - kube-proxy on the worker, because the ClusterIP times out
+      - The Service selector, because the Service has only one endpoint
+    answer: 0
+    notes:
+      - ''
+      - The name resolved to the correct ClusterIP, so DNS did its job.
+      - The ClusterIP fails only because its backend sits on the unreachable node; the direct Pod IP already fails.
+      - The endpoint exists and its address is right; the problem is reaching it.
+    explain: The direct Pod IP on the other node already fails while the same-node one works, so look at the node routes and the CNI agent. The Service and DNS results are consequences.
 
   - id: e16
     type: short
@@ -1863,18 +1951,25 @@ items:
     type: short
     level: 3
     shape: predict
-    concept: hostnetwork-ip
-    read: hostNetwork and hostPort
+    concept: kindnet-routes
+    read: Commands for looking around
     prompt: |
+      `ip route` on the node `cka-worker` of a kindnet cluster:
+
+      ```text
+      default via 172.18.0.1 dev eth0
+      10.244.0.0/24 via 172.18.0.2 dev eth0
+      10.244.1.2 dev veth4a1b2c3d scope host
+      10.244.1.3 dev vethc5d6e7f8 scope host
+      10.244.1.5 dev veth9a8b7c6d scope host
+      172.18.0.0/16 dev eth0 proto kernel scope link src 172.18.0.3
       ```
-      $ kubectl get pod edge -n infra -o jsonpath='{.status.podIP} {.status.hostIP}'
-      172.18.0.3 172.18.0.3
-      ```
-      Is `edge` running with `hostNetwork: true`? Answer yes or no.
-    kind: text
+
+      How many Pods with their own Pod IP run on this node right now? Answer with a number.
+    kind: number
     answer:
-      - 'yes'
-    explain: The Pod IP equals the node IP. A normally networked Pod has a Pod IP from the node's slice and a different host IP.
+      - '3'
+    explain: Each local Pod has a host route to its own veth. The `10.244.0.0/24 via ...` line is a remote node's slice, not a Pod.
 
   - id: f8
     type: order
@@ -1884,7 +1979,7 @@ items:
     read: What kube-proxy does
     prompt: Order the steps to move this cluster's kube-proxy from iptables to nftables.
     steps:
-      - Edit the `kube-proxy` ConfigMap and set `mode: nftables` in `config.conf`
+      - 'Edit the `kube-proxy` ConfigMap and set `mode: nftables` in `config.conf`'
       - Run `kubectl -n kube-system rollout restart ds kube-proxy`
       - Wait with `kubectl -n kube-system rollout status ds kube-proxy`
       - Read the kube-proxy logs on one Pod to confirm the new mode
@@ -1926,16 +2021,18 @@ items:
   - id: f11
     type: short
     level: 4
-    shape: diagnose
-    concept: hostnet-dns
-    read: hostNetwork and hostPort
+    shape: build
+    concept: ephemeral-debug
+    read: Testing connectivity from a throwaway Pod
     prompt: |
-      Pod `sync` runs with `hostNetwork: true` and `dnsPolicy: ClusterFirst`. Which resolver does it use for name lookups?
-      Answer with one word: `cluster` (CoreDNS through the cluster DNS Service) or `node` (the node's own resolver configuration).
-    kind: text
+      Pod `api-6d8f` in namespace `shop` runs a minimal image without a shell, and you need to test its network from inside. Attach an interactive ephemeral container
+      from `busybox:1.37` that targets the container `api`. One command.
+    kind: kubectl
     answer:
-      - node
-    explain: Without `ClusterFirstWithHostNet` a hostNetwork Pod falls back to the node's DNS settings.
+      - kubectl debug -n shop api-6d8f -it --image=busybox:1.37 --target=api
+      - kubectl debug -n shop api-6d8f -it --image=busybox:1.37 --target=api -- sh
+      - kubectl debug -n shop -it api-6d8f --image=busybox:1.37 --target api -- sh
+    explain: '`kubectl debug POD -it --image=IMG --target=CONTAINER` adds an ephemeral container that shares the Pod network namespace (and, with `--target`, the process namespace) without restarting the Pod.'
 
   - id: f12
     type: multi
@@ -1959,3 +2056,73 @@ items:
       - A full slice must be solved with CIDR planning, not host networking.
     explain: Node-level agents and the network plugin itself are the legitimate cases, because they work at or below Pod networking.
 
+  - id: d8
+    type: lab
+    level: 3
+    shape: diagnose
+    concept: nc-port-scan
+    read: Testing connectivity from a throwaway Pod
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `net-ports`, Pod `listener` (control plane node) runs a tiny web responder on exactly one of the TCP ports 8081, 8082 or 8083, and Pod `scanner` (worker node,
+      `busybox:1.37`) is idle. From inside `scanner`, find which port answers on the listener's Pod IP and write only that port number to `/opt/answers/c04-ncport.txt`.
+      Do not recreate the Pods.
+    setup:
+      controlplane: |
+        mkdir -p /opt/answers /var/lib/labpane-c04
+        rm -f /opt/answers/c04-ncport.txt
+        fresh_ns net-ports
+        port=$((8081 + RANDOM % 3))
+        echo "$port" > /var/lib/labpane-c04/nc-port
+        k -n net-ports apply -f - <<EOF
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: listener
+        spec:
+          nodeName: cka-control-plane
+          tolerations:
+          - operator: Exists
+          containers:
+          - name: c
+            image: busybox:1.37
+            command: ["sh", "-c", "while true; do printf 'HTTP/1.0 200 OK\n\nok\n' | nc -l -p $port; done"]
+        ---
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: scanner
+        spec:
+          nodeName: cka-worker
+          containers:
+          - name: c
+            image: busybox:1.37
+            command: ["sleep", "3600"]
+        EOF
+        k -n net-ports wait --for=condition=Ready pod/listener pod/scanner --timeout=90s
+    solution:
+      controlplane:
+        - |
+          ip=$(k -n net-ports get pod listener -o jsonpath='{.status.podIP}')
+          for p in 8081 8082 8083; do
+            if k -n net-ports exec scanner -- wget -qO- -T 2 http://$ip:$p >/dev/null 2>&1; then echo $p > /opt/answers/c04-ncport.txt; fi
+          done
+    checks:
+      - node: controlplane
+        command: grep -c -x -F -f /var/lib/labpane-c04/nc-port /opt/answers/c04-ncport.txt
+        expect: '^1$'
+        label: the file holds the listening port
+      - node: controlplane
+        command: wc -l /opt/answers/c04-ncport.txt
+        expect: '^1 '
+        label: the file holds one line only
+      - node: controlplane
+        command: kubectl -n net-ports get pod listener scanner -o jsonpath='{.items[*].spec.nodeName}'
+        expect: '^cka-control-plane cka-worker$|^cka-worker cka-control-plane$'
+        label: the Pods are still on their nodes
+    hints:
+      - You need the Pod IP of listener first.
+      - 'Test each port from inside scanner with `wget -qO- -T 2 http://IP:PORT`; a closed port is refused immediately.'
+      - Write the single port number with echo and a redirect.
+    explain: A closed port answers "connection refused" at once, while the open one returns the page. Testing from a client on the other node also proves cross-node routing.

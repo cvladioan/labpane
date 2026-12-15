@@ -678,6 +678,133 @@ items:
     explain: Delaying binding keeps storage and Pod together. The event is information, not a fault.
 
 
+  - id: lab14
+    type: lab
+    level: 3
+    shape: build
+    concept: make-default
+    read: The default class
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      Create a StorageClass `scl-fast` with provisioner `rancher.io/local-path` and binding mode `WaitForFirstConsumer`, and make it the default class of the cluster.
+      Afterwards `scl-fast` must be the only default: `standard` has to lose its default flag.
+    setup:
+      controlplane: |
+        kubectl delete sc scl-fast --ignore-not-found
+    solution:
+      controlplane:
+        - |
+          kubectl apply -f - <<'EOF2'
+          apiVersion: storage.k8s.io/v1
+          kind: StorageClass
+          metadata:
+            name: scl-fast
+            annotations:
+              storageclass.kubernetes.io/is-default-class: "true"
+          provisioner: rancher.io/local-path
+          volumeBindingMode: WaitForFirstConsumer
+          EOF2
+        - kubectl annotate sc standard storageclass.kubernetes.io/is-default-class- --overwrite
+    checks:
+      - node: controlplane
+        command: kubectl get sc scl-fast -o jsonpath={.provisioner}/{.volumeBindingMode}
+        expect: '^rancher\.io/local-path/WaitForFirstConsumer$'
+        label: scl-fast has the right provisioner and binding mode
+      - node: controlplane
+        command: kubectl get sc -o jsonpath='{.items[?(@.metadata.annotations.storageclass\.kubernetes\.io/is-default-class=="true")].metadata.name}'
+        expect: '^scl-fast$'
+        label: scl-fast is the only default class
+      - node: controlplane
+        command: kubectl get sc standard -o jsonpath='{.metadata.annotations.storageclass\.kubernetes\.io/is-default-class}'
+        expect: '^(false)?$'
+        label: standard is no longer flagged as default
+    hints:
+      - The default flag is the annotation `storageclass.kubernetes.io/is-default-class`.
+      - You can put the annotation into the manifest of the new class.
+      - Remove the flag from `standard` with `kubectl annotate sc standard KEY-` (a trailing dash deletes the annotation).
+    explain: A class becomes the default through an annotation, and two defaults are a trap, so the move is two steps - flag the new class, un-flag the old one - and a check with `k get sc`.
+
+  - id: lab15
+    type: lab
+    level: 4
+    shape: fix
+    concept: expand-pvc
+    read: Expanding a PVC
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `scl-grow`, claim `grow-data` (1Gi, class `scl-grow`) is bound and used by Pod `grow-app`. The team needs 2Gi.
+      Make the change the exam expects: allow expansion on the class `scl-grow`, then raise the request of `grow-data` to `2Gi`. Keep the claim and the Pod. The local-path volume will not actually grow in this lab, so judge your work by the spec, not by the capacity.
+    setup:
+      controlplane: |
+        fresh_ns scl-grow
+        kubectl delete sc scl-grow --ignore-not-found
+        kubectl apply -f - <<'EOF2'
+        apiVersion: storage.k8s.io/v1
+        kind: StorageClass
+        metadata:
+          name: scl-grow
+        provisioner: rancher.io/local-path
+        volumeBindingMode: WaitForFirstConsumer
+        EOF2
+        kubectl apply -f - <<'EOF2'
+        apiVersion: v1
+        kind: PersistentVolumeClaim
+        metadata:
+          name: grow-data
+          namespace: scl-grow
+          annotations:
+            ticket: t-6001
+        spec:
+          accessModes: ["ReadWriteOnce"]
+          storageClassName: scl-grow
+          resources:
+            requests:
+              storage: 1Gi
+        ---
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: grow-app
+          namespace: scl-grow
+        spec:
+          containers:
+          - name: main
+            image: busybox:1.37
+            command: ["sleep", "3600"]
+            volumeMounts:
+            - name: data
+              mountPath: /data
+          volumes:
+          - name: data
+            persistentVolumeClaim:
+              claimName: grow-data
+        EOF2
+        wait_for 55 kubectl -n scl-grow wait --for=condition=Ready pod/grow-app --timeout=10s
+    solution:
+      controlplane:
+        - kubectl patch sc scl-grow -p '{"allowVolumeExpansion":true}'
+        - kubectl -n scl-grow patch pvc grow-data -p '{"spec":{"resources":{"requests":{"storage":"2Gi"}}}}'
+    checks:
+      - node: controlplane
+        command: kubectl get sc scl-grow -o jsonpath={.allowVolumeExpansion}
+        expect: '^true$'
+        label: the class allows expansion
+      - node: controlplane
+        command: kubectl -n scl-grow get pvc grow-data -o jsonpath={.spec.resources.requests.storage}
+        expect: '^2Gi$'
+        label: the claim requests 2Gi
+      - node: controlplane
+        command: kubectl -n scl-grow get pvc grow-data -o jsonpath={.metadata.annotations.ticket}/{.spec.storageClassName}
+        expect: '^t-6001/scl-grow$'
+        label: the original claim was kept
+    hints:
+      - Without `allowVolumeExpansion` on the class the API server refuses the bigger request.
+      - A class field that can be patched at any time is allowVolumeExpansion.
+      - Patch the class first, then the claim's `spec.resources.requests.storage`.
+    explain: Expansion is a property of the class, so you enable it there first and then raise the claim's request. The spec shows 2Gi at once; whether the volume really grows depends on the driver, which local-path cannot do.
+
   - id: lab1
     type: lab
     level: 2
@@ -1118,7 +1245,7 @@ items:
       standard (default)   rancher.io/local-path   Delete          WaitForFirstConsumer   false                  3d
       ```
 
-      You need a growable class in the lab, but the provisioner cannot resize volumes. What does the `ALLOWVOLUMEEXPANSION` column show for `standard`?
+      Read the `ALLOWVOLUMEEXPANSION` column for `standard`: is claim resizing allowed on this class? Answer with the column value.
     kind: text
     answer:
       - 'false'
@@ -1535,7 +1662,7 @@ items:
     level: 3
     shape: build
     concept: sts-claims
-    read: Why StorageClasses exist
+    read: StatefulSets and claim templates
     lab: cka-cluster
     start: controlplane
     prompt: |
@@ -1770,12 +1897,11 @@ items:
     parts:
       - type: short
         kind: text
-        prompt: Why did `notes` get the class `archive`?
+        prompt: When two classes are default, does a classless claim get the oldest or the newest one? Answer with one word.
         answer:
-          - newest default
-          - It is the newest default
-          - archive is the newest default
-          - most recently created default
+          - newest
+          - the newest
+          - newest one
         explain: With two defaults, the most recently created one is stamped on classless claims.
       - type: mcq
         prompt: You remove the default annotation from `archive`. What happens to `notes`?

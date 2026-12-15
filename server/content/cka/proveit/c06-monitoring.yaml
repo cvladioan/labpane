@@ -29,15 +29,15 @@ items:
     type: short
     level: 3
     shape: build
-    concept: save-to-file
-    read: Sorting, filtering and saving the result
+    concept: top-sum
+    read: When top fails, and what top is not
     prompt: |
-      In namespace `lab`, show the Pods labelled `team=blue` with the CPU-heaviest first, listing each container separately. One command.
+      In namespace `lab`, show the usage of every Pod together with a final line that adds all Pods up. One command.
     kind: kubectl
     answer:
-      - kubectl top pod -n lab -l team=blue --containers --sort-by=cpu
-      - kubectl top pods -n lab -l team=blue --containers --sort-by=cpu
-    explain: Selector, `--containers` and `--sort-by` combine in one call.
+      - kubectl top pod -n lab --sum
+      - kubectl top pods -n lab --sum
+    explain: '`--sum` appends a total line for the CPU and memory columns.'
 
   - id: p3
     type: short
@@ -65,46 +65,37 @@ items:
     type: mcq
     level: 4
     shape: diagnose
-    concept: oomkilled
-    read: Requests, limits and actual usage
+    concept: event-lifetime
+    read: 'Events: the cluster''s short-term diary'
     prompt: |
-      A Pod with two containers shows `READY 1/2`, a growing restart count and this in `describe`:
-      ```
-      app:
-        State:          Running
-        Restart Count:  0
-      logship:
-        State:          Waiting (CrashLoopBackOff)
-        Last State:     Terminated  Reason: OOMKilled  Exit Code: 137
-        Limits:         memory: 32Mi
-      ```
-      What is the correct fix?
+      A batch Pod went into `BackOff` at midnight and a colleague fixed it at 00:10. At 03:00 you run `kubectl events -n batch --for pod/loader-0` to learn what happened and the list is empty. What explains it best?
     options:
-      - Raise the memory limit of the logship container only
-      - Raise the memory limit of the app container
-      - Restart the node
-      - Increase the Pod's CPU limit
+      - Events expire after about an hour, so the midnight entries are gone
+      - The events were moved to the kube-system namespace once the Pod recovered
+      - metrics-server deletes every event it has already scraped from the node
+      - The events subcommand hides Warning events unless a flag is given
     answer: 0
     notes:
       - ''
-      - The app container is healthy; limits are per container.
-      - The node is fine; this is one container exceeding its own limit.
-      - CPU has no bearing on a memory kill.
-    explain: Limits are per container. Only logship was killed, so only its limit has to grow.
+      - Events stay in the namespace of the object they describe.
+      - metrics-server handles CPU and memory samples and never touches events.
+      - The subcommand shows every type unless `--types` filters it.
+    explain: Events are short-lived, kept for roughly an hour. For older history you need logs or a monitoring system, which is why you read events soon after a fault.
 
   - id: p5
     type: order
     level: 3
     shape: order
-    concept: top-workflow
-    read: Sorting, filtering and saving the result
-    prompt: 'Exam task: "Write the names of the Pods in namespace `crm` with the highest CPU first into `/opt/answers/crm.txt`." Put your steps in order.'
+    concept: metrics-pipeline
+    read: Where the numbers come from
+    prompt: Put the path of a CPU number in order, from the container to your terminal.
     steps:
-      - Start the shell on the right node and context named in the task
-      - Run `k top pod -n crm --sort-by=cpu` to see the real output
-      - Add `--no-headers` and `awk '{print $1}'`, then redirect into the file
-      - Run `cat /opt/answers/crm.txt` and compare with the screen output
-    explain: Look first, build the pipeline second, verify last. A wrong column or a header line is easy to miss without the final `cat`.
+      - The kubelet measures the container's CPU time
+      - metrics-server scrapes the kubelet and keeps the latest sample in memory
+      - The APIService v1beta1.metrics.k8s.io routes requests to metrics-server
+      - The API server receives the request from kubectl top
+      - kubectl top prints the usage columns
+    explain: Data flows upward from the container, but the request flows through the API server, which forwards it to metrics-server through the APIService.
 
   - id: p6
     type: multi
@@ -187,12 +178,12 @@ items:
     shape: build
     concept: events-filter
     read: 'Events: the cluster''s short-term diary'
-    prompt: Using `kubectl events`, show the Warning events of the namespace `edge` only. One command.
+    prompt: Using `kubectl get events`, show only the events with the reason `Evicted` in the namespace `edge`. One command.
     kind: kubectl
     answer:
-      - kubectl events -n edge --types=Warning
-      - kubectl events --namespace edge --types Warning
-    explain: '`--types=Warning` filters by event type.'
+      - kubectl get events -n edge --field-selector reason=Evicted
+      - kubectl get events --namespace edge --field-selector=reason=Evicted
+    explain: '`--field-selector reason=Evicted` filters on the event''s reason field.'
 
   - id: p10
     type: short
@@ -217,24 +208,24 @@ items:
     type: free
     level: 4
     shape: explain
-    concept: requests-vs-usage
-    read: Requests, limits and actual usage
-    prompt: Explain why `kubectl top node` can show 10% CPU while a new Pod stays Pending with `Insufficient cpu`, and say what you would check and change.
+    concept: restart-triage
+    read: 'Events: the cluster''s short-term diary'
+    prompt: A Pod restarts every few minutes. Explain which sources you read, in which order, and what each one tells you.
     points:
-      - The scheduler compares the sum of requests with allocatable, not usage
-      - top shows live usage only, so reserved-but-idle CPU is invisible there
-      - Check the FailedScheduling event and the Allocated resources block of describe node
-      - Fix by lowering oversized requests, freeing reserved capacity or adding nodes
+      - describe pod shows the Last State, the reason (OOMKilled, Error) with the exit code, and recent events
+      - logs --previous shows the output of the crashed container, not of the new one
+      - top pod --containers shows live usage but not history, so it cannot explain a kill that already happened
+      - Events expire after about an hour, so read them early
 
   - id: p12
     type: free
     level: 4
     shape: teach
-    concept: top-workflow
-    read: Sorting, filtering and saving the result
-    prompt: Teach a colleague how to find the container that burns the most CPU in a namespace and save its name in a file, including two mistakes to avoid.
+    concept: requests-limits-usage
+    read: Requests, limits and actual usage
+    prompt: Teach a colleague the three numbers that describe a container (request, limit, usage), and what happens when a container crosses its CPU limit versus its memory limit.
     points:
-      - Use kubectl top pod -n NS --containers to split the Pod total by container
-      - Sort (for example with sort -k3 -nr or by reading the output) and take the NAME column, which is column 2
-      - Use --no-headers or skip the header, and wait for metrics on new Pods
-      - Check the file with cat; do not write the Pod name when the container name is asked
+      - The request is reserved by the scheduler and decides placement, the limit is enforced at run time, usage is what top shows
+      - Above its CPU limit a container is throttled and keeps running
+      - Above its memory limit a container is killed (OOMKilled, exit code 137) and restarted
+      - Usage can be far below the request and still block scheduling

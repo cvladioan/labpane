@@ -77,7 +77,7 @@ incidents:
     hints:
       - The kubelet is not running steadily. systemctl status kubelet shows the state.
       - The journal complains about the container runtime endpoint it was given.
-      - systemctl cat kubelet shows the extra flag appended to ExecStart.
+      - systemctl cat kubelet shows the unit with its drop-ins and the full command line.
     cause: A --container-runtime-endpoint flag with a misspelled socket path (containerd.sockk) was appended to the kubelet command line in the systemd drop-in, so the kubelet could not reach the runtime and exited.
     find: |
       On the worker: systemctl status kubelet shows auto-restart; journalctl -u kubelet --no-pager -n 40 shows the CRI connection failing on ...containerd.sockk. systemctl cat kubelet shows where the flag sits. Remove it from 10-kubeadm.conf, systemctl daemon-reload, systemctl restart kubelet, then wait for Ready.
@@ -101,10 +101,11 @@ incidents:
     setup:
       controlplane: |
         fresh_ns ops
-        k -n ops create deployment batcher --image=nginx:1.27-alpine --replicas=2
-        k -n ops annotate deployment batcher ticket=t-7340
-        k label node cka-worker labpane/ticket=t-7340 --overwrite
+        k -n ops create deployment batcher --image=nginx:1.27-alpine --replicas=0
+        k -n ops annotate deployment batcher ticket=t-7341
+        k label node cka-worker labpane/ticket=t-7341 --overwrite
         k cordon cka-worker
+        k -n ops scale deployment batcher --replicas=2
       worker: |
         sed -i 's#\(server: https://[^:]*\):#\1x:#' /etc/kubernetes/kubelet.conf
         systemctl restart kubelet
@@ -128,7 +129,7 @@ incidents:
         label: both batcher replicas are ready
       - node: controlplane
         command: kubectl -n ops get deploy batcher -o jsonpath={.metadata.annotations.ticket}
-        expect: '^t-7340$'
+        expect: '^t-7341$'
         label: the original Deployment was kept
     hints:
       - Two separate problems hide here. Start with why the node does not report, then check how it is marked in the API.

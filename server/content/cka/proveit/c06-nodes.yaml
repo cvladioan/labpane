@@ -43,16 +43,15 @@ items:
     level: 3
     shape: order
     concept: node-triage
-    read: Do it fast
-    prompt: A worker is NotReady and `crictl ps` on it fails with "connection refused" on the containerd socket. Order the repair.
+    read: Pressure, cordons and taints
+    prompt: A worker reports `DiskPressure=True` and Pods are being evicted from it. Order a sensible response.
     steps:
-      - systemctl status containerd shows it failed
-      - journalctl -u containerd names the faulty line
-      - Correct /etc/containerd/config.toml
-      - systemctl restart containerd
-      - crictl ps lists containers again
-      - kubectl get nodes shows Ready
-    explain: Fix the lowest broken layer first; the kubelet recovers once the runtime answers.
+      - kubectl describe node shows DiskPressure True and the disk-pressure taint
+      - kubectl cordon the node so nothing new arrives
+      - On the node, find what fills the disk with df -h
+      - Remove the unneeded files or images
+      - Wait until DiskPressure turns False, then kubectl uncordon
+    explain: Confirm the condition through the API, stop new Pods landing, find and remove the cause on the node, and only then let scheduling resume.
 
   - id: p4
     type: multi
@@ -90,17 +89,17 @@ items:
       ```
       The Deployment `queue` has 1 replica and no custom tolerations. The kubelet on the worker died ten seconds ago and nobody touches anything. What does `get pods` show about ten minutes from now?
     options:
-      - The old Pod is gone and its replacement is Pending
+      - The old Pod is listed as Terminating and a replacement Pod is Pending
       - The old Pod is still Running, because nothing ever evicts Pods
-      - A replacement is Running on the control plane node
+      - The old Pod is gone and a replacement is Running on the control plane node
       - The same Pod, with RESTARTS increased to 1 by the kubelet
     answer: 0
     notes:
       - ''
-      - After the 300 second toleration the node controller evicts the Pod.
+      - After the 300 second toleration the node controller evicts the Pod, so it no longer stays Running.
       - The control plane keeps its NoSchedule taint, so the replacement cannot land there.
       - Restart counts come from the kubelet, which is dead.
-    explain: With only one other node (tainted), the replacement stays Pending until the worker returns.
+    explain: The eviction deletes the Pod object, but only the dead kubelet could confirm that its containers stopped, so the old Pod stays Terminating. The ReplicaSet creates a replacement, which stays Pending because the only other node is tainted. A force delete or the node's return clears the Terminating entry.
 
   - id: p6
     type: short
@@ -110,13 +109,13 @@ items:
     concept: kubelet-crashloop
     read: The usual NotReady causes, in the order to check
     prompt: |
+      A worker is NotReady. On the node, `systemctl start kubelet` prints:
       ```
-      kubelet[540]: E0614 "command failed" err="failed to run Kubelet: running with swap on is not supported,
-        please disable swap or set --fail-swap-on flag to false"
+      Failed to start kubelet.service: Unit kubelet.service is masked.
       ```
-      Which command turns swap off for the running system?
-    answer: [swapoff -a]
-    explain: Run `swapoff -a` and comment the swap line in `/etc/fstab` so it stays off after a reboot, then restart the kubelet.
+      Which one systemctl command, written without the `systemctl` prefix, removes the mask? (Answer with the subcommand and unit, for example `status kubelet`.)
+    answer: [unmask kubelet, unmask kubelet.service]
+    explain: A masked unit links to /dev/null and cannot be started. `systemctl unmask kubelet` removes the link; then `systemctl enable --now kubelet` brings it back.
 
   - id: p7
     type: short
@@ -203,19 +202,25 @@ items:
     type: multi
     level: 4
     shape: diagnose
-    concept: cni-not-ready
+    concept: kubelet-kubeconfig
     read: The usual NotReady causes, in the order to check
     prompt: |
-      A node says `Ready False ... NetworkPluginNotReady ... cni plugin not initialized`. Which two checks are most useful? (Choose two.)
+      A rebuilt worker's kubelet keeps running but never registers. Its journal says:
+      ```
+      kubelet[612]: E0614 reflector.go:166] Failed to watch *v1.Node: Get "https://cka-control-plane:6443/api/v1/nodes":
+        tls: failed to verify certificate: x509: certificate has expired or is not yet valid:
+        current time 2025-03-02T08:00:11Z is before 2026-06-14T06:58:40Z
+      ```
+      Which two checks are most useful? (Choose two.)
     options:
-      - Whether /etc/cni/net.d on the node holds a CNI config
-      - Whether the CNI DaemonSet has a running Pod on that node
-      - Whether the kubelet client certificate is still valid
-      - Whether the Deployment replicas match the desired count
+      - Read the node's own clock with date or timedatectl
+      - Read the validity dates of the certificate with openssl x509 -noout -dates
+      - Run crictl ps -a to list every container that crashed on the node
+      - Look for a CNI configuration file in the /etc/cni/net.d directory
     answer: [0, 1]
     notes:
       - ''
       - ''
-      - A bad client certificate would stop status updates altogether; this node does report a reason.
-      - Deployment replicas are unrelated to node readiness.
-    explain: The CNI add-on writes the config file; if its Pod is not running there, the file never appears.
+      - The runtime is not involved; the kubelet fails while talking to the API server.
+      - CNI readiness is reported after the kubelet registers; this one never gets that far.
+    explain: The node's clock is behind the certificate's start date, so the certificate counts as not yet valid. Compare the node's time with the certificate dates, and fix the clock rather than the certificate.

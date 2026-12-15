@@ -27,5 +27,5 @@ spec:
         command: ["sleep", "3600"]
 YAML
 wait_rollout hpa-sidecar deploy/portal
-k -n hpa-sidecar autoscale deployment portal --min=2 --max=5 --cpu=50%
+k -n hpa-sidecar autoscale deployment portal --min=2 --max=5 --cpu-percent=50
 k -n hpa-sidecar annotate hpa portal ticket=side-9

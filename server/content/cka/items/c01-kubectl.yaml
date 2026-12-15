@@ -547,9 +547,9 @@ items:
     steps:
       - Run the kubectl config use-context command given in the task
       - Confirm with kubectl config current-context
-      - Set the namespace with kubectl config set-context --current --namespace
-      - Run the task commands
-      - Reset the namespace if the next task may inherit it
+      - Note the namespace the task names and plan to pass it as -n on every command
+      - Run the task commands, each with -n
+      - If you had set a default namespace with set-context --current, reset it before the next task
     explain: Verify before you work. A correct solution in the wrong context scores nothing.
 
   - id: b26
@@ -977,12 +977,12 @@ items:
     shape: build
     concept: sort-by
     read: jsonpath, custom-columns and sort-by
-    prompt: In namespace `blue`, list the Pods sorted by the restart count of their first container, lowest first.
+    prompt: List the PersistentVolumes of the cluster sorted by their capacity, smallest first. The field to sort on is `.spec.capacity.storage`.
     kind: kubectl
     answer:
-      - kubectl get pods -n blue --sort-by='.status.containerStatuses[0].restartCount'
-      - kubectl get pods -n blue --sort-by='{.status.containerStatuses[0].restartCount}'
-    explain: 'The `--sort-by` path is evaluated for every listed object. Quote it so the shell leaves the brackets alone.'
+      - kubectl get pv --sort-by=.spec.capacity.storage
+      - kubectl get pv --sort-by='{.spec.capacity.storage}'
+    explain: 'PersistentVolumes are cluster-scoped, so no `-n`. `--sort-by` takes the field path of any listed object, not only Pods.'
 
   - id: c14
     type: short
@@ -1090,7 +1090,7 @@ items:
       A Deployment was created with `kubectl create deployment`. Later `kubectl apply -f web.yaml` prints:
 
       ```
-      Warning: resource deployments/web is missing the kubectl.kubernetes.io/last-applied-configuration annotation which is required by kubectl apply. The missing annotation will be patched automatically.
+      Warning: resource deployments/web is missing the kubectl.kubernetes.io/last-applied-configuration annotation which is required by kubectl apply. kubectl apply should only be used on resources created declaratively by either kubectl create --save-config or kubectl apply. The missing annotation will be patched automatically.
       ```
       What does this mean for the result?
     options:
@@ -1150,10 +1150,12 @@ items:
     concept: patch
     read: Exposing, scaling and editing live objects
     prompt: |
-      Pod `stuck` in namespace `blue` carries the finalizer `example.com/hold` and will never leave Terminating. Remove all finalizers with a merge patch. Use `--type=merge` and the patch `{"metadata":{"finalizers":null}}` (single quotes around it).
+      Pod `stuck` in namespace `blue` carries the finalizer `example.com/hold` and will never leave Terminating. Clear all of its finalizers with one patch command, so the pending deletion can finish.
     kind: kubectl
     answer:
       - kubectl patch pod stuck -n blue --type=merge -p '{"metadata":{"finalizers":null}}'
+      - kubectl patch pod stuck -n blue --type=merge -p '{"metadata":{"finalizers":[]}}'
+      - kubectl patch pod stuck -n blue -p '{"metadata":{"finalizers":null}}'
     explain: 'A merge patch with `null` deletes the field. With the finalizer gone the API server completes the pending deletion.'
 
   - id: lab2
@@ -1185,8 +1187,8 @@ items:
         expect: '30 2 \* \* \*'
         label: the schedule is 30 2 * * *
       - node: controlplane
-        command: grep -c -E '^ +- (echo|done)$' /opt/answers/kctl-nightly.yaml
-        expect: '^2$'
+        command: grep -c -E '^ +- done$' /opt/answers/kctl-nightly.yaml
+        expect: '^1$'
         label: the container command is echo done
       - node: controlplane
         command: kubectl get cronjobs -A -o name
@@ -1523,6 +1525,7 @@ items:
     hints:
       - 'set image, set env and set resources all change the Pod template.'
       - 'Labels and annotations on the Deployment itself are set with label and annotate.'
+      - 'Finish with kubectl rollout status deploy/shop to wait for the new Pods.'
     explain: 'Five imperative commands replace an editor session. Each template change starts a rollout, so end with rollout status.'
 
   - id: lab12
@@ -1614,10 +1617,10 @@ items:
       ```
       The Pod exists and is scheduled. Which change makes the command print the node name?
     options:
-      - Use '{.spec.nodeName}': a single object has no items list
-      - Use double quotes around the template
-      - Add -A to the command
-      - Use -o jsonpath-file instead
+      - 'Use ''{.spec.nodeName}'': a single object has no items list'
+      - Use double quotes around the template instead of single quotes
+      - Add -A to the command so it searches all namespaces
+      - Use -o jsonpath-file instead of -o jsonpath
     answer: 0
     notes:
       - ''
@@ -2043,3 +2046,94 @@ items:
       - 'kubectl run --dry-run=client -o yaml gives a one-container Pod to extend.'
       - 'Add the second container to the containers list.'
     explain: 'Flags cannot add a second container, so generate the first and edit the rest.'
+
+  # ---------------- Everyday commands ----------------
+  - id: e1
+    type: short
+    level: 2
+    shape: build
+    concept: temp-pod
+    read: 'Also on the exam: everyday commands'
+    prompt: |
+      In namespace `shop` a Service `cart` listens on port 80. Run one command that starts a throwaway Pod from `busybox:1.37`, fetches `http://cart` with `wget -qO-`, prints the answer in your terminal and deletes the Pod afterwards. Name the Pod `probe`.
+    kind: kubectl
+    answer:
+      - kubectl run probe --rm -it --image=busybox:1.37 --restart=Never -n shop -- wget -qO- http://cart
+      - kubectl run probe --rm -i -t --image=busybox:1.37 --restart=Never -n shop -- wget -qO- http://cart
+      - kubectl run probe --rm -i --image=busybox:1.37 --restart=Never -n shop -- wget -qO- http://cart
+    explain: '`--rm` removes the Pod when the command ends, `-it` attaches your terminal, `--restart=Never` makes it a plain Pod. Everything after `--` runs inside the container.'
+
+  - id: e2
+    type: short
+    level: 2
+    shape: build
+    concept: create-secret
+    read: 'Also on the exam: everyday commands'
+    prompt: In namespace `shop`, create a generic Secret `db-login` with the keys `user=app` and `pass=s3cret`. One imperative command.
+    kind: kubectl
+    answer:
+      - kubectl create secret generic db-login --from-literal=user=app --from-literal=pass=s3cret -n shop
+    explain: '`create secret generic` takes one `--from-literal` per key and base64 encodes the values for you.'
+
+  - id: e3
+    type: short
+    level: 3
+    shape: build
+    concept: create-role
+    read: 'Also on the exam: everyday commands'
+    prompt: In namespace `blue`, create Role `pod-reader` that allows `get` and `list` on `pods`. One imperative command.
+    kind: kubectl
+    answer:
+      - kubectl create role pod-reader --verb=get,list --resource=pods -n blue
+      - kubectl create role pod-reader --verb=get --verb=list --resource=pods -n blue
+    explain: '`create role` builds the rule from `--verb` and `--resource`; verbs can be a comma list or repeated.'
+
+  - id: e4
+    type: short
+    level: 3
+    shape: build
+    concept: auth-can-i
+    read: 'Also on the exam: everyday commands'
+    prompt: Check whether the ServiceAccount `builder` of namespace `blue` may delete Deployments in namespace `blue`, without switching users. One command.
+    kind: kubectl
+    answer:
+      - kubectl auth can-i delete deployments -n blue --as=system:serviceaccount:blue:builder
+    explain: '`--as` impersonates the identity. A ServiceAccount user is written `system:serviceaccount:NAMESPACE:NAME`. The answer is `yes` or `no`.'
+
+  - id: e5
+    type: short
+    level: 2
+    shape: build
+    concept: rollout-undo
+    read: 'Also on the exam: everyday commands'
+    prompt: A new image broke Deployment `api` in namespace `blue`. Return it to its previous revision with one command.
+    kind: kubectl
+    answer:
+      - kubectl rollout undo deployment/api -n blue
+      - kubectl rollout undo deployment api -n blue
+    explain: '`rollout undo` goes back one revision unless you add `--to-revision`. Follow it with `rollout status` to see it finish.'
+
+  - id: e6
+    type: short
+    level: 3
+    shape: build
+    concept: wait
+    read: 'Also on the exam: everyday commands'
+    prompt: In namespace `blue`, block until Deployment `api` reports the condition `Available`, giving up after 60 seconds. One command.
+    kind: kubectl
+    answer:
+      - kubectl wait --for=condition=Available deployment/api --timeout=60s -n blue
+      - kubectl wait --for=condition=Available deployment api --timeout=60s -n blue
+    explain: '`kubectl wait` polls a condition and returns when it is true, or fails at the timeout. It is handy in scripts and before a verification step.'
+
+  - id: e7
+    type: short
+    level: 3
+    shape: build
+    concept: create-service
+    read: Exposing, scaling and editing live objects
+    prompt: In namespace `shop`, create NodePort Service `cart-np` with Service port 80, target port 8080 and the fixed nodePort 30090, using `kubectl create service`. One command.
+    kind: kubectl
+    answer:
+      - kubectl create service nodeport cart-np --tcp=80:8080 --node-port=30090 -n shop
+    explain: '`create service nodeport` is the imperative form that accepts `--node-port`; `expose` has no such flag. Its selector is `app=cart-np`, which you may need to patch.'

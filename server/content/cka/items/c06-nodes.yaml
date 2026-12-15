@@ -1185,8 +1185,9 @@ items:
         Ready            False   KubeletNotReady              container runtime network not ready: NetworkReady=false
                                                               reason:NetworkPluginNotReady message:Network plugin returns error: cni plugin not initialized
       $ kubectl get pods -n kube-system -o wide --field-selector spec.nodeName=cka-worker2
-      NAME               READY   STATUS              RESTARTS   AGE   IP       NODE
-      kube-proxy-x7q2d   0/1     ContainerCreating   0          3m    <none>   cka-worker2
+      NAME               READY   STATUS             RESTARTS      AGE   IP           NODE
+      kube-proxy-x7q2d   1/1     Running            0             3m    172.18.0.4   cka-worker2
+      kindnet-9fk2s      0/1     CrashLoopBackOff   4 (30s ago)   3m    172.18.0.4   cka-worker2
       ```
     parts:
       - type: short
@@ -1648,30 +1649,29 @@ items:
     type: lab
     level: 4
     shape: fix
-    concept: kubelet-dropin
+    concept: kubelet-kubeconfig
     read: Where the kubelet's configuration lives
     lab: cka-cluster
     start: worker
     prompt: |
-      After a change window the kubelet on `cka-worker` refuses to start and the node is `NotReady`. The kubelet's own journal names an option it does not know.
-      Remove that option from wherever it is defined and bring the node back to `Ready`. Leave all other flags untouched.
+      After a certificate housekeeping job the kubelet on `cka-worker` refuses to start and the node is `NotReady`. The journal complains that it cannot read a client certificate file.
+      Correct the cause on the worker and bring the node back to `Ready`. Do not delete any files under `/var/lib/kubelet/pki`.
     setup:
       worker: |
-        sed -i 's#\$KUBELET_EXTRA_ARGS#--max-pod-count=50 $KUBELET_EXTRA_ARGS#' /etc/systemd/system/kubelet.service.d/10-kubeadm.conf
-        systemctl daemon-reload
+        sed -i 's#kubelet-client-current\.pem#kubelet-client-current.pen#' /etc/kubernetes/kubelet.conf
+        grep -q 'kubelet-client-current.pen' /etc/kubernetes/kubelet.conf
         systemctl restart kubelet || true
     solution:
       worker:
-        - sed -i 's# *--max-pod-count=50##' /etc/systemd/system/kubelet.service.d/10-kubeadm.conf
-        - systemctl daemon-reload
+        - sed -i 's#kubelet-client-current\.pen#kubelet-client-current.pem#' /etc/kubernetes/kubelet.conf
         - systemctl restart kubelet
       controlplane:
         - kubectl wait --for=condition=Ready node/cka-worker --timeout=120s
     checks:
       - node: worker
-        command: grep -c max-pod-count /etc/systemd/system/kubelet.service.d/10-kubeadm.conf
+        command: grep -c kubelet-client-current.pen /etc/kubernetes/kubelet.conf
         expect: '^0$'
-        label: the unknown flag is gone from the drop-in
+        label: kubelet.conf no longer names the missing certificate file
       - node: worker
         command: systemctl is-active kubelet
         expect: '^active$'
@@ -1681,10 +1681,10 @@ items:
         expect: '^True$'
         label: node cka-worker is Ready
     hints:
-      - journalctl -u kubelet shows "unknown flag" with the name.
-      - systemctl cat kubelet shows which file defines it.
-      - Reload systemd after editing the drop-in, then restart.
-    explain: An unknown command-line flag makes the kubelet exit immediately. The flag lived in the drop-in, so systemd needs a reload before the restart.
+      - journalctl -u kubelet shows the first error after the service starts; it names a file.
+      - The kubeconfig the kubelet uses is /etc/kubernetes/kubelet.conf. Compare the path in it with ls /var/lib/kubelet/pki.
+      - After fixing the path restart the kubelet (a kubeconfig change needs no daemon-reload) and wait for Ready.
+    explain: The client certificate path in kubelet.conf had a typo, so the kubelet could not load its credentials and exited. Point it at the real rotating file and restart.
 
   - id: lab8
     type: lab
@@ -1938,3 +1938,50 @@ items:
       - kubectl describe node cka-worker lists Taints near the top.
       - A NoExecute taint evicts running Pods that do not tolerate it.
     explain: A leftover NoExecute taint evicted the Pods and blocks the replacements. Remove it with the trailing-minus form of `kubectl taint`.
+
+  - id: lab15
+    type: lab
+    level: 4
+    shape: fix
+    concept: eviction
+    read: Pressure, cordons and taints
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      The node `cka-worker` reports `MemoryPressure=True` and carries a memory-pressure taint, although it has plenty of free memory. Somebody changed a kubelet setting. Find the setting on the worker, undo it and restart the kubelet so that the node is `Ready` again without a memory threshold of 99 percent.
+      Do not cordon or taint anything by hand.
+    setup:
+      worker: |
+        if grep -q '^evictionHard:' /var/lib/kubelet/config.yaml; then
+          sed -i '/^evictionHard:/a\  memory.available: "99%"' /var/lib/kubelet/config.yaml
+        else
+          printf 'evictionHard:\n  memory.available: "99%%"\n' >> /var/lib/kubelet/config.yaml
+        fi
+        grep -q '99%' /var/lib/kubelet/config.yaml
+        systemctl restart kubelet
+      controlplane: |
+        wait_for 90 sh -c "kubectl get node cka-worker -o jsonpath='{.status.conditions[?(@.type==\"MemoryPressure\")].status}' | grep -q True"
+    solution:
+      worker:
+        - sed -i '/99%/d' /var/lib/kubelet/config.yaml
+        - systemctl restart kubelet
+      controlplane:
+        - kubectl wait --for=condition=Ready node/cka-worker --timeout=120s
+    checks:
+      - node: worker
+        command: grep -c '99%' /var/lib/kubelet/config.yaml
+        expect: '^0$'
+        label: the 99 percent threshold is gone from config.yaml
+      - node: worker
+        command: systemctl is-active kubelet
+        expect: '^active$'
+        label: kubelet is running
+      - node: controlplane
+        command: kubectl get node cka-worker -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'
+        expect: '^True$'
+        label: node cka-worker is Ready
+    hints:
+      - kubectl describe node cka-worker shows the pressure condition and its message.
+      - Eviction thresholds are a map named evictionHard in the kubelet configuration file.
+      - Edit /var/lib/kubelet/config.yaml on the worker, then restart the kubelet.
+    explain: A too-strict `evictionHard` memory threshold makes the kubelet believe memory is short. Remove the entry from `config.yaml` and restart the kubelet; the condition and taint clear on their own.

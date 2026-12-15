@@ -1,0 +1,42 @@
+{
+ "id": "k-sched-two-taints",
+ "source": "incidents/c02-scheduling.yaml k-sched-two-taints",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n sched-gpu get deploy trainer -o jsonpath={.status.readyReplicas}",
+   "expect": "^2$",
+   "label": "both replicas are Ready"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl get node cka-worker -o jsonpath={.spec.taints[*].key}",
+   "expect": "\\bdedicated\\b",
+   "label": "the dedicated taint is still on the worker"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl get node cka-worker -o jsonpath={.spec.taints[*].key}",
+   "expect": "\\bteam\\b",
+   "label": "the team taint is still on the worker"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n sched-gpu get pods -l app=trainer -o jsonpath={.items[*].spec.nodeName}",
+   "expect": "^cka-worker( cka-worker)*$",
+   "label": "the trainer Pods run on the worker"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n sched-gpu get deploy trainer -o jsonpath={.metadata.annotations.ticket}",
+   "expect": "^t-5120$",
+   "label": "the original Deployment is still there"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n sched-gpu patch deploy trainer --type=json -p '[{\"op\":\"add\",\"path\":\"/spec/template/spec/tolerations/-\",\"value\":{\"key\":\"team\",\"operator\":\"Equal\",\"value\":\"ml\",\"effect\":\"NoSchedule\"}}]'\n",
+   "k -n sched-gpu rollout status deploy/trainer --timeout=120s"
+  ]
+ }
+}

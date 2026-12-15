@@ -10,6 +10,7 @@ Imperative commands build an object from flags. The creators you need most:
 
 ```bash
 k run web --image=nginx:1.27-alpine --port=80 --labels=app=web,tier=front
+k run lint --image=httpd:2.4-alpine --env=MODE=strict
 k run tmp --image=busybox:1.37 --restart=Never -- sleep 3600
 k create deployment api --image=httpd:2.4-alpine --replicas=3
 k create job once --image=busybox:1.37 -- echo hello
@@ -46,7 +47,16 @@ k label pod web env-
 k annotate deployment api owner=ops
 ```
 
-`expose` copies the **selector** of the object it exposes, so it needs no label knowledge from you; `create service` instead builds the selector `app=<name>`. `expose` has no flag to choose a nodePort. `label` and `annotate` refuse to change an existing key unless you add `--overwrite`, and a trailing dash removes a key.
+`expose` copies the **selector** of the object it exposes, so it needs no label knowledge from you; `create service` instead builds the selector `app=<name>`. `expose` has no flag to choose a nodePort, but `create service` has:
+
+```bash
+k create service clusterip pg --tcp=5432:5432
+k create service nodeport web --tcp=80:8080 --node-port=30080
+```
+
+The `--tcp=PORT:TARGETPORT` pair sets the Service port and the container port. Add `--dry-run=client -o yaml` to print instead of create.
+
+`label` and `annotate` refuse to change an existing key unless you add `--overwrite`, and a trailing dash removes a key.
 
 `patch` changes one field without opening an editor:
 
@@ -81,19 +91,19 @@ contexts:
 current-context: kubernetes-admin@cka
 ```
 
-kubectl reads `--kubeconfig`, else the `KUBECONFIG` variable (a colon-separated list is merged), else `~/.kube/config`. The commands:
+kubectl reads `--kubeconfig`, else the `KUBECONFIG` variable (a colon-separated list is merged), else `~/.kube/config`. When two files in the list define a cluster, user or context with the same name, the file listed first wins; later files only add names that are new. The commands:
 
 ```bash
 k config get-contexts
 k config current-context
 k config use-context kubernetes-admin@cka
-k config set-context --current --namespace=blue
+k config set-context --current --namespace=blue   # optional convenience
 k config set-context ci --cluster=cka --user=kubernetes-admin --namespace=blue
 k config view --minify
 k --context other-ctx -n red get pods
 ```
 
-`use-context` changes `current-context` in the file. `set-context --current --namespace=x` edits the active context, so every later command without `-n` lands in `x`; without `--current` it edits (or creates) the context you name. `config view --minify` shows only the active context, which is the quickest way to confirm where you are. `--context` and `-n` override for one command and change nothing. Secrets in the file are redacted unless you add `--raw`.
+`use-context` changes `current-context` in the file. The safest habit on the exam is to run the `use-context` command the task gives you and then put `-n <namespace>` on every command, so nothing depends on hidden state. `set-context --current --namespace=x` is an optional shortcut: it edits the active context, so every later command without `-n` lands in `x`; without `--current` it edits (or creates) the context you name. `config view --minify` shows only the active context, which is the quickest way to confirm where you are. `--context` and `-n` override for one command and change nothing. Secrets in the file are redacted unless you add `--raw`.
 
 ### Selecting: labels, fields and output formats
 
@@ -148,10 +158,33 @@ k explain cronjob --api-version=batch/v1
 
 `--recursive` prints the whole field tree without descriptions, which is the quickest way to see spelling and nesting. `k api-resources` lists every resource type with `SHORTNAMES`, `APIVERSION`, `NAMESPACED` and `KIND`. Useful filters: `--namespaced=false`, `--api-group=apps`, `--verbs=list` and `-o name`. A resource's `APIVERSION` is what goes in the manifest's `apiVersion` field.
 
+### Also on the exam: everyday commands
+
+Several tasks are solved with one command that this lesson has not shown yet:
+
+```bash
+k create secret generic db --from-literal=user=app --from-literal=pass=s3cret
+k create configmap site --from-file=index.html
+k create serviceaccount builder
+k create role reader --verb=get,list --resource=pods
+k create rolebinding reader-bind --role=reader --serviceaccount=blue:builder
+k auth can-i list pods -n blue --as=system:serviceaccount:blue:builder
+k rollout status deploy/api
+k rollout undo deploy/api
+k rollout restart deploy/api
+k wait --for=condition=Available deploy/api --timeout=60s
+k top pods -n blue --sort-by=memory
+k exec web -n blue -- ls /usr/share/nginx/html
+k diff -f web.yaml
+k run tmp --rm -it --image=busybox:1.37 --restart=Never -n blue -- wget -qO- http://web
+```
+
+`--from-literal` and `--from-file` can repeat; `create secret generic` stores the values base64 encoded for you. `auth can-i` answers `yes` or `no` and `--as` tests another identity without switching users. `rollout undo` returns to the previous revision. The last line is the throwaway client Pod: `--rm` deletes it after the command ends, `-it` attaches your terminal and `--restart=Never` makes it a Pod instead of a Deployment. It is how you test a Service from inside the cluster. Everything after `--` runs in the container, not in your shell. The vim settings that make YAML editing painless (`set expandtab tabstop=2 shiftwidth=2`) belong in your first minute of every exam; c07-exam-skills covers them.
+
 ### Exam traps
 
-- Skipping `k config use-context` at the start of a task, or forgetting that `set-context --current` changed the namespace of every later command.
-- Leaving a `--current --namespace` change behind: the next task may start in that namespace.
+- Skipping the `k config use-context` command the task gives you, or leaving out `-n <namespace>` and landing in `default`.
+- Using `set-context --current --namespace` and forgetting it: the next task may start in that namespace. Putting `-n` on every command avoids the trap.
 - After `ssh node`, kubectl does not work there; `exit` back first.
 - Using `kubectl run` and expecting a Deployment, or `create deployment` and looking for a container named after the Deployment.
 - Forgetting `--overwrite` when relabelling, or typing `-p` JSON with single quotes inside single quotes.
@@ -165,7 +198,7 @@ k explain cronjob --api-version=batch/v1
 
 ```bash
 k config use-context CTX
-k config set-context --current --namespace=NS
+k -n NS get pods                          # -n on every command
 k run NAME --image=IMG --dry-run=client -o yaml > p.yaml
 k create deploy NAME --image=IMG --replicas=N --dry-run=client -o yaml > d.yaml
 k expose deploy NAME --port=P --target-port=T --type=ClusterIP

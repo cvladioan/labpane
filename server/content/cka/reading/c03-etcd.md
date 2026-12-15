@@ -83,6 +83,10 @@ Leave `--data-dir=/var/lib/etcd` and the container's `mountPath` as they are. In
 
 Saving the manifest triggers the kubelet; it stops the old etcd and starts a new one within a minute or so. While this happens `kubectl` fails with connection errors, and that is normal.
 
+### Also on the exam: an external etcd on its own host
+
+When etcd is **external**, it is usually a systemd service on a separate machine, not a static Pod. The task tells you which host to `ssh` into. The backup is the same `etcdctl snapshot save` with the client files you collected from the `kube-apiserver` manifest. The restore differs in where the settings live: run `etcdutl snapshot restore ... --data-dir /var/lib/etcd-new` on that host, then change the data directory the service uses (the `--data-dir` in its unit file, or the `ETCD_DATA_DIR` line in `/etc/default/etcd` or a similar environment file), run `systemctl daemon-reload` and `systemctl restart etcd`, and verify with `etcdctl endpoint health`. `systemctl cat etcd` shows where the settings come from. There is no hostPath here: the path in the unit is the real directory.
+
 ### Verifying the cluster afterwards
 
 Give it time, then check from the bottom up:

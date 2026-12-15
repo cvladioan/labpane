@@ -96,53 +96,55 @@ incidents:
         - /opt/scripts/etcd-preupgrade.sh
         - etcdutl snapshot status /opt/backup/preupgrade/etcd.db
 
-  - id: k-etcd-backup-wrong-port
-    title: Weekly etcd snapshot job reports connection refused
+  - id: k-etcd-restore-path-typo
+    title: Cluster looks brand new after the restore rehearsal
     level: medium
-    minutes: 15
+    minutes: 20
     lab: cka-cluster
     start: controlplane
     ticket: |
-      The weekly etcd snapshot job (`/opt/scripts/etcd-weekly.sh`) was copied from another cluster last week and has never produced a file in `/opt/backup/weekly/`. The job log only says `connection refused`.
-      Make the script work and leave a valid snapshot at `/opt/backup/weekly/etcd.db`. Do not change etcd or its certificates.
+      A colleague rehearsed a restore on this cluster. The API server answers again, but it looks like a fresh install: the namespace `etcdinc-restore` and everything in it, such as the ConfigMap `ticket`, is gone. The snapshot the colleague restored from is still at `/opt/backup/rehearsal.db`, and the restored directory exists under `/var/lib`.
+      Make the cluster show its data again. Do not delete anything under `/var/lib/etcd`.
     setup:
       controlplane: |
-        mkdir -p /opt/scripts /opt/backup/weekly
-        rm -f /opt/backup/weekly/etcd.db
-        cat > /opt/scripts/etcd-weekly.sh <<'SCRIPT'
-        #!/bin/bash
-        ETCDCTL_API=3 etcdctl snapshot save /opt/backup/weekly/etcd.db \
-          --cacert=/etc/kubernetes/pki/etcd/ca.crt \
-          --cert=/etc/kubernetes/pki/etcd/server.crt \
-          --key=/etc/kubernetes/pki/etcd/server.key \
-          --endpoints=https://127.0.0.1:2397
-        SCRIPT
-        chmod +x /opt/scripts/etcd-weekly.sh
+        mkdir -p /opt/backup
+        fresh_ns etcdinc-restore
+        k -n etcdinc-restore create configmap ticket --from-literal=id=t-5521
+        etcdctl snapshot save /opt/backup/rehearsal.db --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/server.crt --key=/etc/kubernetes/pki/etcd/server.key --endpoints=https://127.0.0.1:2379
+        rm -r /var/lib/etcd-recovered 2>/dev/null || true
+        etcdutl snapshot restore /opt/backup/rehearsal.db --data-dir /var/lib/etcd-recovered
+        sed -i 's#^\( *\)path: /var/lib/etcd$#\1path: /var/lib/etcd-recovred#' /etc/kubernetes/manifests/etcd.yaml
+        grep -q 'etcd-recovred' /etc/kubernetes/manifests/etcd.yaml
+        sleep 5
     checks:
       - node: controlplane
-        command: etcdutl snapshot status /opt/backup/weekly/etcd.db --write-out=json
-        expect: '"totalKey":[1-9][0-9]*'
-        label: a valid snapshot exists
-      - node: controlplane
-        command: grep -c '2397' /opt/scripts/etcd-weekly.sh
+        command: grep -c 'etcd-recovred' /etc/kubernetes/manifests/etcd.yaml
         expect: '^0$'
-        label: the wrong port is gone from the script
+        label: the etcd manifest no longer names the misspelled directory
       - node: controlplane
-        command: grep -c 'snapshot save' /opt/scripts/etcd-weekly.sh
-        expect: '^1$'
-        label: the script still saves the snapshot
+        command: kubectl -n etcdinc-restore get configmap ticket -o jsonpath={.data.id}
+        expect: '^t-5521$'
+        label: the namespace data is back
+      - node: controlplane
+        command: etcdctl endpoint health --endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/healthcheck-client.crt --key=/etc/kubernetes/pki/etcd/healthcheck-client.key
+        expect: 'is healthy'
+        label: etcd is healthy
+      - node: controlplane
+        command: ls /var/lib/etcd/member/snap
+        expect: '^db$'
+        label: the original data directory is still in place
     hints:
-      - Connection refused means nothing listens on that address, which is not a certificate problem.
-      - Compare the port in the script with the one etcd listens on for clients.
-      - grep listen-client-urls /etc/kubernetes/manifests/etcd.yaml shows it.
-    cause: The script's `--endpoints` uses port 2397, a typo or leftover from another cluster. etcd listens for clients on 2379, so the connection is refused before any TLS happens.
+      - Look at which directory the etcd-data volume of the etcd manifest points at, and compare it with what exists under /var/lib.
+      - A hostPath of type DirectoryOrCreate creates a missing directory silently, so etcd started on an empty one.
+      - Either point the hostPath at the directory that really holds the restored data, or at the original /var/lib/etcd. Wait for etcd and the API server to come back.
+    cause: The etcd-data hostPath was edited to `/var/lib/etcd-recovred`, a misspelling of the restored directory `/var/lib/etcd-recovered`. Because the volume type is DirectoryOrCreate, the kubelet created an empty directory and etcd started a brand new database there.
     find: |
-      Run the script: `dial tcp 127.0.0.1:2397: connect: connection refused`. Compare with `grep listen-client-urls /etc/kubernetes/manifests/etcd.yaml`, which lists port 2379. Change the endpoint in the script and run it again.
+      `grep -n -A3 hostPath /etc/kubernetes/manifests/etcd.yaml` shows the path, and `ls -d /var/lib/etcd*` shows `etcd-recovered` next to an `etcd-recovred` created by the kubelet. Correct the path to the restored directory (or back to /var/lib/etcd), wait for the static Pod to restart and check the ConfigMap again.
     solution:
       controlplane:
-        - sed -i 's#127.0.0.1:2397#127.0.0.1:2379#' /opt/scripts/etcd-weekly.sh
-        - /opt/scripts/etcd-weekly.sh
-        - etcdutl snapshot status /opt/backup/weekly/etcd.db
+        - sed -i 's#etcd-recovred#etcd-recovered#' /etc/kubernetes/manifests/etcd.yaml
+        - sleep 15
+        - wait_for 240 kubectl -n etcdinc-restore get configmap ticket
 
   - id: k-etcd-pod-and-apiserver-broken
     title: Control plane dead after the certificate maintenance window

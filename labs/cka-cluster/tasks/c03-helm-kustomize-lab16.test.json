@@ -1,0 +1,37 @@
+{
+ "id": "c03-helm-kustomize-lab16",
+ "source": "items/c03-helm-kustomize.yaml lab16",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n kz-json get deploy api-prod -o jsonpath={.spec.replicas}",
+   "expect": "^3$",
+   "label": "api-prod has 3 replicas"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n kz-json get deploy api-prod -o jsonpath='{.spec.template.spec.containers[0].env[*].name}'",
+   "expect": "TEAM",
+   "label": "the original TEAM variable is kept"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n kz-json get deploy api-prod -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name==\"REGION\")].value}'",
+   "expect": "^eu$",
+   "label": "REGION=eu was appended"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n kz-json get cm -o jsonpath='{.items[*].data.MODE}'",
+   "expect": "^strict$",
+   "label": "the generated ConfigMap holds MODE=strict"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "cat > /root/kustomize/kz-json/overlay/kustomization.yaml <<'EOF'\nresources:\n- ../base\nnamespace: kz-json\nnameSuffix: -prod\npatches:\n- target:\n    kind: Deployment\n    name: api\n  patch: |-\n    - op: replace\n      path: /spec/replicas\n      value: 3\n    - op: add\n      path: /spec/template/spec/containers/0/env/-\n      value:\n        name: REGION\n        value: eu\nconfigMapGenerator:\n- name: app-cfg\n  behavior: merge\n  literals:\n  - MODE=strict\nEOF\n",
+   "kubectl apply -k /root/kustomize/kz-json/overlay",
+   "wait_rollout kz-json deploy/api-prod"
+  ]
+ }
+}

@@ -4,7 +4,7 @@ Every request to the API server passes three gates in order: **authentication** 
 
 Kubernetes has **no User object**. A user is whatever the authenticator says it is: the `CN` of a client certificate becomes the user name, each `O` in the certificate becomes a group, and an OIDC token or a ServiceAccount token yields its own name. Because there is nothing to create, you cannot "add a user" with `kubectl create user`; you give someone credentials the API server will accept, then bind permissions to that name.
 
-RBAC is **additive only**: there are allow rules and nothing else. No rule means no access, and you cannot write a deny. Two guards stop privilege escalation: you cannot create or update a Role that grants something you do not hold yourself, and you cannot bind a role unless you already hold all its permissions or have the `bind` verb on it.
+RBAC is **additive only**: there are allow rules and nothing else. No rule means no access, and you cannot write a deny. Two guards stop privilege escalation: you cannot create or update a Role that grants something you do not hold yourself, and you cannot bind a role unless you already hold all its permissions or have the `bind` verb on it. Those two exceptions are verbs you can grant on `roles` and `clusterroles`: `escalate` lets someone write a role that exceeds their own rights, and `bind` lets them create bindings to a role they do not fully hold.
 
 ### Roles and ClusterRoles
 
@@ -52,6 +52,15 @@ roleRef:
   name: pod-reader
   apiGroup: rbac.authorization.k8s.io
 ```
+
+Four built-in ClusterRoles cover most needs, and you can read exactly what they contain with `k describe clusterrole view`:
+
+| ClusterRole | What it allows |
+|---|---|
+| `cluster-admin` | everything, everywhere (with a ClusterRoleBinding); inside one namespace when used from a RoleBinding |
+| `admin` | read and write almost all namespaced objects, including Secrets, Roles and RoleBindings; cannot change ResourceQuotas or the namespace itself |
+| `edit` | read and write most namespaced objects including Secrets, but not Roles or RoleBindings |
+| `view` | read most namespaced objects, but not Secrets, Roles or RoleBindings |
 
 Subjects are `User`, `Group` or `ServiceAccount`; a ServiceAccount subject needs its `namespace`. ServiceAccounts also belong to automatic groups: `system:serviceaccounts` (all) and `system:serviceaccounts:<namespace>`. Two rules matter most:
 
@@ -141,7 +150,7 @@ A ClusterRole with an `aggregationRule` has no rules of its own: a controller fi
 - Forgetting `-n`: a Role and RoleBinding must sit in the namespace where access is wanted.
 - Using the wrong apiGroup: Deployments are in `apps`, so `apiGroups: [""]` silently grants nothing.
 - Missing the subresource: `pods` does not cover `pods/log` or `pods/exec`.
-- A ServiceAccount subject without `namespace`, or `--serviceaccount=name` without `ns:`.
+- A ServiceAccount subject without `namespace`, or `--serviceaccount=name` without `ns:` (kubectl then errors out and creates nothing).
 - Expecting a RoleBinding to a ClusterRole to work cluster-wide, or a Role to grant a cluster-scoped resource.
 - Testing as admin: cluster-admin answers `yes` to everything, so always add `--as`.
 - Editing `roleRef` in place; delete and recreate instead.
@@ -158,6 +167,8 @@ k auth can-i VERB RESOURCE -n NS --as USER      # --list for everything
 k -n NS create token SA --duration=1h
 k certificate approve NAME
 k explain role.rules --recursive
+k get clusterrolebindings -o wide    # who holds which ClusterRole
+k describe clusterrole NAME           # the effective rules of a role
 ```
 
 Doc pages to search: "Using RBAC Authorization", "Managing Service Accounts" and "Certificates and Certificate Signing Requests" (the page with the full user walk-through).

@@ -2,7 +2,7 @@
 
 Pods come and go, and every new Pod gets a new IP. A **Service** is the stable front door in front of a changing set of Pods: one virtual IP (the ClusterIP), one DNS name, and a rule that says which Pods stand behind it. Clients talk to the Service; the cluster picks a backend.
 
-There is no process behind a ClusterIP and no network interface that owns it. On every node, **kube-proxy** watches Services and EndpointSlices and programs the node's packet rules (iptables in this cluster), so a packet sent to the ClusterIP is rewritten to the address of one ready Pod. The consequences you will meet on the exam: the ClusterIP is only reachable from inside the cluster network, it does not answer `ping` (only the declared ports work), and it is allocated from the Service CIDR (here `10.96.0.0/16`), which is a different range from the Pod CIDR.
+There is no process behind a ClusterIP and no network interface that owns it. On every node, **kube-proxy** watches Services and EndpointSlices and programs the node's packet rules (iptables in this cluster), so a packet sent to the ClusterIP is rewritten to the address of one ready Pod. kube-proxy can also run in an nftables mode (generally available since v1.33); `k -n kube-system get cm kube-proxy -o yaml` shows which `mode` the cluster uses. The consequences you will meet on the exam: the ClusterIP is only reachable from inside the cluster network, it does not answer `ping` (only the declared ports work), and it is allocated from the Service CIDR (here `10.96.0.0/16`), which is a different range from the Pod CIDR.
 
 A Service only knows about Pods through **labels**. Its `spec.selector` is a plain map of key and value pairs, all of which must match a Pod's labels, in the Service's own namespace. A Service is not tied to a Deployment: anything that carries the right labels is a backend.
 
@@ -81,11 +81,12 @@ In `describe svc`, the `Endpoints:` line is your answer. Empty (`<none>`) means 
 
 Readiness gates traffic. A new Pod receives requests only after its readiness probe passes, and a Pod that starts failing it is removed from the endpoints without being restarted. A Service that has Pods "Running 0/1" has no endpoints, and the fix is the probe or the app, not the Service. Setting `publishNotReadyAddresses: true` publishes the addresses regardless, which is used for peer discovery.
 
-Four more fields change how the Service routes:
+Five more fields change how the Service routes:
 
 - `sessionAffinity: ClientIP` sends one client IP to the same Pod. The default is `None`. The window is `sessionAffinityConfig.clientIP.timeoutSeconds` (default 10800).
 - `externalTrafficPolicy: Local` (NodePort and LoadBalancer only) sends external traffic only to Pods on the node that received it and keeps the client source IP. A node without a local Pod drops the traffic. The default, `Cluster`, may forward to another node and hide the client address.
 - `internalTrafficPolicy: Local` does the same for traffic from Pods inside the cluster: only endpoints on the client's own node are used. With none, the connection fails.
+- `trafficDistribution: PreferClose` asks for endpoints in the client's own zone to be preferred, with a fallback to the others when there are none. Unlike the two `Local` policies it never drops traffic.
 - `ipFamilyPolicy` and `ipFamilies` choose single or dual stack; leave them alone unless asked.
 
 ### Services without a selector
@@ -116,7 +117,7 @@ endpoints:
   - 192.168.50.20
 ```
 
-The link between the two is the label, not the name. Addresses must not be loopback or link-local.
+The link between the two is the label, not the name, and its value must be exactly the Service name. If the Service gives a port a `name`, the slice port must carry the same `name`, because the ports of a slice are matched to the ports of the Service by name. Addresses must not be loopback or link-local.
 
 ### Finding and testing a Service
 

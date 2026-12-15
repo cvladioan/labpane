@@ -73,15 +73,15 @@ incidents:
         - k -n volinc1 patch deploy gallery --type=json -p='[{"op":"replace","path":"/spec/template/spec/volumes/0/persistentVolumeClaim/claimName","value":"uploads"}]'
         - k -n volinc1 rollout status deploy/gallery --timeout=120s
 
-  - id: k-vol-recreated-claim-pending
-    title: Ledger Pod Pending after the claim was recreated
+  - id: k-vol-claim-volumemode
+    title: Ledger claim never binds to the prepared volume
     level: medium
     minutes: 15
     lab: cka-cluster
     start: controlplane
     ticket: |
-      To change labels, someone deleted and recreated claim `ledger-data` in namespace `volinc2` with the same manifest. The new claim has been Pending ever since and Pod `ledger-app` cannot start.
-      The old volume `volinc2-pv` holds the ledger file `orders.db` and must not be deleted or recreated. Get `ledger-app` running with the old data.
+      Operations prepared volume `volinc2-pv` (it holds the ledger file `orders.db`) for claim `ledger-data` in namespace `volinc2`. The claim was written by copying a manifest from a raw-device example. It has been Pending since, and Pod `ledger-app` cannot start. The size, class and access mode on both sides look identical.
+      Get `ledger-app` running on the old data. Do not delete or recreate the volume `volinc2-pv`.
     setup:
       controlplane: |
         fresh_ns volinc2
@@ -110,22 +110,7 @@ incidents:
         spec:
           accessModes: ["ReadWriteOnce"]
           storageClassName: volinc2
-          resources:
-            requests:
-              storage: 1Gi
-        EOF2
-        for i in $(seq 30); do [ "$(k -n volinc2 get pvc ledger-data -o jsonpath={.status.phase})" = Bound ] && break; sleep 1; done
-        k -n volinc2 delete pvc ledger-data
-        for i in $(seq 30); do [ "$(k get pv volinc2-pv -o jsonpath={.status.phase})" = Released ] && break; sleep 1; done
-        k apply -f - <<'EOF2'
-        apiVersion: v1
-        kind: PersistentVolumeClaim
-        metadata:
-          name: ledger-data
-          namespace: volinc2
-        spec:
-          accessModes: ["ReadWriteOnce"]
-          storageClassName: volinc2
+          volumeMode: Block
           resources:
             requests:
               storage: 1Gi
@@ -148,6 +133,7 @@ incidents:
             persistentVolumeClaim:
               claimName: ledger-data
         EOF2
+        sleep 5
       worker: |
         mkdir -p /var/labpane/volinc2
         echo orders-2026 > /var/labpane/volinc2/orders.db
@@ -155,7 +141,7 @@ incidents:
       - node: controlplane
         command: kubectl get pv volinc2-pv -o jsonpath={.status.phase}/{.spec.claimRef.name}/{.metadata.annotations.ticket}
         expect: '^Bound/ledger-data/t-4410$'
-        label: the original PV is Bound to the new claim
+        label: the original PV is Bound to the claim ledger-data
       - node: controlplane
         command: kubectl -n volinc2 get pod ledger-app -o jsonpath={.status.phase}
         expect: '^Running$'
@@ -165,15 +151,49 @@ incidents:
         expect: '^orders-2026$'
         label: the old data is readable
     hints:
-      - Look at the STATUS and CLAIM columns of kubectl get pv.
-      - The PV remembers the previous claim object, even though the name is the same.
-      - Clear spec.claimRef of the PV; the new claim will bind to it by itself.
-    cause: The PV has reclaim policy Retain and is Released; its spec.claimRef still points at the old PVC object (same name, old UID), so it is not offered to the new claim and the claim stays Pending.
+      - Describe the claim and compare every spec field with the PV, not only the ones from the ticket.
+      - A field that is not shown in kubectl get pvc can still stop a match. Read the claim as YAML.
+      - The claim's volumeMode must equal the PV's (Filesystem is the default). A claim cannot be edited for this, so delete and recreate it.
+    cause: 'The claim carries `volumeMode: Block` (copied from a raw-device example) while the PV is a normal filesystem volume. Binding requires equal volume modes, so the claim finds no PV and stays Pending although class, size and access mode match.'
     find: |
-      kubectl -n volinc2 describe pvc ledger-data shows no volume found; kubectl get pv shows volinc2-pv Released with CLAIM volinc2/ledger-data. kubectl patch pv volinc2-pv --type=json -p='[{"op":"remove","path":"/spec/claimRef"}]' returns it to Available and the claim binds within seconds.
+      `kubectl -n volinc2 describe pvc ledger-data` reports no volume available. `kubectl -n volinc2 get pvc ledger-data -o yaml` shows `volumeMode: Block`, the PV shows `volumeMode: Filesystem`. Delete the claim and recreate it without `volumeMode` (or with Filesystem); the Pod starts by itself once the claim is Bound.
     solution:
       controlplane:
-        - k patch pv volinc2-pv --type=json -p='[{"op":"remove","path":"/spec/claimRef"}]'
+        - k -n volinc2 delete pvc ledger-data --wait=false
+        - k -n volinc2 delete pod ledger-app --wait=true
+        - k -n volinc2 wait --for=delete pvc/ledger-data --timeout=60s
+        - |
+          k apply -f - <<'EOF'
+          apiVersion: v1
+          kind: PersistentVolumeClaim
+          metadata:
+            name: ledger-data
+            namespace: volinc2
+          spec:
+            accessModes: ["ReadWriteOnce"]
+            storageClassName: volinc2
+            resources:
+              requests:
+                storage: 1Gi
+          ---
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: ledger-app
+            namespace: volinc2
+          spec:
+            containers:
+            - name: main
+              image: busybox:1.37
+              command: ["sleep", "3600"]
+              volumeMounts:
+              - name: data
+                mountPath: /var/ledger
+            volumes:
+            - name: data
+              persistentVolumeClaim:
+                claimName: ledger-data
+          EOF
         - wait_for 90 k -n volinc2 exec ledger-app -- cat /var/ledger/orders.db
 
   - id: k-vol-readonly-mount

@@ -1,4 +1,5 @@
 # items/c06-logs.yaml lab1
+rm -f /opt/answers/logs-lab1-audit.txt
 fresh_ns logs-lab1
 k -n logs-lab1 apply -f - <<'EOF'
 apiVersion: v1

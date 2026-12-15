@@ -1,37 +1,35 @@
 # items/c06-monitoring.yaml lab5
-fresh_ns mon-lbl
-rm -f /opt/answers/mon-lbl-batch.txt
-burn() {
-cat <<EOF2 | kubectl apply -f -
+fresh_ns mon-raw
+rm -f /opt/answers/mon-raw-container.txt /opt/answers/mon-raw-version.txt
+cat <<'EOF2' | kubectl apply -f -
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: $2
-  namespace: $1
+  name: meter
+  namespace: mon-raw
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app: $2
+      app: meter
   template:
     metadata:
       labels:
-        app: $2
-        tier: $5
+        app: meter
     spec:
       terminationGracePeriodSeconds: 3
       containers:
-      - name: main
+      - name: cold
         image: busybox:1.37
-        command: ["sh", "-c", "$4"]
+        command: ["sh", "-c", "sleep 36000"]
+      - name: spinner
+        image: busybox:1.37
+        command: ["sh", "-c", "while true; do :; done"]
         resources:
           limits:
-            cpu: $3
+            cpu: 250m
+      - name: quiet
+        image: busybox:1.37
+        command: ["sh", "-c", "sleep 36000"]
 EOF2
-}
-burn mon-lbl checkout 250m 'while true; do :; done' front
-burn mon-lbl nightly-etl 130m 'while true; do :; done' batch
-burn mon-lbl reindex 40m 'while true; do :; done' batch
-wait_rollout mon-lbl deploy/checkout
-wait_rollout mon-lbl deploy/nightly-etl
-wait_rollout mon-lbl deploy/reindex
+wait_rollout mon-raw deploy/meter

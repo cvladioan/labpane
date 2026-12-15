@@ -15,9 +15,9 @@ spec:
     command: ["sh", "-c", "while true; do :; done"]
     resources:
       requests:
-        cpu: 50m
+        cpu: 25m
       limits:
-        cpu: 300m
+        cpu: 50m
 YAML
 wait_rollout top-lab deploy/idle
 wait_pod top-lab burner

@@ -48,7 +48,7 @@ k create secret docker-registry regcred --docker-server=registry.example.com \
   --docker-username=ci --docker-password=pw --docker-email=ci@example.com
 ```
 
-`generic` makes type `Opaque`. `tls` makes `kubernetes.io/tls` with exactly the keys `tls.crt` and `tls.key`. `docker-registry` makes `kubernetes.io/dockerconfigjson` with one key, `.dockerconfigjson`, which a Pod uses through `imagePullSecrets`. The **type of an existing Secret cannot be changed**: delete it and create it again.
+`generic` makes type `Opaque`. `tls` makes `kubernetes.io/tls` with exactly the keys `tls.crt` and `tls.key`. `docker-registry` makes `kubernetes.io/dockerconfigjson` with one key, `.dockerconfigjson`, which a Pod uses through `imagePullSecrets`. To avoid repeating that in every Pod, list the Secret once on the ServiceAccount (`k patch sa builder -p '{"imagePullSecrets":[{"name":"regcred"}]}'`): every new Pod that uses the account inherits it. `--from-file=PATH` on a Secret keeps the file name as the key (`id_rsa`), just as for ConfigMaps. In `k get secret -A` you will also meet types you did not create, such as `bootstrap.kubernetes.io/token` and `kubernetes.io/service-account-token`: the cluster uses them itself. The **type of an existing Secret cannot be changed**: delete it and create it again.
 
 ### Secrets are encoded, not encrypted
 
@@ -98,6 +98,8 @@ containers:
   - secretRef:
       name: db
 ```
+
+The quickest way to wire a whole ConfigMap or Secret into an existing Deployment is `k set env deploy/api --from=configmap/app-cfg --prefix=APP_` (use `--from=secret/NAME` for a Secret); it adds an `envFrom` entry and rolls the Pods. Keys are case-sensitive, so `log_level` and `LOG_LEVEL` are different variables.
 
 If a name is defined twice, `env` beats `envFrom`, and a later `envFrom` entry beats an earlier one. In `command` and `args`, Kubernetes itself expands `$(NAME)` for variables defined in `env`; inside `sh -c` the shell expands `$NAME`.
 
@@ -170,6 +172,7 @@ k create secret tls NAME --cert=C --key=K
 k create secret docker-registry NAME --docker-server=S --docker-username=U --docker-password=P
 k get secret NAME -o jsonpath='{.data.KEY}' | base64 -d
 k run p --image=busybox:1.37 --dry-run=client -o yaml -- sleep 3600 > p.yaml   # then add env or volumes
+k set env deploy/NAME --from=configmap/CM [--prefix=P_]
 k rollout restart deploy/NAME
 k describe pod POD | tail -20            # events show the missing key
 ```

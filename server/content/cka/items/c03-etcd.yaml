@@ -690,6 +690,27 @@ items:
       - etcdutl
     explain: Since etcd 3.5 the offline snapshot commands live in `etcdutl`.
 
+  - id: f1
+    type: mcq
+    level: 3
+    shape: justify
+    concept: external-etcd
+    read: 'Also on the exam: an external etcd on its own host'
+    prompt: |
+      A task says the cluster uses an external etcd run by systemd on host `etcd-1`, and asks you to restore a snapshot there. After `etcdutl snapshot restore ... --data-dir /var/lib/etcd-new`, what makes the service use the new directory?
+    options:
+      - Set the new directory in the unit or env file, reload systemd and restart
+      - Edit a hostPath in a static Pod manifest on the control plane node
+      - Nothing, because etcd finds the newest directory by itself
+      - Restart kube-apiserver so it re-reads the restored data files
+    answer: 0
+    notes:
+      - ''
+      - An external etcd is not a static Pod, so there is no manifest and no hostPath.
+      - etcd only reads the directory it was told to use.
+      - The API server is only a client; the data directory belongs to the etcd service.
+    explain: The data directory of a systemd etcd comes from its unit file or environment file. After changing it you reload systemd and restart the service.
+
   # ---------------- Level 3: read and build ----------------
   - id: c1
     type: short
@@ -698,7 +719,7 @@ items:
     concept: assemble-cmd
     read: Taking a snapshot
     prompt: |
-      The manifest shows `--listen-client-urls=https://127.0.0.1:2379,https://10.1.0.5:2379`, the CA at `/etc/kubernetes/pki/etcd/ca.crt` and the pair `healthcheck-client.crt` and `healthcheck-client.key` in the same directory. A snapshot must be saved to `/opt/backup/pre-change.db`. Which single flag is used for the second of the listed URLs? Write the flag with its value, exactly as you would type it.
+      The etcd manifest shows `--listen-client-urls=https://127.0.0.1:2379,https://10.1.0.5:2379`. Which `--endpoints` flag, with its value, targets the second URL? Write it exactly as you would type it.
     kind: text
     answer:
       - --endpoints=https://10.1.0.5:2379
@@ -1129,11 +1150,15 @@ items:
     concept: sed-edit
     read: Pointing etcd at the restored data
     prompt: |
-      Complete the sed command that changes only the data hostPath line (exactly `path: /var/lib/etcd` at the end of the line) to `path: /var/lib/etcd-restore-d`. Give the whole sed expression in single quotes, using `#` as delimiter, anchored with `$`, e.g. `'s#...#...#'`.
+      Complete the sed command that changes only the data hostPath line (exactly `path: /var/lib/etcd` at the end of the line) to `path: /var/lib/etcd-restore-d`. Give the whole sed expression in single quotes, using `#`, `|` or `@` as the delimiter and anchored with `$`, for example `'s#...#...#'`.
     kind: text
     answer:
       - "'s#path: /var/lib/etcd$#path: /var/lib/etcd-restore-d#'"
       - "s#path: /var/lib/etcd$#path: /var/lib/etcd-restore-d#"
+      - "'s|path: /var/lib/etcd$|path: /var/lib/etcd-restore-d|'"
+      - "s|path: /var/lib/etcd$|path: /var/lib/etcd-restore-d|"
+      - "'s@path: /var/lib/etcd$@path: /var/lib/etcd-restore-d@'"
+      - "s@path: /var/lib/etcd$@path: /var/lib/etcd-restore-d@"
     explain: The `$` anchor protects other lines that start with `/var/lib/etcd`, such as an already edited path.
 
   - id: c24
@@ -1155,7 +1180,7 @@ items:
     concept: backup-script
     read: Taking a snapshot
     prompt: |
-      A nightly script has produced empty files for a week. This is the script:
+      A nightly script has produced no backup file for a week. This is the script:
       ```bash
       #!/bin/bash
       mkdir -p /opt/backup/nightly
@@ -1664,6 +1689,10 @@ items:
         command: etcdctl endpoint health --endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/healthcheck-client.crt --key=/etc/kubernetes/pki/etcd/healthcheck-client.key
         expect: 'is healthy'
         label: etcd reports healthy
+      - node: controlplane
+        command: ls /var/lib/etcd/member/snap
+        expect: '^db$'
+        label: the original data directory was left in place
     hints:
       - Restore with etcdutl first; the manifest edit comes second.
       - Only the hostPath of the volume named etcd-data changes; --data-dir and the mountPath stay.
@@ -1707,6 +1736,10 @@ items:
         expect: '^[1-9]'
         label: the script contains snapshot save
       - node: controlplane
+        command: grep -c -E '\$1|\$\{1\}' /opt/answers/e6-backup.sh
+        expect: '^[1-9]'
+        label: the script takes its target from the first argument
+      - node: controlplane
         command: etcdutl snapshot status /opt/backup/e6.db --write-out=json
         expect: '"totalKey":[1-9][0-9]*'
         label: the script produced a valid snapshot
@@ -1724,7 +1757,7 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Check etcd the way you would after a restore. Save the output of `etcdctl member list` in table format to `/opt/answers/e7-members.txt` and the output of `etcdctl endpoint health` to `/opt/answers/e7-health.txt`. Use the loopback client endpoint and the `healthcheck-client` certificate pair with the etcd CA.
+      Check etcd the way you would after a restore. Save the output of `etcdctl member list` in table format to `/opt/answers/e7-members.txt` and the output of `etcdctl endpoint health` to `/opt/answers/e7-health.txt` (capture both stdout and stderr, because the health line may be printed on either stream). Use the loopback client endpoint and the `healthcheck-client` certificate pair with the etcd CA.
     setup:
       controlplane: |
         rm -f /opt/answers/e7-members.txt /opt/answers/e7-health.txt
@@ -1795,6 +1828,10 @@ items:
         expect: 'configmap/drift'
         absent: true
         label: drift is gone after the restore
+      - node: controlplane
+        command: ls /var/lib/etcd/member/snap
+        expect: '^db$'
+        label: the original data directory was left in place
     hints:
       - Create drift only after the snapshot exists, so the restore has something to undo.
       - After the manifest edit, kubectl fails for a short while. Retry.
@@ -1849,7 +1886,7 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      In namespace `e10-ticket` take a snapshot `/opt/backup/e10-before.db`, then create a ConfigMap `between` there (any content), then take a second snapshot `/opt/backup/e10-after.db`. Both files must pass `etcdutl snapshot status`.
+      In namespace `e10-ticket` take a snapshot `/opt/backup/e10-before.db`, then create a ConfigMap `between` there (any content), then take a second snapshot `/opt/backup/e10-after.db`. Both files must pass `etcdutl snapshot status`, and the second must have a higher revision than the first.
     setup:
       controlplane: |
         mkdir -p /opt/backup

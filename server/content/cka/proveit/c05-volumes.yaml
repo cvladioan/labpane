@@ -144,11 +144,11 @@ items:
     concept: subpath
     read: Using a claim and reading problems
     prompt: |
-      Container `db` must write into folder `pgdata` of claim volume `data` at `/var/lib/db`, while another container uses a different folder. Which value goes into `subPath` on the db mount? Answer with the value.
+      A Deployment's Pods share one claim volume `data` mounted at `/var/spool/app`, and every Pod must write to its own folder named after the Pod. The container sets the env var `POD_NAME` from `metadata.name`. Which value goes into `subPathExpr` on the mount? Answer with the value.
     kind: text
     answer:
-      - pgdata
-    explain: '`subPath` is relative to the volume root; the folder is created if missing.'
+      - $(POD_NAME)
+    explain: '`subPathExpr` expands `$(VAR)` references from the container environment, so each Pod gets a folder named after itself.'
 
   - id: p10
     type: mcq
@@ -185,14 +185,28 @@ items:
       - kubectl describe pvc and kubectl get pv show the cause; claim fields are immutable so delete and recreate
 
   - id: p12
-    type: short
-    level: 3
-    shape: predict
-    concept: emptydir-lifetime
-    read: "Ephemeral volumes: emptyDir, hostPath, configMap, secret"
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: rwo-multi-attach
+    read: Access modes and reclaim policies
     prompt: |
-      A Pod's container is OOM-killed and restarted (restartCount 1) while an emptyDir `spool` holds 40 files. How many of the 40 files are still in the volume after the restart? Answer with the number.
-    kind: number
-    answer:
-      - '40'
-    explain: The Pod and its emptyDir remain; only the container was replaced.
+      Deployment `batch` has two replicas that mount the same ReadWriteOnce claim `queue`. One Pod runs on node `w1`; the other stays in ContainerCreating on node `w2` with:
+
+      ```
+      Warning  FailedAttachVolume  Multi-Attach error for volume "pvc-4e1f" Volume is already used by pod(s) batch-6d9c-x2k4m
+      ```
+
+      What is the cleanest fix if both Pods must keep sharing the data?
+    options:
+      - Use an RWX-capable class, or co-locate the Pods
+      - Raise the requested storage of the claim
+      - Change the reclaim policy of the PV to Retain
+      - Add a second claim with the same name in `w2`
+    answer: 0
+    notes:
+      - ''
+      - Size has nothing to do with how many nodes can attach.
+      - The reclaim policy matters only after the claim is deleted.
+      - Claim names are unique per namespace, and a claim is not tied to a node.
+    explain: RWO means one node at a time. Pods on one node may share the claim; Pods on several nodes need a volume that supports ReadWriteMany.

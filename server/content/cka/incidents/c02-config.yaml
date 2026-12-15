@@ -71,82 +71,74 @@ incidents:
         - k -n cfg-inc-prod rollout restart deploy/worker
         - k -n cfg-inc-prod rollout status deploy/worker --timeout=120s
 
-  - id: k-cfg-subpath-never-refreshes
-    title: Portal still enforces the old client limit
-    level: medium
-    minutes: 15
+  - id: k-cfg-envfrom-key-case
+    title: Notifier ignores the debug log level
+    level: easy
+    minutes: 10
     lab: cka-cluster
     start: controlplane
     ticket: |
-      Two days ago the ConfigMap `limits-conf` in namespace `cfg-inc-sub` was edited to raise `max_clients` from 50 to 200.
-      `kubectl get cm` shows 200, yet the `portal` application still reads 50 from `/etc/portal/limits.conf` inside its Pod,
-      and users are being throttled. Make the running portal use the value 200. Keep the Deployment `portal` (do not delete it)
-      and keep 1 replica.
+      The team set the log level to `debug` in ConfigMap `notifier-cfg` (namespace `cfg-inc-case`), but the `notifier` application, which reads
+      the variable `NOTIFY_LOG_LEVEL`, keeps logging at its default level. The region setting from the same ConfigMap works. Make the running
+      notifier see `NOTIFY_LOG_LEVEL=debug`. Keep the Deployment `notifier` and 1 replica, and keep `NOTIFY_REGION` as it is.
     setup:
       controlplane: |
-        fresh_ns cfg-inc-sub
-        k -n cfg-inc-sub create configmap limits-conf --from-literal=limits.conf=max_clients=50
+        fresh_ns cfg-inc-case
+        k -n cfg-inc-case create configmap notifier-cfg --from-literal=log_level=debug --from-literal=REGION=eu
         k apply -f - <<'YAML'
         apiVersion: apps/v1
         kind: Deployment
         metadata:
-          name: portal
-          namespace: cfg-inc-sub
+          name: notifier
+          namespace: cfg-inc-case
           annotations:
-            ticket: t-8830
+            ticket: t-7710
         spec:
           replicas: 1
           selector:
             matchLabels:
-              app: portal
+              app: notifier
           template:
             metadata:
               labels:
-                app: portal
+                app: notifier
             spec:
               containers:
               - name: main
                 image: busybox:1.37
                 command: ["sleep", "3600"]
-                volumeMounts:
-                - name: limits
-                  mountPath: /etc/portal/limits.conf
-                  subPath: limits.conf
-              volumes:
-              - name: limits
-                configMap:
-                  name: limits-conf
+                envFrom:
+                - configMapRef:
+                    name: notifier-cfg
+                  prefix: NOTIFY_
         YAML
-        wait_rollout cfg-inc-sub deploy/portal
-        k -n cfg-inc-sub patch configmap limits-conf -p '{"data":{"limits.conf":"max_clients=200"}}'
+        wait_rollout cfg-inc-case deploy/notifier
     checks:
       - node: controlplane
-        command: kubectl exec deploy/portal -n cfg-inc-sub -- cat /etc/portal/limits.conf
-        expect: '^max_clients=200$'
-        label: the Pod reads max_clients=200
+        command: kubectl exec deploy/notifier -n cfg-inc-case -- printenv
+        expect: '^NOTIFY_LOG_LEVEL=debug$'
+        label: the Pod sees NOTIFY_LOG_LEVEL=debug
       - node: controlplane
-        command: kubectl -n cfg-inc-sub get deploy portal -o jsonpath={.status.readyReplicas}
-        expect: '^1$'
-        label: the portal is Ready
+        command: kubectl exec deploy/notifier -n cfg-inc-case -- printenv
+        expect: '^NOTIFY_REGION=eu$'
+        label: NOTIFY_REGION is still set
       - node: controlplane
-        command: kubectl -n cfg-inc-sub get deploy portal -o jsonpath={.metadata.annotations.ticket}
-        expect: '^t-8830$'
-        label: the original Deployment was kept
-      - node: controlplane
-        command: kubectl -n cfg-inc-sub get configmap limits-conf -o 'jsonpath={.data.limits\.conf}'
-        expect: '^max_clients=200$'
-        label: the ConfigMap still says 200
+        command: kubectl -n cfg-inc-case get deploy notifier -o jsonpath='{.metadata.annotations.ticket} {.status.readyReplicas}'
+        expect: '^t-7710 1$'
+        label: the original Deployment is Ready
     hints:
-      - Compare the file in the Pod with the ConfigMap and look at how the file is mounted.
-      - Files mounted with subPath are never updated by the kubelet.
-      - Replacing the Pod gives it the current content; a mount without subPath would avoid the problem next time.
-    cause: The ConfigMap key is mounted with `subPath`, which bypasses the kubelet's refresh of volume contents. The file inside the old Pod stays at its start-up value forever.
+      - Print the environment of the running Pod and compare each variable name with the ConfigMap keys.
+      - Environment variable names are case-sensitive, and `envFrom` copies key names as they are.
+      - Fix the key (or add an explicit env entry), then make the Pod start again, because env vars are read at container start.
+    cause: The ConfigMap key is `log_level` in lowercase, so `envFrom` with the prefix produces `NOTIFY_log_level`, not the `NOTIFY_LOG_LEVEL` the application reads. Even after correcting the key, the running Pod keeps its start-up environment.
     find: |
-      kubectl -n cfg-inc-sub exec deploy/portal -- cat /etc/portal/limits.conf shows 50 while kubectl get cm limits-conf -o yaml shows 200. kubectl -n cfg-inc-sub get deploy portal -o yaml shows `subPath: limits.conf` on the volumeMount. Restart the Pods with kubectl rollout restart deploy/portal.
+      kubectl -n cfg-inc-case exec deploy/notifier -- printenv shows NOTIFY_log_level=debug. kubectl -n cfg-inc-case get cm notifier-cfg -o yaml shows the lowercase key.
+      Replace the key with kubectl -n cfg-inc-case patch cm notifier-cfg -p '{"data":{"LOG_LEVEL":"debug","log_level":null}}' and run kubectl -n cfg-inc-case rollout restart deploy/notifier.
     solution:
       controlplane:
-        - k -n cfg-inc-sub rollout restart deploy/portal
-        - k -n cfg-inc-sub rollout status deploy/portal --timeout=120s
+        - k -n cfg-inc-case patch configmap notifier-cfg -p '{"data":{"LOG_LEVEL":"debug","log_level":null}}'
+        - k -n cfg-inc-case rollout restart deploy/notifier
+        - k -n cfg-inc-case rollout status deploy/notifier --timeout=120s
 
   - id: k-cfg-config-mounted-over-etc-nginx
     title: Edge proxy crash-loops after a config rollout
@@ -316,87 +308,82 @@ incidents:
         - k -n cfg-inc-tls rollout restart deploy/portal
         - k -n cfg-inc-tls rollout status deploy/portal --timeout=120s
 
-  - id: k-cfg-token-trailing-newline
-    title: Gateway rejects a token that looks correct
+  - id: k-cfg-secret-mode-nonroot
+    title: Feed readers never become Ready after the hardening
     level: medium
     minutes: 15
     lab: cka-cluster
     start: controlplane
     ticket: |
-      The `gateway` Deployment (namespace `cfg-inc-tok`) crash-loops and logs "token rejected". Operations insist that the
-      API token is exactly `mint-4417`, and the Secret `api-creds` that holds it was prepared by hand last night. Get the gateway
-      running (1 replica) with the correct token. Keep the Deployment and do not change its Pod template.
+      After a security hardening pass, the 2 Pods of Deployment `reader` in namespace `cfg-inc-mode` stay `0/1` Ready. The Secret `feed-token`
+      holds the correct token and is mounted at `/etc/feed`; the Pods run as the non-root user 1000 on purpose, and that must stay.
+      Get both replicas Ready and let the Pods read `/etc/feed/token`. Keep the Deployment `reader`.
     setup:
       controlplane: |
-        fresh_ns cfg-inc-tok
-        k apply -f - <<'YAML'
-        apiVersion: v1
-        kind: Secret
-        metadata:
-          name: api-creds
-          namespace: cfg-inc-tok
-        data:
-          API_TOKEN: bWludC00NDE3Cg==
-        YAML
+        fresh_ns cfg-inc-mode
+        k -n cfg-inc-mode create secret generic feed-token --from-literal=token=tok-5521
         k apply -f - <<'YAML'
         apiVersion: apps/v1
         kind: Deployment
         metadata:
-          name: gateway
-          namespace: cfg-inc-tok
+          name: reader
+          namespace: cfg-inc-mode
           annotations:
-            ticket: t-9540
+            ticket: t-6602
         spec:
-          replicas: 1
+          replicas: 2
           selector:
             matchLabels:
-              app: gateway
+              app: reader
           template:
             metadata:
               labels:
-                app: gateway
+                app: reader
             spec:
+              securityContext:
+                runAsUser: 1000
               containers:
               - name: main
                 image: busybox:1.37
-                command:
-                - sh
-                - -c
-                - 'if [ "$API_TOKEN" = "mint-4417" ]; then echo token-ok; sleep 3600; else echo token rejected; exit 1; fi'
-                env:
-                - name: API_TOKEN
-                  valueFrom:
-                    secretKeyRef:
-                      name: api-creds
-                      key: API_TOKEN
+                command: ["sleep", "3600"]
+                readinessProbe:
+                  exec:
+                    command: ["cat", "/etc/feed/token"]
+                  periodSeconds: 3
+                volumeMounts:
+                - name: feed
+                  mountPath: /etc/feed
+                  readOnly: true
+              volumes:
+              - name: feed
+                secret:
+                  secretName: feed-token
+                  defaultMode: 0400
         YAML
-        wait_for 60 k -n cfg-inc-tok get pods -o name
+        wait_for 60 k -n cfg-inc-mode get pods -o name
     checks:
       - node: controlplane
-        command: kubectl -n cfg-inc-tok get secret api-creds -o jsonpath={.data.API_TOKEN}
-        expect: '^bWludC00NDE3$'
-        label: the stored token is exactly mint-4417
+        command: kubectl -n cfg-inc-mode get deploy reader -o jsonpath='{.status.readyReplicas} {.metadata.annotations.ticket}'
+        expect: '^2 t-6602$'
+        label: both replicas of the original Deployment are Ready
       - node: controlplane
-        command: kubectl -n cfg-inc-tok get deploy gateway -o jsonpath={.status.readyReplicas}
-        expect: '^1$'
-        label: the gateway is Ready
+        command: kubectl exec deploy/reader -n cfg-inc-mode -- cat /etc/feed/token
+        expect: '^tok-5521$'
+        label: the Pod can read the token
       - node: controlplane
-        command: kubectl -n cfg-inc-tok logs deploy/gateway
-        expect: 'token-ok'
-        label: the gateway accepted its token
-      - node: controlplane
-        command: kubectl -n cfg-inc-tok get deploy gateway -o jsonpath={.metadata.annotations.ticket}
-        expect: '^t-9540$'
-        label: the original Deployment was kept
+        command: kubectl -n cfg-inc-mode get deploy reader -o jsonpath={.spec.template.spec.securityContext.runAsUser}
+        expect: '^1000$'
+        label: the Pods still run as user 1000
     hints:
-      - Decode the Secret value and look at its exact bytes, not just how it reads.
-      - Compare the base64 string with the one for the plain token (printf, not echo, when encoding by hand).
-      - Write the correct value into the Secret (stringData avoids encoding mistakes) and make the Pod start again so it re-reads it.
-    cause: The Secret value was encoded with `echo` instead of `echo -n`, so the stored value is `mint-4417` followed by a newline. The script compares against the token without the newline and rejects it.
+      - Describe a Pod that is not Ready. The readiness probe runs a command; try the same command by hand with `kubectl exec`.
+      - The command fails with a permission error. Compare the owner and mode of the files under `/etc/feed` with the user the container runs as.
+      - The files are readable by root only. Loosen the volume's file mode, or give the Pod a group with `fsGroup` and a mode that includes group read.
+    cause: 'The Secret volume uses `defaultMode: 0400`, so the files are owned by root and readable only by root. The container runs as user 1000 and cannot read the token, so its readiness probe fails.'
     find: |
-      kubectl -n cfg-inc-tok get secret api-creds -o jsonpath='{.data.API_TOKEN}' | base64 -d | od -c shows a trailing \n. The correct base64 is bWludC00NDE3. Fix with kubectl -n cfg-inc-tok patch secret api-creds -p '{"stringData":{"API_TOKEN":"mint-4417"}}' and restart the Deployment.
+      kubectl -n cfg-inc-mode describe pod shows the readiness probe failing. kubectl -n cfg-inc-mode exec deploy/reader -- ls -l /etc/feed/ shows a root-owned file with mode 0400,
+      and cat gives "Permission denied". Change the volume mode (decimal 292 is 0444) with
+      kubectl -n cfg-inc-mode patch deploy reader --type json -p '[{"op":"replace","path":"/spec/template/spec/volumes/0/secret/defaultMode","value":292}]'.
     solution:
       controlplane:
-        - k -n cfg-inc-tok patch secret api-creds -p '{"stringData":{"API_TOKEN":"mint-4417"}}'
-        - k -n cfg-inc-tok rollout restart deploy/gateway
-        - k -n cfg-inc-tok rollout status deploy/gateway --timeout=120s
+        - k -n cfg-inc-mode patch deploy reader --type json -p '[{"op":"replace","path":"/spec/template/spec/volumes/0/secret/defaultMode","value":292}]'
+        - k -n cfg-inc-mode rollout status deploy/reader --timeout=120s

@@ -134,11 +134,12 @@ items:
     shape: recall
     concept: endpoints-readback
     read: Verify before you move on
-    prompt: Show the Endpoints of Service `web` in namespace `shop` with one command.
+    prompt: Show the EndpointSlices of Service `web` in namespace `shop` with one command (select them by the standard Service label).
     kind: kubectl
     answer:
-      - kubectl get endpoints web -n shop
-    explain: 'An empty ENDPOINTS column is the classic sign of a selector mismatch or Pods that are not Ready.'
+      - kubectl get endpointslices -n shop -l kubernetes.io/service-name=web
+      - kubectl get endpointslice -n shop -l kubernetes.io/service-name=web
+    explain: 'An empty ENDPOINTS column is the classic sign of a selector mismatch or Pods that are not Ready. `get endpoints` still works but prints a deprecation warning.'
 
   - id: a11
     type: short
@@ -481,7 +482,7 @@ items:
     concept: create-service-trap
     read: Troubleshooting and networking checklist
     prompt: |
-      You ran `kubectl create service nodeport web-np --tcp=80:80` for Pods labelled `app=web`. The Service exists but `kubectl get endpoints web-np` shows `<none>`.
+      You ran `kubectl create service nodeport web-np --tcp=80:80` for Pods labelled `app=web`. The Service exists but `kubectl get endpointslices -l kubernetes.io/service-name=web-np` lists no addresses.
       Why?
     options:
       - 'The generated selector is `app=web-np`, which no Pod has'
@@ -592,7 +593,7 @@ items:
       - ['Updated the image of a Deployment', '`kubectl rollout status deploy/NAME`']
       - ['Wrote an answer file', '`cat /opt/answers/FILE`']
       - ['Created a Role and RoleBinding', '`kubectl auth can-i VERB RESOURCE --as=...`']
-      - ['Created a Service', '`kubectl get endpoints SVC`']
+      - ['Created a Service', '`kubectl get endpointslices -l kubernetes.io/service-name=SVC`']
       - ['Created a PVC', '`kubectl get pvc`']
     explain: Each object has one cheap question that tells you if it works. Learn the pairs and verifying costs seconds.
 
@@ -629,9 +630,9 @@ items:
     shape: justify
     concept: namespace-default
     read: Context and namespace first
-    prompt: Why is `kubectl config set-context --current --namespace=app` risky as the way to work in a namespace during the exam?
+    prompt: Why is `kubectl config set-context --current --namespace=app` risky as the way to work in a namespace during the exam if you forget to reset it?
     options:
-      - It sticks, so the next task starts in that namespace
+      - It persists, so a later task can start in that namespace
       - It deletes the default namespace for good
       - It switches the cluster as well as the namespace too
       - It is not allowed by the exam environment
@@ -705,7 +706,7 @@ items:
     rubric: |
       A good answer says that `created` only means the API server accepted the object; the controller may still fail (image not found, quota, no node,
       unbound claim, missing Secret). A Deployment may exist without Ready Pods, a Service without endpoints, a Role without a binding. It names read-back
-      commands such as `rollout status`, `get pods`, `get endpoints`, `auth can-i`, `describe` events, and compares the result with the exact wording of the task.
+      commands such as `rollout status`, `get pods`, `get endpointslices`, `auth can-i`, `describe` events, and compares the result with the exact wording of the task.
     explain: Acceptance by the API is not the same as a working result.
 
   # ---------------- Level 3: read and build ----------------
@@ -792,9 +793,9 @@ items:
       NAME                    READY   STATUS    RESTARTS   AGE   LABELS
       shop-7c9d6b5f8d-2xk4q   1/1     Running   0          6m    app=shop-web,pod-template-hash=7c9d6b5f8d
       shop-7c9d6b5f8d-9fz2m   1/1     Running   0          6m    app=shop-web,pod-template-hash=7c9d6b5f8d
-      $ kubectl -n shop get endpoints shop
-      NAME   ENDPOINTS   AGE
-      shop   <none>      6m
+      $ kubectl -n shop get endpointslices -l kubernetes.io/service-name=shop
+      NAME         ADDRESSTYPE   PORTS   ENDPOINTS   AGE
+      shop-m4q7z   IPv4          80      <unset>     6m
       ```
 
       Which value must the `app` key of the Service selector have?
@@ -1124,7 +1125,7 @@ items:
       - kubectl set selector svc shop app=shop-web -n shop
       - kubectl set selector service/shop app=shop-web -n shop
       - kubectl set selector svc/shop app=shop-web -n shop
-    explain: '`kubectl set selector` replaces the selector of a Service. Afterwards `k get endpoints shop -n shop` must list addresses.'
+    explain: '`kubectl set selector` replaces the selector of a Service. Afterwards `k get endpointslices -n shop -l kubernetes.io/service-name=shop` must list addresses.'
 
   # ---------------- Level 4: troubleshoot ----------------
   - id: d1
@@ -1174,8 +1175,9 @@ items:
 
       ```
       $ kubectl get pods -n kube-system | grep scheduler
-      $ crictl ps -a | grep scheduler
-      9c1f0b3a2d4e1   registry.k8s.io/kube-scheduler@sha256:7a1e   3 minutes ago   Exited (1)   kube-scheduler   7
+      $ crictl ps -a | grep -E 'CONTAINER|scheduler'
+      CONTAINER       IMAGE                                        CREATED         STATE    NAME             ATTEMPT   POD ID          POD
+      9c1f0b3a2d4e1   registry.k8s.io/kube-scheduler@sha256:7a1e   3 minutes ago   Exited   kube-scheduler   7         5d2e8a91c0b4f   kube-scheduler-cka-control-plane
       $ crictl logs 9c1f0b3a2d4e1 2>&1 | tail -2
       E1214 09:30:02.411 run.go:72] "command failed" err="unable to load configuration: open /etc/kubernetes/scheduler.cof: no such file or directory"
       ```
@@ -1188,13 +1190,19 @@ items:
         answer:
           - /etc/kubernetes/manifests
         explain: The scheduler is a static Pod. Its manifest `kube-scheduler.yaml` in that directory has the wrong file name in `--kubeconfig` and the hostPath.
-      - type: short
-        kind: text
-        prompt: What do you have to do after correcting the file name in the manifest for the scheduler to come back, without restarting any service by hand?
-        answer:
-          - save the file
-          - nothing
-          - wait
+      - type: mcq
+        prompt: What do you have to do after correcting the file name in the manifest for the scheduler to come back?
+        options:
+          - Save the file; the kubelet notices the change and recreates the Pod
+          - Run `kubectl delete pod` on the scheduler Pod to restart it
+          - Restart the API server so it reloads the static Pod list
+          - Run `kubeadm init phase control-plane scheduler` as a second step
+        answer: 0
+        notes:
+          - ''
+          - The API only holds a read-only mirror of a static Pod; deleting it does not restart anything.
+          - The API server does not own static Pods; the kubelet does.
+          - That phase regenerates manifests you do not need to regenerate; the file edit is the fix.
         explain: The kubelet watches the manifests directory and recreates the static Pod when the file changes. Wait and verify with `crictl ps` and `kubectl get pods -n kube-system`.
 
   - id: d3
@@ -1248,9 +1256,9 @@ items:
       $ kubectl -n web describe pod site-5d9c7f8b6c-4tn2x | grep -i -A1 readiness
           Readiness:  http-get http://:80/healthz delay=0s timeout=1s period=10s #success=1 #failure=3
         Warning  Unhealthy  7s (x14 over 5m)  kubelet  Readiness probe failed: HTTP probe failed with statuscode: 404
-      $ kubectl -n web get endpoints site
-      NAME   ENDPOINTS   AGE
-      site   <none>      5m
+      $ kubectl -n web get endpointslices -l kubernetes.io/service-name=site
+      NAME         ADDRESSTYPE   PORTS   ENDPOINTS   AGE
+      site-w2n8d   IPv4          80      <unset>     5m
       ```
 
       What is the cause, and where do you fix it?
@@ -1376,7 +1384,7 @@ items:
       Which two statements are true? (Choose two.)
     options:
       - The Ingress host differs from the request's Host header
-      - The 404 is the controller's own: no rule matched
+      - 'The 404 is the controller''s own: no rule matched'
       - The Service port must be changed to 8080
       - The class `traefik` does not exist on this cluster
     answer: [0, 1]
@@ -1529,9 +1537,9 @@ items:
       ```
       $ kubectl -n pay get svc api -o jsonpath='{.spec.ports[0]}'
       {"port":80,"protocol":"TCP","targetPort":8080}
-      $ kubectl -n pay get endpoints api
-      NAME   ENDPOINTS                         AGE
-      api    10.244.1.9:8080,10.244.1.10:8080  9m
+      $ kubectl -n pay get endpointslices -l kubernetes.io/service-name=api
+      NAME        ADDRESSTYPE   PORTS   ENDPOINTS                  AGE
+      api-t5x9c   IPv4          8080    10.244.1.9,10.244.1.10     9m
       ```
 
       What is the fault?
@@ -1544,7 +1552,7 @@ items:
     notes:
       - ''
       - There is no node port on a ClusterIP Service.
-      - Endpoints are listed; they just carry the wrong port.
+      - Addresses are listed; the slice just carries the wrong port.
       - Selectors never cross namespaces, and the endpoints show matching Pods.
     explain: 'Endpoints exist, but they point at 8080. The Service forwards to a port nobody listens on, so connections time out or are refused. Set `targetPort: 80`.'
 
@@ -1747,9 +1755,11 @@ items:
             metadata:
               labels: {app: portal}
             spec:
+              nodeSelector:
+                disktype: ssd
               containers:
               - name: nginx
-                image: nginx:1.27-alpne
+                image: nginx:1.27-alpine
                 ports:
                 - containerPort: 80
         ---
@@ -1759,10 +1769,10 @@ items:
           name: portal
           namespace: mx-portal
         spec:
-          selector: {app: portal}
+          selector: {app: portl}
           ports:
           - port: 80
-            targetPort: 8080
+            targetPort: 80
         ---
         apiVersion: v1
         kind: Pod
@@ -1778,8 +1788,8 @@ items:
         wait_pod mx-portal client
     solution:
       controlplane:
-        - k -n mx-portal set image deploy/portal nginx=nginx:1.27-alpine
-        - k -n mx-portal patch svc portal -p '{"spec":{"ports":[{"port":80,"targetPort":80}]}}'
+        - k -n mx-portal patch deploy portal --type=json -p '[{"op":"remove","path":"/spec/template/spec/nodeSelector"}]'
+        - k -n mx-portal patch svc portal -p '{"spec":{"selector":{"app":"portal"}}}'
         - k -n mx-portal rollout status deploy/portal --timeout=120s
         - wait_for 30 kubectl -n mx-portal exec client -- wget -qO- -T 2 http://portal
     checks:
@@ -1797,9 +1807,9 @@ items:
         label: the original Deployment is still there
     hints:
       - Start at the Pods, not at the Service; their status is not Running.
-      - After the Pods run, `kubectl get endpointslices` or `get endpoints portal` tells you whether the Service finds them.
-      - The Service forwards to `targetPort`; compare it with the port nginx listens on.
-    explain: A bad image tag keeps the Pods from starting, and after that the Service still forwards to 8080 while nginx listens on 80. Fix the workload first, then check the endpoints and the path to them.
+      - '`kubectl describe pod` shows why the scheduler cannot place them. Compare the requirement with the node labels.'
+      - Once the Pods run, `kubectl get endpointslices -n mx-portal -l kubernetes.io/service-name=portal` still shows no addresses; compare the Service selector with the Pod labels.
+    explain: A `nodeSelector` that no node satisfies leaves the Pods Pending, and after that the Service selector has a typo, so it still finds no Pods. Fix the workload first, then check the endpoints and the path to them.
 
   - id: lab4
     type: lab
@@ -2085,16 +2095,16 @@ items:
         - helm install mx-front /opt/charts/webapp-1.1.0.tgz -n mx-helm --set replicaCount=2 --set image.tag=1.28-alpine --set service.type=NodePort --wait --timeout 90s
     checks:
       - node: controlplane
-        command: kubectl -n mx-helm get deploy mx-front -o jsonpath={.status.readyReplicas}
-        expect: '^2$'
+        command: kubectl -n mx-helm get pods -l app.kubernetes.io/instance=mx-front -o jsonpath={.items[*].status.containerStatuses[0].ready}
+        expect: '^true true$'
         label: two replicas are Ready
       - node: controlplane
-        command: kubectl -n mx-helm get deploy mx-front -o jsonpath={.spec.template.spec.containers[0].image}
-        expect: '^nginx:1\.28-alpine$'
+        command: kubectl -n mx-helm get pods -l app.kubernetes.io/instance=mx-front -o jsonpath={.items[0].spec.containers[0].image}
+        expect: 'nginx:1\.28-alpine$'
         label: the image tag is 1.28-alpine
       - node: controlplane
-        command: kubectl -n mx-helm get svc mx-front -o jsonpath={.spec.type}
-        expect: '^NodePort$'
+        command: helm get manifest mx-front -n mx-helm
+        expect: 'type: NodePort'
         label: the Service is a NodePort
       - node: controlplane
         command: helm status mx-front -n mx-helm
@@ -2594,3 +2604,213 @@ items:
       - The status is `CreateContainerConfigError`; the kubelet retries by itself once the object exists.
       - 'Create the Secret with the exact name and key from the `secretKeyRef`.'
     explain: A missing Secret keeps the container from being created, and the kubelet retries on its own. Creating the Secret with the exact name and key fixes the Pods with no restart needed.
+
+  - id: f1
+    type: short
+    level: 2
+    shape: recall
+    concept: cert-expiry
+    read: Storage, workloads and cluster checklist
+    prompt: On a kubeadm control plane node, which one command lists the expiry dates of all cluster certificates?
+    kind: kubectl
+    answer:
+      - kubeadm certs check-expiration
+    explain: "`kubeadm certs check-expiration` prints each certificate with its expiry and residual time. `kubeadm certs renew all` renews them."
+
+  - id: f2
+    type: short
+    level: 3
+    shape: build
+    concept: cronjob-create
+    read: Storage, workloads and cluster checklist
+    prompt: |
+      In namespace `ops`, create CronJob `nightly` with image `busybox:1.37`, schedule `0 2 * * *`, running `echo done`. One imperative command.
+    kind: kubectl
+    answer:
+      - "kubectl create cronjob nightly -n ops --image=busybox:1.37 --schedule='0 2 * * *' -- echo done"
+      - "kubectl create cj nightly -n ops --image=busybox:1.37 --schedule='0 2 * * *' -- echo done"
+    explain: "`create cronjob` takes `--image` and `--schedule`; everything after `--` becomes the container command."
+
+  - id: lab18
+    type: lab
+    level: 3
+    shape: build
+    concept: httproute
+    read: Troubleshooting and networking checklist
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `mx-route`, Gateway `edge` and Service `docs` (port 80) already exist. Create an HTTPRoute named `docs-route` that attaches to Gateway `edge`, matches host `docs.mx.test`, and sends all paths (prefix `/`) to Service `docs` on port 80.
+    setup:
+      controlplane: |
+        fresh_ns mx-route
+        k -n mx-route create deployment docs --image=nginx:1.27-alpine
+        k -n mx-route expose deployment docs --port=80
+        wait_rollout mx-route deploy/docs
+        k -n mx-route apply -f - <<'EOF2'
+        apiVersion: gateway.networking.k8s.io/v1
+        kind: Gateway
+        metadata:
+          name: edge
+        spec:
+          gatewayClassName: traefik
+          listeners:
+          - name: web
+            protocol: HTTP
+            port: 8000
+        EOF2
+        k -n mx-route wait --for=condition=Programmed gateway/edge --timeout=60s
+    solution:
+      controlplane:
+        - |
+          k -n mx-route apply -f - <<'EOF2'
+          apiVersion: gateway.networking.k8s.io/v1
+          kind: HTTPRoute
+          metadata:
+            name: docs-route
+          spec:
+            parentRefs:
+            - name: edge
+            hostnames:
+            - docs.mx.test
+            rules:
+            - matches:
+              - path:
+                  type: PathPrefix
+                  value: /
+              backendRefs:
+              - name: docs
+                port: 80
+          EOF2
+    checks:
+      - node: controlplane
+        command: kubectl -n mx-route get httproute docs-route -o jsonpath={.spec.parentRefs[0].name}
+        expect: '^edge$'
+        label: the route attaches to Gateway edge
+      - node: controlplane
+        command: kubectl -n mx-route get httproute docs-route -o jsonpath={.spec.hostnames[0]}
+        expect: '^docs\.mx\.test$'
+        label: the host is docs.mx.test
+      - node: controlplane
+        command: kubectl -n mx-route get httproute docs-route -o jsonpath={.spec.rules[0].backendRefs[0].name}
+        expect: '^docs$'
+        label: the backend is Service docs
+      - node: controlplane
+        command: kubectl -n mx-route get httproute docs-route -o jsonpath={.spec.rules[0].backendRefs[0].port}
+        expect: '^80$'
+        label: the backend port is 80
+    hints:
+      - The HTTPRoute apiVersion is `gateway.networking.k8s.io/v1`.
+      - '`parentRefs` names the Gateway; `hostnames` is a list; `backendRefs` names the Service and its port.'
+      - '`kubectl explain httproute.spec.rules.backendRefs` lists the fields.'
+    explain: An HTTPRoute needs a parent Gateway, optional hostnames and rules whose backendRefs name the Service and port.
+
+  - id: lab19
+    type: lab
+    level: 3
+    shape: build
+    concept: drain
+    read: Storage, workloads and cluster checklist
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      Node `cka-worker` goes into maintenance. In namespace `mx-drain`, Deployment `batch` has Pods on it. Evict every Pod that can be evicted from `cka-worker` (DaemonSet Pods stay) and keep the node from receiving new Pods. Do not delete the node.
+    setup:
+      controlplane: |
+        fresh_ns mx-drain
+        k -n mx-drain create deployment batch --image=nginx:1.27-alpine --replicas=2
+        wait_rollout mx-drain deploy/batch
+    solution:
+      controlplane:
+        - k drain cka-worker --ignore-daemonsets --delete-emptydir-data --timeout=120s
+    checks:
+      - node: controlplane
+        command: kubectl get node cka-worker -o jsonpath={.spec.unschedulable}
+        expect: '^true$'
+        label: cka-worker is cordoned
+      - node: controlplane
+        command: kubectl get pods -A --field-selector spec.nodeName=cka-worker -o jsonpath={.items[*].metadata.namespace}
+        expect: 'mx-drain'
+        absent: true
+        label: no mx-drain Pod remains on cka-worker
+    hints:
+      - '`kubectl drain` cordons the node first and then evicts the Pods.'
+      - DaemonSet Pods cannot be evicted, so the drain needs `--ignore-daemonsets`.
+      - Pods using emptyDir volumes need `--delete-emptydir-data`.
+    explain: '`kubectl drain NODE --ignore-daemonsets --delete-emptydir-data` marks the node unschedulable and evicts what can be evicted. `kubectl uncordon NODE` reverses it later.'
+
+  - id: lab20
+    type: lab
+    level: 3
+    shape: build
+    concept: hpa
+    read: Storage, workloads and cluster checklist
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `mx-hpa`, Deployment `web` (nginx, CPU request set) runs 2 Pods. Create a HorizontalPodAutoscaler named `web` for it with a minimum of 2 and a maximum of 6 replicas that aims at 60% average CPU utilization.
+    setup:
+      controlplane: |
+        fresh_ns mx-hpa
+        k -n mx-hpa apply -f - <<'EOF2'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: web
+        spec:
+          replicas: 2
+          selector:
+            matchLabels: {app: web}
+          template:
+            metadata:
+              labels: {app: web}
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+                resources:
+                  requests:
+                    cpu: 50m
+        EOF2
+        wait_rollout mx-hpa deploy/web
+    solution:
+      controlplane:
+        - |
+          k -n mx-hpa apply -f - <<'EOF2'
+          apiVersion: autoscaling/v2
+          kind: HorizontalPodAutoscaler
+          metadata:
+            name: web
+          spec:
+            scaleTargetRef:
+              apiVersion: apps/v1
+              kind: Deployment
+              name: web
+            minReplicas: 2
+            maxReplicas: 6
+            metrics:
+            - type: Resource
+              resource:
+                name: cpu
+                target:
+                  type: Utilization
+                  averageUtilization: 60
+          EOF2
+    checks:
+      - node: controlplane
+        command: kubectl -n mx-hpa get hpa web -o jsonpath={.spec.scaleTargetRef.name}
+        expect: '^web$'
+        label: the HPA targets Deployment web
+      - node: controlplane
+        command: kubectl -n mx-hpa get hpa web -o jsonpath={.spec.minReplicas}-{.spec.maxReplicas}
+        expect: '^2-6$'
+        label: the range is 2 to 6
+      - node: controlplane
+        command: kubectl -n mx-hpa get hpa web -o jsonpath={.spec.metrics[0].resource.target.averageUtilization}
+        expect: '^60$'
+        label: the CPU target is 60 percent
+    hints:
+      - '`kubectl autoscale deployment web --min=2 --max=6 --cpu=60%` creates it in one command.'
+      - A CPU target only works because the Pods have a CPU request.
+      - '`kubectl get hpa -n mx-hpa` shows the target and the replica range.'
+    explain: An HPA scales a workload between a minimum and maximum so that average CPU use stays near the target. The target is measured against the Pods' CPU requests.

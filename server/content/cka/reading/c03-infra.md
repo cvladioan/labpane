@@ -14,7 +14,7 @@ The exam expects you to do each of these from the command line and to recognise 
 
 ### Kernel modules and sysctls
 
-`overlay` is the filesystem driver the runtime uses to stack image layers. `br_netfilter` makes traffic crossing a Linux bridge visible to iptables, which Services and many CNI plugins rely on. Without it, Pod traffic can bypass kube-proxy rules.
+`overlay` is the filesystem driver the runtime uses to stack image layers. `br_netfilter` makes traffic crossing a Linux bridge visible to iptables, which Services and many CNI plugins rely on. Without it, traffic that stays on one node's bridge, such as a Pod calling a Service whose only endpoint runs on the same node, can skip the kube-proxy rules and fail.
 
 ```bash
 sudo modprobe overlay
@@ -39,7 +39,7 @@ sudo sysctl --system
 sysctl net.ipv4.ip_forward
 ```
 
-`sysctl --system` reads every file under `/etc/sysctl.d/` and applies it. The `net.bridge.*` keys only exist after `br_netfilter` is loaded, so load the module first. `net.ipv4.ip_forward = 1` lets the node route packets between Pod networks and interfaces; kubeadm's preflight fails if `/proc/sys/net/ipv4/ip_forward` is not `1`.
+`sysctl --system` reads every file under `/etc/sysctl.d/` and applies it, in file-name order: when two files set the same key, the one that sorts last wins (so a `99-hardening.conf` beats `10-k8s.conf`). The `net.bridge.*` keys only exist after `br_netfilter` is loaded, so load the module first. `net.ipv4.ip_forward = 1` lets the node route packets between Pod networks and interfaces; kubeadm's preflight fails if `/proc/sys/net/ipv4/ip_forward` is not `1`.
 
 ### Swap, node identity and the cgroup driver
 
@@ -51,9 +51,11 @@ sudo sed -i '/ swap / s/^/#/' /etc/fstab     # survive reboots
 swapon --show                                # empty output = no swap
 ```
 
+If swap returns after a reboot although `/etc/fstab` is clean, a systemd swap unit is activating it: find it with `systemctl list-units --type=swap` and stop it from returning with `systemctl mask UNIT.swap`.
+
 The alternative is the kubelet's **NodeSwap** support: set `failSwapOn: false` and choose a `memorySwap.swapBehavior` (`NoSwap` or `LimitedSwap`) in the kubelet config. It is meant for cgroup v2 nodes. Setting `failSwapOn: false` alone lets the kubelet start but does not by itself give Pods swap; know that both settings are in `/var/lib/kubelet/config.yaml`.
 
-**Unique identity.** Cloned VMs often share a MAC address or `product_uuid`, which confuses the network and node registration. Compare them across nodes with `ip link` (or `ifconfig -a`) and `sudo cat /sys/class/dmi/id/product_uuid`. Hostnames must be unique too, because the hostname becomes the node name.
+**Unique identity.** Cloned VMs often share a MAC address or `product_uuid`, which confuses the network and node registration. Compare them across nodes with `ip link` (or `ifconfig -a`) and `sudo cat /sys/class/dmi/id/product_uuid`. Hostnames must be unique too, because the hostname becomes the node name; if you cannot rename a machine, `kubeadm join --node-name NAME` (or `kubeadm init --node-name`) chooses another.
 
 **Cgroups.** The kubelet and the runtime both manage Linux cgroups and must use the same driver, either `systemd` or `cgroupfs`. On a systemd host, use `systemd`, so that one component owns the cgroup tree. Cgroup v2 is the modern default: `stat -fc %T /sys/fs/cgroup/` prints `cgroup2fs` on v2. The kubelet side is `cgroupDriver: systemd` in its config file (kubeadm sets systemd by default); the containerd side is `SystemdCgroup = true`, covered next. A mismatch leaves a node that looks fine until Pods start failing or the node becomes unstable.
 
@@ -65,9 +67,18 @@ The kubelet does not run containers itself. It speaks the **Container Runtime In
 |---|---|
 | containerd | `unix:///run/containerd/containerd.sock` |
 | CRI-O | `unix:///var/run/crio/crio.sock` |
-| Docker Engine via cri-dockerd | `unix:///var/run/cri-dockerd.sock` |
+| Docker Engine via cri-dockerd | `unix:///var/run/cri-dockerd.sock` (the socket unit creates `/run/cri-dockerd.sock`, the same file) |
 
-**cri-dockerd** is a small adapter, maintained by Mirantis, that exposes CRI in front of Docker Engine. You need it only when the node must keep using Docker as its engine. For a new cluster, containerd is the normal choice and what the lab nodes use. When two runtimes are installed on one node, kubeadm cannot guess which you mean and stops; pass the socket yourself:
+**cri-dockerd** is a small adapter, maintained by Mirantis, that exposes CRI in front of Docker Engine. You need it only when the node must keep using Docker as its engine. For a new cluster, containerd is the normal choice and what the lab nodes use. Installing it on a Debian-family node is a package task: download the release `.deb` from the project's GitHub page, install it, and enable the socket.
+
+```bash
+sudo dpkg -i ./cri-dockerd_*.deb               # installs cri-docker.service and cri-docker.socket
+sudo systemctl enable --now cri-docker.socket   # the socket starts the service on first use
+systemctl is-active cri-docker.socket cri-docker.service
+sudo crictl --runtime-endpoint unix:///run/cri-dockerd.sock info
+```
+
+The socket unit listens first and starts `cri-docker.service` when something connects, so the service may show `inactive` until the first call; that is normal. When two runtimes are installed on one node, kubeadm cannot guess which you mean and stops; pass the socket yourself:
 
 ```bash
 sudo kubeadm init --cri-socket unix:///var/run/cri-dockerd.sock
@@ -87,7 +98,7 @@ sudo systemctl enable --now containerd
 sudo systemctl restart containerd
 ```
 
-The key `SystemdCgroup` sits in the options table of the `runc` runtime inside the CRI plugin section. Containerd reads its file only at start, so every edit needs a `systemctl restart containerd`. Check the result with `systemctl is-active containerd` and, if it fails, `journalctl -u containerd` (a TOML syntax error is reported there).
+The key `SystemdCgroup` sits in the options table of the `runc` runtime inside the CRI plugin section. containerd 1.x names that table `[plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runc.options]`; containerd 2.x (`version = 3`, as on this course's nodes) names it `[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runc.options]`. Do not rely on the table name: search with `grep SystemdCgroup`. Containerd reads its file only at start, so every edit needs a `systemctl restart containerd`. Check the result with `systemctl is-active containerd` and, if it fails, `journalctl -u containerd` (a TOML syntax error is reported there).
 
 ### crictl and the runtime endpoint
 
@@ -107,7 +118,7 @@ sudo crictl info               # runtime status and config as JSON
 sudo crictl --runtime-endpoint unix:///run/cri-dockerd.sock ps   # one-off override
 ```
 
-If `crictl ps` reports a connection error while `systemctl is-active containerd` says `active`, suspect the endpoint, not the runtime. The kubelet has its own idea of the socket (`--container-runtime-endpoint` in its flags, or the node annotation `kubeadm.alpha.kubernetes.io/cri-socket` that kubeadm stored); `crictl` is independent of both.
+If `crictl ps` reports a connection error while `systemctl is-active containerd` says `active`, suspect the endpoint, not the runtime. The kubelet has its own idea of the socket (`--container-runtime-endpoint` in the flags kubeadm wrote to `/var/lib/kubelet/kubeadm-flags.env`, or the node annotation `kubeadm.alpha.kubernetes.io/cri-socket` that kubeadm stored); `crictl` is independent of both.
 
 ### Packages and the apt repository
 
@@ -125,7 +136,7 @@ sudo apt-mark hold kubelet kubeadm kubectl
 sudo systemctl enable --now kubelet
 ```
 
-`apt-mark hold` stops a routine `apt upgrade` from moving the cluster to a new minor version. Upgrades are deliberate (`kubeadm upgrade`, covered later), so you unhold, upgrade and hold again. Right after install the kubelet restarts in a loop because it has no configuration yet; that is normal until `kubeadm init` or `join` runs.
+`apt-mark hold` stops a routine `apt upgrade` from moving the cluster to a new version. Upgrades are deliberate (`kubeadm upgrade`, covered later), so you run `apt-mark unhold kubeadm`, upgrade, and hold again; `apt-mark showhold` lists what is held. Right after install the kubelet restarts in a loop because it has no configuration yet; that is normal until `kubeadm init` or `join` runs.
 
 ### Ports and firewalls
 
@@ -138,10 +149,10 @@ Know which component listens where; this decides both firewall rules and what to
 | control plane | 10259 | kube-scheduler (itself) |
 | control plane | 10257 | kube-controller-manager (itself) |
 | every node | 10250 | kubelet API (control plane, `kubectl logs/exec`) |
-| worker | 10256 | kube-proxy health (itself, load balancers) |
+| every node | 10256 | kube-proxy health (itself, load balancers) |
 | worker | 30000-32767 | NodePort Services (all clients) |
 
-Your CNI plugin adds its own needs (for example Flannel's VXLAN uses 8472/udp). Open ports with the node's firewall tool (`ufw allow 6443/tcp`, or `firewall-cmd --permanent --add-port=6443/tcp` followed by `--reload`) and test reachability from another node with `nc -zv NODE 6443`.
+Your CNI plugin adds its own needs (for example Flannel's VXLAN uses 8472/udp, and other plugins use 4789/udp or their own ports). Open ports with the node's firewall tool (`ufw allow 6443/tcp`, or `firewall-cmd --permanent --add-port=6443/tcp` followed by `--reload`) and test reachability from another node with `nc -zv NODE 6443`.
 
 ### Exam traps
 
@@ -164,6 +175,7 @@ swapon --show
 sudo grep SystemdCgroup /etc/containerd/config.toml
 sudo sed -i 's/SystemdCgroup = false/SystemdCgroup = true/' /etc/containerd/config.toml
 sudo systemctl restart containerd
+sudo systemctl enable --now cri-docker.socket   # only on a cri-dockerd node
 systemctl is-active containerd kubelet
 sudo crictl ps
 sudo apt-mark hold kubelet kubeadm kubectl

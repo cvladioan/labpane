@@ -397,7 +397,7 @@ items:
       The kubelet uses `cgroupDriver: systemd` but this containerd file was just generated. Write the corrected line.
 
       ```toml
-      [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runc.options]
+      [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runc.options]
         SystemdCgroup = false
       ```
     kind: text
@@ -596,7 +596,7 @@ items:
     shape: recall
     concept: ports
     read: Ports and firewalls
-    prompt: Which port range does kubeadm's default NodePort Service range cover? Write it as `low-high`.
+    prompt: Which port range is the kube-apiserver's default `--service-node-port-range` for NodePort Services? Write it as `low-high`.
     kind: text
     answer:
       - 30000-32767
@@ -809,7 +809,7 @@ items:
     concept: br-netfilter
     read: Kernel modules and sysctls
     prompt: |
-      Services work for Pods on the same node but you see that traffic crossing the bridge bypasses kube-proxy's iptables rules. `lsmod` shows `overlay` but no `br_netfilter`. What is the right fix?
+      A Pod cannot reach a Service whose only endpoint runs on the same node, while the same Service works from Pods on other nodes. `lsmod` shows `overlay` but no `br_netfilter`. What is the right fix?
     options:
       - Load br_netfilter and set the bridge-nf-call sysctls to 1
       - Set net.ipv4.ip_forward to 0 and reboot the node
@@ -949,7 +949,7 @@ items:
       × containerd.service - containerd container runtime
            Active: failed (Result: exit-code)
       $ sudo journalctl -u containerd -n 3 --no-pager
-      containerd[912]: containerd: failed to load TOML: toml: line 57 (last key "plugins.io.containerd.grpc.v1.cri.containerd"): expected value but found "=" instead
+      containerd[912]: containerd: failed to load TOML: toml: line 57 (last key "plugins.io.containerd.cri.v1.runtime.containerd"): expected value but found "=" instead
       ```
 
       Which file contains the error? Give the path.
@@ -1107,7 +1107,8 @@ items:
     kind: text
     answer:
       - unix:///var/run/cri-dockerd.sock
-    explain: Use the same socket that the kubelet and kubeadm were given.
+      - unix:///run/cri-dockerd.sock
+    explain: Use the same socket that the kubelet and kubeadm were given. `/var/run` is a link to `/run`, so both spellings reach the same socket.
 
   - id: c18
     type: short
@@ -1154,6 +1155,60 @@ items:
     explain: The three settings protect Services, routing and memory accounting. Persisting them matters because node reboots are normal.
 
   # ---------------- Level 4: troubleshoot ----------------
+  - id: g1
+    type: short
+    level: 2
+    shape: recall
+    concept: cri-dockerd-units
+    read: 'Runtimes: containerd and cri-dockerd'
+    prompt: Installing the cri-dockerd package adds a service unit `cri-docker.service` and one socket unit. Write the full name of the socket unit.
+    kind: text
+    answer:
+      - cri-docker.socket
+    explain: The socket unit owns the CRI socket file and starts the service when a client connects.
+
+  - id: g2
+    type: short
+    level: 3
+    shape: build
+    concept: cri-dockerd-units
+    read: 'Runtimes: containerd and cri-dockerd'
+    prompt: After installing the cri-dockerd package on a node you want its socket unit started now and at every boot. Write the one `systemctl` command (without sudo).
+    kind: text
+    answer:
+      - systemctl enable --now cri-docker.socket
+      - systemctl enable --now cri-docker.socket cri-docker.service
+      - systemctl enable cri-docker.socket --now
+    explain: '`enable --now` does both jobs at once: it creates the boot-time link and starts the unit.'
+
+  - id: g3
+    type: mcq
+    level: 3
+    shape: diagnose
+    concept: cri-dockerd-units
+    read: 'Runtimes: containerd and cri-dockerd'
+    prompt: |
+      Right after installing cri-dockerd you check the units:
+
+      ```
+      $ systemctl is-active cri-docker.socket cri-docker.service
+      active
+      inactive
+      ```
+      Which command shows whether the runtime behind the socket really answers?
+    options:
+      - crictl --runtime-endpoint unix:///run/cri-dockerd.sock info
+      - systemctl restart containerd
+      - kubeadm init --cri-socket unix:///run/containerd/containerd.sock
+      - apt-mark hold cri-dockerd
+    answer: 0
+    notes:
+      - ''
+      - containerd is a different runtime and says nothing about cri-dockerd.
+      - That points kubeadm at containerd and starts a cluster; it tests nothing.
+      - Holding a package does not test the socket.
+    explain: A client connection makes the socket start the service, so an inactive service next to an active socket is normal. A `crictl info` call proves the endpoint answers.
+
   - id: d1
     level: 4
     shape: diagnose
@@ -1528,19 +1583,18 @@ items:
     concept: apt-hold
     read: Packages and the apt repository
     prompt: |
-      An unattended `apt upgrade` ran overnight and the worker now fails to rejoin traffic. Which command shows you which Kubernetes packages are currently held? Write the full command.
+      An unattended `apt upgrade` ran overnight and the worker now fails to rejoin traffic. Which package moved ahead of the others? Write its name.
 
       ```
       $ dpkg -l | grep kube
       ii  kubeadm   1.37.2-1.1   amd64
       ii  kubectl   1.37.2-1.1   amd64
-      ii  kubelet   1.38.0-1.1   amd64
+      ii  kubelet   1.37.3-1.1   amd64
       ```
     kind: text
     answer:
-      - apt-mark showhold
-      - sudo apt-mark showhold
-    explain: The kubelet moved past the others because it was not held. `apt-mark showhold` lists held packages; hold all three after fixing versions.
+      - kubelet
+    explain: The kubelet is one patch release ahead because it was not held. `apt-mark showhold` lists held packages; hold all three after fixing the versions.
 
   - id: d14
     level: 4
@@ -1614,38 +1668,40 @@ items:
 
   - id: lab2
     type: lab
-    level: 3
-    shape: build
-    concept: module-persist
-    read: Kernel modules and sysctls
+    level: 4
+    shape: fix
+    concept: kubelet-service
+    read: Packages and the apt repository
     lab: cka-cluster
-    start: controlplane
+    start: worker
     prompt: |
-      A new node must load the two kernel modules every Kubernetes node needs at every boot. The kind nodes here share the host kernel, so do not run `modprobe`; instead create the file you would place in `/etc/modules-load.d/`, as `/opt/answers/k8s-modules.conf`. It must list the two modules, one per line, and nothing else.
+      After a maintenance window the worker node `cka-worker` shows `NotReady`. On the worker, the kubelet service was stopped and will not come back after a reboot either.
+      Make the kubelet run now and at every boot, then confirm that the node reports Ready again. Do not change any configuration file.
     setup:
-      controlplane: |
-        mkdir -p /opt/answers
-        rm -f /opt/answers/k8s-modules.conf
+      worker: |
+        systemctl disable --now kubelet
     solution:
+      worker:
+        - systemctl enable --now kubelet
       controlplane:
-        - printf 'overlay\nbr_netfilter\n' > /opt/answers/k8s-modules.conf
+        - kubectl wait --for=condition=Ready node/cka-worker --timeout=150s
     checks:
+      - node: worker
+        command: systemctl is-enabled kubelet
+        expect: '^enabled$'
+        label: the kubelet starts at boot
+      - node: worker
+        command: systemctl is-active kubelet
+        expect: '^active$'
+        label: the kubelet is running
       - node: controlplane
-        command: grep -c -x overlay /opt/answers/k8s-modules.conf
-        expect: '^1$'
-        label: overlay is listed
-      - node: controlplane
-        command: grep -c -x br_netfilter /opt/answers/k8s-modules.conf
-        expect: '^1$'
-        label: br_netfilter is listed
-      - node: controlplane
-        command: wc -l /opt/answers/k8s-modules.conf
-        expect: '^2 '
-        label: no other lines
+        command: kubectl get node cka-worker -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'
+        expect: '^True$'
+        label: cka-worker reports Ready
     hints:
-      - One module name per line, no commas or comments needed.
-      - The names are overlay and br_netfilter.
-    explain: systemd reads this format at boot; modprobe alone would be lost on reboot.
+      - systemctl is-active and is-enabled show the two separate facts about a unit.
+      - One systemctl verb with a flag handles both starting now and enabling at boot.
+    explain: '`systemctl enable --now kubelet` links the unit into the boot targets and starts it. Starting alone would be lost at the next reboot.'
 
   - id: lab3
     type: lab
@@ -1752,41 +1808,59 @@ items:
     type: lab
     level: 3
     shape: build
-    concept: ports
-    read: Ports and firewalls
+    concept: crictl-use
+    read: crictl and the runtime endpoint
     lab: cka-cluster
-    start: controlplane
+    start: worker
     prompt: |
-      You are writing the firewall plan for a new kubeadm cluster. Create two files, each with one port or range per line and nothing else: `/opt/answers/cp-ports.txt` with the ports a control plane node must accept (API server, etcd, kubelet, scheduler, controller manager; leave out NodePort and CNI ports), and `/opt/answers/worker-ports.txt` with the ports a worker node must accept (kubelet, kube-proxy health, NodePort range).
+      Deployment `probe` in namespace `infra-cr` has Pods pinned to this worker, and each Pod runs one container named `meter-agent`.
+      Without using kubectl, use `crictl` on this worker to count the running containers named `meter-agent`. Write only the number into `/opt/answers/agent-count.txt` on the worker.
     setup:
-      controlplane: |
+      worker: |
         mkdir -p /opt/answers
-        rm -f /opt/answers/cp-ports.txt /opt/answers/worker-ports.txt
+        rm -f /opt/answers/agent-count.txt
+      controlplane: |
+        fresh_ns infra-cr
+        cat <<EOF | k apply -f -
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: probe
+          namespace: infra-cr
+        spec:
+          replicas: 3
+          selector:
+            matchLabels:
+              app: probe
+          template:
+            metadata:
+              labels:
+                app: probe
+            spec:
+              nodeSelector:
+                kubernetes.io/hostname: cka-worker
+              containers:
+              - name: meter-agent
+                image: busybox:1.37
+                command: ["sleep", "3600"]
+        EOF
+        wait_rollout infra-cr deploy/probe
     solution:
-      controlplane:
-        - printf '6443\n2379-2380\n10250\n10257\n10259\n' > /opt/answers/cp-ports.txt
-        - printf '10250\n10256\n30000-32767\n' > /opt/answers/worker-ports.txt
+      worker:
+        - crictl ps --name meter-agent -q | wc -l > /opt/answers/agent-count.txt
     checks:
-      - node: controlplane
-        command: grep -c -x -E '6443|2379-2380|10250|10257|10259' /opt/answers/cp-ports.txt
-        expect: '^5$'
-        label: all five control plane ports are listed
-      - node: controlplane
-        command: wc -l /opt/answers/cp-ports.txt
-        expect: '^5 '
-        label: nothing else in the control plane file
-      - node: controlplane
-        command: grep -c -x -E '10250|10256|30000-32767' /opt/answers/worker-ports.txt
+      - node: worker
+        command: cat /opt/answers/agent-count.txt
         expect: '^3$'
-        label: all three worker ports are listed
+        label: the file holds the number of running meter-agent containers
       - node: controlplane
-        command: wc -l /opt/answers/worker-ports.txt
-        expect: '^3 '
-        label: nothing else in the worker file
+        command: kubectl -n infra-cr get deploy probe -o jsonpath={.status.readyReplicas}
+        expect: '^3$'
+        label: the Deployment is untouched and has 3 ready replicas
     hints:
-      - etcd uses a range of two ports; write it as 2379-2380.
-      - The kubelet port belongs in both files; the API server only in the control plane file.
-    explain: Control plane nodes need 6443, 2379-2380, 10250, 10257 and 10259; workers need 10250, 10256 and the NodePort range.
+      - crictl ps lists running containers; --name filters by container name.
+      - '`-q` prints only the IDs, which you can count with `wc -l`.'
+    explain: crictl talks to the runtime on the node itself, so it works without the API server. `crictl ps --name NAME -q` gives one ID per matching container.
 
   - id: lab7
     type: lab
@@ -1826,35 +1900,42 @@ items:
 
   - id: lab8
     type: lab
-    level: 3
-    shape: build
-    concept: crictl-config
-    read: crictl and the runtime endpoint
+    level: 4
+    shape: fix
+    concept: systemd-cgroup
+    read: Installing and configuring containerd
     lab: cka-cluster
-    start: controlplane
+    start: worker
     prompt: |
-      A worker will use Docker Engine through cri-dockerd. Write the `/etc/crictl.yaml` it needs, as `/opt/answers/crictl-dockerd.yaml` (do not touch this node's real crictl file): set both the runtime and the image endpoint to the cri-dockerd socket and the timeout to 20 seconds.
+      A node audit flags `cka-worker`: the kubelet there uses the systemd cgroup driver but containerd does not. Fix the runtime on this worker so that both agree, and make sure the running containerd uses the corrected setting. Do not touch the kubelet configuration.
     setup:
-      controlplane: |
-        mkdir -p /opt/answers
-        rm -f /opt/answers/crictl-dockerd.yaml
+      worker: |
+        sed -i 's/SystemdCgroup = true/SystemdCgroup = false/' /etc/containerd/config.toml
+        grep -q 'SystemdCgroup = false' /etc/containerd/config.toml
+        systemctl restart containerd
     solution:
-      controlplane:
-        - "printf 'runtime-endpoint: unix:///var/run/cri-dockerd.sock\\nimage-endpoint: unix:///var/run/cri-dockerd.sock\\ntimeout: 20\\n' > /opt/answers/crictl-dockerd.yaml"
+      worker:
+        - sed -i 's/SystemdCgroup = false/SystemdCgroup = true/' /etc/containerd/config.toml
+        - systemctl restart containerd
+        - systemctl is-active containerd
     checks:
-      - node: controlplane
-        command: "grep -c -x 'runtime-endpoint: unix:///var/run/cri-dockerd.sock' /opt/answers/crictl-dockerd.yaml"
-        expect: '^1$'
-        label: runtime-endpoint points at cri-dockerd
-      - node: controlplane
-        command: "grep -c -x 'image-endpoint: unix:///var/run/cri-dockerd.sock' /opt/answers/crictl-dockerd.yaml"
-        expect: '^1$'
-        label: image-endpoint points at cri-dockerd
-      - node: controlplane
-        command: "grep -c -x 'timeout: 20' /opt/answers/crictl-dockerd.yaml"
-        expect: '^1$'
-        label: timeout is 20
+      - node: worker
+        command: grep -c 'SystemdCgroup = false' /etc/containerd/config.toml
+        expect: '^0$'
+        label: no runtime option still uses the cgroupfs driver
+      - node: worker
+        command: grep -c 'SystemdCgroup = true' /etc/containerd/config.toml
+        expect: '^[1-9][0-9]*$'
+        label: the runc runtime uses the systemd cgroup driver
+      - node: worker
+        command: systemctl is-active containerd
+        expect: '^active$'
+        label: containerd is running
+      - node: worker
+        command: grep cgroupDriver /var/lib/kubelet/config.yaml
+        expect: '^cgroupDriver: systemd$'
+        label: the kubelet configuration was left alone
     hints:
-      - The keys are runtime-endpoint, image-endpoint and timeout.
-      - The socket needs the unix:// scheme.
-    explain: crictl keeps its own endpoint setting, separate from the kubelet and kubeadm.
+      - The kubelet side is in /var/lib/kubelet/config.yaml; the runtime side in /etc/containerd/config.toml.
+      - grep SystemdCgroup shows the runtime setting; containerd reads its file only when it starts.
+    explain: The runc options must say `SystemdCgroup = true`, and containerd must be restarted to read the file. Both components then agree on who owns the cgroup tree.

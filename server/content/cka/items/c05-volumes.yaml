@@ -1434,7 +1434,7 @@ items:
     concept: mount-over-dir
     read: "Exam traps"
     prompt: |
-      A Secret `tls-pair` is mounted over `/etc/nginx` and nginx now crashes with "open() /etc/nginx/nginx.conf failed". You keep the Secret volume. Which new `mountPath` is the least invasive fix? Pick the directory.
+      A Secret `tls-pair` is mounted over `/etc/nginx` and nginx now crashes with "open() /etc/nginx/nginx.conf failed". You keep the Secret volume. Which new `mountPath` is the least invasive fix? Pick the path.
 
       ```yaml
       volumeMounts:
@@ -1525,6 +1525,30 @@ items:
       Access modes declare how the volume may be attached (RWO one node, ROX many nodes read-only, RWX many nodes read-write, RWOP one Pod). They are matching criteria for binding and scheduling. They are not a security or permission layer: the volume plugin decides what is possible, and in-container permissions come from mounts (readOnly), file modes and securityContext.
 
   # ---------------- Lab tasks ----------------
+  - id: f1
+    type: short
+    level: 1
+    shape: recall
+    concept: pv-sources
+    read: PersistentVolumes and PersistentVolumeClaims
+    prompt: An NFS-backed PV has `spec.nfs.path` for the export directory. Which other field of `spec.nfs` names the NFS host?
+    kind: text
+    answer:
+      - server
+    explain: An NFS source needs `server` and `path`. NFS can be mounted by many nodes, so such PVs usually offer ReadWriteMany.
+
+  - id: f2
+    type: short
+    level: 2
+    shape: recall
+    concept: pv-sources
+    read: PersistentVolumes and PersistentVolumeClaims
+    prompt: A PV created by a CSI driver has `spec.csi.driver`. Which other `spec.csi` field holds the driver's own identifier of the volume?
+    kind: text
+    answer:
+      - volumeHandle
+    explain: '`spec.csi` names the `driver` and the `volumeHandle`, the ID the driver uses to find the real volume.'
+
   - id: l1
     type: lab
     level: 2
@@ -1711,7 +1735,7 @@ items:
       In namespace `volcfg`, ConfigMap `site-html` (key `index.html`) and Secret `site-creds` (keys `user` and `pass`) exist. Create a Pod `site` (image `nginx:1.28-alpine`) that:
 
       - mounts the ConfigMap as volume `html` at `/usr/share/nginx/html`;
-      - mounts the Secret as volume `creds` at `/etc/creds` with file mode `0400` for its files.
+      - mounts the Secret as volume `creds` at `/etc/creds` and sets file mode `0400` for its files with `defaultMode`.
 
       The default page of the Pod must show the ConfigMap content.
     setup:
@@ -2046,9 +2070,9 @@ items:
         expect: '^ReadWriteOnce$'
         label: the PV still offers only ReadWriteOnce
       - node: controlplane
-        command: kubectl -n volmode get pod reader -o jsonpath={.spec.containers[0].volumeMounts[0].readOnly}
-        expect: '^true$'
-        label: the mount is read-only
+        command: kubectl -n volmode get pod reader -o jsonpath={.spec.containers[0].volumeMounts[0].readOnly}{.spec.volumes[0].persistentVolumeClaim.readOnly}
+        expect: '^(true)+$'
+        label: the volume is mounted read-only
       - node: controlplane
         command: kubectl -n volmode exec reader -- cat /in/seed.txt
         expect: '^hello-mode$'
@@ -2211,6 +2235,8 @@ items:
               claimName: keepdata
         EOF
         wait_for 50 k -n volkeep wait --for=condition=Ready pod/keepwriter --timeout=10s
+      worker: |
+        rm -rf /opt/local-path-provisioner/pvc-*_volkeep_*
     solution:
       controlplane:
         - PV=$(k -n volkeep get pvc keepdata -o jsonpath={.spec.volumeName}); k patch pv "$PV" -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'

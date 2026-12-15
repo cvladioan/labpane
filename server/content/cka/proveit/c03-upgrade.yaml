@@ -53,21 +53,21 @@ items:
       ```text
       $ kubectl -n mail get pdb
       NAME       MIN AVAILABLE   MAX UNAVAILABLE   ALLOWED DISRUPTIONS   AGE
-      smtp-pdb   N/A             0                 0                     30d
+      smtp-pdb   1               N/A               0                     30d
       ```
-      A drain of the node running the only `smtp` Pod loops on "Cannot evict pod as it would violate the pod's disruption budget". Which two changes let the eviction go through without bypassing the budget? (Choose two.)
+      The Deployment `smtp` has a single replica. A drain of the node it runs on loops on "Cannot evict pod as it would violate the pod's disruption budget". Which two changes let the eviction go through without using `--disable-eviction` and without deleting the budget? (Choose two.)
     options:
-      - Change `maxUnavailable` on the budget to 1
-      - Delete the budget and create it again after maintenance
+      - Lower `minAvailable` on the budget to 0 for the window
+      - Scale the Deployment to 2 replicas on another node
+      - Delete the budget, then create it again afterwards
       - Restart the kubelet on the node being drained
-      - Run `kubectl cordon` on the node again
     answer: [0, 1]
     notes:
       - ''
       - ''
+      - Removing the budget bypasses it instead of satisfying it.
       - The kubelet does not decide about evictions.
-      - The node is already cordoned; the budget is what refuses.
-    explain: A budget that allows 0 disruptions has to be relaxed (or removed for the window) before eviction works. Neither a kubelet restart nor a second cordon changes it.
+    explain: A budget that allows 0 disruptions is satisfied either by relaxing it or by adding a healthy replica elsewhere. Deleting it only bypasses it, and a kubelet restart changes nothing.
 
   - id: p5
     type: free
@@ -156,11 +156,11 @@ items:
     shape: build
     concept: create-pdb
     read: PodDisruptionBudgets and stuck drains
-    prompt: In namespace `edge`, create a PodDisruptionBudget `api-pdb` for Pods labelled `app=api` that allows at most 1 Pod to be unavailable. One imperative command.
+    prompt: In namespace `jobs`, create a PodDisruptionBudget `queue-pdb` for Pods labelled `app=queue` that keeps at least 2 Pods available. One imperative command.
     kind: kubectl
     answer:
-      - kubectl create pdb api-pdb --selector=app=api --max-unavailable=1 -n edge
-      - kubectl create poddisruptionbudget api-pdb --selector=app=api --max-unavailable=1 -n edge
+      - kubectl create pdb queue-pdb --selector=app=queue --min-available=2 -n jobs
+      - kubectl create poddisruptionbudget queue-pdb --selector=app=queue --min-available=2 -n jobs
     explain: '`create pdb` takes `--selector` and either `--min-available` or `--max-unavailable`.'
 
   - id: p11
@@ -181,19 +181,19 @@ items:
     type: mcq
     level: 4
     shape: predict
-    concept: skew-kubectl
+    concept: skew-controller-manager
     read: Version skew rules
     prompt: |
-      The cluster has been upgraded to v1.37.4 and the administrator's laptop has kubectl v1.39.0. What is the correct statement?
+      An engineer upgrades the kube-controller-manager manifest on a control plane node to v1.38.0 while the API server on that node is still v1.37.4. What is the correct judgment?
     options:
-      - It is outside the supported skew, because kubectl may be at most one minor newer
-      - It is fine, because newer kubectl is always compatible
-      - It is fine, because kubectl only has to match the kubelets
-      - It is unsupported only for write commands
+      - 'Unsupported: the controller manager may never be newer than the API server'
+      - It is fine, because control plane components may run one minor ahead
+      - It is fine, because only kubelets are covered by skew rules
+      - It is unsupported only when the cluster has more than one control plane
     answer: 0
     notes:
       - ''
-      - Compatibility is only promised within one minor.
-      - kubectl talks to the API server, not to kubelets.
-      - Skew does not distinguish reads and writes.
-    explain: kubectl is supported within one minor either side of the API server, so v1.36 to v1.38 for a v1.37 server.
+      - The one-minor-either-way rule belongs to kubectl, not to the controller manager.
+      - Controller manager and scheduler follow the API server too.
+      - The rule holds on a single node as well.
+    explain: kube-controller-manager and kube-scheduler must never be newer than the API server they talk to, so the API server is always upgraded first.

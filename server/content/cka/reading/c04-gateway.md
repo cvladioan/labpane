@@ -40,7 +40,26 @@ spec:
         from: Same
 ```
 
-Each listener has a unique `name`, a `port`, a `protocol` (HTTP, HTTPS, TLS, TCP, UDP), an optional `hostname` (a wildcard such as `*.example.test` is allowed) and `allowedRoutes`. A listener with `protocol: HTTPS` or `TLS` adds `tls` with `mode: Terminate` and a `certificateRefs` list pointing at a Secret. The port must be one the controller really listens on: in this cluster that is **8000**, the container port behind the `web` entrypoint (the Traefik Service exposes it as port 80). A listener on port 80 is not Programmed.
+Each listener has a unique `name`, a `port`, a `protocol` (HTTP, HTTPS, TLS, TCP, UDP), an optional `hostname` (a wildcard such as `*.example.test` is allowed) and `allowedRoutes`. A listener with `protocol: HTTPS` or `TLS` adds `tls` with `mode: Terminate` and a `certificateRefs` list pointing at a Secret. The port must be one the controller really listens on. **Lab quirk:** in this cluster that is **8000**, the container port behind Traefik's `web` entrypoint (the Traefik Service exposes it as port 80), so a listener on port 80 is not Programmed here. That is a property of this lab's controller, not of the Gateway API. On the exam, use whatever listener port the task states or the existing Gateway already uses, and if `Programmed` is False read its message before changing anything.
+
+For HTTPS, store the certificate in a TLS Secret in the Gateway's namespace and name it in the listener:
+
+```bash
+k -n infra create secret tls shop-cert --cert=shop.crt --key=shop.key
+```
+
+```yaml
+  - name: secure
+    protocol: HTTPS
+    port: 8443
+    hostname: shop.example.test
+    tls:
+      mode: Terminate
+      certificateRefs:
+      - name: shop-cert
+```
+
+A missing Secret leaves the listener with `ResolvedRefs` False. In the lab, 8443 is Traefik's secure entrypoint, another controller-specific number.
 
 `k get gateway` shows `CLASS`, `ADDRESS` and `PROGRAMMED`. `gatewayClassName` is a plain string in the Gateway spec, so a typo fails silently: nothing reconciles the Gateway and its status stays empty.
 
@@ -105,7 +124,7 @@ When several rules match, the most specific wins: an Exact path beats a longer p
 
 `weight` shares traffic by ratio: 90 and 10 gives 90%/10%, 3 and 1 gives 75%/25%. The default is 1, and weight 0 means no traffic at all. Weights are not percentages; they are divided by their sum.
 
-Filters change a request on the way through. Three you must know:
+Filters change a request on the way through. Three you must know first (the standard set also has `ResponseHeaderModifier`, which edits headers of the answer, and `RequestMirror`, which copies requests to a second backend and ignores its replies; a rule can also carry `timeouts`):
 
 ```yaml
     filters:
@@ -178,13 +197,13 @@ spec:
 
 ### Migrating from Ingress, and the other route kinds
 
-An Ingress converts almost mechanically: `ingressClassName` becomes the Gateway's `gatewayClassName`; `rules[].host` becomes route `hostnames`; each path becomes a match (`pathType: Prefix` becomes `PathPrefix`, `Exact` stays `Exact`); the backend `service.name` and `port.number` become a `backendRef`; the `tls` block moves to an HTTPS listener on the Gateway. Controller **annotations have no direct equivalent**: rewrites and redirects become filters, anything else needs implementation-specific features. The `ingress2gateway` tool reads existing Ingresses and prints Gateway and HTTPRoute YAML to review and apply; it is a starting point, not a finished answer. Switch traffic only after the route is Accepted, then delete the Ingress.
+An Ingress converts almost mechanically: `ingressClassName` becomes the Gateway's `gatewayClassName`; `rules[].host` becomes route `hostnames`; each path becomes a match (`pathType: Prefix` becomes `PathPrefix`, `Exact` stays `Exact`); the backend `service.name` and `port.number` become a `backendRef`; the `tls` block moves to an HTTPS listener on the Gateway. Controller **annotations have no direct equivalent**: rewrites and redirects become filters, anything else needs implementation-specific features (Traefik's own annotations map to its Middleware CRDs, not to standard filters). The `ingress2gateway` tool reads existing Ingresses and prints Gateway and HTTPRoute YAML to review and apply; it is a starting point, not a finished answer. Switch traffic only after the route is Accepted, then delete the Ingress.
 
 Also on the exam: **GRPCRoute** (standard channel) routes gRPC by service and method name with the same parentRefs and backendRefs shape. **TLSRoute** routes TLS connections by SNI hostname without parsing HTTP, for passthrough listeners; see which route kinds the cluster has with `k api-resources`.
 
 ### Exam traps
 
-- A Gateway listener on a port the controller does not serve is not Programmed. Here that means anything other than 8000.
+- A Gateway listener on a port the controller does not serve is not Programmed. In this lab only 8000 works for HTTP; on the exam use the port the task states, and read the Programmed message when it is False.
 - Route hostnames that do not intersect the listener hostname: Accepted False. A route without hostnames inherits the listener's.
 - `allowedRoutes` defaults to `Same`. A route from another namespace is silently refused until you set `All` or a selector and label the namespace.
 - `backendRefs.port` is the Service port. A cross-namespace backend needs a ReferenceGrant in the target namespace, naming the route's namespace under `from`.

@@ -501,10 +501,10 @@ items:
     read: Upgrading other control planes and workers
     prompt: Someone runs `kubeadm upgrade apply v1.37.4` on the second control plane node of an HA cluster. What is the correct advice?
     options:
-      - Use `kubeadm upgrade node` there; apply belongs to the first control plane only
+      - Use `kubeadm upgrade node`; apply is only for the first one
       - It is fine, because apply may run on any control plane node
-      - Run it on every worker as well to keep versions equal
-      - Run `kubeadm init phase upgrade` on that node instead
+      - Run it on every worker as well, to keep all versions equal
+      - Run `kubeadm init phase upgrade` on that node instead of apply
     answer: 0
     notes:
       - ''
@@ -565,7 +565,7 @@ items:
     read: The upgrade order
     prompt: Why are kubeadm, kubelet and kubectl normally held with `apt-mark hold`?
     options:
-      - So a routine system update cannot move one of them to a version the cluster is not ready for
+      - So a routine system update cannot move them to an unplanned version
       - So that the packages cannot be removed by an administrator at all
       - Because apt cannot install more than one version of them at a time
       - To keep old versions from being listed in `apt-cache madison`
@@ -644,7 +644,7 @@ items:
     read: Upgrading the first control plane
     prompt: On a worker you install the new kubelet package but do not restart the service. What does `kubectl get nodes` show for that node?
     options:
-      - The old version, because the running kubelet process is still the old binary
+      - The old version, because the running process is still the old kubelet
       - The new version, as soon as the package is installed
       - NotReady, because the package replaced a running binary
       - The node object disappears until the restart happens
@@ -746,7 +746,7 @@ items:
       ```text
       $ kubectl drain node01 --ignore-daemonsets --delete-emptydir-data
       node/node01 cordoned
-      error: unable to drain node "node01" due to error: cannot delete cannot delete Pods that declare no controller (use --force): lab/scratch
+      error: unable to drain node "node01" due to error: cannot delete Pods that declare no controller (use --force): lab/scratch
       ```
       The Pod `scratch` is a throwaway and may be deleted. Write the complete corrected command.
     kind: kubectl
@@ -1116,7 +1116,7 @@ items:
     kind: text
     answer:
       - maxUnavailable
-      - maxUnavailable: 1
+      - 'maxUnavailable: 1'
     explain: '`maxUnavailable: 1` is the budget form for "at most one down". It cannot be combined with `minAvailable`.'
 
   - id: c24
@@ -1273,7 +1273,7 @@ items:
       - type: mcq
         prompt: The only other node is the tainted control plane. Will scaling alone unblock the drain?
         options:
-          - No, the new Pod cannot become Ready elsewhere, so the budget still allows 0
+          - No, the new Pod has no node to become Ready on, so 0 stay allowed
           - Yes, the new Pod starts on the cordoned worker
           - Yes, because PDBs only count Running Pods, not Ready ones
           - No, because scaling is blocked by a PDB
@@ -1510,7 +1510,7 @@ items:
       Which two of these mistakes would leave a worker showing the OLD version in `kubectl get nodes` even after the commands ran without errors? (Choose two.)
     options:
       - Never restarting the kubelet after installing it
-      - Restarting the kubelet of the wrong node
+      - Installing a kubelet that an older binary shadows
       - 'Running `kubeadm upgrade node` twice in a row'
       - Draining the worker before starting the upgrade
     answer: [0, 1]
@@ -1519,7 +1519,7 @@ items:
       - ''
       - A repeat of upgrade node is harmless.
       - Draining does not change versions; it protects the workload.
-    explain: The version is reported by the running kubelet on that worker. Installing the wrong package or restarting the wrong node's kubelet leaves it unchanged.
+    explain: The version is reported by the running kubelet on that worker. A kubelet that is never restarted, or a package whose binary is not the one the unit starts, leaves the old version running.
 
   - id: d13
     level: 4
@@ -1624,6 +1624,34 @@ items:
     rubric: |
       Package install only replaces the kubeadm binary, so kubeadm knows the target version. Apply rewrites the static Pod manifests (apiserver, controller-manager, scheduler, etcd), cluster config, kube-proxy and CoreDNS add-ons and renews certificates, so the control plane Pods run the new version. The kubelet package and restart bring the node agent itself to the new version, after the control plane, because the kubelet must not be newer than the API server.
 
+  - id: f1
+    type: short
+    level: 3
+    shape: build
+    concept: etcd-upgrade-flag
+    read: Upgrading the first control plane
+    prompt: |
+      A task says: "Upgrade the first control plane to v1.37.4 but leave the etcd static Pod untouched." Write the complete `kubeadm` command (the kubeadm binary is already v1.37.4).
+    kind: text
+    answer:
+      - kubeadm upgrade apply v1.37.4 --etcd-upgrade=false
+      - kubeadm upgrade apply v1.37.4 --etcd-upgrade=false -y
+      - kubeadm upgrade apply --etcd-upgrade=false v1.37.4
+    explain: The flag `--etcd-upgrade=false` makes apply skip the etcd manifest while it rewrites the other control plane Pods.
+
+  - id: f2
+    type: short
+    level: 2
+    shape: recall
+    concept: upgrade-safety
+    read: Upgrading the first control plane
+    prompt: Which kubeadm command prints what an upgrade to `v1.37.4` would change in the static Pod manifests, without applying anything?
+    kind: text
+    answer:
+      - kubeadm upgrade diff v1.37.4
+      - kubeadm upgrade diff
+    explain: '`kubeadm upgrade diff VERSION` compares the current manifests with what apply would write. `apply --dry-run` is the other read-only preview.'
+
   # ---------------- Lab tasks ----------------
   - id: e1
     type: lab
@@ -1634,59 +1662,49 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Upgrade the control plane node `cka-control-plane` from v1.37.0 to **v1.37.4**. This task takes a few minutes, and it changes the cluster permanently: the cluster rebuild button resets it to v1.37.0.
+      Prepare the upgrade of the control plane node `cka-control-plane` to **v1.37.4**, the safe half of the procedure. This lab has no package repository and no registry for v1.37.4 control plane images, so do **not** run `kubeadm upgrade apply` for real: it would leave the API server without images.
 
-      There is no package repository in this lab. The v1.37.4 binaries of `kubeadm`, `kubelet` and `kubectl` are in `/opt/upgrade/v1.37.4/`. Replace the installed binaries with them (the ones on the PATH, normally in `/usr/bin`; `install -m 0755 SRC DEST` replaces a running binary safely) in place of the apt steps, then follow the usual order: kubeadm, `kubeadm upgrade apply v1.37.4`, then kubelet and kubectl, and restart the kubelet. If kubeadm's preflight checks complain about things this offline lab cannot satisfy, `--ignore-preflight-errors=all` is allowed here.
+      The v1.37.4 binaries are in `/opt/upgrade/v1.37.4/`. In place of the apt step, replace the installed `kubeadm` and `kubectl` (the ones on the PATH; `install -m 0755 SRC DEST` replaces a running binary safely) with the v1.37.4 versions. Then run `kubeadm upgrade plan` and save its complete output (stdout and stderr) to `/opt/answers/upg-plan-cp.txt`. Offline warnings about fetching the latest version are expected.
 
-      Done means: the API server reports v1.37.4, the kubelet of `cka-control-plane` runs v1.37.4 and shows that in `kubectl get nodes`, `kubectl` itself is v1.37.4, the node is Ready and not cordoned, and the Deployment `keeper` in namespace `upg-cp` still has 2 ready replicas.
+      Done means: `kubeadm version` and the `kubectl` client report v1.37.4, the plan output file exists and is not empty, the API server still answers, and the Deployment `keeper` in namespace `upg-cp` still has 2 ready replicas.
     setup:
       controlplane: |
         fresh_ns upg-cp
+        rm -f /opt/answers/upg-plan-cp.txt
         k -n upg-cp create deployment keeper --image=nginx:1.27-alpine --replicas=2
         wait_rollout upg-cp deploy/keeper
     solution:
       controlplane:
         - install -m 0755 /opt/upgrade/v1.37.4/kubeadm "$(command -v kubeadm)"
-        - kubeadm upgrade apply v1.37.4 -y --ignore-preflight-errors=all
-        - wait_for 300 kubectl get nodes
-        - install -m 0755 /opt/upgrade/v1.37.4/kubelet "$(command -v kubelet)"
         - install -m 0755 /opt/upgrade/v1.37.4/kubectl "$(command -v kubectl)"
-        - systemctl daemon-reload
-        - systemctl restart kubelet
-        - wait_for 240 bash -c '[ "$(kubectl get node cka-control-plane -o jsonpath={.status.nodeInfo.kubeletVersion})" = v1.37.4 ]'
-        - wait_for 120 bash -c '[ "$(kubectl get node cka-control-plane -o jsonpath={.status.conditions[?\(@.type==\"Ready\"\)].status})" = True ]'
-        - kubectl -n upg-cp rollout status deploy/keeper --timeout=120s
+        - kubeadm upgrade plan > /opt/answers/upg-plan-cp.txt 2>&1 || true
+        - wait_for 60 kubectl get nodes
     checks:
       - node: controlplane
-        command: kubectl version
-        expect: 'Server Version: v1\.37\.4'
-        label: the API server reports v1.37.4
-      - node: controlplane
-        command: kubectl get node cka-control-plane -o jsonpath={.status.nodeInfo.kubeletVersion}
+        command: kubeadm version -o short
         expect: '^v1\.37\.4$'
-        label: the control plane kubelet runs v1.37.4
+        label: kubeadm is v1.37.4
       - node: controlplane
         command: kubectl version --client
         expect: 'Client Version: v1\.37\.4'
         label: kubectl is v1.37.4
       - node: controlplane
-        command: kubectl get node cka-control-plane -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'
-        expect: '^True$'
-        label: the control plane node is Ready
+        command: grep -c -E 'COMPONENT|v1\.37' /opt/answers/upg-plan-cp.txt
+        expect: '^[1-9]'
+        label: the upgrade plan output was saved
       - node: controlplane
-        command: kubectl get node cka-control-plane -o jsonpath={.spec.unschedulable}
-        expect: 'true'
-        absent: true
-        label: the control plane node is not cordoned
+        command: kubectl version
+        expect: 'Server Version: v1\.37\.'
+        label: the API server still answers
       - node: controlplane
         command: kubectl -n upg-cp get deploy keeper -o jsonpath={.status.readyReplicas}
         expect: '^2$'
         label: keeper still has 2 ready replicas
     hints:
-      - kubeadm must be the new version before it can apply it. Copy the binary from /opt/upgrade/v1.37.4 over the one on your PATH first.
-      - 'kubeadm upgrade apply v1.37.4 does the control plane. The kubelet and kubectl binaries are separate: replace them afterwards.'
-      - After replacing the kubelet, run systemctl daemon-reload and systemctl restart kubelet, then wait for the node to report v1.37.4.
-    explain: The real procedure is kubeadm first, apply on the first control plane, then kubelet and kubectl and a kubelet restart. The node keeps reporting the old version until the restarted kubelet registers the new one.
+      - kubeadm must be the new version before its plan is meaningful. Copy the binary from /opt/upgrade/v1.37.4 over the one on your PATH.
+      - '`kubeadm upgrade plan` only reads the cluster. Redirect with `> file 2>&1` to keep both streams.'
+      - Do not run apply here. The plan output is the deliverable.
+    explain: The real procedure is kubeadm first, then plan, then apply on the first control plane. Plan is read-only, so it is the safe part to rehearse when the target images are not available.
 
   - id: e2
     type: lab
@@ -1695,13 +1713,13 @@ items:
     concept: worker-upgrade
     read: Upgrading other control planes and workers
     lab: cka-cluster
-    start: worker
+    start: controlplane
     prompt: |
-      Upgrade the worker node `cka-worker` to **v1.37.4**, the way you would in production. This task takes a few minutes and changes the cluster permanently (the rebuild button resets it to v1.37.0).
+      Upgrade the worker node `cka-worker` to **v1.37.4** following the production procedure for a worker. This task changes the worker's binaries permanently (the rebuild button resets them). The control plane stays at its current patch version in this lab, because the control plane images for v1.37.4 are not available offline; in production you would upgrade the control plane first.
 
-      The control plane must be at v1.37.4 first: if `kubectl version` on `controlplane` still shows a v1.37.0 server, upgrade the control plane as in the control plane task before touching the worker (a kubelet must never be newer than the API server). The binaries are in `/opt/upgrade/v1.37.4/`; there is no apt repository in this lab, so replace the installed `kubeadm` and `kubelet` binaries with them in place of the package steps. Drain the worker from `controlplane` first (DaemonSets ignored, emptyDir data may be deleted) and make it schedulable again at the end.
+      The binaries are in `/opt/upgrade/v1.37.4/`; there is no apt repository, so replace the installed `kubeadm` and `kubelet` on the worker with them in place of the package steps. Drain the worker from `controlplane` first (DaemonSets ignored, emptyDir data may be deleted), do the node work over `ssh` on the worker, and make the node schedulable again at the end.
 
-      Done means: the kubelet on `cka-worker` is v1.37.4 and the node shows that version, is Ready and not cordoned, the API server is v1.37.4, and Deployment `wkload` in namespace `upg-wk` has all 3 replicas ready again.
+      Done means: the kubelet on `cka-worker` is v1.37.4 and the node reports that version, is Ready and not cordoned, and Deployment `wkload` in namespace `upg-wk` has all 3 replicas ready again.
     setup:
       controlplane: |
         fresh_ns upg-wk
@@ -1716,16 +1734,6 @@ items:
         - systemctl restart kubelet
       controlplane:
         - kubectl drain cka-worker --ignore-daemonsets --delete-emptydir-data --timeout=150s
-        - |
-          if ! kubectl version 2>/dev/null | grep -q 'Server Version: v1.37.4'; then
-            install -m 0755 /opt/upgrade/v1.37.4/kubeadm "$(command -v kubeadm)"
-            kubeadm upgrade apply v1.37.4 -y --ignore-preflight-errors=all
-            install -m 0755 /opt/upgrade/v1.37.4/kubelet "$(command -v kubelet)"
-            install -m 0755 /opt/upgrade/v1.37.4/kubectl "$(command -v kubectl)"
-            systemctl daemon-reload
-            systemctl restart kubelet
-          fi
-        - wait_for 300 kubectl get nodes
         - wait_for 240 bash -c '[ "$(kubectl get node cka-worker -o jsonpath={.status.nodeInfo.kubeletVersion})" = v1.37.4 ]'
         - wait_for 120 bash -c '[ "$(kubectl get node cka-worker -o jsonpath={.status.conditions[?\(@.type==\"Ready\"\)].status})" = True ]'
         - kubectl uncordon cka-worker
@@ -1749,15 +1757,11 @@ items:
         absent: true
         label: cka-worker is schedulable again
       - node: controlplane
-        command: kubectl version
-        expect: 'Server Version: v1\.37\.4'
-        label: the API server is v1.37.4
-      - node: controlplane
         command: kubectl -n upg-wk get deploy wkload -o jsonpath={.status.readyReplicas}
         expect: '^3$'
         label: wkload has 3 ready replicas
     hints:
-      - Drain from controlplane (kubectl needs the admin kubeconfig there), then ssh or switch to the worker for the package steps.
+      - Drain from controlplane (kubectl needs the admin kubeconfig there), then ssh to the worker for the package steps.
       - 'On the worker the sequence is: new kubeadm binary, kubeadm upgrade node, new kubelet binary, daemon-reload, restart kubelet.'
       - Uncordon from controlplane when the node reports the new version, then wait for the Deployment to be fully ready.
     explain: A worker uses kubeadm upgrade node instead of apply, and its kubelet is replaced and restarted while it is drained. The node is uncordoned last so Pods can return.
@@ -1969,7 +1973,7 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Deployment `cache` in namespace `upg-pdb2` has 4 replicas labelled `app=cache`. Before a maintenance window, protect it: create a PodDisruptionBudget named `cache-pdb` in that namespace that allows at most 1 of these Pods to be unavailable at a time.
+      Deployment `cache` in namespace `upg-pdb2` has 4 replicas labelled `app=cache`. Before a maintenance window, protect it: create a PodDisruptionBudget named `cache-pdb` in that namespace that allows at most 1 of these Pods to be unavailable at a time (either `maxUnavailable: 1` or an equivalent `minAvailable` is fine).
     setup:
       controlplane: |
         fresh_ns upg-pdb2
@@ -1980,10 +1984,6 @@ items:
         - kubectl -n upg-pdb2 create pdb cache-pdb --selector=app=cache --max-unavailable=1
         - wait_for 60 bash -c '[ "$(kubectl -n upg-pdb2 get pdb cache-pdb -o jsonpath={.status.disruptionsAllowed})" = 1 ]'
     checks:
-      - node: controlplane
-        command: kubectl -n upg-pdb2 get pdb cache-pdb -o jsonpath={.spec.maxUnavailable}
-        expect: '^1$'
-        label: cache-pdb allows 1 unavailable Pod
       - node: controlplane
         command: kubectl -n upg-pdb2 get pdb cache-pdb -o jsonpath={.spec.selector.matchLabels.app}
         expect: '^cache$'
@@ -2160,7 +2160,7 @@ items:
         expect: '^1$'
         label: repo-minor is v1.38
       - node: controlplane
-        command: grep -c '^first-cp-cmd=kubeadm upgrade apply v1\.38\.1$' /opt/answers/upg-plan.txt
+        command: grep -c -E '^first-cp-cmd=kubeadm upgrade apply v1\.38\.1( -y| --yes)?$' /opt/answers/upg-plan.txt
         expect: '^1$'
         label: first-cp-cmd is kubeadm upgrade apply v1.38.1
       - node: controlplane

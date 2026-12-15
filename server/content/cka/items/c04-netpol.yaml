@@ -389,12 +389,10 @@ items:
       wget: bad address 'web'
       ```
 
-      Which kind of egress rule is missing? Answer with the usual three-letter abbreviation of the missing service.
+      A rule is missing that lets the Pods of this namespace reach CoreDNS. In which namespace do the target Pods of that rule live?
     kind: text
     answer:
-      - dns
-      - DNS egress
-      - egress dns
+      - kube-system
     explain: The name lookup to CoreDNS is dropped. Allow egress to the `kube-dns` Pods in `kube-system` on port 53 (UDP and TCP).
 
   - id: b11
@@ -537,7 +535,7 @@ items:
     concept: manifest-basics
     read: Anatomy of a policy
     prompt: |
-      The API server rejects (or silently drops) this manifest because one field name is wrong.
+      The API server rejects this manifest with an `unknown field` error because one field name is wrong.
 
       ```yaml
       spec:
@@ -2019,10 +2017,13 @@ items:
         absent: true
         label: np-batch is still blocked
       - node: controlplane
-        command: kubectl get ns np-app np-batch -o jsonpath='{.items[*].metadata.labels}'
-        expect: 'team'
-        absent: true
-        label: no extra labels were put on the namespaces
+        command: kubectl get ns np-app -o jsonpath={.metadata.labels}
+        expect: '^\{"kubernetes\.io/metadata\.name":"np-app","labpane/task":"1"\}$'
+        label: np-app carries no added label
+      - node: controlplane
+        command: kubectl get ns np-batch -o jsonpath={.metadata.labels}
+        expect: '^\{"kubernetes\.io/metadata\.name":"np-batch","labpane/task":"1"\}$'
+        label: np-batch carries no added label
     hints:
       - The policy lives in `np-data`, the namespace of the protected Pod.
       - A `namespaceSelector` alone admits every Pod of the matching namespaces.
@@ -2114,7 +2115,7 @@ items:
         absent: true
         label: the builder label in np-reg is not enough
     hints:
-      - Read the `from` list: count the dashes in front of the selectors.
+      - 'Read the `from` list: count the dashes in front of the selectors.'
       - Two list items are alternatives; one item with two keys requires both.
       - Re-apply the policy with the two selectors in a single item.
     explain: The second dash made the `podSelector` an alternative. Putting both selectors in one item intersects them.
@@ -2203,7 +2204,7 @@ items:
         expect: 'default-deny-egress'
         label: the default-deny policy was kept
     hints:
-      - Two things are needed: name resolution and the connection to `web`.
+      - 'Two things are needed: name resolution and the connection to `web`.'
       - CoreDNS Pods are labelled `k8s-app=kube-dns` and run in `kube-system`.
       - Put the namespace and Pod selector of the DNS rule in one item, and allow UDP and TCP 53.
     explain: With egress isolated the client needs an explicit rule for DNS and one for the target. Both rules add to the baseline.
@@ -2222,7 +2223,6 @@ items:
       Repair it so that the request works. Keep the default-deny policy, and do not label any namespace.
     setup:
       controlplane: |
-        k label ns kube-system name- >/dev/null 2>&1 || true
         fresh_ns np-dns
         k -n np-dns run web --image=nginx:1.27-alpine --port=80 -l app=web
         k -n np-dns expose pod web --port=80
@@ -2422,13 +2422,13 @@ items:
           containers:
           - name: c1
             image: registry.k8s.io/e2e-test-images/agnhost:2.53
-            args: ["netexec", "--http-port=8081"]
+            args: ["netexec", "--http-port=8081", "--udp-port=9081"]
           - name: c2
             image: registry.k8s.io/e2e-test-images/agnhost:2.53
-            args: ["netexec", "--http-port=8082"]
+            args: ["netexec", "--http-port=8082", "--udp-port=9082"]
           - name: c3
             image: registry.k8s.io/e2e-test-images/agnhost:2.53
-            args: ["netexec", "--http-port=8090"]
+            args: ["netexec", "--http-port=8090", "--udp-port=9090"]
         ---
         apiVersion: v1
         kind: Service
@@ -2612,6 +2612,8 @@ items:
         metadata:
           name: db-lock
           namespace: np-db
+          annotations:
+            ticket: t-8010
         spec:
           podSelector:
             matchLabels:
@@ -2644,9 +2646,9 @@ items:
         expect: 'Welcome to nginx'
         label: api still reaches the database
       - node: controlplane
-        command: kubectl -n np-db get netpol db-lock -o jsonpath={.metadata.name}
-        expect: '^db-lock$'
-        label: the original policy was fixed, not replaced by another name
+        command: kubectl -n np-db get netpol db-lock -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-8010$'
+        label: the original policy was fixed, not replaced
     hints:
       - A policy that selects no Pod isolates nothing.
       - Compare `spec.podSelector` with `kubectl get pods -n np-db --show-labels`.
@@ -2833,3 +2835,100 @@ items:
       - The selector goes under `podSelector` inside the `from` item.
       - The operator is spelled `In` with a capital I.
     explain: '`matchExpressions` with `In` lets one selector cover several label values, which `matchLabels` cannot.'
+
+  - id: lab13
+    type: lab
+    level: 4
+    shape: build
+    concept: two-sided
+    read: Isolation and additive rules
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `np-duplex`, the Pod `app` (label `app=app`, Service `app`, port 80) must be locked in both directions with ONE policy named `app-duplex`.
+      Incoming: only Pods labelled `role=client` may connect, on TCP 80. Outgoing: `app` may only resolve names (CoreDNS in `kube-system`, UDP and TCP 53) and
+      connect to the Pod `db` (label `app=db`, Service `db`) on TCP 80. Pod `other` (label `app=other`, Service `other`) must stay unreachable from `app`,
+      and Pod `stranger` must not reach `app`. Do not label any namespace.
+    setup:
+      controlplane: |
+        fresh_ns np-duplex
+        for n in app db other; do
+          k -n np-duplex run $n --image=nginx:1.27-alpine --port=80 -l app=$n
+          k -n np-duplex expose pod $n --port=80
+        done
+        k -n np-duplex run client --image=busybox:1.37 -l role=client -- sleep 3600
+        k -n np-duplex run stranger --image=busybox:1.37 -l role=stranger -- sleep 3600
+        for n in app db other client stranger; do wait_pod np-duplex $n; done
+    solution:
+      controlplane:
+        - |
+          k apply -f - <<'EOF2'
+          apiVersion: networking.k8s.io/v1
+          kind: NetworkPolicy
+          metadata:
+            name: app-duplex
+            namespace: np-duplex
+          spec:
+            podSelector:
+              matchLabels:
+                app: app
+            policyTypes: [Ingress, Egress]
+            ingress:
+            - from:
+              - podSelector:
+                  matchLabels:
+                    role: client
+              ports:
+              - protocol: TCP
+                port: 80
+            egress:
+            - to:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: kube-system
+                podSelector:
+                  matchLabels:
+                    k8s-app: kube-dns
+              ports:
+              - protocol: UDP
+                port: 53
+              - protocol: TCP
+                port: 53
+            - to:
+              - podSelector:
+                  matchLabels:
+                    app: db
+              ports:
+              - protocol: TCP
+                port: 80
+          EOF2
+        - wait_for 30 kubectl -n np-duplex exec client -- wget -qO- -T 2 http://app
+        - wait_for 30 kubectl -n np-duplex exec app -- wget -qO- -T 2 http://db
+    checks:
+      - node: controlplane
+        command: kubectl -n np-duplex exec client -- wget -qO- -T 2 http://app
+        expect: 'Welcome to nginx'
+        label: client reaches app
+      - node: controlplane
+        command: kubectl -n np-duplex exec stranger -- wget -qO- -T 2 http://app
+        expect: 'Welcome to nginx'
+        absent: true
+        label: stranger cannot reach app
+      - node: controlplane
+        command: kubectl -n np-duplex exec app -- wget -qO- -T 2 http://db
+        expect: 'Welcome to nginx'
+        label: app reaches db by name
+      - node: controlplane
+        command: kubectl -n np-duplex exec app -- wget -qO- -T 2 http://other
+        expect: 'Welcome to nginx'
+        absent: true
+        label: app cannot reach other
+      - node: controlplane
+        command: kubectl -n np-duplex get netpol app-duplex -o jsonpath={.spec.policyTypes}
+        expect: 'Ingress.*Egress|Egress.*Ingress'
+        label: the policy isolates both directions
+    hints:
+      - One policy can hold both an `ingress` and an `egress` section; list both types in `policyTypes`.
+      - The egress part needs two rules, or two items. DNS needs the `kube-system` namespace and the `k8s-app=kube-dns` Pods in ONE item.
+      - 'Check each path from a real Pod: `client` to `app`, `app` to `db`, `app` to `other`, `stranger` to `app`.'
+    explain: A single policy can isolate both directions of the same Pods. The connection `app` to `db` is also covered by the isolation of `db`, which is open here because no policy selects it.

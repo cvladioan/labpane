@@ -591,7 +591,7 @@ items:
       - [no such file or directory, A path in a flag is wrong or the file is not mounted]
       - [unknown flag, A flag name is misspelt]
       - [ErrImagePull, The image name or tag is wrong]
-      - [connect: connection refused to 127.0.0.1:2379, etcd is down or the port is wrong]
+      - ['connect: connection refused to 127.0.0.1:2379', etcd is down or the port is wrong]
     explain: Each message names its own failure family. Treat the log line as the pointer to the line in the manifest you must change.
 
   - id: b19
@@ -632,7 +632,7 @@ items:
     notes:
       - ''
       - Every kubectl command goes through the same refused connection.
-      - Same problem: any kubectl command needs the API server.
+      - 'Same problem: any kubectl command needs the API server.'
       - kubeadm reset wipes the node; it destroys the cluster you are trying to repair.
     explain: Connection refused means nothing listens on 6443. Go to the runtime and see whether the API server container exists, runs or crashes.
 
@@ -884,7 +884,7 @@ items:
 
           There is no kube-apiserver row at all, not even an Exited one. What does that tell you?
         options:
-          - The kubelet never started it: the manifest is missing or invalid, or the image cannot be pulled
+          - 'The kubelet never created it: a manifest or image problem'
           - It crashed so often that crictl hides it
           - containerd lost the container; restart containerd
           - The API server is waiting for etcd to finish starting
@@ -1161,7 +1161,7 @@ items:
     concept: probe-port
     read: "What breaks a static Pod manifest"
     prompt: |
-      `crictl ps` shows kube-apiserver Running, but its ATTEMPT number goes up every minute. `crictl inspectp` is not needed; `describe` is not available. In the kubelet journal:
+      `crictl ps` shows kube-apiserver Running, but its ATTEMPT number goes up every minute. In the kubelet journal:
 
       ```text
       "Probe failed" probeType="Liveness" pod="kube-system/kube-apiserver-cka-control-plane" containerName="kube-apiserver" probeResult="failure" output="Get \"https://172.18.0.2:6443/livez\": dial tcp 172.18.0.2:6443: connect: connection refused"
@@ -1330,6 +1330,8 @@ items:
             case "$C" in *--v=4*) [ "$R" = true ] && break;; esac
             sleep 3
           done
+        - wait_for 150 kubectl -n kube-system get pod kube-scheduler-cka-control-plane
+        - kubectl -n kube-system wait --for=condition=Ready pod/kube-scheduler-cka-control-plane --timeout=150s
     checks:
       - node: controlplane
         command: grep -c -e --v=4 /etc/kubernetes/manifests/kube-scheduler.yaml
@@ -1417,6 +1419,8 @@ items:
       controlplane:
         - mv /opt/disabled/kube-scheduler.yaml /etc/kubernetes/manifests/kube-scheduler.yaml
         - k -n cp-sw rollout status deploy/relay --timeout=150s
+        - wait_for 150 kubectl -n kube-system get pod kube-scheduler-cka-control-plane
+        - kubectl -n kube-system wait --for=condition=Ready pod/kube-scheduler-cka-control-plane --timeout=150s
     checks:
       - node: controlplane
         command: ls /etc/kubernetes/manifests
@@ -1600,7 +1604,7 @@ items:
       E1215 08:41:02.231442       1 run.go:72] "command failed" err="open /etc/kubernetes/pki/apiserver.keyy: no such file or directory"
       ```
 
-      `ls /etc/kubernetes/pki` shows `apiserver.key`. Which repair is correct?
+      `ls /etc/kubernetes/pki` shows `apiserver.key`.
     parts:
       - type: mcq
         prompt: Which repair is correct?
@@ -1765,6 +1769,8 @@ items:
       controlplane:
         - sed -i 's#^\( *\)- --kubeconfig=/etc/kubernetes/scheduler.confg$#\1- --kubeconfig=/etc/kubernetes/scheduler.conf#' /etc/kubernetes/manifests/kube-scheduler.yaml
         - k -n cp-sched rollout status deploy/queue --timeout=150s
+        - wait_for 150 kubectl -n kube-system get pod kube-scheduler-cka-control-plane
+        - kubectl -n kube-system wait --for=condition=Ready pod/kube-scheduler-cka-control-plane --timeout=150s
     checks:
       - node: controlplane
         command: grep -c 'scheduler.confg' /etc/kubernetes/manifests/kube-scheduler.yaml
@@ -1806,6 +1812,8 @@ items:
       controlplane:
         - sed -i 's#-rc9$##' /etc/kubernetes/manifests/kube-controller-manager.yaml
         - k -n cp-cm rollout status deploy/batch --timeout=180s
+        - wait_for 150 kubectl -n kube-system get pod kube-controller-manager-cka-control-plane
+        - kubectl -n kube-system wait --for=condition=Ready pod/kube-controller-manager-cka-control-plane --timeout=150s
     checks:
       - node: controlplane
         command: grep -c 'rc9' /etc/kubernetes/manifests/kube-controller-manager.yaml
@@ -1999,3 +2007,140 @@ items:
       - Both logs complain about the value of the same flag.
     explain: A bad boolean value makes both processes exit at start. After you fix both flags, the controller-manager creates the ReplicaSet and Pods, and the scheduler binds them.
 
+  - id: l12
+    type: lab
+    level: 4
+    shape: fix
+    concept: etcd-cert-path
+    read: "etcd and certificates"
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      After a certificate housekeeping job `kubectl` hangs or errors on the control plane node, and the API server container is still running.
+      Find the real cause with `crictl` and repair it. Write the wrong file path that etcd tried to open into `/opt/answers/etcd-bad-path.txt`.
+      Do not touch `/var/lib/etcd` or anything under `/etc/kubernetes/pki`.
+    setup:
+      controlplane: |
+        rm -f /opt/answers/etcd-bad-path.txt
+        sed -i 's#^\( *- --cert-file=/etc/kubernetes/pki/etcd/server\.crt\)$#\1t#' /etc/kubernetes/manifests/etcd.yaml
+        grep -q 'server.crtt' /etc/kubernetes/manifests/etcd.yaml
+    solution:
+      controlplane:
+        - echo /etc/kubernetes/pki/etcd/server.crtt > /opt/answers/etcd-bad-path.txt
+        - sed -i 's#etcd/server\.crtt#etcd/server.crt#' /etc/kubernetes/manifests/etcd.yaml
+        - wait_for 240 kubectl get nodes
+        - wait_for 120 kubectl -n kube-system get pod etcd-cka-control-plane
+        - kubectl -n kube-system wait --for=condition=Ready pod/etcd-cka-control-plane --timeout=150s
+    checks:
+      - node: controlplane
+        command: grep -c 'server.crtt' /etc/kubernetes/manifests/etcd.yaml
+        expect: '^0$'
+        label: the etcd manifest no longer has the wrong certificate path
+      - node: controlplane
+        command: cat /opt/answers/etcd-bad-path.txt
+        expect: 'server\.crtt'
+        label: the wrong path was written to the answer file
+      - node: controlplane
+        command: etcdctl --endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/server.crt --key=/etc/kubernetes/pki/etcd/server.key endpoint health
+        expect: 'is healthy'
+        label: etcd answers a health check again
+    hints:
+      - kubectl hanging while the API server runs points at the datastore. `crictl ps -a` shows which container is Exited.
+      - '`crictl logs --tail 5` on the etcd container names the file it could not open.'
+      - The file exists under a slightly different name in /etc/kubernetes/pki/etcd. Fix the flag in the etcd manifest, not the directory.
+    explain: The `--cert-file` flag of etcd named a file that does not exist, so etcd exited and the API server lost its datastore. Fix the flag and let the kubelet recreate the Pod.
+
+  - id: l13
+    type: lab
+    level: 4
+    shape: fix
+    concept: etcd-servers-port
+    read: "etcd and certificates"
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      On the control plane node `kubectl` returns errors or times out, but `crictl ps` shows both etcd and the API server Running and etcd passes `etcdctl endpoint health`.
+      Find out why the API server cannot use its datastore and repair it. Do not change etcd's manifest.
+    setup:
+      controlplane: |
+        sed -i 's#^\( *- --etcd-servers=https://127\.0\.0\.1:\)2379$#\12389#' /etc/kubernetes/manifests/kube-apiserver.yaml
+        grep -q 'etcd-servers=https://127.0.0.1:2389' /etc/kubernetes/manifests/kube-apiserver.yaml
+    solution:
+      controlplane:
+        - sed -i 's#127\.0\.0\.1:2389#127.0.0.1:2379#' /etc/kubernetes/manifests/kube-apiserver.yaml
+        - wait_for 240 kubectl get nodes
+        - wait_for 120 kubectl -n kube-system get pod kube-apiserver-cka-control-plane
+        - kubectl -n kube-system wait --for=condition=Ready pod/kube-apiserver-cka-control-plane --timeout=150s
+    checks:
+      - node: controlplane
+        command: grep -c '2389' /etc/kubernetes/manifests/kube-apiserver.yaml
+        expect: '^0$'
+        label: the wrong etcd port is gone from the API server manifest
+      - node: controlplane
+        command: grep -c 'etcd-servers=https://127.0.0.1:2379' /etc/kubernetes/manifests/kube-apiserver.yaml
+        expect: '^1$'
+        label: the API server points at etcd's client port
+      - node: controlplane
+        command: kubectl get nodes -o jsonpath='{.items[*].metadata.name}'
+        expect: 'cka-control-plane'
+        label: kubectl answers again
+    hints:
+      - The API server runs but cannot read anything. `crictl logs` of its container shows connection errors towards a datastore address.
+      - Compare the port in the API server's `--etcd-servers` with the one etcd listens on in `--listen-client-urls`.
+      - etcd accepts clients on 2379; set the flag back and wait for the API server to answer.
+    explain: A wrong port in `--etcd-servers` leaves the API server alive but cut off from etcd. Correct the port; the kubelet recreates the Pod and requests work again.
+
+  - id: l14
+    type: lab
+    level: 4
+    shape: fix
+    concept: static-pod-path
+    read: "Fixing a manifest safely"
+    lab: cka-cluster
+    start: worker
+    prompt: |
+      A static Pod `cp-dock` should run on the worker in namespace `cp-dock`. Its manifest `/etc/kubernetes/manifests/cp-dock.yaml` is valid, yet no mirror Pod `cp-dock-cka-worker` exists and the kubelet journal has no complaint about the file.
+      Find out why the kubelet does not look at it and repair the worker so that the Pod runs. Do not move or edit the manifest.
+    setup:
+      worker: |
+        cat > /etc/kubernetes/manifests/cp-dock.yaml <<'EOT'
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: cp-dock
+          namespace: cp-dock
+        spec:
+          containers:
+          - name: dock
+            image: busybox:1.37
+            command: ["sleep", "3600"]
+        EOT
+        grep -q '^staticPodPath: /etc/kubernetes/manifests$' /var/lib/kubelet/config.yaml
+        sed -i 's#^staticPodPath:.*#staticPodPath: /etc/kubernetes/manifest#' /var/lib/kubelet/config.yaml
+        systemctl restart kubelet
+      controlplane: |
+        fresh_ns cp-dock
+    solution:
+      worker:
+        - sed -i 's#/etc/kubernetes/manifest$#/etc/kubernetes/manifests#' /var/lib/kubelet/config.yaml
+        - systemctl restart kubelet
+      controlplane:
+        - wait_pod cp-dock cp-dock-cka-worker
+    checks:
+      - node: worker
+        command: "grep -c '^staticPodPath: /etc/kubernetes/manifests$' /var/lib/kubelet/config.yaml"
+        expect: '^1$'
+        label: staticPodPath names the manifests directory again
+      - node: worker
+        command: systemctl is-active kubelet
+        expect: '^active$'
+        label: kubelet is running
+      - node: controlplane
+        command: kubectl -n cp-dock get pod cp-dock-cka-worker -o jsonpath={.status.phase}
+        expect: '^Running$'
+        label: the mirror Pod is Running
+    hints:
+      - A valid manifest that is silently ignored means the kubelet is not watching that directory.
+      - The directory is a field in the kubelet configuration file on the worker.
+      - Fix the field in /var/lib/kubelet/config.yaml and restart the kubelet; a config change needs the restart.
+    explain: The `staticPodPath` field pointed at a directory that does not exist, so the kubelet never read the file. Correct the path and restart the kubelet.

@@ -28,14 +28,18 @@ spec:
     metadata:
       labels: {app: report}
     spec:
+      initContainers:
+      - name: warmup
+        image: busybox:1.37
+        command: ["sh", "-c", "dd if=/dev/zero of=/scratch/blob bs=1M count=80 || exit 1"]
+        volumeMounts:
+        - {name: scratch, mountPath: /scratch}
       containers:
       - name: gen
-        image: busybox:1.37
-        command: ["sh", "-c", "dd if=/dev/zero of=/scratch/blob bs=1M count=80 || exit 1; touch /tmp/ready; exec sleep 3600"]
-        readinessProbe:
-          exec:
-            command: ["cat", "/tmp/ready"]
-          periodSeconds: 2
+        image: nginx:1.27-alpine
+        resources:
+          requests: {memory: 64Mi}
+          limits: {memory: 128Mi}
         volumeMounts:
         - {name: scratch, mountPath: /scratch}
       volumes:

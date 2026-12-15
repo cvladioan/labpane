@@ -4,16 +4,17 @@ items:
     type: short
     level: 3
     shape: build
-    concept: upgrade-reuse-values
-    read: Overriding values
+    concept: atomic-install
+    read: Install, upgrade and uninstall
     prompt: |
-      Release `search` in namespace `discovery` runs from the chart archive `/opt/charts/webapp-1.1.0.tgz` and carries overrides you must keep.
-      With one helm command, upgrade it with the same archive, keep its earlier overrides and additionally set `service.type=NodePort`.
+      Install the local chart `/opt/charts/webapp` as release `gate` in namespace `edge`, creating the namespace, with `replicaCount=2`.
+      The install must wait up to 60 seconds for the Pods and undo itself if they do not become ready. One helm command.
     kind: kubectl
     answer:
-      - helm upgrade search /opt/charts/webapp-1.1.0.tgz -n discovery --reuse-values --set service.type=NodePort
-      - helm upgrade search /opt/charts/webapp-1.1.0.tgz --namespace discovery --set service.type=NodePort --reuse-values
-    explain: '`--reuse-values` carries over the last revision''s overrides and the new `--set` is merged on top.'
+      - helm install gate /opt/charts/webapp -n edge --create-namespace --set replicaCount=2 --atomic --timeout 60s
+      - helm install gate /opt/charts/webapp --namespace edge --create-namespace --set replicaCount=2 --atomic --wait --timeout 60s
+      - helm upgrade --install gate /opt/charts/webapp -n edge --create-namespace --set replicaCount=2 --atomic --timeout 60s
+    explain: '`--atomic` implies waiting and removes (install) or rolls back (upgrade) the release when the wait fails; `--timeout` sets the limit.'
 
   - id: p2
     type: mcq
@@ -47,17 +48,17 @@ items:
 
   - id: p3
     type: short
-    level: 3
+    level: 4
     shape: predict
-    concept: rollback-numbering
-    read: Inspect, history and rollback
+    concept: atomic-revision
+    read: Install, upgrade and uninstall
     prompt: |
-      On a fresh release `mesh` you run, in order: `helm install`, `helm upgrade`, `helm upgrade`, `helm rollback mesh 1`, `helm rollback mesh 3`.
-      What is the current revision number of `mesh` at the end?
+      Release `gate` is at revision 1 and healthy. You run `helm upgrade gate ./chart -n edge --set image.tag=9.9-missing --atomic --timeout 30s`.
+      The new Pod never becomes ready. After helm returns, what is the highest revision number in `helm history gate -n edge`?
     kind: number
     answer:
-      - '5'
-    explain: 'Install is revision 1, the upgrades are 2 and 3, the first rollback creates 4 and the second creates 5. Every rollback adds a revision.'
+      - '3'
+    explain: 'Revision 2 is the failed upgrade; `--atomic` then rolls back, which is recorded as revision 3 (`Rollback to 1`).'
 
   - id: p4
     type: short
@@ -143,14 +144,13 @@ items:
     type: short
     level: 3
     shape: build
-    concept: get-values-revision
-    read: Inspect, history and rollback
-    prompt: Show the user-supplied values that revision 2 of release `mesh` in namespace `edge` was installed with. One helm command.
+    concept: chart-lint
+    read: Charts, releases and revisions
+    prompt: Before packaging the chart directory `/opt/charts/webapp`, you want Helm to check it for template and metadata mistakes. One helm command.
     kind: kubectl
     answer:
-      - helm get values mesh -n edge --revision 2
-      - helm get values mesh --namespace edge --revision 2
-    explain: '`helm get values` and `helm get manifest` accept `--revision N`, so you can compare revisions before a rollback.'
+      - helm lint /opt/charts/webapp
+    explain: '`helm lint DIR` reports errors and warnings in `Chart.yaml`, values and templates; run it before `helm package DIR`.'
 
   - id: p9
     type: free
@@ -159,13 +159,13 @@ items:
     concept: generator-hash
     read: Transformers, patches and generators
     prompt: |
-      A Deployment mounts ConfigMap `settings` produced by a `configMapGenerator`. A teammate edits the source file and runs `kubectl apply -k .`. The Pods
-      restart even though the Deployment YAML is unchanged. Explain why, and what you would do if an external tool needs a fixed ConfigMap name.
+      After three edits of the source file and three `kubectl apply -k .` runs, `kubectl get cm -n shop` lists `settings-4b8k2m9d7t`, `settings-5hfc6g2d8m`,
+      `settings-7kt9d2b6c4` and `settings-9c2m5tbf8h`. A teammate asks whether something is broken. Explain what they see and how to tidy up.
     points:
-      - The generated name includes a hash of the content, so new content gives a new name
-      - Kustomize rewrites the reference in the Pod template, so the template changes and a rolling update starts
-      - The old ConfigMap stays behind unless it is pruned
-      - '`options: {disableNameSuffixHash: true}` gives a fixed name, but then Pods do not restart automatically on changes'
+      - Every change to the content gives a new hashed name, so each apply created a new ConfigMap
+      - Only the newest one is referenced by the Deployment; kustomize rewrote the reference, which also triggered the rolling updates
+      - Apply never deletes the older ones, so they remain until removed
+      - Delete the unreferenced ConfigMaps (or prune with a label selector); nothing is broken
 
   - id: p10
     type: mcq
@@ -197,16 +197,16 @@ items:
     type: free
     level: 4
     shape: teach
-    concept: upgrade-resets-values
-    read: Overriding values
+    concept: compare-revisions
+    read: Inspect, history and rollback
     prompt: |
-      A colleague upgraded a release with `helm upgrade web ./chart -n shop --set image.tag=1.28-alpine` and was surprised that the replica count
-      dropped from 4 to the chart default of 1. Teach them what happened and two ways to avoid it next time.
+      Release `portal` in namespace `site` is at revision 6 and users report a regression that started after revision 5. Teach a junior colleague how to find
+      out what changed between revisions 4 and 6 before deciding on a rollback, and what a rollback will do to the history.
     points:
-      - An upgrade starts from the chart defaults plus the values given now; overrides from earlier revisions are not remembered
-      - '`replicaCount=4` had been a user override on the previous revision, so it fell back to the default'
-      - Repeat all overrides, or keep them in a values file passed with `-f` every time
-      - '`--reuse-values` carries over the last revision''s overrides, and `helm get values` shows them first'
+      - '`helm history portal -n site` lists the revisions with status and description'
+      - '`helm get values` and `helm get manifest` with `--revision 4` and `--revision 6` can be compared with a diff'
+      - '`helm rollback portal 4 -n site` is the fix if the old state is wanted'
+      - The rollback creates revision 7; nothing is erased and the old numbers stay in history
 
   - id: p12
     type: short

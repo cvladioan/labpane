@@ -19,7 +19,7 @@ spec:
       - name: httpd
         image: httpd:2.4-alpine
         ports:
-        - "containerPort: 80"
+        - containerPort: 80
         readinessProbe:
           httpGet:
             path: /healthz

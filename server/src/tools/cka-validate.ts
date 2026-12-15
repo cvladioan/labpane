@@ -29,10 +29,34 @@ const prompts = new Map<string, string>();
 function load(file: string, errors: string[]): any {
   if (!existsSync(file)) return undefined;
   try {
-    return parse(readFileSync(file, 'utf8'));
+    const doc = parse(readFileSync(file, 'utf8'));
+    checkShapes(path.relative(root, file), doc, errors);
+    return doc;
   } catch (e: any) {
     errors.push(`${path.relative(root, file)}: YAML error: ${String(e.message).split('\n')[0]}`);
     return null;
+  }
+}
+
+/** YAML slips: an unquoted ": " turns a list entry into a map, and a quoted "key: value" line inside an
+ *  embedded manifest turns a field into a string. Both pass a casual read, so check every file for them. */
+const TEXT_LISTS = new Set(['options', 'notes', 'steps', 'hints', 'points', 'rubric', 'accept']);
+const QUOTED_FIELD = /^\s*-\s+(["'])[A-Za-z][\w.\/-]*:\s[^\n]*\1\s*$/m;
+function checkShapes(where: string, node: any, errors: string[], key = ''): void {
+  if (Array.isArray(node)) {
+    if (TEXT_LISTS.has(key)) node.forEach((x, i) => {
+      if (typeof x !== 'string' && typeof x !== 'number') errors.push(`${where}: ${key}[${i}] is not text (quote entries that contain ": ")`);
+    });
+    if (key === 'pairs') node.forEach((p, i) => {
+      if (!Array.isArray(p) || !p.every((x) => typeof x === 'string')) errors.push(`${where}: pairs[${i}] must be two strings`);
+    });
+    node.forEach((x) => checkShapes(where, x, errors, key === 'pairs' ? '' : key));
+  } else if (node && typeof node === 'object') {
+    const id = typeof node.id === 'string' ? `${where} ${node.id}` : where;
+    for (const [k, v] of Object.entries(node)) checkShapes(id, v, errors, k);
+  } else if (typeof node === 'string' && /setup|solution|controlplane|worker|exhibit|prompt|explain/.test(key)) {
+    const m = node.match(QUOTED_FIELD);
+    if (m) errors.push(`${where}: ${key} has a quoted YAML field line (${m[0].trim()}): a manifest field turned into a string`);
   }
 }
 

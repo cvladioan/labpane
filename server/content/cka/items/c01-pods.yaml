@@ -752,33 +752,25 @@ items:
 
   # ---------------- Level 3: read and build ----------------
   - id: c1
-    type: mcq
+    type: short
     level: 3
     shape: diagnose
     concept: port-conflict
-    read: Shared network and volumes
+    read: Inspecting and debugging containers
     prompt: |
-      Pod `twins` has two containers, `site` and `api`, both nginx on port 80. `api` is in `CrashLoopBackOff`.
+      Pod `twins` in namespace `lab` has two containers, `site` and `api`, both nginx. The Pod looks like this:
 
       ```
-      $ kubectl logs twins -c api --previous
-      2026/12/15 09:12:41 [emerg] 1#1: bind() to 0.0.0.0:80 failed (98: Address in use)
-      nginx: [emerg] bind() to 0.0.0.0:80 failed (98: Address in use)
+      NAME    READY   STATUS             RESTARTS      AGE
+      twins   1/2     CrashLoopBackOff   5 (40s ago)   4m
       ```
 
-      What is the cause?
-    options:
-      - Both containers share one network namespace, so only one can hold port 80
-      - The image is corrupt and cannot bind any port
-      - The Pod ran out of ports because no `containerPort` was set
-      - The node's firewall blocks port 80
-    answer: 0
-    notes:
-      - ''
-      - Port 80 was bound by the other nginx container; the image itself works.
-      - '`containerPort` is documentation and does not allocate anything.'
-      - The error is "address in use", not a refused or timed-out connection.
-    explain: Containers of one Pod share the same IP and port space. Move one process to another port.
+      Write the one command that prints the log of the last crashed run of container `api`.
+    kind: kubectl
+    answer:
+      - kubectl logs twins -c api --previous -n lab
+      - kubectl logs twins -c api -p -n lab
+    explain: '`--previous` reads the run that died, and `-c` is needed because the Pod has two containers. For two nginx containers the log would end in "Address in use", since they share one port space.'
 
   - id: c2
     type: short
@@ -1420,7 +1412,7 @@ items:
     explain: '`Always` restarts even after a clean exit. The field is immutable, so the Pod must be recreated with `restartPolicy: Never`.'
 
   - id: d8
-    type: short
+    type: mcq
     level: 4
     shape: diagnose
     concept: selector-case
@@ -1435,13 +1427,18 @@ items:
       No resources found in shop namespace.
       ```
 
-      The Pod exists and the selector looks right. What is the single difference that makes it not match? Answer in one word.
-    kind: text
-    answer:
-      - case
-      - capitalization
-      - capital
-      - uppercase
+      The Pod exists and the selector looks right. Why does it not match?
+    options:
+      - Label values are case-sensitive, so `Web` is not `web`
+      - The selector needs `==` instead of `=` when the Pod is Running
+      - The Pod must be restarted before a new label is selectable
+      - Labels only match in the `default` namespace
+    answer: 0
+    notes:
+      - ''
+      - '`=` and `==` mean the same thing in a selector.'
+      - Labels are read live; no restart is involved.
+      - The command uses `-n shop`, the namespace of the Pod.
     explain: Label keys and values are case-sensitive. `Web` and `web` are different values.
 
   - id: d9
@@ -1679,6 +1676,10 @@ items:
         command: kubectl -n pods-cmd get pod greeter -o jsonpath='{.spec.containers[0].env[?(@.name=="GREETING")].value}'
         expect: '^hola$'
         label: GREETING is set to hola in the Pod spec
+      - node: controlplane
+        command: kubectl -n pods-cmd get pod greeter -o jsonpath={.spec.containers[0].args}{.spec.containers[0].command}
+        expect: 'GREETING'
+        label: the text is built from the variable, not typed literally
       - node: controlplane
         command: kubectl -n pods-cmd get pod greeter -o jsonpath={.status.phase}
         expect: '^Running$'
@@ -2261,3 +2262,82 @@ items:
       - Init containers are under `.spec.initContainers`, regular ones under `.spec.containers`.
       - 'jsonpath has a `range` loop: `{range .spec.containers[*]}{.name}{"\n"}{end}`.'
     explain: '`kubectl get -o jsonpath` with `range` prints one name per line, straight from the Pod spec.'
+
+  # ---------------- Throwaway Pods and exec ----------------
+  - id: e1
+    type: short
+    level: 2
+    shape: build
+    concept: temp-pod
+    read: Inspecting and debugging containers
+    prompt: |
+      In namespace `shop`, a Service `cart` answers on port 80. In one command, run a throwaway Pod named `probe` from `busybox:1.37` that fetches `http://cart` with `wget -qO-`, shows the reply in your terminal and is deleted when it ends.
+    kind: kubectl
+    answer:
+      - kubectl run probe --rm -it --image=busybox:1.37 --restart=Never -n shop -- wget -qO- http://cart
+      - kubectl run probe --rm -i -t --image=busybox:1.37 --restart=Never -n shop -- wget -qO- http://cart
+      - kubectl run probe --rm -i --image=busybox:1.37 --restart=Never -n shop -- wget -qO- http://cart
+    explain: '`--rm` deletes the Pod afterwards, `-it` attaches the terminal, `--restart=Never` makes a plain Pod and everything after `--` is the container command.'
+
+  - id: e2
+    type: mcq
+    level: 3
+    shape: predict
+    concept: exec-dashes
+    read: Inspecting and debugging containers
+    prompt: |
+      You run this in namespace `shop`, where Pod `web` has one container:
+
+      ```
+      kubectl exec web -n shop ls -l /usr/share/nginx/html
+      ```
+
+      What happens on a current kubectl?
+    options:
+      - kubectl rejects the form and tells you to put `--` before the command
+      - The listing prints, because `-l` is passed to `ls`
+      - kubectl interprets `-l` as its own label flag and lists Pods
+      - The command runs in the node's shell instead of the container
+    answer: 0
+    notes:
+      - ''
+      - Without `--`, kubectl would try to read `-l` as one of its own flags; the old form was removed.
+      - '`exec` has no label selector flag, so this reading cannot work.'
+      - '`exec` always runs in the container; only `crictl` or `ssh` reach the node.'
+    explain: 'Everything for the container goes after `--`: `kubectl exec web -n shop -- ls -l /usr/share/nginx/html`.'
+
+  - id: lab14
+    type: lab
+    level: 3
+    shape: build
+    concept: temp-pod
+    read: Inspecting and debugging containers
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `pods-probe`, the Service `web` fronts an nginx Pod. From a throwaway Pod named `probe` (image `busybox:1.37`, `--restart=Never`) request `http://web` and save the reply into `/opt/answers/pods-web.txt` on this node.
+      The `probe` Pod must not exist afterwards.
+    setup:
+      controlplane: |
+        fresh_ns pods-probe
+        rm -f /opt/answers/pods-web.txt
+        k -n pods-probe run web --image=nginx:1.27-alpine --labels=app=web
+        k -n pods-probe expose pod web --port=80 --name=web
+        wait_pod pods-probe web
+    solution:
+      controlplane:
+        - k -n pods-probe run probe --rm -i --image=busybox:1.37 --restart=Never -- wget -qO- http://web > /opt/answers/pods-web.txt
+    checks:
+      - node: controlplane
+        command: grep -c 'Welcome to nginx' /opt/answers/pods-web.txt
+        expect: '^[1-9]'
+        label: the file holds the nginx welcome page
+      - node: controlplane
+        command: kubectl -n pods-probe get pods -o name
+        expect: 'probe'
+        absent: true
+        label: the probe Pod is gone
+    hints:
+      - '`kubectl run NAME --rm -i --image=IMG --restart=Never -- COMMAND` removes the Pod when the command ends.'
+      - 'Use `wget -qO- http://web` as the command and redirect the output of kubectl into the file.'
+    explain: 'The throwaway Pod runs inside the cluster, so the Service name resolves. `--rm` cleans it up; the shell redirect keeps the answer.'

@@ -17,7 +17,7 @@ spec:
       - name: nginx
         image: nginx:1.27-alpine
         ports:
-        - "containerPort: 80"
+        - containerPort: 80
 ---
 apiVersion: v1
 kind: Service

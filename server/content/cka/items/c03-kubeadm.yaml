@@ -381,21 +381,21 @@ items:
     concept: join-needs
     read: Joining nodes with tokens
     prompt: |
-      A new worker runs `kubeadm join` with the default discovery method. Which two things must you give it on the command line? (Choose two.)
+      A new worker runs `kubeadm join` with the default discovery method. Which three things must you give it? (Choose three.)
     options:
       - The API server address and port
       - A valid bootstrap token
-      - A copy of `admin.conf`
-      - The CA private key `ca.key`
-      - The etcd client certificate
-    answer: [0, 1]
+      - The hash of the cluster CA certificate
+      - A copy of `admin.conf` from the control plane
+      - The CA private key `ca.key` from the control plane
+    answer: [0, 1, 2]
     notes:
+      - ''
       - ''
       - ''
       - A worker never needs cluster-admin credentials; it gets its own kubelet certificate.
       - The CA private key must never leave the control plane.
-      - Workers do not talk to etcd.
-    explain: The CA hash is also given, but the address and the token are what identify where to join and prove it may.
+    explain: The address says where to join, the token proves it may, and the hash lets the node verify it talks to the real cluster. Skipping the hash needs an explicit unsafe flag.
 
   - id: a25
     type: mcq
@@ -508,7 +508,7 @@ items:
     shape: predict
     concept: apiserver-san
     read: 'Certificates: expiry and renewal'
-    prompt: The Service CIDR of a cluster is `10.96.0.0/16`. Which IP address is in the API server certificate's SANs as the address of the `kubernetes` Service?
+    prompt: The Service CIDR of this cluster is `10.96.0.0/16` (the default is /12; the first address is the same). Which IP address is in the API server certificate's SANs as the address of the `kubernetes` Service?
     kind: text
     answer:
       - 10.96.0.1
@@ -523,17 +523,17 @@ items:
     prompt: |
       ```
       CERTIFICATE                EXPIRES                  RESIDUAL TIME   CERTIFICATE AUTHORITY   EXTERNALLY MANAGED
-      admin.conf                 Jan 12, 2027 08:41 UTC   27d             ca                      no
-      apiserver                  Jan 12, 2027 08:41 UTC   27d             ca                      no
-      apiserver-etcd-client      Jan 12, 2027 08:41 UTC   27d             etcd-ca                 no
-      apiserver-kubelet-client   Jan 12, 2027 08:41 UTC   27d             ca                      no
-      controller-manager.conf    Jan 12, 2027 08:41 UTC   27d             ca                      no
-      etcd-healthcheck-client    Jan 12, 2027 08:41 UTC   27d             etcd-ca                 no
-      etcd-peer                  Jan 12, 2027 08:41 UTC   27d             etcd-ca                 no
-      etcd-server                Jan 12, 2027 08:41 UTC   27d             etcd-ca                 no
-      front-proxy-client         Jan 12, 2027 08:41 UTC   27d             front-proxy-ca          no
-      scheduler.conf             Jan 12, 2027 08:41 UTC   27d             ca                      no
-      super-admin.conf           Jan 12, 2027 08:41 UTC   27d             ca                      no
+      admin.conf                 Jan 12, 2027 08:41 UTC   28d             ca                      no
+      apiserver                  Jan 12, 2027 08:41 UTC   28d             ca                      no
+      apiserver-etcd-client      Jan 12, 2027 08:41 UTC   28d             etcd-ca                 no
+      apiserver-kubelet-client   Jan 12, 2027 08:41 UTC   28d             ca                      no
+      controller-manager.conf    Jan 12, 2027 08:41 UTC   28d             ca                      no
+      etcd-healthcheck-client    Jan 12, 2027 08:41 UTC   28d             etcd-ca                 no
+      etcd-peer                  Jan 12, 2027 08:41 UTC   28d             etcd-ca                 no
+      etcd-server                Jan 12, 2027 08:41 UTC   28d             etcd-ca                 no
+      front-proxy-client         Jan 12, 2027 08:41 UTC   28d             front-proxy-ca          no
+      scheduler.conf             Jan 12, 2027 08:41 UTC   28d             ca                      no
+      super-admin.conf           Jan 12, 2027 08:41 UTC   28d             ca                      no
 
       CERTIFICATE AUTHORITY   EXPIRES                  RESIDUAL TIME   EXTERNALLY MANAGED
       ca                      Dec 22, 2036 08:41 UTC   9y              no
@@ -545,13 +545,13 @@ items:
     options:
       - Renew the leaf certificates within the next weeks; the CAs are fine
       - Rebuild the cluster, because the CAs expire soon
-      - Nothing; 27 days is a safe margin for a year
+      - Nothing; 28 days is a safe margin for a year
       - Renew only `admin.conf`, since it is the one you use
     answer: 0
     notes:
       - ''
       - The CAs have nine years left; only the leaf certificates are close to expiry.
-      - After 27 days all of them stop working, and the control plane stops with them.
+      - After 28 days all of them stop working, and the control plane stops with them.
       - Every row expires on the same day; the other kubeconfigs and certificates would still fail.
     explain: All leaf certificates were created together and expire together. `kubeadm certs renew all` plus a restart of the static Pods fixes it.
 
@@ -1479,7 +1479,6 @@ items:
     explain: The default `fileCheckFrequency` is 20 seconds, so a new or edited manifest takes up to about that long to be noticed.
 
   - id: d15
-    type: parts
     level: 3
     shape: diagnose
     concept: init-output
@@ -1517,6 +1516,29 @@ items:
         prompt: What is the Pod-independent address a worker uses to reach the API (host:port)?
         answer: [cp.example.internal:6443]
         explain: The first argument of `kubeadm join` is the control plane endpoint.
+
+  - id: d16
+    type: short
+    level: 3
+    shape: fix
+    concept: kubeadm-config-file
+    read: What kubeadm does, and kubeadm init
+    prompt: |
+      `kubeadm init --config cluster.yaml` ignores the Pod range that the author meant to set, and the CNI later complains about the wrong CIDR. This is the file:
+
+      ```yaml
+      apiVersion: kubeadm.k8s.io/v1beta4
+      kind: ClusterConfiguration
+      kubernetesVersion: v1.37.0
+      controlPlaneEndpoint: api.lab.internal:6443
+      podSubnet: 10.200.0.0/16
+      ```
+      Which key must wrap `podSubnet` to make it effective? Write the key name.
+    kind: text
+    answer:
+      - networking
+      - networking:
+    explain: Pod and Service ranges belong under `networking:` in a ClusterConfiguration (`podSubnet`, `serviceSubnet`, `dnsDomain`). A key in the wrong place is not understood.
 
   # ---------------- Lab tasks on the live cluster ----------------
   - id: lab1
@@ -1568,7 +1590,7 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      A new worker will be added tomorrow. On the control plane, create a bootstrap token with the description `c03-join-workers` and a lifetime of 3 hours, and save the complete `kubeadm join` command for it to `/opt/answers/c03-join.txt`.
+      A new worker will be added tomorrow. On the control plane, create a bootstrap token with the description `c03-join-workers` (default lifetime) and save the complete `kubeadm join` command for it to `/opt/answers/c03-join.txt`.
       Do not join any node.
     setup:
       controlplane: |
@@ -1579,7 +1601,7 @@ items:
         done
     solution:
       controlplane:
-        - kubeadm token create --ttl 3h --description c03-join-workers --print-join-command > /opt/answers/c03-join.txt
+        - kubeadm token create --description c03-join-workers --print-join-command > /opt/answers/c03-join.txt
     checks:
       - node: controlplane
         command: kubectl -n kube-system get secret --field-selector type=bootstrap.kubernetes.io/token -o jsonpath={.items[*].data.description}
@@ -1594,7 +1616,7 @@ items:
         expect: '^1$'
         label: the join command carries the CA hash
     hints:
-      - '`kubeadm token create` has flags for the lifetime and the description.'
+      - '`kubeadm token create` has a flag for the description.'
       - Add the flag that prints the whole join command, and redirect its output.
     explain: '`kubeadm token create --print-join-command` creates the token and prints the ready join line with the CA hash.'
 
@@ -1630,7 +1652,7 @@ items:
           EOF
       controlplane:
         - |
-          wait_for 120 bash -c '[ "$(kubectl -n c03-edge get pod edge-cache-cka-worker -o jsonpath={.status.phase})" = Running ]'
+          timeout 120 bash -c 'until [ "$(kubectl -n c03-edge get pod edge-cache-cka-worker -o jsonpath={.status.phase})" = Running ]; do sleep 2; done'
     checks:
       - node: controlplane
         command: kubectl -n c03-edge get pod edge-cache-cka-worker -o jsonpath={.status.phase}
@@ -1685,7 +1707,7 @@ items:
               command: ["sleep", "3600"]
           EOF
         - |
-          wait_for 120 bash -c '[ "$(kubectl -n c03-cp get pod cp-sleeper-cka-control-plane -o jsonpath={.status.phase})" = Running ]'
+          timeout 120 bash -c 'until [ "$(kubectl -n c03-cp get pod cp-sleeper-cka-control-plane -o jsonpath={.status.phase})" = Running ]; do sleep 2; done'
     checks:
       - node: controlplane
         command: kubectl -n c03-cp get pod cp-sleeper-cka-control-plane -o jsonpath={.status.phase}
@@ -1741,7 +1763,7 @@ items:
         - sed -i 's#nginx:1.27-alpne#nginx:1.27-alpine#' /etc/kubernetes/manifests/c03-metrics-shim.yaml
       controlplane:
         - |
-          wait_for 150 bash -c '[ "$(kubectl -n default get pod c03-metrics-shim-cka-worker -o jsonpath={.status.phase})" = Running ]'
+          timeout 150 bash -c 'until [ "$(kubectl -n default get pod c03-metrics-shim-cka-worker -o jsonpath={.status.phase})" = Running ]; do sleep 2; done'
     checks:
       - node: controlplane
         command: kubectl -n default get pod c03-metrics-shim-cka-worker -o jsonpath={.status.phase}
@@ -1791,7 +1813,7 @@ items:
         - rm -f /etc/kubernetes/manifests/c03-ghost-agent.yaml
       controlplane:
         - |
-          wait_for 120 bash -c '! kubectl -n default get pods -o name | grep -q c03-ghost-agent'
+          timeout 120 bash -c 'until ! kubectl -n default get pods -o name | grep -q c03-ghost-agent; do sleep 2; done'
     checks:
       - node: controlplane
         command: kubectl -n default get pods -o name
@@ -1860,6 +1882,7 @@ items:
       ```
       service-ip=<the IP SAN that is the address of the kubernetes Service>
       node-dns=<the DNS SAN that is the control plane node's own name>
+      node-ip=<the IP SAN that is this node's own InternalIP (see kubectl get nodes -o wide)>
       ```
     setup:
       controlplane: |
@@ -1871,7 +1894,9 @@ items:
           san=$(openssl x509 -in /etc/kubernetes/pki/apiserver.crt -noout -ext subjectAltName)
           echo "$san" | grep -q 'IP Address:10.96.0.1'
           echo "$san" | grep -q 'DNS:cka-control-plane'
-          printf 'service-ip=10.96.0.1\nnode-dns=cka-control-plane\n' > /opt/answers/c03-sans.txt
+          nip=$(kubectl get node cka-control-plane -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}')
+          echo "$san" | grep -q "IP Address:$nip"
+          printf 'service-ip=10.96.0.1\nnode-dns=cka-control-plane\nnode-ip=%s\n' "$nip" > /opt/answers/c03-sans.txt
     checks:
       - node: controlplane
         command: cat /opt/answers/c03-sans.txt
@@ -1881,6 +1906,10 @@ items:
         command: cat /opt/answers/c03-sans.txt
         expect: '^node-dns=cka-control-plane$'
         label: the node name SAN is recorded
+      - node: controlplane
+        command: cat /opt/answers/c03-sans.txt
+        expect: '^node-ip=(?!10\.96\.0\.1$|127\.)[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'
+        label: the node's own IP SAN is recorded
     hints:
       - '`openssl x509 -in FILE -noout -ext subjectAltName` prints only the SAN extension.'
       - The Service IP is the first address of the Service CIDR.
@@ -1970,10 +1999,10 @@ items:
                 path: /var/c03-stamp
                 type: DirectoryOrCreate
           EOF
-        - wait_for 120 test -f /var/c03-stamp/c03-stamp.txt
+        - timeout 120 bash -c 'until test -f /var/c03-stamp/c03-stamp.txt; do sleep 2; done'
       controlplane:
         - |
-          wait_for 120 bash -c '[ "$(kubectl -n c03-stamp get pod c03-stamp-cka-worker -o jsonpath={.status.phase})" = Running ]'
+          timeout 120 bash -c 'until [ "$(kubectl -n c03-stamp get pod c03-stamp-cka-worker -o jsonpath={.status.phase})" = Running ]; do sleep 2; done'
     checks:
       - node: worker
         command: cat /var/c03-stamp/c03-stamp.txt
@@ -2061,3 +2090,61 @@ items:
       - Tokens are Secrets in `kube-system`, and kubeadm has a subcommand to list and to delete them.
       - '`kubeadm token delete` takes the token ID.'
     explain: Deleting the token (its Secret) revokes it at once. `kubeadm token delete ID` or `kubectl delete secret bootstrap-token-ID` both work.
+
+  - id: lab13
+    type: lab
+    level: 3
+    shape: build
+    concept: kubeadm-config-file
+    read: What kubeadm does, and kubeadm init
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      Write a kubeadm configuration file `/opt/answers/kubeadm-config.yaml` (do not run `kubeadm init`) for a new cluster, using API version `kubeadm.k8s.io/v1beta4` for both documents. It must contain
+      an `InitConfiguration` whose node registration uses the CRI socket `unix:///run/containerd/containerd.sock`, and a `ClusterConfiguration` with Kubernetes version `v1.37.0`,
+      control plane endpoint `k8s-api.lab.internal:6443` and Pod subnet `10.200.0.0/16`.
+    setup:
+      controlplane: |
+        mkdir -p /opt/answers
+        rm -f /opt/answers/kubeadm-config.yaml
+    solution:
+      controlplane:
+        - |
+          cat > /opt/answers/kubeadm-config.yaml <<'EOF'
+          apiVersion: kubeadm.k8s.io/v1beta4
+          kind: InitConfiguration
+          nodeRegistration:
+            criSocket: unix:///run/containerd/containerd.sock
+          ---
+          apiVersion: kubeadm.k8s.io/v1beta4
+          kind: ClusterConfiguration
+          kubernetesVersion: v1.37.0
+          controlPlaneEndpoint: k8s-api.lab.internal:6443
+          networking:
+            podSubnet: 10.200.0.0/16
+          EOF
+    checks:
+      - node: controlplane
+        command: "grep -c -x 'apiVersion: kubeadm.k8s.io/v1beta4' /opt/answers/kubeadm-config.yaml"
+        expect: '^2$'
+        label: both documents use kubeadm.k8s.io/v1beta4
+      - node: controlplane
+        command: 'grep -c -E ''^ +podSubnet: *10\.200\.0\.0/16 *$'' /opt/answers/kubeadm-config.yaml'
+        expect: '^1$'
+        label: the Pod subnet is set (indented under networking)
+      - node: controlplane
+        command: 'grep -c -E ''^controlPlaneEndpoint: *"?k8s-api\.lab\.internal:6443"? *$'' /opt/answers/kubeadm-config.yaml'
+        expect: '^1$'
+        label: the control plane endpoint is set
+      - node: controlplane
+        command: 'grep -c -E ''^ +criSocket: *"?unix:///run/containerd/containerd\.sock"? *$'' /opt/answers/kubeadm-config.yaml'
+        expect: '^1$'
+        label: the CRI socket is set under nodeRegistration
+      - node: controlplane
+        command: 'grep -c -E ''^kubernetesVersion: *"?v1\.37\.0"? *$'' /opt/answers/kubeadm-config.yaml'
+        expect: '^1$'
+        label: the Kubernetes version is v1.37.0
+    hints:
+      - 'Two YAML documents separated by `---`: kinds `InitConfiguration` and `ClusterConfiguration`.'
+      - '`kubeadm config print init-defaults` shows where each key lives; the CRI socket is under `nodeRegistration`, the Pod subnet under `networking`.'
+    explain: A kubeadm config file groups node-local settings in `InitConfiguration` and cluster-wide settings in `ClusterConfiguration`. Keys outside their parent are not understood.

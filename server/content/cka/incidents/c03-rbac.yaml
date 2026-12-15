@@ -1,50 +1,54 @@
 module: c03-rbac
 incidents:
-  - id: k-rbac-logs-forbidden
-    title: Pipeline can list Pods but not read their logs
+  - id: k-rbac-nodes-rolebinding
+    title: Node dashboard shows nothing for the ops group
     level: easy
     minutes: 10
     lab: cka-cluster
     start: controlplane
     ticket: |
-      The build pipeline runs as ServiceAccount `ci-bot` in namespace `rbac-i1`. Since the access review last week it can still list and get Pods, but every
-      `kubectl logs` call from the pipeline fails with a Forbidden error. Restore log access for `ci-bot` in that namespace and nothing else. Keep the existing
-      Role and RoleBinding (they are referenced by the audit ticket) and do not widen access beyond reading logs.
+      The ops team's tooling lists cluster nodes as user `rbac-i1-lee`. It is Forbidden, even though a binding to ClusterRole `rbac-i1-node-viewer` was created
+      in namespace `rbac-i1` last week and nobody changed the role. Let `rbac-i1-lee` list and get nodes, read only. Keep the existing ClusterRole `rbac-i1-node-viewer`
+      and do not give the user any other access.
     setup:
       controlplane: |
         fresh_ns rbac-i1
-        k -n rbac-i1 create serviceaccount ci-bot
-        k -n rbac-i1 create role ci-read --verb=get,list,watch --resource=pods
-        k -n rbac-i1 annotate role ci-read ticket=t-7001
-        k -n rbac-i1 create rolebinding ci-bot-read --role=ci-read --serviceaccount=rbac-i1:ci-bot
+        k delete clusterrolebinding rbac-i1-nodes --ignore-not-found
+        k create clusterrole rbac-i1-node-viewer --verb=get,list --resource=nodes --dry-run=client -o yaml | k apply -f -
+        k annotate clusterrole rbac-i1-node-viewer ticket=t-7001 --overwrite
+        k -n rbac-i1 create rolebinding lee-nodes --clusterrole=rbac-i1-node-viewer --user=rbac-i1-lee
     checks:
       - node: controlplane
-        command: kubectl auth can-i get pods --subresource=log -n rbac-i1 --as system:serviceaccount:rbac-i1:ci-bot
+        command: kubectl auth can-i list nodes --as rbac-i1-lee
         expect: '^yes$'
-        label: ci-bot can read Pod logs
+        label: lee can list nodes
       - node: controlplane
-        command: kubectl auth can-i list pods -n rbac-i1 --as system:serviceaccount:rbac-i1:ci-bot
+        command: kubectl auth can-i get nodes --as rbac-i1-lee
         expect: '^yes$'
-        label: listing Pods still works
+        label: lee can get nodes
       - node: controlplane
-        command: kubectl auth can-i delete pods -n rbac-i1 --as system:serviceaccount:rbac-i1:ci-bot
+        command: kubectl auth can-i delete nodes --as rbac-i1-lee
         expect: '^no$'
-        label: ci-bot cannot delete Pods
+        label: lee cannot delete nodes
       - node: controlplane
-        command: kubectl -n rbac-i1 get role ci-read -o jsonpath={.metadata.annotations.ticket}
+        command: kubectl auth can-i list secrets -n kube-system --as rbac-i1-lee
+        expect: '^no$'
+        label: no other access was added
+      - node: controlplane
+        command: kubectl get clusterrole rbac-i1-node-viewer -o jsonpath={.metadata.annotations.ticket}
         expect: '^t-7001$'
-        label: the original Role was kept
+        label: the original ClusterRole was kept
     hints:
-      - Reproduce with kubectl auth can-i, asking about the log subresource.
-      - Look at the resources listed in the Role bound to ci-bot.
-      - Logs are the pods/log subresource; add a rule with verb get for it.
-    cause: The Role lists `pods` but not `pods/log`. Subresources are separate resources in RBAC, so reading logs was never allowed.
+      - Ask kubectl auth can-i for nodes as the user, then check what kind of binding holds the role.
+      - Nodes do not belong to any namespace.
+      - A RoleBinding only applies inside its namespace; cluster-scoped resources need a ClusterRoleBinding.
+    cause: The ClusterRole is bound with a RoleBinding. A RoleBinding grants only namespaced rules inside its own namespace, so the rule on cluster-scoped `nodes` never applies.
     find: |
-      kubectl auth can-i get pods --subresource=log -n rbac-i1 --as system:serviceaccount:rbac-i1:ci-bot says no, while list pods says yes.
-      kubectl -n rbac-i1 describe role ci-read shows only `pods`. Add a rule for `pods/log` with `get` (kubectl patch role with a JSON patch that appends to /rules).
+      kubectl auth can-i list nodes --as rbac-i1-lee answers no. kubectl get rolebinding,clusterrolebinding -A -o wide shows the role is only reached through a RoleBinding
+      in rbac-i1. Create a ClusterRoleBinding for the same user and ClusterRole.
     solution:
       controlplane:
-        - kubectl -n rbac-i1 patch role ci-read --type=json -p '[{"op":"add","path":"/rules/-","value":{"apiGroups":[""],"resources":["pods/log"],"verbs":["get"]}}]'
+        - kubectl create clusterrolebinding rbac-i1-nodes --clusterrole=rbac-i1-node-viewer --user=rbac-i1-lee
 
   - id: k-rbac-subject-namespace
     title: Sync agent is forbidden although its binding exists
@@ -91,70 +95,56 @@ incidents:
       controlplane:
         - kubectl -n rbac-i2 patch rolebinding sync-reads --type=json -p '[{"op":"replace","path":"/subjects/0/namespace","value":"rbac-i2"}]'
 
-  - id: k-rbac-cert-group-mismatch
-    title: New engineer logs in but is refused everywhere
+  - id: k-rbac-roleref-kind
+    title: Developers cannot see anything in their namespace
     level: medium
-    minutes: 20
+    minutes: 15
     lab: cka-cluster
     start: controlplane
     ticket: |
-      Kai joined the SRE team. The kubeconfig at `/opt/answers/rbac-i3/kai.kubeconfig` was built from an approved certificate request and connects without
-      any login error, but `kubectl get pods -n rbac-i3` is Forbidden for Kai. The team's access was set up with RoleBinding `sre-read` in namespace `rbac-i3`.
-      Make Kai able to list Pods in `rbac-i3` (read only). Do not issue a new certificate and do not touch the kubeconfig.
+      Group `rbac-i3-devs` should be able to read Pods and Deployments in namespace `rbac-i3` through RoleBinding `devs-view`, built on the built-in `view` role.
+      Members get Forbidden on everything. Make the group read-only in `rbac-i3`: it must list Pods and Deployments but must not read Secrets or change anything.
+      Keep the binding name `devs-view`.
     setup:
       controlplane: |
         fresh_ns rbac-i3
-        rm -rf /opt/answers/rbac-i3
-        mkdir -p /opt/answers/rbac-i3
-        k delete csr rbac-i3-kai --ignore-not-found
-        openssl genrsa -out /opt/answers/rbac-i3/kai.key 2048
-        openssl req -new -key /opt/answers/rbac-i3/kai.key -out /opt/answers/rbac-i3/kai.csr -subj "/CN=rbac-i3-kai/O=rbac-i3-sre"
-        cat <<EOF | k apply -f -
-        apiVersion: certificates.k8s.io/v1
-        kind: CertificateSigningRequest
-        metadata:
-          name: rbac-i3-kai
-        spec:
-          request: $(base64 -w0 /opt/answers/rbac-i3/kai.csr)
-          signerName: kubernetes.io/kube-apiserver-client
-          usages: ["client auth"]
-          expirationSeconds: 86400
-        EOF
-        k certificate approve rbac-i3-kai
-        wait_for 60 bash -c '[ -n "$(kubectl get csr rbac-i3-kai -o jsonpath={.status.certificate})" ]'
-        kubectl get csr rbac-i3-kai -o jsonpath='{.status.certificate}' | base64 -d > /opt/answers/rbac-i3/kai.crt
-        SERVER="$(k config view --minify -o jsonpath='{.clusters[0].cluster.server}')"
-        k config set-credentials kai --client-certificate=/opt/answers/rbac-i3/kai.crt --client-key=/opt/answers/rbac-i3/kai.key --embed-certs=true --kubeconfig=/opt/answers/rbac-i3/kai.kubeconfig
-        k config set-cluster cka --server="$SERVER" --certificate-authority=/etc/kubernetes/pki/ca.crt --embed-certs=true --kubeconfig=/opt/answers/rbac-i3/kai.kubeconfig
-        k config set-context kai@cka --cluster=cka --user=kai --kubeconfig=/opt/answers/rbac-i3/kai.kubeconfig
-        k config use-context kai@cka --kubeconfig=/opt/answers/rbac-i3/kai.kubeconfig
-        k -n rbac-i3 create role pod-reader --verb=get,list --resource=pods
-        k -n rbac-i3 create rolebinding sre-read --role=pod-reader --group=rbac-i3-sres
-        k -n rbac-i3 run web --image=busybox:1.37 --command -- sleep 3600
+        k -n rbac-i3 create rolebinding devs-view --role=view --group=rbac-i3-devs
+        k -n rbac-i3 annotate rolebinding devs-view ticket=t-7003
+        k -n rbac-i3 create secret generic db-pass --from-literal=pw=x
+        k -n rbac-i3 create deployment api --image=nginx:1.27-alpine
     checks:
       - node: controlplane
-        command: kubectl --kubeconfig /opt/answers/rbac-i3/kai.kubeconfig get pods -n rbac-i3 -o jsonpath={.items[*].metadata.name}
-        expect: '^web$'
-        label: Kai can list Pods in rbac-i3
+        command: kubectl auth can-i list pods -n rbac-i3 --as dev-user --as-group rbac-i3-devs
+        expect: '^yes$'
+        label: the group can list Pods
       - node: controlplane
-        command: kubectl --kubeconfig /opt/answers/rbac-i3/kai.kubeconfig auth can-i delete pods -n rbac-i3
+        command: kubectl auth can-i list deployments.apps -n rbac-i3 --as dev-user --as-group rbac-i3-devs
+        expect: '^yes$'
+        label: the group can list Deployments
+      - node: controlplane
+        command: kubectl auth can-i get secrets -n rbac-i3 --as dev-user --as-group rbac-i3-devs
         expect: '^no$'
-        label: Kai cannot delete Pods
+        label: the group cannot read Secrets
       - node: controlplane
-        command: openssl x509 -in /opt/answers/rbac-i3/kai.crt -noout -subject
-        expect: 'O ?= ?rbac-i3-sre'
-        label: the original certificate is still the one in use
+        command: kubectl auth can-i delete deployments.apps -n rbac-i3 --as dev-user --as-group rbac-i3-devs
+        expect: '^no$'
+        label: the group cannot change anything
+      - node: controlplane
+        command: kubectl -n rbac-i3 get rolebinding devs-view -o jsonpath={.roleRef.kind}
+        expect: '^ClusterRole$'
+        label: the binding now points at a ClusterRole
     hints:
-      - kubectl auth whoami with Kai's kubeconfig shows the user and the groups the API server sees.
-      - Compare the group in that output with the subjects of RoleBinding sre-read.
-      - One letter differs; correct the subject name in the binding.
-    cause: The certificate carries O=rbac-i3-sre, which is the group Kai belongs to, but RoleBinding `sre-read` names the group `rbac-i3-sres`. No binding matches Kai, so RBAC denies everything.
+      - Read the roleRef of the binding, not just the subjects.
+      - The built-in view role is a ClusterRole; check whether the binding says Role or ClusterRole.
+      - roleRef cannot be edited. Delete the binding and create it again with --clusterrole.
+    cause: The binding was created with `--role=view`, so its roleRef has kind Role and names a Role `view` that does not exist in the namespace. The real `view` is a ClusterRole, so nothing is granted.
     find: |
-      kubectl --kubeconfig /opt/answers/rbac-i3/kai.kubeconfig auth whoami shows Groups [rbac-i3-sre system:authenticated]. kubectl -n rbac-i3 get rolebinding sre-read -o yaml
-      has subject Group rbac-i3-sres. Patch the subject name (subjects are mutable).
+      kubectl -n rbac-i3 get rolebinding devs-view -o yaml shows roleRef kind Role; kubectl -n rbac-i3 get role view finds nothing. roleRef is immutable, so delete the RoleBinding
+      and recreate it with --clusterrole=view and the same group.
     solution:
       controlplane:
-        - kubectl -n rbac-i3 patch rolebinding sre-read --type=json -p '[{"op":"replace","path":"/subjects/0/name","value":"rbac-i3-sre"}]'
+        - kubectl -n rbac-i3 delete rolebinding devs-view
+        - kubectl -n rbac-i3 create rolebinding devs-view --clusterrole=view --group=rbac-i3-devs
 
   - id: k-rbac-token-opt-out
     title: Exporter Pods find no credentials in the container
@@ -206,8 +196,8 @@ incidents:
 
   - id: k-rbac-aggregate-labels
     title: On-call group is missing nodes and events
-    level: hard
-    minutes: 25
+    level: medium
+    minutes: 20
     lab: cka-cluster
     start: controlplane
     ticket: |
@@ -288,7 +278,7 @@ incidents:
       - Compare the labels of the three part roles with the selector of the parent role.
       - kubectl get clusterrole -l with the exact label shows which parts are actually selected.
       - Fix the label key on the nodes role and the label value on the events role; remove the wrong key if you like.
-    cause: Aggregation selects by exact label. The nodes role has a misspelled key (`aggregate-to-i5-on-call`) and the events role has the value `yes` instead of `"true"`, so the controller left both out of the parent.
+    cause: Two label mistakes. Aggregation selects by exact label. The nodes role has a misspelled key (`aggregate-to-i5-on-call`) and the events role has the value `yes` instead of `"true"`, so the controller left both out of the parent.
     find: |
       kubectl get clusterrole rbac-i5-oncall -o yaml shows rules from pods only. kubectl get clusterrole --show-labels lists the part roles with their labels, and the typo
       and the wrong value stand out against the parent's matchLabels. Relabel with kubectl label --overwrite; the controller then refills the rules.

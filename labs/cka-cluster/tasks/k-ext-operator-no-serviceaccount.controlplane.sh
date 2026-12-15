@@ -8,7 +8,7 @@ kind: ClusterRole
 metadata:
   name: c03-inc4-report-operator
 rules:
-- 'apiGroups: [inc4.c03.example.com]'
+- apiGroups: [inc4.c03.example.com]
   resources: [reports, reports/status]
   verbs: [get, list, watch, update, patch]
 ---

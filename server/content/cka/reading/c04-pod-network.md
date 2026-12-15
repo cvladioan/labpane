@@ -73,6 +73,8 @@ k -n kube-system get cm kube-proxy -o jsonpath='{.data.config\.conf}' | grep -E 
 k -n kube-system rollout restart ds kube-proxy
 ```
 
+To see the rules it wrote, look at the node (as root, over `ssh`): `iptables-save -t nat | grep KUBE-SVC` lists the per-Service chains in iptables mode, and `nft list ruleset | grep -c KUBE` shows that something exists in nftables mode. `conntrack -L` lists the flows already translated.
+
 If kube-proxy is down on a node, existing rules stay but changes (new Services, new endpoints) are not applied there. Typical symptom: old Services work, a brand-new Service times out on that node.
 
 ### hostNetwork and hostPort
@@ -95,6 +97,19 @@ spec:
 
 The Pod still has its own IP. The scheduler will not place two Pods with the same hostPort and protocol on one node, so it shrinks where the Pod can go. Prefer a Service; use either setting only for node-level agents.
 
+### Testing connectivity from a throwaway Pod
+
+The exam way to test a path is a short-lived client, not an edit of the application. `--rm` deletes it when you leave:
+
+```bash
+k run tmp -n shop --rm -it --restart=Never --image=busybox:1.37 -- sh
+wget -qO- -T 3 http://10.244.1.7 ; echo | nc -w 3 10.244.1.7 80 ; nslookup web.shop.svc   # typed inside the shell
+k run tmp -n shop --rm -it --restart=Never --image=busybox:1.37 -- wget -qO- -T 3 http://10.244.1.7
+k debug -n shop web-7c9d-x2 -it --image=busybox:1.37 --target=web -- sh   # ephemeral container in an existing Pod
+```
+
+Work from the inside out: Pod IP of a peer on the same node, a peer on the other node, the Service ClusterIP, then the Service name. The first step that fails tells you the layer: a failing cross-node Pod IP points at routing or the CNI, a working Pod IP with a failing ClusterIP points at kube-proxy or the Service's endpoints, and a working ClusterIP with a failing name points at DNS. To see which backends a Service really has, read its EndpointSlices: `k get endpointslices -n shop -l kubernetes.io/service-name=web` (`k get ep` still works but prints a deprecation warning). A Service with no ready backend rejects connections at once ("connection refused"), while a missing kube-proxy rule makes them hang. `kubectl debug` adds an ephemeral container that shares the Pod's network namespace, which helps when the application image has no shell.
+
 ### Commands for looking around
 
 ```bash
@@ -106,7 +121,7 @@ ip route                                                # on a node: the per-nod
 ip -br addr ; ls /etc/cni/net.d ; crictl pods
 ```
 
-`iflink` in the Pod equals the interface index of its veth end on the node, which you can find with `ip -o link`. Always add `-T 3` (timeout) to `wget` so a blocked path fails fast instead of hanging.
+`iflink` in the Pod equals the interface index of its veth end on the node, which you can find with `ip -o link`. On a kindnet node `ip route` shows one route per remote node slice (`10.244.1.0/24 via 172.18.0.3 dev eth0`) and one `/32` route per local Pod pointing at its veth (`10.244.0.5 dev veth3f9a1c2e`); there is no bridge in between. Always add `-T 3` (timeout) to `wget` so a blocked path fails fast instead of hanging.
 
 ### Exam traps
 

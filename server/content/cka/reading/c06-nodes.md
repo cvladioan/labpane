@@ -65,10 +65,12 @@ The containerd config is `/etc/containerd/config.toml`. A syntax error there sto
 
 Knowing the files is half the fix. On a kubeadm node:
 
-- `/etc/systemd/system/kubelet.service.d/10-kubeadm.conf` is the systemd drop-in. It builds the `ExecStart` line from `--kubeconfig=/etc/kubernetes/kubelet.conf` and `--config=/var/lib/kubelet/config.yaml`, and reads extra flags from `/var/lib/kubelet/kubeadm-flags.env` and `/etc/default/kubelet`.
+- `/etc/systemd/system/kubelet.service.d/10-kubeadm.conf` is the systemd drop-in. It builds the `ExecStart` line from `--kubeconfig=/etc/kubernetes/kubelet.conf` and `--config=/var/lib/kubelet/config.yaml`, and reads extra flags from `/var/lib/kubelet/kubeadm-flags.env` and `/etc/default/kubelet`. That last file (`/etc/sysconfig/kubelet` on RPM-based systems) holds one line, `KUBELET_EXTRA_ARGS=...`, and is the place an administrator adds last-resort flags without touching the packaged drop-in.
 - `/var/lib/kubelet/config.yaml` is the `KubeletConfiguration` (cgroup driver, DNS address, eviction thresholds, `maxPods`, certificate paths, `staticPodPath`).
 - `/etc/kubernetes/kubelet.conf` is the kubeconfig the kubelet uses to reach the API server: its `server:` URL, the cluster CA and the client certificate (normally `/var/lib/kubelet/pki/kubelet-client-current.pem`, rotated automatically).
 - `/etc/containerd/config.toml` configures the runtime.
+
+The client certificate has a lifespan, so when the kubelet logs `Unauthorized` or an `x509` error, read its dates: `openssl x509 -in /var/lib/kubelet/pki/kubelet-client-current.pem -noout -dates`. A clock far from real time makes a valid certificate look "not yet valid" or expired, so compare it with `date` on the node. A worker's kubelet renews that file by itself; on the control plane `kubeadm certs check-expiration` lists the certificates kubeadm manages. If `kubelet.conf` names a path that does not exist, the kubelet exits at start with a "no such file" error.
 
 Changing the unit or a drop-in needs `systemctl daemon-reload` before the restart; changing `config.yaml` or `kubelet.conf` needs only `systemctl restart kubelet`. The running configuration is visible through the API: `kubectl get --raw /api/v1/nodes/cka-worker/proxy/configz`.
 
@@ -91,7 +93,7 @@ Work top to bottom. Most exam faults sit in the first three.
 
 ### Pressure, cordons and taints
 
-When free memory, disk or process IDs fall below the kubelet's eviction thresholds, the kubelet sets `MemoryPressure`, `DiskPressure` or `PIDPressure` to `True`. The control plane then adds the taints `node.kubernetes.io/memory-pressure`, `disk-pressure` or `pid-pressure` (`NoSchedule`), and the kubelet starts evicting Pods, BestEffort and over-request ones first. The default hard thresholds are `memory.available<100Mi`, `nodefs.available<10%`, `imagefs.available<15%` and `nodefs.inodesFree<5%`. Find the cause on the node with `df -h`, `df -i`, `free -m` and `crictl images` (unused images are garbage collected under disk pressure).
+When free memory, disk or process IDs fall below the kubelet's eviction thresholds, the kubelet sets `MemoryPressure`, `DiskPressure` or `PIDPressure` to `True`. The control plane then adds the taints `node.kubernetes.io/memory-pressure`, `disk-pressure` or `pid-pressure` (`NoSchedule`), and the kubelet starts evicting Pods, BestEffort and over-request ones first. The default hard thresholds are `memory.available<100Mi`, `nodefs.available<10%`, `imagefs.available<15%` and `nodefs.inodesFree<5%`. The thresholds are the `evictionHard` map in `/var/lib/kubelet/config.yaml`: an overly strict value there, such as `memory.available: "99%"`, makes a healthy node report pressure, so read `config.yaml` (or the `configz` output) when a node shows pressure that its real usage does not explain. Find the cause on the node with `df -h`, `df -i`, `free -m` and `crictl images` (unused images are garbage collected under disk pressure).
 
 Cordoning is the manual form of "do not schedule here":
 
@@ -102,7 +104,7 @@ kubectl taint node cka-worker maintenance=true:NoSchedule
 kubectl taint node cka-worker maintenance-
 ```
 
-A cordoned node keeps its Pods; only new ones avoid it. A node left cordoned or tainted after maintenance shows up as Pods stuck `Pending` with the event `0/2 nodes are available: ... had untolerated taint`. The control-plane node carries its own `NoSchedule` taint, so on a two-node cluster everything lands on the worker.
+A cordoned node keeps its Pods; only new ones avoid it. A node left cordoned or tainted after maintenance shows up as Pods stuck `Pending` with an event such as `0/2 nodes are available: 1 node(s) were unschedulable, 1 node(s) had untolerated taint ...` (a cordon reads `unschedulable`, a custom taint reads `had untolerated taint`). The control-plane node carries its own `NoSchedule` taint, so on a two-node cluster everything lands on the worker.
 
 ### Exam traps
 

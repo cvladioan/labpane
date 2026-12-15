@@ -1,68 +1,84 @@
 module: c04-pod-network
 incidents:
-  - id: k-net-hostnet-port-clash
-    title: Second relay replica will not schedule
+  - id: k-net-bind-localhost
+    title: Ledger Service refuses connections
     level: easy
     minutes: 10
     lab: cka-cluster
     start: controlplane
     ticket: |
-      The `relay` Deployment in namespace `net-relay` was scaled from 1 to 2 replicas yesterday, but only one Pod ever became Ready; the other one is Pending. There is a single worker node and nobody touched the nodes.
-      Get both replicas Ready. Keep the Deployment at 2 replicas and do not recreate it.
+      The `ledger` Deployment in namespace `net-bind` is Running and its Service `ledger` has an endpoint, yet every request to `http://ledger` from the `probe` Pod ends
+      with "Connection refused". The application team says it worked on their laptop. Make `http://ledger` answer. Keep the Service as it is (port 80 to target port 8080)
+      and do not recreate the Deployment.
     setup:
       controlplane: |
-        fresh_ns net-relay
-        k -n net-relay apply -f - <<EOF
+        fresh_ns net-bind
+        k -n net-bind apply -f - <<'EOF'
         apiVersion: apps/v1
         kind: Deployment
         metadata:
-          name: relay
+          name: ledger
           annotations:
             ticket: t-7410
         spec:
-          replicas: 2
+          replicas: 1
           selector:
             matchLabels:
-              app: relay
+              app: ledger
           template:
             metadata:
               labels:
-                app: relay
+                app: ledger
             spec:
-              hostNetwork: true
               containers:
-              - name: relay
+              - name: ledger
                 image: busybox:1.37
-                command: ["httpd", "-f", "-p", "8123"]
+                env:
+                - name: BIND
+                  value: 127.0.0.1
+                command: ["sh", "-c", "mkdir -p /www; echo ledger-ok > /www/index.html; exec httpd -f -p $BIND:8080 -h /www"]
                 ports:
-                - containerPort: 8123
+                - containerPort: 8080
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: ledger
+        spec:
+          selector:
+            app: ledger
+          ports:
+          - port: 80
+            targetPort: 8080
         EOF
-        wait_for 90 bash -c '[ "$(kubectl -n net-relay get deploy relay -o jsonpath={.status.readyReplicas})" = "1" ]'
+        k -n net-bind run probe --image=busybox:1.37 -- sleep 3600
+        wait_rollout net-bind deploy/ledger
+        k -n net-bind wait --for=condition=Ready pod/probe --timeout=90s
     checks:
       - node: controlplane
-        command: kubectl -n net-relay get deploy relay -o jsonpath={.status.readyReplicas}
-        expect: '^2$'
-        label: both replicas are Ready
+        command: kubectl -n net-bind exec probe -- wget -qO- -T 3 http://ledger
+        expect: 'ledger-ok'
+        label: the ledger Service answers from the probe Pod
       - node: controlplane
-        command: kubectl -n net-relay get deploy relay -o jsonpath={.spec.replicas}
-        expect: '^2$'
-        label: the Deployment still asks for 2 replicas
+        command: kubectl -n net-bind get svc ledger -o jsonpath={.spec.ports[0].port}-{.spec.ports[0].targetPort}
+        expect: '^80-8080$'
+        label: the Service still maps port 80 to 8080
       - node: controlplane
-        command: kubectl -n net-relay get deploy relay -o jsonpath={.metadata.annotations.ticket}
+        command: kubectl -n net-bind get deploy ledger -o jsonpath={.metadata.annotations.ticket}
         expect: '^t-7410$'
         label: the original Deployment was kept
     hints:
-      - kubectl describe pod on the Pending Pod gives the scheduler's reason.
-      - The event talks about free ports. Look at how the Pod template gets its network.
-      - A hostNetwork Pod uses the node's ports, so two replicas with the same port cannot share one node.
-    cause: The Pod template sets hostNetwork true and declares container port 8123. Both replicas would bind port 8123 on the node, and only one worker is schedulable (the control plane is tainted), so the scheduler leaves the second Pod Pending with "didn't have free ports".
+      - Connection refused means the Pod IP answered but nothing listens on that address and port.
+      - Compare a request to the Pod IP with a request to localhost from inside the Pod (kubectl exec).
+      - '`kubectl exec` into the Pod and run `netstat -ln`: look at the address next to port 8080.'
+    cause: The container starts its web server bound to 127.0.0.1 (from the `BIND` environment variable), so it only accepts connections made inside the Pod. Packets sent to the Pod IP or through the Service are refused.
     find: |
-      kubectl -n net-relay get pods -o wide shows one Running Pod whose IP equals the worker's IP. kubectl -n net-relay describe pod on the Pending one shows FailedScheduling with "didn't have free ports for the requested pod ports". kubectl -n net-relay get deploy relay -o yaml shows hostNetwork true. Set it to false (the service listens fine on its own Pod IP) and wait for the rollout.
+      kubectl -n net-bind get endpointslices -l kubernetes.io/service-name=ledger shows an endpoint, so the Service is fine. kubectl -n net-bind exec deploy/ledger -- netstat -ln shows 127.0.0.1:8080, and wget to localhost works from inside while wget to the Pod IP is refused. Set BIND to 0.0.0.0 in the Deployment and wait for the rollout.
     solution:
       controlplane:
-        - k -n net-relay patch deploy relay -p '{"spec":{"template":{"spec":{"hostNetwork":false}}}}'
-        - k -n net-relay rollout status deploy/relay --timeout=120s
-        - wait_for 60 bash -c '[ "$(kubectl -n net-relay get deploy relay -o jsonpath={.status.readyReplicas})" = "2" ]'
+        - k -n net-bind set env deploy/ledger BIND=0.0.0.0
+        - k -n net-bind rollout status deploy/ledger --timeout=120s
+        - wait_for 60 kubectl -n net-bind exec probe -- wget -qO- -T 3 http://ledger
 
   - id: k-net-hostnet-dns
     title: Collector cannot resolve the store Service
@@ -206,9 +222,9 @@ incidents:
         expect: '^t-7305$'
         label: the original DaemonSet was kept
     hints:
-      - Old Services work and new ones do not: something that keeps Service rules up to date has stopped.
+      - 'Old Services work and new ones do not: something that keeps Service rules up to date has stopped.'
       - Check which Pods exist in kube-system for kube-proxy and what the DaemonSet reports as DESIRED.
-      - kubectl -n kube-system get ds kube-proxy shows a NODE SELECTOR that no node matches.
+      - Compare the DESIRED column of the DaemonSet with the number of nodes, then read what describe says about its scheduling.
     cause: The kube-proxy DaemonSet's nodeSelector was changed to `kubernetes.io/os=windows`, so no node matches and no kube-proxy Pod runs. Rules for existing Services stay in the kernel, but nobody programs rules for the new Service.
     find: |
       kubectl -n kube-system get ds,pods -l k8s-app=kube-proxy shows DESIRED 0 and no Pods. kubectl -n kube-system get ds kube-proxy -o wide shows the windows node selector. Patch it back to kubernetes.io/os=linux, wait for the rollout and retest the Service from the probe Pod.

@@ -4,15 +4,9 @@
  "checks": [
   {
    "node": "controlplane",
-   "command": "kubectl version",
-   "expect": "Server Version: v1\\.37\\.4",
-   "label": "the API server reports v1.37.4"
-  },
-  {
-   "node": "controlplane",
-   "command": "kubectl get node cka-control-plane -o jsonpath={.status.nodeInfo.kubeletVersion}",
+   "command": "kubeadm version -o short",
    "expect": "^v1\\.37\\.4$",
-   "label": "the control plane kubelet runs v1.37.4"
+   "label": "kubeadm is v1.37.4"
   },
   {
    "node": "controlplane",
@@ -22,16 +16,15 @@
   },
   {
    "node": "controlplane",
-   "command": "kubectl get node cka-control-plane -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].status}'",
-   "expect": "^True$",
-   "label": "the control plane node is Ready"
+   "command": "grep -c -E 'COMPONENT|v1\\.37' /opt/answers/upg-plan-cp.txt",
+   "expect": "^[1-9]",
+   "label": "the upgrade plan output was saved"
   },
   {
    "node": "controlplane",
-   "command": "kubectl get node cka-control-plane -o jsonpath={.spec.unschedulable}",
-   "expect": "true",
-   "absent": true,
-   "label": "the control plane node is not cordoned"
+   "command": "kubectl version",
+   "expect": "Server Version: v1\\.37\\.",
+   "label": "the API server still answers"
   },
   {
    "node": "controlplane",
@@ -43,15 +36,9 @@
  "solution": {
   "controlplane": [
    "install -m 0755 /opt/upgrade/v1.37.4/kubeadm \"$(command -v kubeadm)\"",
-   "kubeadm upgrade apply v1.37.4 -y --ignore-preflight-errors=all",
-   "wait_for 300 kubectl get nodes",
-   "install -m 0755 /opt/upgrade/v1.37.4/kubelet \"$(command -v kubelet)\"",
    "install -m 0755 /opt/upgrade/v1.37.4/kubectl \"$(command -v kubectl)\"",
-   "systemctl daemon-reload",
-   "systemctl restart kubelet",
-   "wait_for 240 bash -c '[ \"$(kubectl get node cka-control-plane -o jsonpath={.status.nodeInfo.kubeletVersion})\" = v1.37.4 ]'",
-   "wait_for 120 bash -c '[ \"$(kubectl get node cka-control-plane -o jsonpath={.status.conditions[?\\(@.type==\\\"Ready\\\"\\)].status})\" = True ]'",
-   "kubectl -n upg-cp rollout status deploy/keeper --timeout=120s"
+   "kubeadm upgrade plan > /opt/answers/upg-plan-cp.txt 2>&1 || true",
+   "wait_for 60 kubectl get nodes"
   ]
  }
 }

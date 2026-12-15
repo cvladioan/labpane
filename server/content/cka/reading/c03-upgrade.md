@@ -7,6 +7,7 @@ Kubernetes components talk to each other over versioned APIs, so each one may la
 | kubelet | never newer, up to **three minors older** (v1.37 API server works with kubelets v1.34 to v1.37) |
 | kubectl | within **one minor** either way (older or newer) |
 | kube-controller-manager, kube-scheduler | never newer, normally at most one minor older |
+| kube-proxy | same minor as the kubelet on its node: never newer than the API server, up to three minors older |
 | other API servers in an HA control plane | at most one minor apart during an upgrade |
 
 Two consequences matter on the exam. First, a kubelet must never be upgraded before the API server it reports to. Second, you cannot skip minors: to go from v1.35 to v1.37 you upgrade to v1.36 first, then to v1.37. Patch releases (v1.37.0 to v1.37.4) may be taken directly. In `kubectl get nodes` the `VERSION` column is the **kubelet** version, not the API server's. The server version comes from `kubectl version`.
@@ -27,6 +28,8 @@ Each Kubernetes minor has its **own package repository** at `pkgs.k8s.io`. The r
 
 Replace `1.37.4-1.1` with the package version `apt-cache madison kubeadm` shows for the target.
 
+Before touching anything, take an etcd snapshot (the etcd lesson shows how). An upgrade rewrites the control plane manifests, and a snapshot is the way back if it goes wrong.
+
 ```bash
  # step 1: kubeadm first, at the target version
 apt-mark unhold kubeadm
@@ -36,6 +39,7 @@ kubeadm version -o short
 
  # step 2: see what is possible, then do it
 kubeadm upgrade plan
+kubeadm upgrade diff v1.37.4               # shows manifest changes, applies nothing
 kubeadm upgrade apply v1.37.4
 
  # step 3: kubelet and kubectl
@@ -48,7 +52,7 @@ systemctl restart kubelet
 kubectl uncordon cp1
 ```
 
-`kubeadm upgrade plan` checks the cluster, lists the versions you can reach and prints the exact `kubeadm upgrade apply` command. `apply` rewrites the static Pod manifests for the API server, controller-manager, scheduler and etcd (the kubelet restarts them), refreshes the kube-proxy and CoreDNS add-ons, and renews the certificates that kubeadm manages. It runs **only on the first control plane node**. The API server blinks while its Pod is replaced, so wait a moment before the next `kubectl` call.
+`kubeadm upgrade plan` checks the cluster, lists the versions you can reach and prints the exact `kubeadm upgrade apply` command. `apply` rewrites the static Pod manifests for the API server, controller-manager, scheduler and etcd (the kubelet restarts them), refreshes the kube-proxy and CoreDNS add-ons, and renews the certificates that kubeadm manages. It runs **only on the first control plane node**. Useful variants: `kubeadm upgrade apply v1.37.4 --dry-run` prints what would change without writing anything, and `--etcd-upgrade=false` leaves the etcd static Pod alone, which tasks sometimes demand ("do not upgrade etcd"). Afterwards `kubeadm certs check-expiration` shows the renewed certificate dates. The API server blinks while its Pod is replaced, so wait a moment before the next `kubectl` call.
 
 Until you restart the kubelet, `kubectl get nodes` still shows the **old** version for that node, even though the control plane Pods already run the new one.
 
@@ -124,6 +128,7 @@ web-pdb   2               N/A               0                     5m
 - Running `kubeadm upgrade apply` on a second control plane or a worker. Those use `kubeadm upgrade node`.
 - Installing kubelet and forgetting `systemctl daemon-reload` and `systemctl restart kubelet`: the node keeps reporting the old version.
 - Forgetting `apt-mark unhold` (the install is refused) or the repo minor edit (the new version is not found).
+- Starting an upgrade without an etcd snapshot, or upgrading etcd when the task says not to (`--etcd-upgrade=false`).
 - Upgrading the kubeadm package to a different version from the one you pass to `apply`.
 - Forgetting to `uncordon`: the node is `Ready,SchedulingDisabled` and nothing new lands there.
 - Reading the `VERSION` column as the cluster version; it is the kubelet version.
@@ -142,4 +147,6 @@ kubeadm upgrade node                                   # every other node
 systemctl daemon-reload && systemctl restart kubelet
 ```
 
-Search the docs for "Upgrading kubeadm clusters" and "Safely Drain a Node"; both contain the full command lists to copy from. In the Labpane lab there is no package repository: the v1.37.4 binaries sit in `/opt/upgrade/v1.37.4/`. Copy `kubeadm` over the one in `/usr/bin` in place of the apt step, and do the same for `kubelet` and `kubectl` (`install -m 0755` replaces a running binary safely). An upgraded control plane stays upgraded; the cluster rebuild button resets it to v1.37.0.
+Search the docs for "Upgrading kubeadm clusters" and "Safely Drain a Node"; both contain the full command lists to copy from.
+
+The Labpane lab has no package repository and no registry for v1.37.4 control plane images, so a real `kubeadm upgrade apply` would leave the API server without images. Instead you copy the binaries from `/opt/upgrade/v1.37.4/` over the installed ones (`install -m 0755 SRC DEST` replaces a running binary safely) in place of the apt step. On the control plane you practice the safe half: the new kubeadm, then `kubeadm upgrade plan`. On the worker you do the whole node procedure: drain, `kubeadm upgrade node`, kubelet binary, restart, uncordon. The binaries stay replaced after the task; the cluster rebuild button resets them.

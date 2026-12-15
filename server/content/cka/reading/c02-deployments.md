@@ -107,7 +107,7 @@ REVISION  CHANGE-CAUSE
 
 The CHANGE-CAUSE column is read from the `kubernetes.io/change-cause` annotation. Nothing fills it by itself. Set it with `k annotate deploy/web kubernetes.io/change-cause="move to alpine 1.28"` after the change. The old `--record` flag is deprecated and should not be used.
 
-`history --revision=N` prints the Pod template of that revision, which is how you check what a rollback would restore. `rollout undo` goes back one revision by default; with `--to-revision` it picks a specific one. A rollback is not a time machine: it reuses the old ReplicaSet and gives it a **new, highest revision number**, so the number you rolled back to disappears from the list. Rolling back restores only the template; the replica count stays whatever it is now.
+`history --revision=N` prints the Pod template of that revision, which is how you check what a rollback would restore. `rollout undo` goes back one revision by default; with `--to-revision` it picks a specific one. A rollback is not a time machine: it reuses the old ReplicaSet and gives it a **new, highest revision number**, so the number you rolled back to disappears from the list. Rolling back restores only the template; the replica count stays whatever it is now. Undoing to the revision that is already live changes nothing: kubectl prints that it skipped the rollback because the current template already matches.
 
 `revisionHistoryLimit` (default 10) is how many old ReplicaSets are kept. Set to 0, you keep none and cannot roll back. A Deployment never rolls back by itself; a human or a pipeline does.
 
@@ -117,7 +117,7 @@ The CHANGE-CAUSE column is read from the `kubernetes.io/change-cause` annotation
 
 `k rollout restart deploy/web` rolls all Pods without changing the image. It stamps the Pod template with the annotation `kubectl.kubernetes.io/restartedAt`, which is a template change and so a normal rollout (and a new revision). Use it to pick up a changed ConfigMap or to recycle Pods.
 
-A rollout that cannot progress is not rolled back. If the new Pods never become Ready (bad image tag, failing probe, no room to schedule), the old Pods keep serving, within the limits above. After `progressDeadlineSeconds` (default 600) the condition `Progressing` turns `False` with reason `ProgressDeadlineExceeded` and `rollout status` fails. The diagnosis path is: `k rollout status`, `k get rs` (new RS has desired Pods but none ready), `k describe pod` for the new Pod's events, then fix forward or `rollout undo`.
+A rollout that cannot progress is not rolled back. If the new Pods never become Ready (bad image tag, failing probe, no room to schedule, a container that crashes at start), the old Pods keep serving, within the limits above. After `progressDeadlineSeconds` (default 600) the condition `Progressing` turns `False` with reason `ProgressDeadlineExceeded` and `rollout status` fails. The diagnosis path is: `k rollout status`, `k get rs` (new RS has desired Pods but none ready), `k describe pod` for the new Pod's events, then fix forward or `rollout undo`. For a crashing container, `k logs POD -n NS --previous` shows why the last start died (a status of `CrashLoopBackOff` means the kubelet keeps restarting it with growing pauses).
 
 ### Exam traps
 
@@ -136,6 +136,7 @@ A rollout that cannot progress is not rolled back. If the new Pods never become 
 
 ```bash
 k -n NS create deploy NAME --image=IMG --replicas=N
+k -n NS create deploy NAME --image=busybox:1.37 -- sleep 3600
 k -n NS scale deploy NAME --replicas=N
 k -n NS set image deploy/NAME CONTAINER=IMG
 k -n NS rollout status deploy/NAME --timeout=90s
@@ -146,4 +147,4 @@ k -n NS annotate deploy/NAME kubernetes.io/change-cause="why"
 k -n NS patch deploy NAME -p '{"spec":{"strategy":{"rollingUpdate":{"maxSurge":1,"maxUnavailable":0}}}}'
 ```
 
-When you forget a field, `k explain deploy.spec.strategy.rollingUpdate` is faster than the browser. The doc page to search is "Deployments" under Workloads.
+`k -n NS edit deploy NAME` is a fine fallback on the exam when a patch is awkward (it opens vi). When you forget a field, `k explain deploy.spec.strategy.rollingUpdate` is faster than the browser. The doc page to search is "Deployments" under Workloads.

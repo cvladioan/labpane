@@ -22,6 +22,6 @@ spec:
         image: nginx:1.27-alpine
         resources:
           requests:
-            cpu: "48"
+            cpu: "1000"
 EOF2
 wait_for 60 bash -c 'kubectl -n mon-ev get events --field-selector reason=FailedScheduling -o name | grep . >/dev/null'

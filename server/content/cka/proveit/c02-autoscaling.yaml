@@ -7,12 +7,12 @@ items:
     concept: hpa-formula
     read: The requests rule and the scaling formula
     prompt: |
-      An HPA has `minReplicas: 2`, `maxReplicas: 20` and a CPU utilization target of 40%. 6 Pods currently average 25%.
-      How many replicas does it settle on?
+      An HPA has `maxReplicas: 7` and two utilization metrics. 5 Pods currently average 60% CPU against a 50% target, and 100% memory
+      against a 70% target. How many replicas does the HPA ask for?
     kind: number
     answer:
-      - '4'
-    explain: ceil(6 * 25 / 40) = ceil(3.75) = 4, which is above the minimum of 2.
+      - '7'
+    explain: CPU alone gives ceil(5 * 60 / 50) = 6, memory alone gives ceil(5 * 100 / 70) = 8. The highest proposal wins, 8, and the result is clamped to `maxReplicas` 7.
 
   - id: p2
     type: short
@@ -21,12 +21,12 @@ items:
     concept: hpa-formula
     read: The requests rule and the scaling formula
     prompt: |
-      An HPA targets 100% CPU utilization with `maxReplicas: 4`. The Deployment has 3 Pods and they average 150% of their request.
-      How many replicas will the Deployment have after the next evaluation?
+      An HPA targets 80% CPU with `minReplicas: 5`. The Deployment has 12 Pods averaging 20% and the scale-down stabilization window has
+      long passed. How many replicas will the Deployment have after the next evaluation?
     kind: number
     answer:
-      - '4'
-    explain: ceil(3 * 150 / 100) = ceil(4.5) = 5, clamped to `maxReplicas` 4.
+      - '5'
+    explain: ceil(12 * 20 / 80) = 3, which is below the floor, so the result is clamped up to `minReplicas` 5.
 
   - id: p3
     type: mcq
@@ -194,20 +194,45 @@ items:
     explain: Pods count, Pod size, node count. Each layer reacts to the one above it.
 
   - id: p11
-    type: short
-    level: 3
-    shape: build
-    concept: autoscale-cmd
-    read: Creating an HPA
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: container-resource
+    read: The requests rule and the scaling formula
     prompt: |
-      In namespace `jobs`, create an HPA for Deployment `worker` with 5 to 15 Pods and a 90% CPU utilization target. One imperative
-      command; keep the default name.
-    kind: kubectl
-    answer:
-      - kubectl autoscale deployment worker --min=5 --max=15 --cpu=90% -n jobs
-      - kubectl autoscale deployment/worker --min=5 --max=15 --cpu=90% -n jobs
-      - kubectl autoscale deployment worker --min=5 --max=15 --cpu-percent=90 -n jobs
-    explain: The default name equals the target's name, so no `--name` is needed.
+      Deployment `portal` has the containers `app` (CPU request 200m, no memory request) and `mesh` (no requests at all). Its HPA has these
+      metrics.
+
+      ```yaml
+      metrics:
+      - type: ContainerResource
+        containerResource:
+          name: cpu
+          container: app
+          target:
+            type: Utilization
+            averageUtilization: 60
+      - type: Resource
+        resource:
+          name: memory
+          target:
+            type: AverageValue
+            averageValue: 400Mi
+      ```
+
+      Which statement is correct?
+    options:
+      - Both metrics can be computed, because only `app` counts for CPU and an `averageValue` needs no request
+      - Neither can be computed, because the `mesh` container has no requests
+      - Only the CPU metric works; memory needs a memory request on `app`
+      - Only the memory metric works; a `ContainerResource` metric needs requests on every container
+    answer: 0
+    notes:
+      - ''
+      - That would be true for a plain `Resource` utilization metric, which sums every container.
+      - '`averageValue` compares absolute usage and does not divide by requests.'
+      - '`ContainerResource` looks at the one named container only.'
+    explain: '`ContainerResource` ignores the other containers, and an `AverageValue` target needs no requests, so both metrics work.'
 
   - id: p12
     type: mcq

@@ -47,7 +47,7 @@ items:
       - kubectl autoscale deployment/web --min=2 --max=8 --cpu=60% -n shop
       - kubectl autoscale deployment web --min=2 --max=8 --cpu-percent=60 -n shop
       - kubectl autoscale deployment/web --min=2 --max=8 --cpu-percent=60 -n shop
-    explain: '`kubectl autoscale` takes `--min`, `--max` (required) and `--cpu`. A trailing `%` makes it a utilization target. `--cpu-percent=60` is the deprecated spelling of the same thing.'
+    explain: '`kubectl autoscale` takes `--min`, `--max` (required) and a CPU utilization target. `--cpu-percent=60` is the long-standing spelling; newer kubectl also accepts `--cpu=60%`. Check `kubectl autoscale --help` if unsure.'
 
   - id: a4
     type: short
@@ -228,13 +228,12 @@ items:
     concept: autoscale-cmd
     read: Creating an HPA
     prompt: |
-      In namespace `store`, create an HPA for Deployment `cache` with 1 to 4 Pods, targeting an average of `250m`
-      CPU and `300Mi` memory per Pod (values, not percentages). One imperative command.
-    kind: kubectl
+      `kubectl autoscale` only creates CPU utilization targets, so you write a manifest for anything else. In an `autoscaling/v2` HPA you want
+      memory to be an average of `300Mi` per Pod (an absolute value, not a percentage). Which field under `target` holds `300Mi`? Field name only.
+    kind: text
     answer:
-      - kubectl autoscale deployment cache --min=1 --max=4 --cpu=250m --memory=300Mi -n store
-      - kubectl autoscale deployment/cache --min=1 --max=4 --cpu=250m --memory=300Mi -n store
-    explain: In current kubectl, `--cpu` and `--memory` accept either a percentage (utilization) or a quantity (average value per Pod).
+      - averageValue
+    explain: A `target` block has a `type` (`Utilization`, `AverageValue` or `Value`) and the matching field. `averageValue` takes a quantity such as `300Mi` and needs no request.
 
   - id: b2
     type: short
@@ -360,7 +359,7 @@ items:
     steps:
       - Check that `kubectl top pods` returns numbers, so metrics-server works
       - Make sure the container has a CPU request in the Deployment
-      - Run `kubectl autoscale deployment ... --min --max --cpu`
+      - Run `kubectl autoscale deployment ...` with the bounds and a CPU target
       - Run `kubectl get hpa` and wait for the TARGETS column to show a percentage
       - Read `kubectl describe hpa` if it keeps showing `<unknown>`
     explain: Confirm the pipeline, then the request, then create the HPA, then verify. Describe is the fallback when verification fails.
@@ -371,19 +370,30 @@ items:
     shape: compare
     concept: target-types
     read: Creating an HPA
-    prompt: What kind of target does `kubectl autoscale deploy web --max=6 --cpu=500m` create?
+    prompt: |
+      What does the CPU target of this HPA ask for?
+
+      ```yaml
+      metrics:
+      - type: Resource
+        resource:
+          name: cpu
+          target:
+            type: AverageValue
+            averageValue: 500m
+      ```
     options:
-      - An average of 500 millicores of CPU per Pod (`AverageValue`)
+      - An average of 500 millicores of CPU per Pod
       - A utilization target of 500% of the CPU request
-      - A total of 500 millicores across all Pods (`Value`)
+      - A total of 500 millicores across all Pods together
       - A target of 500 requests per second per Pod
     answer: 0
     notes:
       - ''
-      - A percentage needs a `%` sign. A bare quantity is an absolute value.
+      - 'A percentage needs `type: Utilization` with `averageUtilization`. A quantity is an absolute value.'
       - Resource metrics are per-Pod averages; the HPA never targets a cluster-wide total of CPU.
-      - '`--cpu` only deals with the CPU resource, not request rates.'
-    explain: A quantity gives an `AverageValue` target, a percentage a `Utilization` target. Only the second depends on requests.
+      - The metric name `cpu` is the CPU resource, not a request rate.
+    explain: '`AverageValue` compares the per-Pod average usage with a quantity. Only `Utilization` depends on requests.'
 
   - id: b10
     type: short
@@ -613,7 +623,7 @@ items:
     concept: autoscale-cmd
     read: Creating an HPA
     prompt: |
-      You run `kubectl autoscale deploy web --max=5` with no `--cpu`. The API server fills in a default CPU utilization target.
+      You run `kubectl autoscale deploy web --max=5` with no CPU target. The API server fills in a default CPU utilization target.
       What percentage is it?
     kind: number
     answer:
@@ -1493,6 +1503,51 @@ items:
       - '4'
     explain: '`maxReplicas` must not be below `minReplicas`. Equal values are valid but pin the Deployment, so the HPA could never scale.'
 
+  - id: d12
+    type: mcq
+    level: 4
+    shape: predict
+    concept: limits-only
+    read: The requests rule and the scaling formula
+    prompt: |
+      Deployment `gauge` in namespace `obs` has this container resources block and nothing else (no `requests`). An HPA with a CPU
+      utilization target of 50% is created for it.
+
+      ```yaml
+      resources:
+        limits:
+          cpu: 200m
+      ```
+
+      A Pod of `gauge` now uses 150m of CPU. What does `kubectl get hpa` show in `TARGETS`?
+    options:
+      - '`cpu: 75%/50%`, because an omitted request defaults to the limit of 200m'
+      - '`cpu: <unknown>/50%`, because a container with no `requests` has nothing to divide by'
+      - '`cpu: 150%/50%`, because the HPA divides usage by the 100m default request'
+      - '`cpu: 25%/50%`, because the HPA divides usage by the node CPU'
+    answer: 0
+    notes:
+      - ''
+      - That is the usual failure, but the API server fills in requests from limits when only limits are given, so a number exists.
+      - There is no 100m default request; defaulting copies the limit.
+      - Utilization is relative to the Pod requests, never to the node.
+    explain: When a container sets limits but no requests, the API server copies the limits into the requests. Utilization is then 150m / 200m = 75%.
+
+  - id: d13
+    type: order
+    level: 3
+    shape: order
+    concept: hpa-workflow
+    read: Creating an HPA
+    prompt: Put the steps of a "create the HPA, then prove it scales" exam task in a sensible order.
+    steps:
+      - Confirm the Deployment has a CPU request and `kubectl top pods` works
+      - Create the HPA with `kubectl autoscale` and check that `TARGETS` shows a number
+      - Start a Pod that keeps requesting the Service in a loop
+      - Watch `kubectl get hpa -w` until `REPLICAS` rises
+      - Delete the load Pod and leave the HPA in place
+    explain: Prepare the inputs first (requests, metrics), then the HPA, then the load. Stop the load at the end so the cluster stays quiet.
+
   # ---------------- Labs ----------------
   - id: l1
     type: lab
@@ -1534,7 +1589,7 @@ items:
         wait_rollout hpa-intro deploy/frontend
     solution:
       controlplane:
-        - kubectl -n hpa-intro autoscale deployment frontend --min=2 --max=6 --cpu=60%
+        - kubectl -n hpa-intro autoscale deployment frontend --min=2 --max=6 --cpu-percent=60
     checks:
       - node: controlplane
         command: kubectl -n hpa-intro get hpa frontend -o jsonpath='{.spec.scaleTargetRef.kind}/{.spec.scaleTargetRef.name} {.spec.minReplicas} {.spec.maxReplicas}'
@@ -1545,9 +1600,9 @@ items:
         expect: '^60$'
         label: the CPU utilization target is 60%
     hints:
-      - '`kubectl autoscale` needs `--max`; `--min` and `--cpu` are optional but you need both here.'
-      - A percentage after `--cpu` makes it a utilization target.
-    explain: One `kubectl autoscale` command creates an `autoscaling/v2` HPA. The percentage sign is what turns the CPU value into a utilization target.
+      - '`kubectl autoscale` needs `--max`; `--min` is optional but you need it here.'
+      - The CPU utilization target is a percentage; see `kubectl autoscale --help` for the flag.
+    explain: One `kubectl autoscale` command creates an `autoscaling/v2` HPA. The CPU percentage flag sets a utilization target.
 
   - id: l2
     type: lab
@@ -1728,7 +1783,7 @@ items:
         fresh_ns hpa-norequest
         k -n hpa-norequest create deployment tally --image=nginx:1.27-alpine --replicas=2
         wait_rollout hpa-norequest deploy/tally
-        k -n hpa-norequest autoscale deployment tally --min=2 --max=5 --cpu=50%
+        k -n hpa-norequest autoscale deployment tally --min=2 --max=5 --cpu-percent=50
         k -n hpa-norequest annotate hpa tally ticket=hpa-4
     solution:
       controlplane:
@@ -1793,7 +1848,7 @@ items:
                     cpu: 100m
         YAML
         wait_rollout hpa-floor deploy/ledger
-        k -n hpa-floor autoscale deployment ledger --min=2 --max=10 --cpu=80%
+        k -n hpa-floor autoscale deployment ledger --min=2 --max=10 --cpu-percent=80
         k -n hpa-floor annotate hpa ledger ticket=floor-5
     solution:
       controlplane:
@@ -1842,9 +1897,9 @@ items:
             command: ["sh", "-c", "while true; do :; done"]
             resources:
               requests:
-                cpu: 50m
+                cpu: 25m
               limits:
-                cpu: 300m
+                cpu: 50m
         YAML
         wait_rollout top-lab deploy/idle
         wait_pod top-lab burner
@@ -2047,7 +2102,7 @@ items:
                 command: ["sleep", "3600"]
         YAML
         wait_rollout hpa-sidecar deploy/portal
-        k -n hpa-sidecar autoscale deployment portal --min=2 --max=5 --cpu=50%
+        k -n hpa-sidecar autoscale deployment portal --min=2 --max=5 --cpu-percent=50
         k -n hpa-sidecar annotate hpa portal ticket=side-9
     solution:
       controlplane:
@@ -2087,7 +2142,34 @@ items:
         wait_rollout hpa-avg deploy/sessions
     solution:
       controlplane:
-        - kubectl -n hpa-avg autoscale deployment sessions --name=sessions-scale --min=2 --max=5 --cpu=400m --memory=200Mi
+        - |
+          kubectl apply -f - <<'YAML'
+          apiVersion: autoscaling/v2
+          kind: HorizontalPodAutoscaler
+          metadata:
+            name: sessions-scale
+            namespace: hpa-avg
+          spec:
+            scaleTargetRef:
+              apiVersion: apps/v1
+              kind: Deployment
+              name: sessions
+            minReplicas: 2
+            maxReplicas: 5
+            metrics:
+            - type: Resource
+              resource:
+                name: cpu
+                target:
+                  type: AverageValue
+                  averageValue: 400m
+            - type: Resource
+              resource:
+                name: memory
+                target:
+                  type: AverageValue
+                  averageValue: 200Mi
+          YAML
     checks:
       - node: controlplane
         command: kubectl -n hpa-avg get hpa sessions-scale -o jsonpath='{.spec.scaleTargetRef.name} {.spec.minReplicas} {.spec.maxReplicas}'
@@ -2102,8 +2184,8 @@ items:
         expect: '^200Mi$'
         label: memory target is an average of 200Mi
     hints:
-      - '`kubectl autoscale` has `--cpu`, `--memory` and `--name`.'
-      - A quantity without a percent sign becomes an `AverageValue` target.
+      - '`kubectl autoscale` cannot set absolute averages; write an `autoscaling/v2` manifest (or edit a generated one).'
+      - 'Each target needs `type: AverageValue` and an `averageValue` quantity.'
     explain: With `AverageValue` targets the HPA compares usage per Pod with an absolute number, so no request is needed.
 
   - id: l11
@@ -2226,7 +2308,7 @@ items:
                     cpu: 100m
         YAML
         wait_rollout hpa-pin deploy/batchui
-        k -n hpa-pin autoscale deployment batchui --min=1 --max=4 --cpu=60%
+        k -n hpa-pin autoscale deployment batchui --min=1 --max=4 --cpu-percent=60
     solution:
       controlplane:
         - kubectl -n hpa-pin delete hpa batchui
@@ -2346,3 +2428,152 @@ items:
       - Resource changes on a running Pod go through a subresource.
       - Request and limit must stay equal, or the QoS class would change.
     explain: A memory change with `RestartContainer` restarts only that container; the Pod object, its IP and its annotations stay.
+
+  - id: l15
+    type: lab
+    level: 3
+    shape: build
+    concept: load-test
+    read: Creating an HPA
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `hpa-load`, Deployment `web` (one Pod, with a small CPU request) is exposed by the Service `web`. Create an HPA named
+      `web` for it: 1 to 4 Pods at 50% CPU utilization. Then generate load from a Pod inside the namespace (any name) that keeps
+      requesting `http://web` in a loop, and keep it running until the Deployment has at least 2 Pods.
+    setup:
+      controlplane: |
+        fresh_ns hpa-load
+        k apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: web
+          namespace: hpa-load
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: web
+          template:
+            metadata:
+              labels:
+                app: web
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+                resources:
+                  requests:
+                    cpu: 10m
+                  limits:
+                    cpu: 100m
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: web
+          namespace: hpa-load
+        spec:
+          selector:
+            app: web
+          ports:
+          - port: 80
+        YAML
+        wait_rollout hpa-load deploy/web
+    solution:
+      controlplane:
+        - kubectl -n hpa-load autoscale deployment web --min=1 --max=4 --cpu-percent=50
+        - |
+          kubectl apply -f - <<'YAML'
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: loadgen
+            namespace: hpa-load
+          spec:
+            containers:
+            - name: load
+              image: busybox:1.37
+              command: ["sh", "-c", "while true; do wget -q -O- http://web >/dev/null; done"]
+              resources:
+                limits:
+                  cpu: 50m
+          YAML
+        - wait_for 240 bash -c 'n=$(kubectl -n hpa-load get deploy web -o jsonpath={.status.replicas}); [ "${n:-1}" -ge 2 ]'
+    checks:
+      - node: controlplane
+        command: kubectl -n hpa-load get hpa web -o jsonpath='{.spec.scaleTargetRef.name} {.spec.minReplicas} {.spec.maxReplicas} {.spec.metrics[0].resource.target.averageUtilization}'
+        expect: '^web 1 4 50$'
+        label: HPA web targets Deployment web, 1 to 4 Pods, 50% CPU
+      - node: controlplane
+        command: kubectl -n hpa-load get deploy web -o jsonpath={.status.replicas}
+        expect: '^[2-4]$'
+        label: the Deployment has scaled out to 2 to 4 Pods
+    hints:
+      - 'The load generator can be a plain `busybox:1.37` Pod running `sh -c ''while true; do wget -q -O- http://web; done''`.'
+      - '`kubectl get hpa -n hpa-load -w` shows `TARGETS` rise first and `REPLICAS` follow within a minute or two.'
+    explain: The HPA reacts to measured usage, so it only moves while load exists. Create it, start the load, then watch `get hpa -w`.
+
+  - id: l16
+    type: lab
+    level: 4
+    shape: build
+    concept: limits-only
+    read: The requests rule and the scaling formula
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `hpa-limits`, Deployment `meter` has a CPU limit of `200m` and no requests. Create an HPA named `meter` for it with
+      1 to 3 Pods and a 60% CPU utilization target, without changing the Deployment, and wait until `kubectl get hpa meter` shows a real
+      percentage instead of `<unknown>`.
+    setup:
+      controlplane: |
+        fresh_ns hpa-limits
+        k apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: meter
+          namespace: hpa-limits
+          annotations:
+            ticket: hpa-lim
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: meter
+          template:
+            metadata:
+              labels:
+                app: meter
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+                resources:
+                  limits:
+                    cpu: 200m
+        YAML
+        wait_rollout hpa-limits deploy/meter
+    solution:
+      controlplane:
+        - kubectl -n hpa-limits autoscale deployment meter --min=1 --max=3 --cpu-percent=60
+        - wait_for 180 bash -c 'kubectl -n hpa-limits get hpa meter -o jsonpath={.status.currentMetrics} | grep -q averageUtilization'
+    checks:
+      - node: controlplane
+        command: kubectl -n hpa-limits get hpa meter -o jsonpath='{.spec.scaleTargetRef.name} {.spec.minReplicas} {.spec.maxReplicas} {.spec.metrics[0].resource.target.averageUtilization}'
+        expect: '^meter 1 3 60$'
+        label: HPA meter targets Deployment meter, 1 to 3 Pods, 60% CPU
+      - node: controlplane
+        command: kubectl -n hpa-limits get hpa meter -o jsonpath={.status.currentMetrics}
+        expect: 'averageUtilization'
+        label: the HPA reports a real utilization
+      - node: controlplane
+        command: kubectl -n hpa-limits get deploy meter -o jsonpath='{.metadata.annotations.ticket} {.spec.template.spec.containers[0].resources.limits.cpu}'
+        expect: '^hpa-lim 200m$'
+        label: the Deployment template was not changed
+    hints:
+      - Only limits are set. The API server copies them into the requests of the Pod.
+      - Create the HPA the normal way and allow a minute or two for the first metrics.
+    explain: A container with limits and no requests gets requests equal to its limits, so a utilization target works without touching the Deployment.

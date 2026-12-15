@@ -40,7 +40,7 @@ With stacked etcd, "three control plane nodes" is the smallest HA setup and surv
 
 ### The load balancer and --control-plane-endpoint
 
-Several API servers need **one stable address** that kubelets, kube-proxy, controller-manager, scheduler, admin kubeconfigs and joining nodes all use. That address is a load balancer (or a virtual IP) in front of port 6443 of every API server. Typical choices are HAProxy (spreads traffic) with keepalived (moves a virtual IP between hosts using VRRP), or kube-vip (a VIP and balancer that can run as a static Pod on the control plane nodes), or any cloud or hardware L4 balancer. Use a **TCP (layer 4) pass-through**: clients verify the API server's own serving certificate, so the balancer must not terminate TLS. Health-check each backend on 6443, either a TCP connect or `/readyz`.
+Several API servers need **one stable address** that kubelets, kube-proxy, controller-manager, scheduler, admin kubeconfigs and joining nodes all use. That address is a load balancer (or a virtual IP) in front of port 6443 of every API server. Typical choices are HAProxy (spreads traffic) with keepalived (moves a virtual IP between hosts using VRRP), kube-vip (a VIP and balancer that can run as a static Pod on the control plane nodes), or any cloud or hardware L4 balancer. Use a **TCP (layer 4) pass-through**: clients verify the API server's own serving certificate, so the balancer must not terminate TLS. It must also **health-check** every backend on 6443 (a TCP connect, or better an HTTPS probe of `/readyz`), otherwise it keeps sending clients to a dead node.
 
 You tell kubeadm about the address at install time with `--control-plane-endpoint`, written `host:port`, preferably a DNS name so the IP can change later:
 
@@ -49,7 +49,7 @@ kubeadm init --control-plane-endpoint "k8s-api.example.internal:6443" \
   --upload-certs --pod-network-cidr 10.244.0.0/16
 ```
 
-This value ends up in three places: as `controlPlaneEndpoint` in the `ClusterConfiguration` (ConfigMap `kubeadm-config`), as the `server:` URL in the generated kubeconfigs (kubelet, admin and, depending on the version, the scheduler and controller-manager), and as a name in the API server certificate's SANs, so TLS verifies when clients connect through the balancer. Set it at `init` time: retrofitting it on a running single-node cluster is painful. The same result in a config file:
+This value ends up in three places: as `controlPlaneEndpoint` in the `ClusterConfiguration` (ConfigMap `kubeadm-config`), as the `server:` URL in the generated `admin.conf` and `kubelet.conf` (the scheduler and controller-manager kubeconfigs point at the API server on their own node instead), and as a name in the API server certificate's SANs, so TLS verifies when clients connect through the balancer. Set it at `init` time: retrofitting it on a running single-node cluster is painful. The same result in a config file:
 
 ```yaml
 apiVersion: kubeadm.k8s.io/v1beta4
@@ -75,7 +75,21 @@ kubeadm join k8s-api.example.internal:6443 --token abcdef.0123456789abcdef \
   --control-plane --certificate-key <key>
 ```
 
-`--control-plane` makes the node run control plane static Pods and (with stacked etcd) join the etcd cluster as a new member; `--certificate-key` lets it download and decrypt the certificates. Workers join with the same command without those two flags. If the Secret expired, regenerate on an existing control plane node:
+`--control-plane` makes the node run control plane static Pods and (with stacked etcd) join the etcd cluster as a new member; `--certificate-key` lets it download and decrypt the certificates. Workers join with the same command without those two flags. In a `JoinConfiguration` file the same switch is the `controlPlane` section, which holds the `certificateKey` and the node's own `localAPIEndpoint`:
+
+```yaml
+apiVersion: kubeadm.k8s.io/v1beta4
+kind: JoinConfiguration
+discovery:
+  bootstrapToken:
+    apiServerEndpoint: k8s-api.example.internal:6443
+    token: abcdef.0123456789abcdef
+    caCertHashes: ["sha256:<hash>"]
+controlPlane:
+  certificateKey: <key>
+  localAPIEndpoint:
+    advertiseAddress: 10.0.0.12
+``` A token older than 24 hours fails at discovery with a message about a missing JWS signature or an unknown token; an expired Secret fails later with `Secret "kubeadm-certs" was not found`. Regenerate both on an existing control plane node:
 
 ```bash
 kubeadm init phase upload-certs --upload-certs     # prints a new certificate key
@@ -84,9 +98,23 @@ kubeadm token create --print-join-command          # prints a fresh join line
 
 Without `--upload-certs` you copy the shared files under `/etc/kubernetes/pki` by hand. Join one node at a time and wait for etcd to settle, because every join changes the quorum arithmetic.
 
+### Replacing and removing a control plane node
+
+A dead or retired node leaves two traces that nobody cleans up for you: its Node object, and with stacked etcd its **etcd member**. The member still counts toward quorum, so leaving it makes the next failure more dangerous. The cleanup runs from a healthy control plane node:
+
+```bash
+k delete node cp2
+etcdctl member list -w table --endpoints=https://127.0.0.1:2379 \
+  --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/server.crt --key=/etc/kubernetes/pki/etcd/server.key
+etcdctl member remove <MEMBER-ID> --endpoints=https://127.0.0.1:2379 \
+  --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/server.crt --key=/etc/kubernetes/pki/etcd/server.key
+```
+
+`member remove` takes the hexadecimal ID from the first column of `member list`. To **retire a healthy node**, take it out of the load balancer, `kubectl drain` it, run `kubeadm reset` on it (which also tries to remove its etcd member), then delete the Node object and confirm the member list shrank. To **replace** a node, finish that cleanup, upload the certificates again (`kubeadm init phase upload-certs --upload-certs`), and join the new machine with `--control-plane --certificate-key`. Clean up first: adding a node while a dead member still exists makes the cluster need more live members for the same quorum.
+
 ### Leader election and what keeps working
 
-The scheduler and controller-manager use **leader election** (`--leader-elect=true`, the kubeadm default). The instances compete for a **Lease** object in `kube-system`, named `kube-scheduler` and `kube-controller-manager`. The holder writes its identity into `spec.holderIdentity` (hostname plus a random suffix) and renews `renewTime` every couple of seconds. Defaults: lease duration 15 s, renew deadline 10 s, retry period 2 s. If the leader dies, a standby takes over after the lease expires, within roughly 15 to 20 seconds. `leaseTransitions` counts the hand-overs. The API servers are not elected, but each keeps an identity Lease named `apiserver-<hash>`.
+The scheduler and controller-manager use **leader election** (`--leader-elect=true`, the kubeadm default). The instances compete for a **Lease** object in `kube-system`, named `kube-scheduler` and `kube-controller-manager`. The holder writes its identity into `spec.holderIdentity` (hostname plus a random suffix) and renews `renewTime` every couple of seconds. Defaults: lease duration 15 s, renew deadline 10 s, retry period 2 s. If the leader dies, a standby takes over after the lease expires, within roughly 15 to 20 seconds. `leaseTransitions` counts the hand-overs. The API servers are not elected, but each keeps an identity Lease named `apiserver-<hash>`. Taking part needs permission: if a component's log says it is `forbidden` to get or update `leases` in `kube-system`, the cause is RBAC; if it says `connection refused`, the cause is the address or port in its kubeconfig. A standby that merely logs that it is attempting to acquire the lease is healthy.
 
 With three stacked control planes and one node lost: the load balancer drops the dead backend, the two remaining API servers carry on, etcd has 2 of 3 members and keeps quorum, the scheduler and controller-manager leaders move if the dead node held them, and running Pods were never affected. Lose two nodes and etcd loses quorum: the API becomes read-failing or write-failing, but running workloads still serve traffic.
 
@@ -97,7 +125,7 @@ k -n kube-system get lease
 k -n kube-system get lease kube-scheduler -o yaml          # holderIdentity, renewTime
 k -n kube-system get cm kubeadm-config -o yaml             # controlPlaneEndpoint, etcd.local
 k get nodes -l node-role.kubernetes.io/control-plane
-k get endpointslice kubernetes                             # one address per API server
+k -n default get endpointslice kubernetes                   # one address per API server
 k -n kube-system get pods -l component=etcd -o wide
 grep server: /etc/kubernetes/kubelet.conf
 ```
@@ -113,6 +141,7 @@ Etcd members: on a control plane node, `etcdctl --endpoints=https://127.0.0.1:23
 - Expired token (24 h) and expired `kubeadm-certs` (2 h) are different things with different fixes.
 - Stacked etcd does not make the API servers share state through the balancer: they share etcd.
 - Leader election means standby schedulers are idle by design, not broken.
+- Removing a node without deleting its etcd member leaves a dead member counted in the quorum.
 
 ### Do it fast
 
@@ -123,6 +152,7 @@ kubeadm token create --print-join-command
 kubeadm join LB:6443 --token T --discovery-token-ca-cert-hash sha256:H --control-plane --certificate-key K
 k -n kube-system get lease
 k -n kube-system get cm kubeadm-config -o yaml
+k delete node NODE ; etcdctl member remove ID      # replace or retire a node
 ```
 
 Search the docs for "Creating Highly Available Clusters with kubeadm" and "Options for Highly Available Topology".

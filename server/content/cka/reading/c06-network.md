@@ -29,7 +29,7 @@ kubectl describe svc web -n shop
 - **Selector does not match.** A typo in the key or the value, a label that was renamed in the Deployment template, or a selector aimed at the wrong label set. Compare `--show-labels` with the selector letter by letter. The selector must match the **Pod** labels, not the Deployment's own labels.
 - **Pods exist but are not Ready.** Look at the READY column. `0/1` with status `Running` almost always means a failing readiness probe: `describe pod` shows `Readiness probe failed: ...` events, and the Pod IP stays out of the endpoints until the probe passes. A readiness failure never restarts the container (that is liveness). Pods in `ImagePullBackOff` or `Pending` never become Ready either, so the endpoint list is empty for a different reason.
 
-Fix the label or the probe at its source, which is usually the Deployment template, so the repair survives the next rollout. `kubectl set selector` or a patch repairs a wrong Service selector.
+Fix the probe or the label at its source when the task allows it: the Deployment template, so the repair survives the next rollout. When the task says to keep the Pods as they are, or the Deployment's own selector is immutable, change the Service instead: `kubectl set selector` or a patch repairs a wrong Service selector and the endpoints update within seconds. The task text decides which object you may touch.
 
 ### Service ports and targetPort
 
@@ -98,6 +98,19 @@ iptables-save | grep web          # on the node, as root
 
 The CNI provides Pod IPs and Pod-to-Pod routing. Typical signs of trouble: Pods stuck in `ContainerCreating` with "failed to setup network for sandbox", a node `NotReady` with "cni plugin not initialized", or Pods on different nodes unable to reach each other while same-node traffic works. Check the CNI DaemonSet (`kindnet` here), the Pod CIDRs on the nodes (`kubectl get nodes -o jsonpath='{.items[*].spec.podCIDR}'`) and the container runtime logs.
 
+### When the front door fails
+
+An Ingress or an HTTPRoute is only a routing rule for the controller (Traefik in the lab). When a request through it fails, read the status code first. A `404` means no rule matched: wrong host, wrong path, or the rule was attached to the wrong class or Gateway. A `502` or `503` means a rule matched but its backend is unusable: the backend Service name is misspelled, lives in another namespace, uses a port that does not exist, or has an empty EndpointSlice.
+
+```bash
+kubectl describe ingress site -n shop       # Rules, Backends, and "<error: services ... not found>"
+kubectl get httproute site -n shop -o yaml  # status.parents[].conditions: Accepted, ResolvedRefs
+kubectl get gateway -n shop                 # PROGRAMMED should be True
+kubectl get endpointslices -n shop -l kubernetes.io/service-name=site-svc
+```
+
+On an HTTPRoute, `ResolvedRefs=False` with reason `BackendNotFound` means the `backendRefs` name or port does not match any Service. A backend reference to a Service in a different namespace is refused unless a ReferenceGrant allows it. Fix the reference, then check the backend Service itself with the same layered method as before.
+
 ### Test from inside with a debug Pod
 
 You cannot judge cluster networking from the control-plane shell, because the node sits in a different network position than a Pod: policies, DNS settings and routing can differ. Run the test from a Pod, ideally in the namespace of the client that complains.
@@ -132,6 +145,7 @@ k get pods -n NS --show-labels
 k get svc,endpointslices -n NS
 k describe svc SVC -n NS | grep -E 'Selector|Port|Endpoints'
 k describe pod POD -n NS | tail -20
+k get events -n NS --sort-by=.lastTimestamp
 k get netpol -n NS ; k describe netpol NAME -n NS
 k run t -n NS --image=busybox:1.37 --rm -it --restart=Never -- wget -qO- -T 3 http://SVC
 k exec -n NS CLIENT -- nslookup SVC

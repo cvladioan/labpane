@@ -32,7 +32,7 @@ k -n shop get deploy web -o jsonpath='{.spec.template.spec.containers[0].resourc
 
 `set resources` edits the Pod template, so it starts a rollout. `-c` names the container; leave it out and every container is changed. `kubectl create deployment` and `kubectl run` have no flags for resources, so generate YAML with `--dry-run=client -o yaml` and add the block, or create first and run `set resources`.
 
-*Also on the exam:* Kubernetes also lets you declare an overall budget for the whole Pod in `spec.resources` (pod-level resources, beta since 1.34). The container-level fields remain what you will use almost everywhere.
+*Also on the exam:* Kubernetes also lets you declare an overall budget for the whole Pod in `spec.resources` (pod-level resources). The container-level fields remain what you will use almost everywhere. Two related facts: `ephemeral-storage` can be requested and limited like CPU and memory, and a Pod that exceeds its ephemeral-storage limit is evicted; and CPU and memory of a running container can be resized in place through the Pod's `resize` subresource, where each container's `resizePolicy` says whether the change needs a restart.
 
 ### Units: m, Mi and M
 

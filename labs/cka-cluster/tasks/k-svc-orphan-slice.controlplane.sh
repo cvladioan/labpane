@@ -26,7 +26,7 @@ metadata:
 addressType: IPv4
 ports:
 - protocol: TCP
-  port: 8080
+  port: 80
 endpoints:
 - addresses:
   - $IP

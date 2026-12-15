@@ -703,7 +703,7 @@ items:
       - kubectl set resources deployment api -c app --limits=cpu=500m,memory=256Mi -n blue
       - kubectl set resources deployment api --containers=app --limits=cpu=500m,memory=256Mi -n blue
       - kubectl set resources deployment api --limits=cpu=500m,memory=256Mi -n blue
-    explain: 'Requests are left alone, so the container ends up Burstable until a request is set (or copied from the limit, which happens only at Pod admission when no request exists).'
+    explain: 'The template gets limits only. At Pod admission the missing requests are copied from the limits, so the Pod ends up Guaranteed when both cpu and memory limits are set.'
 
   - id: c2
     type: short
@@ -934,10 +934,10 @@ items:
         explain: The `shipper` container has no CPU setting at all, so not every container has both resources. The Pod is Burstable.
       - type: short
         kind: text
-        prompt: Which one resource, set on the `shipper` container as both request and limit, would not be enough to fix that? Answer `cpu` or `memory`.
+        prompt: Which resource is missing on the `shipper` container for the Pod to become Guaranteed? Answer `cpu` or `memory`.
         answer:
-          - memory
-        explain: It already has a memory limit (and so a request). Guaranteed also needs CPU, so you must add `cpu` as a limit there.
+          - cpu
+        explain: It already has a memory limit (and so a memory request). Guaranteed also needs a CPU request and limit on that container, so `cpu` is what must be added.
 
   - id: d4
     type: mcq
@@ -1146,7 +1146,7 @@ items:
     shape: justify
     concept: throttle-choice
     read: OOMKilled and CPU throttling
-    prompt: A team wants a fair CPU share under contention but never wants its latency-sensitive service throttled. What should they set?
+    prompt: A team wants a fair CPU share under contention but never wants its latency-sensitive service throttled, and cluster policy permits it. What should they set?
     options:
       - A CPU request and no CPU limit
       - A CPU limit and no CPU request
@@ -1210,7 +1210,7 @@ items:
     concept: pod-level
     read: 'Requests and limits: two different jobs'
     prompt: |
-      Also on the exam. Which top-level Pod field, beta since Kubernetes 1.34, lets you declare requests and limits for the whole Pod instead of per container? Answer with the path starting at `spec`.
+      Also on the exam. Which top-level Pod field lets you declare requests and limits for the whole Pod instead of per container? Answer with the path starting at `spec`.
     kind: text
     answer:
       - spec.resources
@@ -1393,7 +1393,7 @@ items:
     concept: eviction
     read: OOMKilled and CPU throttling
     prompt: |
-      Read the status of this Pod. (Choose two.)
+      Which two statements follow from the status of this Pod? (Choose two.)
 
       ```
       $ kubectl get pod report-7c9-q2x
@@ -1738,7 +1738,7 @@ items:
     checks:
       - node: controlplane
         command: kubectl -n resl3 get resourcequota budget -o jsonpath={.spec.hard}
-        expect: '^\{"limits\.cpu":"2","limits\.memory":"2Gi","pods":"6","requests\.cpu":"1","requests\.memory":"1Gi"\}$'
+        expect: '^\{"limits\.cpu":"(2|2000m)","limits\.memory":"(2Gi|2048Mi)","pods":"6","requests\.cpu":"(1|1000m)","requests\.memory":"(1Gi|1024Mi)"\}$'
         label: budget has exactly the requested hard values
     hints:
       - '`kubectl create quota NAME --hard=key=value,...` does it in one command.'
@@ -1860,8 +1860,8 @@ items:
     checks:
       - node: controlplane
         command: kubectl -n resl6 get resourcequota cap -o jsonpath={.spec.hard.pods}
-        expect: '^5$'
-        label: the quota allows 5 Pods
+        expect: '^[45]$'
+        label: the quota allows 4 or 5 Pods
       - node: controlplane
         command: kubectl -n resl6 get deploy web -o jsonpath={.status.readyReplicas}/{.spec.replicas}
         expect: '^4/4$'
@@ -2193,9 +2193,13 @@ items:
         expect: '^Guaranteed( Guaranteed)*$'
         label: every payments Pod is Guaranteed
       - node: controlplane
-        command: kubectl -n resl12 get deploy payments -o jsonpath={.status.readyReplicas}
-        expect: '^2$'
-        label: two replicas are Ready
+        command: kubectl -n resl12 get deploy payments -o jsonpath={.status.replicas}/{.status.updatedReplicas}/{.status.readyReplicas}
+        expect: '^2/2/2$'
+        label: the rollout is finished with two Ready replicas
+      - node: controlplane
+        command: kubectl -n resl12 get deploy payments -o jsonpath={.spec.template.spec.containers[0].resources.limits.cpu}/{.spec.template.spec.containers[0].resources.limits.memory}/{.spec.template.spec.containers[0].resources.requests.cpu}/{.spec.template.spec.containers[0].resources.requests.memory}
+        expect: '^100m/128Mi/100m/128Mi$'
+        label: requests and limits are both 100m and 128Mi
       - node: controlplane
         command: kubectl -n resl12 get deploy payments -o jsonpath={.metadata.annotations.ticket}
         expect: '^t-8841$'

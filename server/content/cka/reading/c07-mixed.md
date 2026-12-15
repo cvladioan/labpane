@@ -27,7 +27,17 @@ Typical wording traps:
 - "Use the existing ServiceAccount" or "existing PVC": the object is already there, so do not create a second one with a similar name.
 - A task that gives both a name and a label: the name is the object, the label is a selector. Do not mix them up.
 
-Where the task is ambiguous, pick the reading that passes both interpretations, for example a Service of the default type when the type was not named.
+A worked example. The task says: "Use context `ops`. In namespace `shop`, create Deployment `web` with image `nginx:1.28-alpine` and 2 replicas, make it reachable inside the cluster as Service `web` on port 80, and write the Service's ClusterIP into `/opt/answers/web-ip.txt`." That is five deliverables: the context, the Deployment with image and replicas, the Service with name and port, and the file. The commands and read-backs:
+
+```bash
+k config use-context ops
+k create deployment web -n shop --image=nginx:1.28-alpine --replicas=2
+k expose deployment web -n shop --port=80
+k get svc web -n shop -o jsonpath='{.spec.clusterIP}' > /opt/answers/web-ip.txt
+k get deploy web -n shop ; cat /opt/answers/web-ip.txt
+```
+
+If something is truly ambiguous, such as an unnamed Service type, take the plainest reading the wording supports (inside the cluster means ClusterIP) and do not invent extras.
 
 ### Context and namespace first
 
@@ -45,7 +55,7 @@ Every change gets a read-back command. This is not politeness: it is how you cat
 |---|---|
 | Created or changed a workload | `k -n NS get pods -o wide`, `k -n NS rollout status deploy/X` |
 | Changed an image or env | `k -n NS get deploy X -o jsonpath='{.spec.template.spec.containers[*].image}'` |
-| Made a Service | `k -n NS get endpoints SVC` (empty means selector or readiness problem) |
+| Made a Service | `k -n NS get endpointslices -l kubernetes.io/service-name=SVC` (no addresses means a selector or readiness problem) |
 | Wrote RBAC | `k auth can-i get pods -n NS --as=system:serviceaccount:NS:SA` |
 | Made a PVC | `k -n NS get pvc` (Bound, or Pending with WaitForFirstConsumer until a Pod uses it) |
 | Edited a static Pod or kubelet | `k get pods -n kube-system`, `systemctl status kubelet`, `crictl ps` |
@@ -72,13 +82,15 @@ You have about 120 minutes for 15 to 20 tasks, which is roughly six minutes each
 - The default class is the one with annotation `storageclass.kubernetes.io/is-default-class: "true"`.
 
 **Workloads and scheduling (15%)**
-- Deployment: `set image`, `rollout status|undo`, `scale`; autoscaling with `k autoscale`.
+- Deployment: `set image`, `rollout status|undo`, `scale`; autoscaling with `k autoscale deploy NAME --min=2 --max=5 --cpu=50%` (needs CPU requests on the Pods). Jobs: `k create cronjob NAME --image=IMG --schedule='*/5 * * * *' -- CMD`.
+- Node maintenance: `k drain NODE --ignore-daemonsets --delete-emptydir-data`, then `k uncordon NODE`.
 - ConfigMap and Secret as env (`envFrom`, `valueFrom`) or as files in a volume.
 - Placement: `nodeSelector`, node affinity, taints and tolerations, resource requests and limits. A request larger than any node leaves the Pod Pending.
 
 **Cluster architecture (25%)**
 - RBAC: `create role` or `clusterrole`, `create rolebinding`, then `auth can-i`. A RoleBinding that references a ClusterRole still grants only inside its own namespace.
 - Helm: `helm list -A`, `helm upgrade --install`, `helm get values`, `helm rollback`. Kustomize: `k apply -k DIR`, `k kustomize DIR` to preview.
+- Certificates: `kubeadm certs check-expiration` lists expiry dates, `kubeadm certs renew all` renews them, and the control plane Pods must then restart to load them.
 - kubeadm, etcd backup, upgrade and CRDs: follow the steps from their own lessons, always saving a copy before editing anything under `/etc/kubernetes`.
 
 ### Troubleshooting and networking checklist
@@ -86,9 +98,9 @@ You have about 120 minutes for 15 to 20 tasks, which is roughly six minutes each
 **Troubleshooting (30%)** is the largest domain. Work from outside in: `k get nodes`, `k get pods -A`, then `k describe` for events, then `k logs` (with `--previous` after a restart). A Pod in `Pending` is a scheduling or storage story; `ImagePullBackOff` a name or tag story; `CrashLoopBackOff` a command, config or probe story; `CreateContainerConfigError` a missing ConfigMap or Secret key. A NotReady node is solved on the node: `systemctl status kubelet`, `journalctl -u kubelet --no-pager | tail`, and the kubelet config files. A control-plane component that is not running has a manifest in `/etc/kubernetes/manifests`, and `crictl ps -a` plus its logs show why. `k top pods` and `k top nodes` answer "which Pod uses most".
 
 **Services and networking (20%)**
-- Service: selector must match Pod labels, `targetPort` must match the container port, and `k get endpoints` shows the truth.
+- Service: selector must match Pod labels, `targetPort` must match the container port, and the EndpointSlices (`k get endpointslices -l kubernetes.io/service-name=SVC`) show the truth. `k get endpoints` still works but prints a deprecation warning.
 - NetworkPolicy: a Pod becomes isolated for a direction as soon as one policy selects it for that direction, and rules only add allowances. Do not forget DNS egress (port 53, UDP and TCP) when you restrict egress.
-- Ingress: `ingressClassName`, host, path, `pathType`, backend Service name and port in the same namespace. Gateway API: Gateway with a listener, HTTPRoute with `parentRefs` and `backendRefs`.
+- Ingress: `ingressClassName`, host, path, `pathType`, backend Service name and port in the same namespace. Gateway API: Gateway with a listener, HTTPRoute (`apiVersion: gateway.networking.k8s.io/v1`) with `parentRefs` and `backendRefs`.
 - CoreDNS: Service `kube-dns` in `kube-system`; `nslookup NAME.NS` from a Pod tests resolution; the Corefile lives in the `coredns` ConfigMap.
 
 ### Exam traps
@@ -112,7 +124,7 @@ k -n NS logs POD [-c CONTAINER] [--previous]
 k -n NS run NAME --image=IMG --dry-run=client -o yaml > p.yaml
 k -n NS create deploy NAME --image=IMG --replicas=N
 k -n NS expose deploy NAME --port=80 --target-port=8080
-k -n NS get endpoints SVC
+k -n NS get endpointslices -l kubernetes.io/service-name=SVC
 k auth can-i VERB RESOURCE -n NS --as=system:serviceaccount:NS:SA
 k get events -A --sort-by=.lastTimestamp | tail -20
 k explain pod.spec.containers.livenessProbe

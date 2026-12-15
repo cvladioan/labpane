@@ -301,3 +301,88 @@ incidents:
         - kubectl -n ctl-bus patch sts broker --type=json -p '[{"op":"replace","path":"/spec/template/spec/containers/0/readinessProbe","value":{"httpGet":{"path":"/","port":80},"periodSeconds":5}}]'
         - kubectl -n ctl-bus delete pod broker-0 --wait=false
         - kubectl -n ctl-bus rollout status sts/broker --timeout=180s
+
+  - id: k-ctl-drain-local-storage
+    title: Worker maintenance blocked by a stuck drain
+    level: medium
+    minutes: 20
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The hardware team wants `cka-worker` emptied for maintenance. `kubectl drain cka-worker --ignore-daemonsets` stops with errors for the Pods of Deployment `scratch`
+      in namespace `ctl-drain` and leaves the node cordoned. These Pods use throwaway scratch space and may be evicted; they are allowed to run on the control plane node meanwhile.
+      Finish the drain so that no `scratch` Pod remains on `cka-worker`, leave the node cordoned, and keep the Deployment as it is.
+    setup:
+      controlplane: |
+        fresh_ns ctl-drain
+        k -n ctl-drain apply -f - <<'EOF2'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: scratch
+          annotations:
+            ticket: t-5560
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: scratch
+          template:
+            metadata:
+              labels:
+                app: scratch
+            spec:
+              tolerations:
+              - key: node-role.kubernetes.io/control-plane
+                operator: Exists
+                effect: NoSchedule
+              affinity:
+                nodeAffinity:
+                  preferredDuringSchedulingIgnoredDuringExecution:
+                  - weight: 100
+                    preference:
+                      matchExpressions:
+                      - key: kubernetes.io/hostname
+                        operator: In
+                        values: ["cka-worker"]
+              containers:
+              - name: app
+                image: nginx:1.27-alpine
+                volumeMounts:
+                - name: tmp
+                  mountPath: /scratch
+              volumes:
+              - name: tmp
+                emptyDir: {}
+        EOF2
+        wait_rollout ctl-drain deploy/scratch
+    checks:
+      - node: controlplane
+        command: kubectl get node cka-worker -o jsonpath={.spec.unschedulable}
+        expect: '^true$'
+        label: cka-worker is cordoned
+      - node: controlplane
+        command: kubectl -n ctl-drain get pods -o jsonpath='{.items[*].spec.nodeName}'
+        expect: 'cka-worker'
+        absent: true
+        label: no scratch Pod runs on cka-worker
+      - node: controlplane
+        command: kubectl -n ctl-drain get deploy scratch -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both scratch replicas are Ready again
+      - node: controlplane
+        command: kubectl -n ctl-drain get deploy scratch -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-5560$'
+        label: the original Deployment was kept
+    hints:
+      - Read the error lines of the drain; they name the Pods and the reason.
+      - Pods with an emptyDir volume are refused by default because their data is lost on eviction.
+      - There is a drain flag that accepts the loss of emptyDir data. Rerun the drain with it.
+    cause: The scratch Pods use emptyDir volumes. By default kubectl drain refuses to evict such Pods, since their local data is deleted with them, and it needs the explicit flag --delete-emptydir-data.
+    find: |
+      The drain output says "cannot delete Pods with local storage (use --delete-emptydir-data to override)" for the scratch Pods. kubectl -n ctl-drain get pods -o wide shows them on cka-worker.
+      Rerun kubectl drain cka-worker --ignore-daemonsets --delete-emptydir-data and wait until the replacements are Ready on the control plane node.
+    solution:
+      controlplane:
+        - kubectl drain cka-worker --ignore-daemonsets --delete-emptydir-data --timeout=150s
+        - kubectl -n ctl-drain rollout status deploy/scratch --timeout=120s

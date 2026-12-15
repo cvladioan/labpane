@@ -124,11 +124,11 @@ items:
     shape: recall
     concept: units
     read: Where the numbers come from
-    prompt: Which suffix marks millicores in `kubectl top` output (as in `250...`)? Give the single letter.
-    kind: text
+    prompt: A Pod shows `250m` in the CPU column of `kubectl top`. How many cores is that? Give the decimal number.
+    kind: number
     answer:
-      - m
-    explain: '`250m` is 0.25 of a core. A bare `2` would mean two full cores.'
+      - 0.25
+    explain: '`250m` means 250 millicores, which is 0.25 of a core. A bare `2` would mean two full cores.'
 
   - id: a10
     type: mcq
@@ -1200,76 +1200,39 @@ items:
     type: lab
     level: 3
     shape: build
-    concept: top-memory
-    read: Sorting, filtering and saving the result
+    concept: free-cpu
+    read: Capacity, allocatable and the Allocated resources block
     lab: cka-cluster
     start: controlplane
     prompt: |
-      In namespace `mon-mem`, three Deployments (`sessions`, `catalog`, `proxy`) each run one Pod. Find the Pod that holds the most memory right now and write its Pod name to `/opt/answers/mon-mem-top.txt`.
-      Memory numbers lag the start of the Pods by up to a minute.
+      The scheduler can place a new Pod on `cka-worker` only while the sum of requests stays within the node's allocatable CPU.
+      Work out how much CPU is still free for new Pods on `cka-worker`: its allocatable CPU minus the CPU requests already allocated to the Pods on it. Write the result in millicores, as a plain integer without a unit, to `/opt/answers/mon-free-cpu.txt`.
     setup:
       controlplane: |
-        fresh_ns mon-mem
-        rm -f /opt/answers/mon-mem-top.txt
-        holder() {
-        cat <<EOF2 | kubectl apply -f -
-        apiVersion: apps/v1
-        kind: Deployment
-        metadata:
-          name: $2
-          namespace: $1
-        spec:
-          replicas: 1
-          selector:
-            matchLabels:
-              app: $2
-          template:
-            metadata:
-              labels:
-                app: $2
-            spec:
-              terminationGracePeriodSeconds: 3
-              containers:
-              - name: main
-                image: busybox:1.37
-                command: ["sh", "-c", "dd if=/dev/zero of=/mem/blob bs=1M count=$3; sleep 36000"]
-                volumeMounts:
-                - name: mem
-                  mountPath: /mem
-                resources:
-                  limits:
-                    memory: 300Mi
-              volumes:
-              - name: mem
-                emptyDir:
-                  medium: Memory
-        EOF2
-        }
-        holder mon-mem sessions 140
-        holder mon-mem catalog 45
-        holder mon-mem proxy 1
-        wait_rollout mon-mem deploy/sessions
-        wait_rollout mon-mem deploy/catalog
-        wait_rollout mon-mem deploy/proxy
+        rm -f /opt/answers/mon-free-cpu.txt
+        mkdir -p /var/lib/labpane-expect
+        a=$(kubectl get node cka-worker -o jsonpath='{.status.allocatable.cpu}')
+        case "$a" in *m) am=${a%m};; *) am=$((a*1000));; esac
+        q=$(kubectl describe node cka-worker | awk '/^  cpu /{print $2}')
+        case "$q" in *m) qm=${q%m};; *) qm=$((q*1000));; esac
+        echo $((am-qm)) > /var/lib/labpane-expect/mon-free-cpu
     solution:
       controlplane:
-        - |
-          wait_for 150 bash -c 'kubectl top pod -n mon-mem --no-headers | grep -E "^sessions-[a-z0-9-]+ +[0-9]+m +1[0-9]{2}Mi" >/dev/null'
-        - kubectl top pod -n mon-mem --no-headers --sort-by=memory | awk 'NR==1{print $1}' > /opt/answers/mon-mem-top.txt
+        - a=$(kubectl get node cka-worker -o jsonpath='{.status.allocatable.cpu}'); case "$a" in *m) am=${a%m};; *) am=$((a*1000));; esac; q=$(kubectl describe node cka-worker | awk '/^  cpu /{print $2}'); case "$q" in *m) qm=${q%m};; *) qm=$((q*1000));; esac; echo $((am-qm)) > /opt/answers/mon-free-cpu.txt
     checks:
       - node: controlplane
-        command: cat /opt/answers/mon-mem-top.txt
-        expect: '^sessions-[a-z0-9]+-[a-z0-9]+$'
-        label: the answer file names the memory-heaviest Pod (a sessions Pod)
+        command: grep -c -x -F -f /var/lib/labpane-expect/mon-free-cpu /opt/answers/mon-free-cpu.txt
+        expect: '^1$'
+        label: the file holds the free CPU of cka-worker in millicores
       - node: controlplane
-        command: kubectl -n mon-mem get pods -o jsonpath='{.items[*].status.phase}'
-        expect: '^Running Running Running$'
-        label: all three Pods are still running
+        command: grep -c -E '^[0-9]+$' /opt/answers/mon-free-cpu.txt
+        expect: '^1$'
+        label: the file holds a plain integer
     hints:
-      - Sorting works for memory too, with the same flag as for CPU.
-      - The answer is a Pod name, not a Deployment name.
-      - Check the file with cat before you finish.
-    explain: '`k top pod -n mon-mem --sort-by=memory --no-headers | awk ''NR==1{print $1}''` picks the Pod holding the largest working set.'
+      - Allocatable CPU is under `.status.allocatable.cpu` of the node; requests are summed in the Allocated resources block of `kubectl describe node`.
+      - Convert both to millicores first. A bare `2` is 2000m.
+      - Subtract the requests figure (the number, not the percentage) from allocatable.
+    explain: The scheduler compares summed requests with allocatable, never with live usage. Free room is allocatable minus the Requests line of Allocated resources.
 
   - id: lab3
     type: lab
@@ -1420,70 +1383,75 @@ items:
     type: lab
     level: 3
     shape: build
-    concept: label-filter
-    read: Sorting, filtering and saving the result
+    concept: raw-metrics-api
+    read: When top fails, and what top is not
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Namespace `mon-lbl` holds Pods of two tiers, labelled `tier=front` and `tier=batch`. The overall busiest Pod belongs to the front tier, but the ticket asks only about batch.
-      Write the name of the Pod with the highest CPU usage among those labelled `tier=batch` to `/opt/answers/mon-lbl-batch.txt`.
+      Pretend `kubectl top` is not an option and read the Metrics API directly with `kubectl get --raw`. In namespace `mon-raw`, the Pod of Deployment `meter` runs three containers.
+      1. Write the name of the container with the highest CPU usage, as the Metrics API reports it, to `/opt/answers/mon-raw-container.txt`.
+      2. Write the `apiVersion` string of the Metrics API's answer to `/opt/answers/mon-raw-version.txt`.
+      The metrics lag the start of the Pod by up to a minute.
     setup:
       controlplane: |
-        fresh_ns mon-lbl
-        rm -f /opt/answers/mon-lbl-batch.txt
-        burn() {
-        cat <<EOF2 | kubectl apply -f -
+        fresh_ns mon-raw
+        rm -f /opt/answers/mon-raw-container.txt /opt/answers/mon-raw-version.txt
+        cat <<'EOF2' | kubectl apply -f -
         apiVersion: apps/v1
         kind: Deployment
         metadata:
-          name: $2
-          namespace: $1
+          name: meter
+          namespace: mon-raw
         spec:
           replicas: 1
           selector:
             matchLabels:
-              app: $2
+              app: meter
           template:
             metadata:
               labels:
-                app: $2
-                tier: $5
+                app: meter
             spec:
               terminationGracePeriodSeconds: 3
               containers:
-              - name: main
+              - name: cold
                 image: busybox:1.37
-                command: ["sh", "-c", "$4"]
+                command: ["sh", "-c", "sleep 36000"]
+              - name: spinner
+                image: busybox:1.37
+                command: ["sh", "-c", "while true; do :; done"]
                 resources:
                   limits:
-                    cpu: $3
+                    cpu: 250m
+              - name: quiet
+                image: busybox:1.37
+                command: ["sh", "-c", "sleep 36000"]
         EOF2
-        }
-        burn mon-lbl checkout 250m 'while true; do :; done' front
-        burn mon-lbl nightly-etl 130m 'while true; do :; done' batch
-        burn mon-lbl reindex 40m 'while true; do :; done' batch
-        wait_rollout mon-lbl deploy/checkout
-        wait_rollout mon-lbl deploy/nightly-etl
-        wait_rollout mon-lbl deploy/reindex
+        wait_rollout mon-raw deploy/meter
     solution:
       controlplane:
         - |
-          wait_for 120 bash -c 'kubectl top pod -n mon-lbl --no-headers | grep -E "^nightly-etl-[a-z0-9-]+ +[1-9][0-9]{2}m" >/dev/null'
-        - kubectl top pod -n mon-lbl -l tier=batch --no-headers --sort-by=cpu | awk 'NR==1{print $1}' > /opt/answers/mon-lbl-batch.txt
+          wait_for 150 bash -c 'kubectl get --raw /apis/metrics.k8s.io/v1beta1/namespaces/mon-raw/pods | grep -q spinner'
+        - echo spinner > /opt/answers/mon-raw-container.txt
+        - echo metrics.k8s.io/v1beta1 > /opt/answers/mon-raw-version.txt
     checks:
       - node: controlplane
-        command: cat /opt/answers/mon-lbl-batch.txt
-        expect: '^nightly-etl-[a-z0-9]+-[a-z0-9]+$'
-        label: the answer is the busiest batch Pod
+        command: cat /opt/answers/mon-raw-container.txt
+        expect: '^spinner$'
+        label: the busiest container is named
       - node: controlplane
-        command: kubectl -n mon-lbl get pods -l tier=batch -o name
-        expect: 'pod/reindex-'
-        label: the batch Pods were not touched
+        command: cat /opt/answers/mon-raw-version.txt
+        expect: '^metrics\.k8s\.io/v1beta1$'
+        label: the Metrics API version string is saved
+      - node: controlplane
+        command: kubectl -n mon-raw get pods -o jsonpath='{.items[*].status.phase}'
+        expect: '^Running$'
+        label: the Pod is still running
     hints:
-      - The front-tier Pod is a decoy. Select by label before you sort.
-      - '`-l tier=batch` works with `kubectl top pod`.'
-      - Write the Pod name, not the Deployment name.
-    explain: '`k top pod -n mon-lbl -l tier=batch --sort-by=cpu --no-headers` ranks only the batch Pods.'
+      - The path is /apis/metrics.k8s.io/v1beta1/namespaces/mon-raw/pods.
+      - The answer lists each container with its own usage.cpu; the largest one is the busy loop.
+      - The top-level apiVersion field of the answer is the string for the second file.
+    explain: '`kubectl get --raw /apis/metrics.k8s.io/v1beta1/namespaces/mon-raw/pods` returns the same data `top` reads, one entry per container.'
 
   - id: lab6
     type: lab
@@ -1599,7 +1567,7 @@ items:
                 image: nginx:1.27-alpine
                 resources:
                   requests:
-                    cpu: "48"
+                    cpu: "1000"
         EOF2
         wait_for 60 bash -c 'kubectl -n mon-ev get events --field-selector reason=FailedScheduling -o name | grep . >/dev/null'
     solution:
@@ -1621,13 +1589,13 @@ items:
         label: the saved events keep the kubectl header line
       - node: controlplane
         command: kubectl -n mon-ev get deploy analytics -o jsonpath={.spec.template.spec.containers[0].resources.requests.cpu}
-        expect: '^48$'
+        expect: '^1000$'
         label: the Deployment was left unchanged
     hints:
       - '`kubectl describe pod` or `kubectl get events -n mon-ev` shows what the scheduler said.'
       - The event reason is the REASON column, one word.
       - '`kubectl get events -n mon-ev --sort-by=.lastTimestamp > file` keeps the header.'
-    explain: The scheduler records a `FailedScheduling` warning with `Insufficient cpu` because no node has 48 cores to give. `kubectl get events --sort-by=.lastTimestamp` saves the diary.
+    explain: The scheduler records a `FailedScheduling` warning with `Insufficient cpu` because no node has 1000 cores to give. `kubectl get events --sort-by=.lastTimestamp` saves the diary.
 
   - id: lab8
     type: lab

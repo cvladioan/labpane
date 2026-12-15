@@ -20,7 +20,7 @@ The kubelet speaks gRPC to a CRI runtime over a local Unix socket. The socket is
 | CRI-O | `unix:///var/run/crio/crio.sock` |
 | Docker Engine via cri-dockerd | `unix:///run/cri-dockerd.sock` |
 
-Docker Engine itself is not a CRI runtime. The built-in "dockershim" was removed in Kubernetes 1.24, and **cri-dockerd** is the adapter that gives Docker a CRI socket. The kubelet takes its endpoint from `--container-runtime-endpoint` (set in `/var/lib/kubelet/kubeadm-flags.env` or a systemd drop-in). A wrong path there leaves the node `NotReady`. The runtime also shows up as `containerRuntimeVersion` in `kubectl get node -o wide` (`containerd://...`).
+Docker Engine itself is not a CRI runtime. The built-in "dockershim" was removed in Kubernetes 1.24, and **cri-dockerd** is the adapter that gives Docker a CRI socket. The kubelet takes its endpoint from `--container-runtime-endpoint` (set in `/var/lib/kubelet/kubeadm-flags.env` or a systemd drop-in). The same setting exists as `containerRuntimeEndpoint` in the KubeletConfiguration file `/var/lib/kubelet/config.yaml`; if both are set, the flag wins. A wrong path in either place leaves the node `NotReady`. The runtime also shows up as `containerRuntimeVersion` in `kubectl get node -o wide` (`containerd://...`).
 
 `crictl` is the debugging client for CRI. It talks to the runtime directly, so it works when the API server does not, and it sees containers by their runtime IDs, not by Kubernetes names. It reads `/etc/crictl.yaml`:
 
@@ -39,7 +39,17 @@ crictl inspect <container-id>
 crictl --runtime-endpoint unix:///run/containerd/containerd.sock ps
 ```
 
-Both the kubelet and the runtime must agree on the cgroup driver (`systemd` on a systemd host). A **RuntimeClass** lets a Pod pick a different runtime handler through `runtimeClassName`; that is a feature on top of CRI, not a replacement for it.
+Both the kubelet and the runtime must agree on the cgroup driver (`systemd` on a systemd host). A **RuntimeClass** lets a Pod pick a different runtime handler; that is a feature on top of CRI, not a replacement for it. The `handler` must match a runtime configured in containerd on the node (the default one is `runc`):
+
+```yaml
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata:
+  name: standard-runc
+handler: runc
+```
+
+A Pod then sets `spec.runtimeClassName: standard-runc`. If the handler does not exist on the node, the Pod stays in `ContainerCreating` with a `FailedCreatePodSandBox` event. RuntimeClass is cluster-scoped.
 
 ### CNI: Pod networking plugins
 
@@ -110,7 +120,7 @@ spec:
     - {name: Target, type: string, jsonPath: .spec.target}
 ```
 
-Points that matter: `metadata.name` must equal `plural.group` or the API rejects it; every version needs a **structural** schema (a `type` on each node); exactly one version has `storage: true`; `scope` cannot be changed later. Fields not in the schema are **pruned**, silently dropped on write, unless the node has `x-kubernetes-preserve-unknown-fields: true`. `subresources: {status: {}}` gives the object a `/status` endpoint so controllers can write status without touching spec. Extra rules can be written in CEL with `x-kubernetes-validations`. When you serve several versions, `conversion.strategy` defaults to `None`, which only rewrites `apiVersion`.
+Points that matter: `metadata.name` must equal `plural.group` or the API rejects it; every version needs a **structural** schema (a `type` on each node); exactly one version has `storage: true`; `scope` cannot be changed later. Fields not in the schema are **pruned**, dropped on write, unless the node has `x-kubernetes-preserve-unknown-fields: true`. Current kubectl validates strictly by default and refuses an unknown field with a `strict decoding error`; the drop is silent only when validation is off (`--validate=false`) or the object is written by a client that does no validation, such as a controller. `subresources: {status: {}}` gives the object a `/status` endpoint so controllers can write status without touching spec. Extra rules can be written in CEL with `x-kubernetes-validations`. When you serve several versions, `conversion.strategy` defaults to `None`, which only rewrites `apiVersion`.
 
 Discovery and documentation work like for built-in types:
 
@@ -138,7 +148,7 @@ spec:
   keepDays: 14
 ```
 
-`k get backups -n shop`, `k get bk -A`, `k describe backup nightly` all work, and RBAC uses the group and plural: `apiGroups: ["stash.example.com"]`, `resources: ["backups"]`. On its own a custom resource does nothing. It is stored data. An **operator** adds the behaviour: a controller (normally a Deployment) that watches the custom resources and creates or fixes ordinary objects such as Pods, Services and Secrets until reality matches `spec`, then reports in `status`. Operators bring their own CRDs, a ServiceAccount, a ClusterRole and binding, and the controller Deployment.
+`k get backups -n shop`, `k get bk -A`, `k describe backup nightly` all work, and RBAC uses the group and plural: `apiGroups: ["stash.example.com"]`, `resources: ["backups"]`. A custom resource of a cluster-scoped CRD cannot be granted by a namespaced Role; use a ClusterRole with a ClusterRoleBinding. On its own a custom resource does nothing. It is stored data. An **operator** adds the behaviour: a controller (normally a Deployment) that watches the custom resources and creates or fixes ordinary objects such as Pods, Services and Secrets until reality matches `spec`, then reports in `status`. Operators bring their own CRDs, a ServiceAccount, a ClusterRole and binding, and the controller Deployment.
 
 If the controller is gone but a custom resource carries a **finalizer**, deleting the object hangs in `Terminating`: nobody is left to remove the finalizer. The break-glass fix is `k patch NAME -p '{"metadata":{"finalizers":null}}' --type=merge`.
 
@@ -156,14 +166,14 @@ helm show crds ./chart
 
 Helm installs the files in a chart's `crds/` directory but never upgrades or deletes them, so CRD changes need a separate `kubectl apply`. Calico's operator method is the textbook case: apply the operator manifest, then create the `Installation` custom resource that tells it what to deploy.
 
-Also on the exam: **admission control**. Mutating and validating admission webhooks call out to a service; the built-in alternative is the **ValidatingAdmissionPolicy** (GA), which evaluates CEL expressions inside the API server with no webhook. A policy defines `matchConstraints` and `validations`; a `ValidatingAdmissionPolicyBinding` turns it on, with `validationActions` such as `Deny`, `Warn` or `Audit`. A policy without a binding does nothing.
+Also on the exam: **admission control**. Mutating and validating admission webhooks call out to a service; the built-in alternative is the **ValidatingAdmissionPolicy** (GA), which evaluates CEL expressions inside the API server with no webhook. A policy defines `matchConstraints` and `validations` (plus an optional `paramKind` that points at a parameter object holding settings, referenced by `paramRef` in the binding); a `ValidatingAdmissionPolicyBinding` turns it on, with `validationActions` such as `Deny`, `Warn` or `Audit`. A policy without a binding does nothing. A CEL-based `MutatingAdmissionPolicy` is the mutating counterpart; check its status in the docs for your version. A CEL-based `MutatingAdmissionPolicy` also exists as the mutating counterpart; check the docs for its status on your version.
 
 ### Exam traps
 
 - CRDs are cluster-scoped, even when the objects are namespaced. Do not put `-n` on `k get crd`.
 - `metadata.name` of a CRD must be `<plural>.<group>`, written exactly. A mismatch is the most common creation error.
 - Create the custom resource only after `Established`; otherwise `no matches for kind`.
-- The schema prunes unknown fields silently. If a field "vanishes", the CRD schema lacks it.
+- The schema prunes unknown fields. kubectl normally rejects them, but a client without validation loses them silently. If a field "vanishes", the CRD schema lacks it.
 - Exactly one version has `storage: true`; `served: false` makes the version answer `no matches for kind`.
 - `k get csidrivers` empty does not mean no storage: `standard` is local-path, not CSI.
 - `crictl` needs a reachable endpoint. `/etc/crictl.yaml` is a file you may have to read or fix.

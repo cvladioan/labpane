@@ -46,11 +46,12 @@ incidents:
     cause: 'The Job''s Pod template uses `serviceAccountName: cleanup-bot`, which does not exist in the namespace. The API server refuses to create the Pod, so the Job controller keeps retrying and no Pod ever appears.'
     find: |
       `kubectl get pods -n mx-inc-job` is empty, so ask the Job: `kubectl describe job nightly -n mx-inc-job` lists FailedCreate with `serviceaccount "cleanup-bot" not found`.
-      Create the account with `kubectl create sa cleanup-bot -n mx-inc-job`. The Job controller retries by itself and the Job completes.
+      Create the account with `kubectl create sa cleanup-bot -n mx-inc-job`. The Job controller retries with a growing back-off, so if no Pod shows up within a minute, nudge it with `kubectl annotate job nightly -n mx-inc-job nudge=1`; deleting the Job is not allowed.
     solution:
       controlplane:
         - k -n mx-inc-job create serviceaccount cleanup-bot
-        - k -n mx-inc-job wait --for=condition=complete job/nightly --timeout=120s
+        - k -n mx-inc-job annotate job nightly nudge=1 --overwrite
+        - k -n mx-inc-job wait --for=condition=complete job/nightly --timeout=300s
 
   - id: k-mix-immutable-configmap
     title: The greeting will not change
@@ -204,65 +205,62 @@ incidents:
         - k -n mx-inc-slow patch deploy slowapp -p '{"spec":{"template":{"spec":{"containers":[{"name":"app","livenessProbe":{"initialDelaySeconds":40}}]}}}}'
         - k -n mx-inc-slow rollout status deploy/slowapp --timeout=150s
 
-  - id: k-mix-corefile-zone-typo
-    title: Names stop resolving after the maintenance window
-    level: hard
-    minutes: 25
+  - id: k-mix-cronjob-suspended
+    title: The export job stopped running after the freeze
+    level: medium
+    minutes: 15
     lab: cka-cluster
     start: controlplane
     ticket: |
-      Since the maintenance window, Pods in namespace `mx-inc-dns` cannot reach Services by name. From the Pod `client`, `wget -qO- http://web` and
-      `wget -qO- http://web.mx-inc-dns.svc.cluster.local` fail, while Service `web` works when addressed by its ClusterIP. The CoreDNS Pods show Running and Ready, and nobody scaled anything.
-      Restore name resolution for the whole cluster.
+      The CronJob `export` in namespace `mx-inc-cron` is supposed to run every minute, but after last week's change freeze no new Job has appeared and the dashboard shows no recent run.
+      The schedule and the container command are correct. Get it running again without deleting or recreating the CronJob (it carries the annotation `mx/ticket=t-4410`).
     setup:
       controlplane: |
-        fresh_ns mx-inc-dns
-        k -n mx-inc-dns create deployment web --image=nginx:1.27-alpine --port=80
-        k -n mx-inc-dns expose deployment web --port=80
-        k -n mx-inc-dns run client --image=busybox:1.37 -- sleep 3600
-        wait_rollout mx-inc-dns deploy/web
-        wait_pod mx-inc-dns client
-        k -n kube-system get cm coredns -o jsonpath='{.data.Corefile}' > /tmp/mx-Corefile
-        sed -i 's/kubernetes cluster\.local/kubernetes cluster.locl/' /tmp/mx-Corefile
-        grep -q 'cluster\.locl' /tmp/mx-Corefile
-        k -n kube-system create cm coredns --from-file=Corefile=/tmp/mx-Corefile --dry-run=client -o yaml | k replace -f -
-        k -n kube-system rollout restart deploy/coredns
-        wait_for 50 bash -c '! kubectl -n mx-inc-dns exec client -- wget -qO- -T 2 http://web.mx-inc-dns.svc.cluster.local'
+        fresh_ns mx-inc-cron
+        k -n mx-inc-cron apply -f - <<'EOF2'
+        apiVersion: batch/v1
+        kind: CronJob
+        metadata:
+          name: export
+          annotations:
+            mx/ticket: t-4410
+        spec:
+          schedule: "* * * * *"
+          suspend: true
+          jobTemplate:
+            spec:
+              template:
+                spec:
+                  restartPolicy: Never
+                  containers:
+                  - name: main
+                    image: busybox:1.37
+                    command: ["sh", "-c", "echo exported"]
+        EOF2
     checks:
       - node: controlplane
-        command: kubectl -n mx-inc-dns exec client -- wget -qO- -T 2 http://web.mx-inc-dns.svc.cluster.local
-        expect: 'Welcome to nginx'
-        label: the Service resolves by its full name
+        command: kubectl -n mx-inc-cron get cronjob export -o jsonpath={.spec.suspend}
+        expect: '^false$'
+        label: the CronJob is no longer suspended
       - node: controlplane
-        command: kubectl -n mx-inc-dns exec client -- wget -qO- -T 2 http://web
-        expect: 'Welcome to nginx'
-        label: the Service resolves by its short name
+        command: kubectl -n mx-inc-cron get cronjob export -o jsonpath={.status.lastScheduleTime}
+        expect: '^20\d\d-'
+        label: the CronJob has scheduled a run
       - node: controlplane
-        command: kubectl -n kube-system get cm coredns -o jsonpath={.data.Corefile}
-        expect: 'cluster\.locl'
-        absent: true
-        label: the typo is gone from the Corefile
-      - node: controlplane
-        command: kubectl -n kube-system get deploy coredns -o jsonpath={.status.readyReplicas}
-        expect: '^[1-9]$'
-        label: CoreDNS is still running
+        command: kubectl -n mx-inc-cron get cronjob export -o jsonpath={.metadata.annotations.mx/ticket}
+        expect: '^t-4410$'
+        label: the original CronJob is still there
     hints:
-      - A working ClusterIP and a failing name point at DNS, and CoreDNS being Running does not mean it is configured well.
-      - 'The configuration lives in the `coredns` ConfigMap in `kube-system`. Compare the zone on the `kubernetes` line with the cluster domain.'
-      - The domain is `cluster.local`. After the ConfigMap is fixed, restart the CoreDNS Deployment (or wait for the `reload` plugin).
-    cause: The Corefile's `kubernetes` plugin line has the zone `cluster.locl` instead of `cluster.local`. CoreDNS therefore answers nothing for `*.svc.cluster.local` names and forwards them upstream, which does not know them. The Pods run fine.
+      - '`kubectl get cronjob -n mx-inc-cron` shows more than the schedule; read every column.'
+      - The SUSPEND column is `True`. Nothing is wrong with the schedule or the Pod template.
+      - Patch the `suspend` field of the CronJob back to false and wait up to a minute for the next run.
+    cause: 'The CronJob has `spec.suspend: true`, left over from the change freeze, so the controller never creates Jobs even though the schedule is valid.'
     find: |
-      `kubectl exec client -n mx-inc-dns -- nslookup web.mx-inc-dns.svc.cluster.local` returns NXDOMAIN or an error, while `kubectl get pods -n kube-system -l k8s-app=kube-dns` shows Ready Pods.
-      `kubectl get cm coredns -n kube-system -o yaml` reveals `kubernetes cluster.locl ...`. Correct it, then `kubectl -n kube-system rollout restart deploy/coredns` and test again.
+      `kubectl get cronjob export -n mx-inc-cron` shows SUSPEND `True` and an empty LAST SCHEDULE. `kubectl get jobs -n mx-inc-cron` is empty. Run `kubectl patch cronjob export -n mx-inc-cron -p '{"spec":{"suspend":false}}'` and wait for the next minute.
     solution:
       controlplane:
-        - |
-          k -n kube-system get cm coredns -o jsonpath='{.data.Corefile}' > /tmp/mx-Corefile.fixed
-          sed -i 's/cluster\.locl/cluster.local/' /tmp/mx-Corefile.fixed
-          k -n kube-system create cm coredns --from-file=Corefile=/tmp/mx-Corefile.fixed --dry-run=client -o yaml | k replace -f -
-          k -n kube-system rollout restart deploy/coredns
-          k -n kube-system rollout status deploy/coredns --timeout=90s
-        - wait_for 40 kubectl -n mx-inc-dns exec client -- wget -qO- -T 2 http://web
+        - k -n mx-inc-cron patch cronjob export -p '{"spec":{"suspend":false}}'
+        - wait_for 150 bash -c 'test -n "$(kubectl -n mx-inc-cron get cronjob export -o jsonpath={.status.lastScheduleTime})"'
 
   - id: k-mix-local-pv-controlplane
     title: The vault Pod cannot be placed
@@ -397,7 +395,7 @@ incidents:
         expect: '^[1-9][0-9]+$'
         label: the worker offers room for many Pods again
       - node: worker
-        command: "grep -c '^maxPods: 2' /var/lib/kubelet/config.yaml"
+        command: "grep -c '^maxPods: 2$' /var/lib/kubelet/config.yaml"
         expect: '^0$'
         label: the small Pod limit is gone from the kubelet config
       - node: controlplane

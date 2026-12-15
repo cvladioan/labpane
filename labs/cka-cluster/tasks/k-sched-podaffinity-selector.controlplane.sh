@@ -1,6 +1,6 @@
 # incidents/c02-scheduling.yaml k-sched-podaffinity-selector
-fresh_ns sched-warm
-k -n sched-warm apply -f - <<'YAML'
+fresh_ns sched-cache sched-warm
+k -n sched-cache apply -f - <<'YAML'
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -22,7 +22,7 @@ spec:
       - name: redis
         image: redis:7-alpine
 YAML
-wait_rollout sched-warm deploy/cache
+wait_rollout sched-cache deploy/cache
 k -n sched-warm apply -f - <<'YAML'
 apiVersion: apps/v1
 kind: Deployment
@@ -43,7 +43,7 @@ spec:
           requiredDuringSchedulingIgnoredDuringExecution:
           - labelSelector:
               matchLabels:
-                app: redis
+                app: redis-main
             topologyKey: kubernetes.io/hostname
       containers:
       - name: app

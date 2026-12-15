@@ -112,6 +112,8 @@ A Job runs Pods to completion. Its Pod template must use `restartPolicy: Never` 
 | `activeDeadlineSeconds` | wall-clock limit for the whole Job | none |
 | `ttlSecondsAfterFinished` | delete the finished Job (and its Pods) after this long | never |
 
+Also on the exam: with `completionMode: Indexed` each Pod receives a number from 0 to `completions` minus 1, available as the `JOB_COMPLETION_INDEX` environment variable, which lets parallel Pods split a workload. Combined with `restartPolicy: Never`, `backoffLimitPerIndex` retries each index separately and `maxFailedIndexes` caps how many indexes may fail before the Job gives up.
+
 When the limit or deadline is hit the Job gets condition `Failed` with reason `BackoffLimitExceeded` or `DeadlineExceeded`, and its running Pods are terminated. `podFailurePolicy` (needs `restartPolicy: Never`) lets rules react to exit codes or Pod conditions: `FailJob` stops at once, `Ignore` does not count the failure against `backoffLimit`, `Count` counts it normally.
 
 ```bash
@@ -160,7 +162,7 @@ Tunables: `initialDelaySeconds` (0), `periodSeconds` (10), `timeoutSeconds` (1),
 
 ### restartPolicy and backoff
 
-`spec.restartPolicy` is per Pod and applies to all its containers: `Always` (default; Deployments, ReplicaSets, DaemonSets and StatefulSets require it), `OnFailure` and `Never`. The kubelet restarts a container in place, on the same node. Repeated crashes are delayed exponentially, 10s, 20s, 40s and so on up to 5 minutes, and the status shows `CrashLoopBackOff` between attempts. The delay resets after the container runs cleanly for 10 minutes. In a Job, `backoffLimit` counts failed Pods and has a similar growing delay between retries.
+`spec.restartPolicy` is per Pod and applies to all its containers: `Always` (default; Deployments, ReplicaSets, DaemonSets and StatefulSets require it), `OnFailure` and `Never`. The kubelet restarts a container in place, on the same node. Repeated crashes are delayed exponentially, 10s, 20s, 40s and so on up to 5 minutes, and the status shows `CrashLoopBackOff` between attempts. The delay resets after the container runs cleanly for 10 minutes. Also on the exam: an init container that sets `restartPolicy: Always` becomes a native sidecar. It starts before the app containers like any init container, but it is not waited for to exit; it keeps running beside them for the life of the Pod and is stopped after them, so a Job with a sidecar can still finish. In a Job, `backoffLimit` counts failed Pods and has a similar growing delay between retries.
 
 ### PodDisruptionBudgets
 

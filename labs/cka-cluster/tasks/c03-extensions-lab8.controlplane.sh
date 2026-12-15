@@ -43,7 +43,7 @@ kind: ClusterRole
 metadata:
   name: c03-lab8-cache-operator
 rules:
-- 'apiGroups: [lab8.c03.example.com]'
+- apiGroups: [lab8.c03.example.com]
   resources: [caches, caches/status]
   verbs: [get, list, watch, update, patch]
 ---

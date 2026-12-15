@@ -1,9 +1,12 @@
 # incidents/c06-monitoring.yaml k-mon-cron-pileup
 fresh_ns mon-cron
 a=$(kubectl get node cka-worker -o jsonpath='{.status.allocatable.cpu}')
-case "$a" in *m) m=${a%m};; *) m=$((a*1000));; esac
+case "$a" in *m) am=${a%m};; *) am=$((a*1000));; esac
+q=$(kubectl describe node cka-worker | awk '/^  cpu /{print $2}')
+case "$q" in *m) qm=${q%m};; *) qm=$((q*1000));; esac
+m=$((am-qm))
 r=$((m*30/100))
-b=$((m*25/100))
+b=$((m*45/100))
 cat <<EOF2 | kubectl apply -f -
 apiVersion: batch/v1
 kind: CronJob

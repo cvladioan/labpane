@@ -1,0 +1,25 @@
+{
+ "id": "c02-autoscaling-l15",
+ "source": "items/c02-autoscaling.yaml l15",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n hpa-load get hpa web -o jsonpath='{.spec.scaleTargetRef.name} {.spec.minReplicas} {.spec.maxReplicas} {.spec.metrics[0].resource.target.averageUtilization}'",
+   "expect": "^web 1 4 50$",
+   "label": "HPA web targets Deployment web, 1 to 4 Pods, 50% CPU"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n hpa-load get deploy web -o jsonpath={.status.replicas}",
+   "expect": "^[2-4]$",
+   "label": "the Deployment has scaled out to 2 to 4 Pods"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "kubectl -n hpa-load autoscale deployment web --min=1 --max=4 --cpu-percent=50",
+   "kubectl apply -f - <<'YAML'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: loadgen\n  namespace: hpa-load\nspec:\n  containers:\n  - name: load\n    image: busybox:1.37\n    command: [\"sh\", \"-c\", \"while true; do wget -q -O- http://web >/dev/null; done\"]\n    resources:\n      limits:\n        cpu: 50m\nYAML\n",
+   "wait_for 240 bash -c 'n=$(kubectl -n hpa-load get deploy web -o jsonpath={.status.replicas}); [ \"${n:-1}\" -ge 2 ]'"
+  ]
+ }
+}

@@ -2,17 +2,17 @@
 items:
   - id: p1
     type: short
-    level: 3
+    level: 4
     shape: predict
     concept: surge-math
     read: Tuning maxSurge and maxUnavailable
     prompt: |
-      Deployment `feed` has `replicas: 12`, `maxSurge: 25%` and `maxUnavailable: 25%`. How many Pods must stay available at all
-      times during a rollout?
+      The SLA for Deployment `feed` (15 replicas, `maxSurge: 0`) says at least 12 Pods must be available at every moment of a rollout.
+      `maxUnavailable` is set as a whole-number percentage. What is the largest percentage you may use?
     kind: number
     answer:
-      - '9'
-    explain: 25% of 12 is exactly 3, so at least 12 - 3 = 9 stay available. The peak is 15.
+      - '26'
+    explain: '`maxUnavailable` rounds down. 26% of 15 is 3.9, which becomes 3, so 12 stay up. 27% gives 4.05, which becomes 4 and breaks the SLA.'
 
   - id: p2
     type: short
@@ -115,18 +115,17 @@ items:
 
   - id: p7
     type: short
-    level: 4
-    shape: fix
-    concept: surge-zero
-    read: Tuning maxSurge and maxUnavailable
+    level: 3
+    shape: predict
+    concept: recreate-math
+    read: Rolling updates
     prompt: |
-      A teammate patched a Deployment with `maxSurge: "0%"` and `maxUnavailable: 0`. The API server refuses it. Which single rule
-      from the lesson does this break? Answer with the two field names separated by a space in the order they appear
-      in the question.
-    kind: text
+      Deployment `batchjob` has `replicas: 4` and `strategy.type: Recreate`. What is the largest number of its Pods that exist at the same
+      moment while a new image rolls out?
+    kind: number
     answer:
-      - maxSurge maxUnavailable
-    explain: Both cannot be zero, whether written as a number or a percent.
+      - '4'
+    explain: '`Recreate` has no surge. The old Pods are all stopped before any new Pod is created, so the count never rises above 4 (it drops to 0 in between).'
 
   - id: p8
     type: mcq
@@ -151,19 +150,35 @@ items:
     explain: The `restartedAt` annotation is part of the Pod template, so it is a new revision.
 
   - id: p9
-    type: short
-    level: 3
-    shape: build
-    concept: undo
+    type: mcq
+    level: 4
+    shape: predict
+    concept: undo-current
     read: Rollout history and rollbacks
     prompt: |
-      Deployment `billing` in namespace `fin` released a bad version. Revision 6 is the broken one and revision 5 was fine.
-      Roll back to revision 5 explicitly, in one command.
-    kind: kubectl
-    answer:
-      - kubectl rollout undo deployment/billing --to-revision=5 -n fin
-      - kubectl rollout undo deployment billing --to-revision=5 -n fin
-    explain: Naming the revision protects you if more than one change has happened since.
+      The history of Deployment `shop` in namespace `store` is below, and revision 7 is live. You run
+      `kubectl -n store rollout undo deploy/shop --to-revision=7`.
+
+      ```
+      REVISION  CHANGE-CAUSE
+      5         <none>
+      6         bump cache
+      7         enable gzip
+      ```
+
+      What happens?
+    options:
+      - kubectl reports that it skipped the rollback because the template already matches, and nothing rolls out
+      - A new revision 8 is created with the same template, and all Pods are recreated
+      - The command fails with an error saying that revision 7 cannot be a rollback target
+      - Revision 6 becomes live, because undo always steps back by one
+    answer: 0
+    notes:
+      - ''
+      - A rollback only creates a new revision when the template changes.
+      - It is a valid number; the command just has nothing to do.
+      - Stepping back one revision is what `undo` without `--to-revision` does.
+    explain: The target template is identical to the current one, so there is nothing to restore and no rollout starts.
 
   - id: p10
     type: free
@@ -206,13 +221,13 @@ items:
   - id: p12
     type: short
     level: 4
-    shape: diagnose
+    shape: justify
     concept: history-limit
     read: Rollout history and rollbacks
     prompt: |
-      A Deployment shows only revisions 5 to 15 after many releases. What is the Deployment's `revisionHistoryLimit` most
-      likely set to (the default)?
+      Policy says you must be able to roll `search` back to any of its last 6 releases (not counting the one running now).
+      What is the smallest `revisionHistoryLimit` that allows it?
     kind: number
     answer:
-      - '10'
-    explain: Ten old ReplicaSets plus the current one means eleven revisions, 5 through 15.
+      - '6'
+    explain: 'Each old ReplicaSet kept is one rollback target, so six targets need `revisionHistoryLimit: 6`.'

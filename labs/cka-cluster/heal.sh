@@ -35,7 +35,7 @@ node() {
     [ -f "$B/files$f" ] || continue
     if ! cmp -s "$B/files$f" "$f"; then
       install -D -m 644 "$B/files$f" "$f"
-      case "$f" in *containerd*|*crictl*) containerd=1 ;; *) kubelet=1 ;; esac
+      case "$f" in *crictl*) ;; *containerd*) containerd=1 ;; *) kubelet=1 ;; esac
     fi
   done
   for d in $DIRS; do

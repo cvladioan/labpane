@@ -171,69 +171,49 @@ incidents:
       controlplane:
         - wait_for 150 bash -c '[ "$(kubectl get node cka-worker -o jsonpath={.status.conditions[?\(@.type==\"Ready\"\)].status})" = True ]'
 
-  - id: k-upgrade-stuck-terminating
-    title: Old shipper Pod will not go away
+  - id: k-upgrade-kubelet-runtime-endpoint
+    title: Worker will not come back after the upgrade window
     level: medium
     minutes: 15
     lab: cka-cluster
-    start: controlplane
+    start: worker
     ticket: |
-      In namespace `upg-stuck` the Deployment `shipper` (1 replica) was restarted by a colleague a while ago. The new Pod is running, but the old Pod has shown `Terminating` since and ignores everything. It blocks the next drain of the worker.
-      Get rid of the old Pod now. Do not delete the Deployment, and keep exactly the running replacement.
+      The new kubelet binary was installed on `cka-worker` during the upgrade window and the service restarted, but the node has not come back: the kubelet keeps stopping and `kubectl get nodes` is about to show the node NotReady. The colleague who did the upgrade left no notes, except that they tidied up the kubelet's startup arguments.
+      Bring the node back to Ready. Do not delete or re-join the node and do not reinstall the kubelet.
     setup:
+      worker: |
+        grep -q 'containerd/containerd.sock' /var/lib/kubelet/kubeadm-flags.env
+        sed -i 's#containerd/containerd\.sock#containerd/containerd-old.sock#' /var/lib/kubelet/kubeadm-flags.env
+        systemctl restart kubelet || true
       controlplane: |
-        fresh_ns upg-stuck
-        k apply -f - <<'YAML'
-        apiVersion: apps/v1
-        kind: Deployment
-        metadata:
-          name: shipper
-          namespace: upg-stuck
-          annotations:
-            upg/ticket: s-902
-        spec:
-          replicas: 1
-          selector:
-            matchLabels:
-              app: shipper
-          template:
-            metadata:
-              labels:
-                app: shipper
-            spec:
-              terminationGracePeriodSeconds: 3600
-              containers:
-              - name: shipper
-                image: busybox:1.37
-                command: ["sleep", "3600"]
-        YAML
-        wait_rollout upg-stuck deploy/shipper
-        OLD=$(k -n upg-stuck get pod -l app=shipper -o jsonpath='{.items[0].metadata.name}')
-        echo "$OLD" > /tmp/upg-stuck-pod
-        k -n upg-stuck delete pod "$OLD" --wait=false
-        wait_for 60 bash -c '[ "$(kubectl -n upg-stuck get deploy shipper -o jsonpath={.status.readyReplicas})" = 1 ]'
+        k label node cka-worker labpane/ticket=t-9117 --overwrite
     checks:
+      - node: worker
+        command: grep -c 'containerd-old' /var/lib/kubelet/kubeadm-flags.env
+        expect: '^0$'
+        label: the kubelet no longer points at a missing runtime socket
+      - node: worker
+        command: systemctl is-active kubelet
+        expect: '^active$'
+        label: kubelet is running
       - node: controlplane
-        command: kubectl -n upg-stuck get pods -o jsonpath={.items[*].metadata.deletionTimestamp}
-        expect: '[0-9]'
-        absent: true
-        label: no Pod is stuck terminating
+        command: kubectl get node cka-worker -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'
+        expect: '^True$'
+        label: cka-worker is Ready
       - node: controlplane
-        command: kubectl -n upg-stuck get deploy shipper -o jsonpath={.status.readyReplicas}
-        expect: '^1$'
-        label: the replacement Pod is ready
-      - node: controlplane
-        command: kubectl -n upg-stuck get deploy shipper -o jsonpath={.metadata.annotations.upg/ticket}
-        expect: '^s-902$'
-        label: the original Deployment is still there
+        command: kubectl get node -l labpane/ticket=t-9117 -o name
+        expect: '^node/cka-worker$'
+        label: the original node object was kept
     hints:
-      - kubectl get pods shows the Pod in Terminating. kubectl describe shows its termination grace period.
-      - The container ignores SIGTERM, so the kubelet waits out the whole grace period.
-      - A delete with a zero grace period and --force removes the object immediately.
-    cause: The container (sleep as PID 1) ignores SIGTERM and the Pod has terminationGracePeriodSeconds 3600, so the Pod stays Terminating for an hour. The replacement was already running.
+      - systemctl status kubelet and journalctl -u kubelet -n 40 show why it exits.
+      - The log complains about the container runtime connection. Compare the endpoint it dials with the sockets that exist under /run/containerd.
+      - The kubelet reads extra arguments from /var/lib/kubelet/kubeadm-flags.env. Correct the runtime endpoint there, then restart the kubelet.
+    cause: The kubelet's `--container-runtime-endpoint` in `/var/lib/kubelet/kubeadm-flags.env` names a socket that does not exist, so it cannot reach containerd and exits on every start.
     find: |
-      kubectl -n upg-stuck get pods shows two Pods, one Terminating. kubectl get pod OLD -o jsonpath={.spec.terminationGracePeriodSeconds} prints 3600. kubectl delete pod OLD --grace-period=0 --force removes it at once. Only do this when the workload is safe to kill; the better long-term fix is a shorter grace period or a process that handles SIGTERM.
+      journalctl -u kubelet -n 40 shows a failure to validate the CRI runtime service connection to the odd socket path. ls /run/containerd shows containerd.sock. cat /var/lib/kubelet/kubeadm-flags.env shows the wrong endpoint. Restore the correct path (unix:///run/containerd/containerd.sock), run systemctl restart kubelet and wait for the node to turn Ready.
     solution:
+      worker:
+        - sed -i 's#containerd/containerd-old\.sock#containerd/containerd.sock#' /var/lib/kubelet/kubeadm-flags.env
+        - systemctl restart kubelet
       controlplane:
-        - kubectl -n upg-stuck delete pod "$(cat /tmp/upg-stuck-pod)" --grace-period=0 --force
-        - kubectl -n upg-stuck rollout status deploy/shipper --timeout=60s
+        - wait_for 150 bash -c '[ "$(kubectl get node cka-worker -o jsonpath={.status.conditions[?\(@.type==\"Ready\"\)].status})" = True ]'

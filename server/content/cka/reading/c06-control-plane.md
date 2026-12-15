@@ -59,7 +59,7 @@ A flag added to `command:` only works for files inside the container. A manifest
 
 ### Fixing a manifest safely
 
-The kubelet watches the manifests directory and recreates a static Pod whenever its file changes, so you do not restart the kubelet. Work in this order:
+The kubelet watches the manifests directory and recreates a static Pod whenever its file changes, so you do not restart the kubelet. Which directory it watches is the `staticPodPath` field of `/var/lib/kubelet/config.yaml` (kubeadm sets `/etc/kubernetes/manifests`). If that field names another directory, valid manifests are ignored without any error, and a change to it does need `systemctl restart kubelet`. Work in this order:
 
 1. Find the evidence (logs or journal) before touching the file.
 2. Keep a backup **outside** the directory: `cp /etc/kubernetes/manifests/kube-scheduler.yaml /root/`. The kubelet runs every non-hidden file in the directory, so a `.bak` copy left there becomes a second Pod definition.
@@ -97,6 +97,23 @@ spec:
 
 The flag value is the path **inside the container**; `hostPath.path` is the path on the node. They are equal in kubeadm manifests, so a typo in only one of them breaks the mount.
 
+### etcd and certificates
+
+etcd speaks TLS to its clients, so its own manifest names the files it needs: `--cert-file` and `--key-file` (its server pair), `--trusted-ca-file` (who may connect), `--client-cert-auth=true`, `--data-dir` (normally `/var/lib/etcd`, mounted from the host) and `--listen-client-urls`. The API server reaches it through `--etcd-servers=https://127.0.0.1:2379` plus `--etcd-cafile`, `--etcd-certfile` and `--etcd-keyfile`. A typo in any file path stops etcd or the connection to it; a wrong port in `--etcd-servers` leaves the API server running but unable to read anything, so requests time out or return 500 and `/readyz?verbose` shows the `etcd` check failing.
+
+To ask etcd directly you must present a client certificate. On the control plane node:
+
+```bash
+etcdctl --endpoints=https://127.0.0.1:2379 \
+  --cacert=/etc/kubernetes/pki/etcd/ca.crt \
+  --cert=/etc/kubernetes/pki/etcd/server.crt \
+  --key=/etc/kubernetes/pki/etcd/server.key endpoint health
+kubeadm certs check-expiration
+openssl x509 -in /etc/kubernetes/pki/apiserver.crt -noout -dates
+```
+
+`endpoint health` answers `is healthy` when the cluster can commit a write. `kubeadm certs check-expiration` lists every certificate kubeadm manages with its expiry and the days left; `openssl x509 -noout -dates` reads one file. An expired API server or etcd certificate shows in the component log as an `x509` error, and the repair is renewal (`kubeadm certs renew`) followed by letting the kubelet recreate the static Pods, never an edit of the data directory. Never touch `--data-dir` contents while you hunt a certificate problem.
+
 ### Exam traps
 
 - Fixing the symptom, not the cause: restarting the Deployment or deleting a Pod when the scheduler or controller-manager is down.
@@ -105,6 +122,7 @@ The flag value is the path **inside the container**; `hostPath.path` is the path
 - Changing files under `/etc/kubernetes/pki` when a manifest has the wrong path. Fix the path in the manifest.
 - Working on the wrong node. Control-plane manifests live on the control plane node; a task about a static Pod on a worker means `ssh` to that worker.
 - Declaring victory too early: the API server needs a short time to come back, and the controller-manager and scheduler need a moment to take their leader lease again.
+- Assuming every fault is a static Pod. Exam tasks often break the kubelet on a worker instead, for instance `staticPodPath` in `/var/lib/kubelet/config.yaml` pointing at the wrong directory, so a manifest that is perfectly valid is never picked up. `kubectl` works only on the control plane node, so read the API from there and repair the worker over `ssh`.
 - Using `kubectl` for hours while the API is down. If the first call is refused, switch to `crictl` at once.
 
 ### Do it fast
@@ -116,6 +134,8 @@ crictl logs --tail 20 $(crictl ps -a --name kube-scheduler -q | head -1)
 journalctl -u kubelet --no-pager | tail -30
 cp /etc/kubernetes/manifests/<file>.yaml /root/ && vi /etc/kubernetes/manifests/<file>.yaml
 until kubectl get nodes; do sleep 3; done
+grep staticPodPath /var/lib/kubelet/config.yaml    # worker: where does the kubelet look?
+kubeadm certs check-expiration
 k -n kube-system get pods
 ```
 

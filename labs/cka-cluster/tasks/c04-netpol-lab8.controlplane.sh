@@ -12,13 +12,13 @@ spec:
   containers:
   - name: c1
     image: registry.k8s.io/e2e-test-images/agnhost:2.53
-    args: ["netexec", "--http-port=8081"]
+    args: ["netexec", "--http-port=8081", "--udp-port=9081"]
   - name: c2
     image: registry.k8s.io/e2e-test-images/agnhost:2.53
-    args: ["netexec", "--http-port=8082"]
+    args: ["netexec", "--http-port=8082", "--udp-port=9082"]
   - name: c3
     image: registry.k8s.io/e2e-test-images/agnhost:2.53
-    args: ["netexec", "--http-port=8090"]
+    args: ["netexec", "--http-port=8090", "--udp-port=9090"]
 ---
 apiVersion: v1
 kind: Service

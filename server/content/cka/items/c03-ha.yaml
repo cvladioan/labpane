@@ -458,7 +458,7 @@ items:
       - ['--control-plane-endpoint', 'shared address of the load balancer as host:port']
       - ['--upload-certs', 'encrypts and stores the control plane certificates in a Secret']
       - ['--certificate-key', 'decrypts the uploaded certificates on the joining node']
-      - ['--apiserver-advertise-address', 'the address this nodes own API server announces']
+      - ['--apiserver-advertise-address', "the address this node's own API server announces"]
       - ['--control-plane', 'makes the joining node run control plane components']
     explain: The first two belong to `init`, the last three can appear on a control plane `join` (the advertise address on both).
 
@@ -552,7 +552,7 @@ items:
     kind: number
     answer:
       - '2'
-    explain: Five started members give quorum 3, so two can fail. Count the rows, then use n minus floor(n/2) plus 1.
+    explain: Five started members give quorum 3, so two can fail. Count the rows, then subtract the quorum, floor(n/2) + 1, from n.
 
   - id: b23
     type: mcq
@@ -775,34 +775,19 @@ items:
     concept: load-balancer
     read: The load balancer and --control-plane-endpoint
     prompt: |
-      This HAProxy section fronts three API servers. `cp3` loses power. What happens to new client connections?
-
-      ```
-      frontend k8s-api
-          bind *:6443
-          mode tcp
-          default_backend k8s-servers
-
-      backend k8s-servers
-          mode tcp
-          balance roundrobin
-          option tcp-check
-          server cp1 10.0.0.11:6443 check
-          server cp2 10.0.0.12:6443 check
-          server cp3 10.0.0.13:6443 check
-      ```
+      A layer 4 balancer passes TLS through to three API servers (`cp1`, `cp2`, `cp3`) and health-checks each one on port 6443. `cp3` loses power. What happens to new client connections?
     options:
       - The failed health check removes cp3 and new connections go to cp1 and cp2
-      - A third of new connections fail until an admin edits the file
-      - HAProxy terminates TLS and re-issues certificates for the survivors
+      - A third of new connections fail until an admin edits the balancer
+      - The balancer terminates TLS and re-issues certificates for the survivors
       - Every connection fails because round robin needs three backends
     answer: 0
     notes:
       - ''
-      - The `check` keyword is what makes HAProxy drop a dead backend automatically.
-      - Mode tcp passes TLS through untouched.
+      - The health check is what lets the balancer drop a dead backend by itself.
+      - Pass-through means the TLS stream is not touched.
       - Round robin works with any number of live backends.
-    explain: Health checks (`check`) take the dead backend out of rotation. Connections already open to cp3 break and clients reconnect.
+    explain: Health checks take the dead backend out of rotation. Connections already open to cp3 break and clients reconnect.
 
   - id: c7
     type: short
@@ -848,7 +833,7 @@ items:
     level: 3
     shape: order
     concept: replace-node
-    read: Building it with kubeadm
+    read: Replacing and removing a control plane node
     prompt: A stacked control plane node `cp2` died for good. Order the steps to replace it with a new node.
     steps:
       - Remove the dead member with `etcdctl member remove` from a healthy node
@@ -1246,37 +1231,36 @@ items:
     explain: A healthy cluster has a handful of transitions. Hundreds mean the leader misses its renew deadline repeatedly; check etcd latency and node load.
 
   - id: d9
-    type: short
+    type: mcq
     level: 4
     shape: fix
     concept: load-balancer
     read: The load balancer and --control-plane-endpoint
     prompt: |
-      Clients through this balancer fail intermittently while `cp2` is down for maintenance, even though `cp1` and `cp3` are healthy. Which keyword is missing at the end of each `server` line?
-
-      ```
-      backend k8s-servers
-          mode tcp
-          balance roundrobin
-          server cp1 10.0.0.11:6443
-          server cp2 10.0.0.12:6443
-          server cp3 10.0.0.13:6443
-      ```
-    kind: text
-    answer:
-      - check
-    explain: Without `check` HAProxy never tests the backend and keeps sending a third of the connections to the dead node.
+      Clients behind a TCP pass-through balancer fail intermittently while `cp2` is down for maintenance, even though `cp1` and `cp3` are healthy. About a third of the connection attempts hang. What is the most likely gap in the balancer setup?
+    options:
+      - The backends have no health check, so the dead node stays in rotation
+      - The balancer terminates TLS, so certificates are mismatched
+      - The load balancer uses port 6443 instead of 2379
+      - Leader election has moved to cp1 and cp3 only
+    answer: 0
+    notes:
+      - ''
+      - A certificate problem would fail every connection, not a third of them.
+      - 2379 is the etcd client port; the API server balancer must use 6443.
+      - Leader election affects the scheduler and controller manager, not client connections.
+    explain: Without a health check the balancer keeps sending a share of connections to the node that is down.
 
   - id: d10
     type: order
     level: 4
     shape: order
     concept: remove-node
-    read: Building it with kubeadm
+    read: Replacing and removing a control plane node
     prompt: Order the steps to retire a healthy control plane node `cp3` from a three-node stacked cluster, keeping a working cluster throughout.
     steps:
-      - Drain the node with `kubectl drain cp3 --ignore-daemonsets`
       - Remove cp3 from the load balancer backends
+      - Drain the node with `kubectl drain cp3 --ignore-daemonsets`
       - Run `kubeadm reset` on cp3
       - Delete the Node object with `kubectl delete node cp3`
       - Check that `etcdctl member list` shows two members
@@ -1328,19 +1312,19 @@ items:
     concept: kubeconfig-endpoint
     read: The load balancer and --control-plane-endpoint
     prompt: |
-      The scheduler on `cp2` keeps logging connection errors. Its kubeconfig was edited by hand. The balancer listens on 6443; the backends are on 6443 too. Which port must the `server:` line carry?
+      The scheduler on `cp2` keeps logging connection errors. Its kubeconfig (`/etc/kubernetes/scheduler.conf`, which points at the API server on its own node) was edited by hand. Every API server listens on 6443. Which port must the `server:` line carry?
 
       ```
       clusters:
       - cluster:
           certificate-authority-data: LS0t...
-          server: https://k8s-api.example.internal:6444
+          server: https://10.0.0.12:6444
         name: kubernetes
       ```
     kind: number
     answer:
       - '6443'
-    explain: Every kubeconfig that reaches the shared endpoint must use the endpoint's port. A wrong port gives "connection refused" in the component's log.
+    explain: Whether a kubeconfig points at the shared endpoint or at the local API server, the port is the one the API servers listen on. A wrong port gives "connection refused" in the component's log.
 
   - id: d14
     type: short
@@ -1459,15 +1443,15 @@ items:
     checks:
       - node: controlplane
         command: cat /opt/answers/cp-endpoint.txt
-        expect: '^cka-control-plane:6443$'
+        expect: '^[A-Za-z0-9.-]+:6443$'
         label: the file holds the controlPlaneEndpoint
       - node: controlplane
         command: grep -c -e '://' /opt/answers/cp-endpoint.txt
         expect: '^0$'
         label: no URL scheme in the file
       - node: controlplane
-        command: wc -l /opt/answers/cp-endpoint.txt
-        expect: '^1 '
+        command: grep -c '' /opt/answers/cp-endpoint.txt
+        expect: '^1$'
         label: exactly one line
     hints:
       - The ConfigMap is called kubeadm-config and its key ClusterConfiguration holds YAML text.
@@ -1491,15 +1475,14 @@ items:
     solution:
       controlplane:
         - k -n kube-system get lease kube-scheduler -o jsonpath='{.spec.holderIdentity}' > /opt/answers/scheduler-leader.txt
-        - echo >> /opt/answers/scheduler-leader.txt
     checks:
       - node: controlplane
         command: head -n 1 /opt/answers/scheduler-leader.txt
-        expect: '^cka-control-plane_[0-9a-f-]{20,}$'
+        expect: '^[A-Za-z0-9.-]+_[0-9a-f-]{20,}$'
         label: the file starts with the scheduler holder identity
       - node: controlplane
-        command: wc -l /opt/answers/scheduler-leader.txt
-        expect: '^1 '
+        command: grep -c '' /opt/answers/scheduler-leader.txt
+        expect: '^1$'
         label: exactly one line
     hints:
       - Leases live in kube-system. kubectl get lease shows a HOLDER column.
@@ -1567,38 +1550,45 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Inspect the etcd cluster that runs on this control plane node (client URL `https://127.0.0.1:2379`, certificates under `/etc/kubernetes/pki/etcd`). Count the members with `etcdctl member list` and write `/opt/answers/etcd-facts.txt` with exactly three lines `members=N`, `quorum=Q` and `tolerated=T`, where Q is the quorum size and T is the number of members that may fail.
+      A colleague saved the output of `etcdctl member list` from a stacked HA cluster in `/opt/answers/members.txt` (one line per member). Count the members and write `/opt/answers/etcd-facts.txt` with exactly three lines `members=N`, `quorum=Q` and `tolerated=T`, where Q is the quorum size and T is the number of members that may fail while the cluster still accepts writes.
     setup:
       controlplane: |
         mkdir -p /opt/answers
         rm -f /opt/answers/etcd-facts.txt
+        cat > /opt/answers/members.txt <<'LIST'
+        1a4b2c9d3e5f6a71, started, cp1, https://10.0.0.11:2380, https://10.0.0.11:2379, false
+        2b5c3d0e4f6a7b82, started, cp2, https://10.0.0.12:2380, https://10.0.0.12:2379, false
+        3c6d4e1f5a7b8c93, started, cp3, https://10.0.0.13:2380, https://10.0.0.13:2379, false
+        4d7e5f2a6b8c9da4, started, cp4, https://10.0.0.14:2380, https://10.0.0.14:2379, false
+        5e8f6a3b7c9daeb5, started, cp5, https://10.0.0.15:2380, https://10.0.0.15:2379, false
+        LIST
     solution:
       controlplane:
         - |
-          N=$(etcdctl --endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/server.crt --key=/etc/kubernetes/pki/etcd/server.key member list | wc -l)
+          N=$(grep -c '' /opt/answers/members.txt)
           Q=$((N / 2 + 1))
           printf 'members=%s\nquorum=%s\ntolerated=%s\n' "$N" "$Q" "$((N - Q))" > /opt/answers/etcd-facts.txt
     checks:
       - node: controlplane
-        command: grep -c -x -e members=1 /opt/answers/etcd-facts.txt
+        command: grep -c -x -e members=5 /opt/answers/etcd-facts.txt
         expect: '^1$'
-        label: members=1
+        label: members=5
       - node: controlplane
-        command: grep -c -x -e quorum=1 /opt/answers/etcd-facts.txt
+        command: grep -c -x -e quorum=3 /opt/answers/etcd-facts.txt
         expect: '^1$'
-        label: quorum=1
+        label: quorum=3
       - node: controlplane
-        command: grep -c -x -e tolerated=0 /opt/answers/etcd-facts.txt
+        command: grep -c -x -e tolerated=2 /opt/answers/etcd-facts.txt
         expect: '^1$'
-        label: tolerated=0
+        label: tolerated=2
       - node: controlplane
-        command: wc -l /opt/answers/etcd-facts.txt
-        expect: '^3 '
+        command: grep -c '' /opt/answers/etcd-facts.txt
+        expect: '^3$'
         label: exactly three lines
     hints:
-      - etcdctl needs --endpoints, --cacert, --cert and --key; the server certificate pair is in /etc/kubernetes/pki/etcd.
-      - member list prints one line per member. Quorum is floor(n/2) + 1 and tolerance is n minus quorum.
-    explain: A single etcd member has quorum 1 and tolerates no failure. That is exactly why a lab control plane is not highly available.
+      - Each line of members.txt is one member, so count the lines.
+      - Quorum is floor(n/2) + 1 and tolerance is n minus quorum.
+    explain: Five members need three for quorum, so two may fail. The arithmetic is the same whether the list comes from a live cluster or from a colleague's notes.
 
   - id: lab5
     type: lab
@@ -1629,8 +1619,8 @@ items:
         expect: '^/etc/kubernetes/manifests/etcd\.yaml$'
         label: line 2 is the etcd manifest path
       - node: controlplane
-        command: wc -l /opt/answers/etcd-topology.txt
-        expect: '^2 '
+        command: grep -c '' /opt/answers/etcd-topology.txt
+        expect: '^2$'
         label: exactly two lines
     hints:
       - In the ClusterConfiguration, etcd has either a local or an external block.
@@ -1657,11 +1647,11 @@ items:
         - sed -i 's/:6444/:6443/; s/ --certificate-key/ --control-plane --certificate-key/' /opt/answers/join-cp.sh
     checks:
       - node: controlplane
-        command: grep -c -e 'k8s-api.example.internal:6443 ' /opt/answers/join-cp.sh
+        command: grep -c -E -e 'k8s-api\.example\.internal:6443( |$)' /opt/answers/join-cp.sh
         expect: '^1$'
         label: the join targets the balancer on 6443
       - node: controlplane
-        command: grep -c -e '--control-plane ' /opt/answers/join-cp.sh
+        command: grep -c -E -e '--control-plane( |$)' /opt/answers/join-cp.sh
         expect: '^1$'
         label: the join has --control-plane
       - node: controlplane
@@ -1700,8 +1690,8 @@ items:
         expect: '^2$'
         label: the count is 2
       - node: controlplane
-        command: wc -l /opt/answers/leader-elect-count.txt
-        expect: '^1 '
+        command: grep -c '' /opt/answers/leader-elect-count.txt
+        expect: '^1$'
         label: exactly one line
     hints:
       - grep -l prints the names of files that match.
@@ -1826,7 +1816,7 @@ items:
     level: 2
     shape: build
     concept: remove-node
-    read: Building it with kubeadm
+    read: Replacing and removing a control plane node
     prompt: Node `cp2` was reset and will never return. Delete its Node object. One command.
     kind: kubectl
     answer:

@@ -16,9 +16,11 @@ spec:
     metadata:
       labels: {app: portal}
     spec:
+      nodeSelector:
+        disktype: ssd
       containers:
       - name: nginx
-        image: nginx:1.27-alpne
+        image: nginx:1.27-alpine
         ports:
         - containerPort: 80
 ---
@@ -28,10 +30,10 @@ metadata:
   name: portal
   namespace: mx-portal
 spec:
-  selector: {app: portal}
+  selector: {app: portl}
   ports:
   - port: 80
-    targetPort: 8080
+    targetPort: 80
 ---
 apiVersion: v1
 kind: Pod

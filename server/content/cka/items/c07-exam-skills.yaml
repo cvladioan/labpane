@@ -186,8 +186,8 @@ items:
         expect: '^ops$'
         label: the team=ops label is kept
       - node: controlplane
-        command: kubectl -n spd-force get pod spd-job -o jsonpath='{.spec.containers[0].args[*]}'
-        expect: '^sleep 3600$'
+        command: kubectl -n spd-force get pod spd-job -o jsonpath='{.spec.containers[0].command[*]} {.spec.containers[0].args[*]}'
+        expect: 'sleep 3600'
         label: the command is still sleep 3600
     hints:
       - Pod env vars are immutable, so `kubectl edit` or `patch` will be rejected.
@@ -642,10 +642,10 @@ items:
 
       What is the cause?
     options:
-      - The manifest has `metadata.namespace: blue` and the command says red
-      - Namespace blue does not exist yet
-      - The context is wrong and needs `use-context`
-      - Applying objects needs cluster-admin
+      - 'The manifest has `metadata.namespace: blue` and the command says red'
+      - The namespace blue has not been created in this cluster yet
+      - The kubeconfig context points at the wrong cluster entirely
+      - Applying objects into a namespace needs cluster-admin rights
     answer: 0
     notes:
       - ''
@@ -956,7 +956,7 @@ items:
       - '`k describe pod` on one Pod, read the Events'
       - '`k delete deployment api`, then recreate it'
       - '`k scale deploy api --replicas=4`'
-      - Nothing: the object exists, so the task is done
+      - 'Nothing: the object exists, so the task is done'
     answer: 0
     notes:
       - ''
@@ -974,7 +974,6 @@ items:
     prompt: Check the endpoints behind Service `api` in namespace `shop`. One command.
     kind: kubectl
     answer:
-      - kubectl get endpoints api -n shop
       - kubectl get endpointslices -l kubernetes.io/service-name=api -n shop
       - kubectl describe service api -n shop
     explain: Empty endpoints mean the selector matches no ready Pods. `describe svc` shows the same list in its Endpoints line.
@@ -1122,24 +1121,24 @@ items:
 
       ```
       $ k create deployment web --image=nginx:1.28-alpine -n blue
-      $ k expose deployment web --port=80
+      $ k create service clusterip web --tcp=80:80
       $ k -n blue get svc
       No resources found in blue namespace.
       ```
 
       Where is the Service?
     options:
-      - In `default`, because `expose` had no `-n`
+      - In `default`, because the second command had no `-n`
       - In `blue`, but it is hidden until the Pods are ready
-      - Nowhere, because `expose` failed silently
-      - In `kube-system`
+      - Nowhere, because the command failed without printing anything
+      - In `kube-system`, where generated Services are placed
     answer: 0
     notes:
       - ''
       - Services appear immediately; readiness affects endpoints only.
-      - '`expose` would have reported an error if it failed; it looked up the Deployment in default and found it only if it existed there.'
+      - A failed command prints an error. This one succeeded and created the Service where the context points.
       - A kubeconfig never defaults to kube-system.
-    explain: Every command needs its own namespace unless the context carries it. Here `expose` ran against `default`. Setting the context namespace once avoids this.
+    explain: Every command needs its own namespace, and a command without `-n` lands wherever the context points. Put `-n <ns>` on every command so a slip like this cannot happen.
 
   - id: c2
     type: short
@@ -1154,7 +1153,7 @@ items:
       - kubectl delete service web -n default
       - kubectl delete svc web --namespace=default
       - kubectl delete service web
-    explain: Remove the stray Service by name and namespace, and verify `blue` still has the Deployment. Then redo the `expose` with `-n blue`.
+    explain: Remove the stray Service by name and namespace, and verify `blue` still has the Deployment. Then recreate the Service with `-n blue`.
 
   - id: c3
     type: short
@@ -1284,13 +1283,13 @@ items:
           containers:
           - name: web
               image: nginx:1.28-alpine
-              ports:
-              - containerPort: 80
+          ports:
+          - containerPort: 80
       ```
     kind: text
     answer:
       - image
-    explain: '`image` belongs at the same indentation as `name`. In vim, `<<` on that line (and on `ports`) fixes it.'
+    explain: '`image` belongs at the same indentation as `name`. In vim, `<<` on that line fixes it.'
 
   - id: c10
     type: mcq
@@ -1483,19 +1482,19 @@ items:
     concept: namespace-strategy
     read: Context and namespace on every task
     prompt: |
-      A task has eleven commands, all in namespace `audit`. What is the most robust way to run them?
+      A task has eleven commands, all in namespace `audit`. Which habit is the safest?
     options:
-      - Set the namespace on the context once, then confirm with `config view --minify`
-      - Add `-n` to ten commands and trust you will remember the eleventh
-      - Work in `default` and move the objects afterwards
-      - Run `use-context` before every command
+      - Put `-n audit` on every command, so no command can land elsewhere
+      - Set the namespace on the context and never look at it again
+      - Work in `default` and move the objects to `audit` afterwards
+      - Run `use-context` before every command to be sure
     answer: 0
     notes:
       - ''
-      - One missed `-n` puts an object in the wrong namespace.
+      - It works until you forget to undo it, and the next task silently inherits the namespace. If you use it, confirm with `config view --minify`.
       - Moving objects is not possible; they must be recreated.
       - '`use-context` changes cluster, not the namespace you want.'
-    explain: With many commands, set the namespace on the context once. Reset it (or switch context) when the next task begins.
+    explain: An explicit `-n` on each command cannot be forgotten by the next task. A context default is an optional shortcut that you must verify and undo.
 
   # ---------------- Level 4: troubleshoot the exam mistakes ----------------
   - id: d1
@@ -1940,3 +1939,66 @@ items:
     answer:
       - b
     explain: '`2dd` cuts a and b, leaving c as the cursor line. `p` pastes both lines after c, so the file reads c, a, b, d and the third line is b.'
+
+  - id: e8
+    type: short
+    level: 2
+    shape: build
+    concept: speed-delete
+    read: Generate YAML, then edit it
+    prompt: In namespace `blue`, delete Pod `stuck` without waiting for the termination grace period. One command.
+    kind: kubectl
+    answer:
+      - kubectl delete pod stuck -n blue --now
+      - kubectl delete pod stuck -n blue --grace-period=0 --force
+      - kubectl delete pod stuck -n blue --force --grace-period=0
+    explain: "`--now` shortens the grace period to one second. `--force --grace-period=0` removes the API object immediately, so use it only when the task allows."
+
+  - id: e9
+    type: short
+    level: 3
+    shape: build
+    concept: answer-files
+    read: Generate YAML, then edit it
+    prompt: |
+      Write the one command that saves the names of all Pods in namespace `blue`, space separated, to `/opt/answers/blue-pods.txt` by using a jsonpath expression and a redirect.
+    kind: text
+    answer:
+      - kubectl get pods -n blue -o jsonpath='{.items[*].metadata.name}' > /opt/answers/blue-pods.txt
+      - kubectl get pods -n blue -o jsonpath={.items[*].metadata.name} > /opt/answers/blue-pods.txt
+    explain: "`-o jsonpath` picks the field, `[*]` walks every item, and the redirect writes the result to the path the task names."
+
+  - id: e10
+    type: mcq
+    level: 3
+    shape: predict
+    concept: run-command
+    read: Generate YAML, then edit it
+    prompt: |
+      You run `k run tick --image=busybox:1.37 --dry-run=client -o yaml --command -- sleep 600`. Which part of the container spec holds `sleep 600`?
+    options:
+      - '`command`, because `--command` puts the words after `--` there'
+      - '`args`, since the image keeps its own entrypoint either way'
+      - '`env`, as the words become a variable named sleep'
+      - Nowhere, because dry-run drops the words after `--`
+    answer: 0
+    notes:
+      - ''
+      - Without `--command` they would go to `args`; with it they replace the entrypoint.
+      - Words after `--` are never turned into environment variables.
+      - The words after `--` are kept in the generated manifest.
+    explain: With `--command` the words land in `command`, which replaces the image entrypoint. Without it they become `args`.
+
+  - id: e11
+    type: short
+    level: 3
+    shape: build
+    concept: create-generators
+    read: Generate YAML, then edit it
+    prompt: |
+      In namespace `blue`, create a Role `pod-reader` that allows `get` and `list` on `pods`, with one imperative command.
+    kind: kubectl
+    answer:
+      - kubectl create role pod-reader --verb=get,list --resource=pods -n blue
+      - kubectl create role pod-reader --verb=get --verb=list --resource=pods -n blue
+    explain: "`create role` generates the Role with no YAML. Add `--dry-run=client -o yaml` when the task wants a file."

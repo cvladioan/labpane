@@ -118,7 +118,7 @@ spec:
         app: api
 ```
 
-Skew is the Pod count of a domain minus the count of the emptiest domain. `maxSkew: 1` allows a difference of one. `DoNotSchedule` is a hard rule, `ScheduleAnyway` only a preference. Careful on this cluster: by default (`nodeTaintsPolicy: Ignore`) a tainted node still counts as a domain, so the empty, tainted control plane keeps the minimum at zero and a Pod that cannot use it is capped by the skew. Tolerating the taint, or setting `nodeTaintsPolicy: Honor`, fixes that.
+Skew is the Pod count of a domain minus the count of the emptiest domain. `maxSkew: 1` allows a difference of one. `DoNotSchedule` is a hard rule, `ScheduleAnyway` only a preference. Careful on this cluster: by default (`nodeTaintsPolicy: Ignore`) a tainted node still counts as a domain, so the empty, tainted control plane keeps the minimum at zero and a Pod that cannot use it is capped by the skew. Tolerating the taint, or setting `nodeTaintsPolicy: Honor`, fixes that. Three more constraint fields are worth knowing: `minDomains` (when fewer domains exist than this number, the minimum count is treated as zero, which caps every domain at `maxSkew` Pods), `matchLabelKeys` (add the Pod's own values for those label keys, such as `pod-template-hash`, to the selector so each rollout is spread on its own) and `nodeAffinityPolicy` (whether nodes excluded by the Pod's node affinity still count as domains).
 
 ### PriorityClass and preemption
 
@@ -168,7 +168,9 @@ Phrases: `Insufficient cpu` / `Insufficient memory` (requests too big), `had unt
 
 ```bash
 k label node NODE labpane/key=val
-k taint node NODE key=val:NoSchedule        # add `-` at the end to remove
+k taint node NODE key=val:NoSchedule        # add `-` at the end to remove; --overwrite changes a value
+k cordon NODE; k uncordon NODE               # stop or resume new Pods; drain also evicts
+k explain pod.spec.affinity --recursive      # field names without leaving the terminal
 k create priorityclass NAME --value=N [--global-default] [--preemption-policy=Never]
 k run web --image=nginx:1.27-alpine --dry-run=client -o yaml > p.yaml   # then add the scheduling fields
 k describe pod NAME | tail -15

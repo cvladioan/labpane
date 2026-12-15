@@ -36,12 +36,12 @@ Metrics other than CPU and memory (requests per second, queue length) need a dif
 The fastest route is the imperative command. Add `--dry-run=client -o yaml` when you need to edit before applying.
 
 ```bash
-k autoscale deployment web --min=2 --max=8 --cpu=60% -n shop
-k autoscale deployment web --min=2 --max=8 --cpu=500m --memory=300Mi -n shop
+k autoscale deployment web --min=2 --max=8 --cpu-percent=60 -n shop
 k autoscale deployment web --max=5 -n shop --dry-run=client -o yaml
+k autoscale deployment web --max=5 --name=web-hpa -n shop
 ```
 
-`--max` is required. `--cpu=60%` means a utilization target (a percentage of the Pod's CPU **request**); a plain quantity like `500m` means an average value per Pod. The older `--cpu-percent=60` still works but is deprecated. With no `--min` the minimum is 1. If you give no metric at all, the API server defaults the HPA to 80% CPU utilization.
+`--max` is required. `--cpu-percent=60` sets a utilization target (a percentage of the Pod's CPU **request**); newer kubectl may also list a `--cpu` spelling, so glance at `k autoscale --help` if the flag is rejected. The command only knows CPU utilization. For memory, absolute averages or several metrics, generate the YAML with `--dry-run=client -o yaml`, or write it, and add entries to `metrics`. With no `--min` the minimum is 1. If you give no metric at all, the API server defaults the HPA to 80% CPU utilization.
 
 The object is `autoscaling/v2`. A manifest with a behavior block:
 
@@ -74,11 +74,13 @@ spec:
         periodSeconds: 60
 ```
 
-The HPA lives in the same namespace as its target. Read it with `k get hpa` (columns `REFERENCE`, `TARGETS`, `MINPODS`, `MAXPODS`, `REPLICAS`) and `k describe hpa`, which shows the conditions and events. A healthy line looks like `cpu: 8%/60%`: current over target.
+The `target.type` decides the field next to it: `Utilization` takes `averageUtilization` (a percentage of requests), `AverageValue` takes `averageValue` (a quantity per Pod, such as `400m` or `300Mi`, with no need for requests). The HPA lives in the same namespace as its target.
+
+Read it with `k get hpa` (columns `REFERENCE`, `TARGETS`, `MINPODS`, `MAXPODS`, `REPLICAS`) and `k describe hpa`, which shows the conditions and events. A healthy line looks like `cpu: 8%/60%`: current over target. To see it work, start a load Pod such as `k run load -n shop --image=busybox:1.37 -- sh -c 'while true; do wget -q -O- http://web; done'` and run `k get hpa -n shop -w`: `TARGETS` climbs first, `REPLICAS` follows within a minute or two. Delete the load Pod afterwards. In `describe`, `SuccessfulRescale` events say the new size and why (`cpu resource utilization (percentage of request) above target`), and the condition `ScalingLimited` with reason `TooManyReplicas` or `TooFewReplicas` means the bounds clamped the answer.
 
 ### The requests rule and the scaling formula
 
-**Utilization is measured against requests.** `averageUtilization: 60` means usage is 60% of the Pod's requested CPU, summed over its containers. If a container has no CPU request, the HPA cannot compute a percentage. `TARGETS` then shows `cpu: <unknown>/60%`, the HPA reports `ScalingActive` as False, and `describe` shows an event such as `FailedGetResourceMetric ... missing request for cpu in container sidecar of Pod ...`. One container without a request in a multi-container Pod is enough. The fixes are to add requests, or to target only one container with a `ContainerResource` metric. An `averageValue` target on CPU does not divide by requests, but the exam trap is almost always the utilization form.
+**Utilization is measured against requests.** `averageUtilization: 60` means usage is 60% of the Pod's requested CPU, summed over its containers. If a container has no CPU request, the HPA cannot compute a percentage. `TARGETS` then shows `cpu: <unknown>/60%`, the HPA reports `ScalingActive` as False, and `describe` shows an event such as `FailedGetResourceMetric ... missing request for cpu in container sidecar of Pod ...`. One container without a request in a multi-container Pod is enough. The fixes are to add requests, or to target only one container with a `ContainerResource` metric. A container that sets **limits** but no requests is fine: the API server copies the limits into the requests, so utilization is computed against the limit. An `averageValue` target on CPU does not divide by requests, but the exam trap is almost always the utilization form.
 
 The formula the controller uses:
 
@@ -106,28 +108,20 @@ Scaling the target to 0 switches autoscaling off for it (the HPA reports `Scalin
 
 ### VPA, in-place resize and the Cluster Autoscaler
 
-The **VerticalPodAutoscaler** is installed from the kubernetes/autoscaler project and brings a CRD (`autoscaling.k8s.io/v1`, kind `VerticalPodAutoscaler`) and three components: a recommender, an updater and an admission controller. It watches usage and proposes better **requests**. Its `updatePolicy.updateMode` decides what happens with them: `Off` only records recommendations, `Initial` applies them to Pods when they are created, `Recreate` evicts running Pods so the replacements get new values, and `Auto` lets VPA pick the mechanism (classically that means eviction). Do not let an HPA and a VPA both act on the same CPU or memory metric.
+This section is lighter on the exam than the HPA, so learn the concepts and the one command.
 
-**In-place Pod resize** removes the need to recreate a Pod to change its CPU or memory. It was beta and on by default from 1.33 and is GA in 1.35, so it works in v1.37. You patch the Pod's `resize` subresource:
+The **VerticalPodAutoscaler** is an add-on from the kubernetes/autoscaler project with a CRD (`autoscaling.k8s.io/v1`, kind `VerticalPodAutoscaler`). It watches usage and proposes better **requests**. Its `updatePolicy.updateMode` decides what happens: `Off` only records recommendations, `Initial` applies them to new Pods, `Recreate` evicts running Pods so replacements get the new values, and `Auto` lets VPA choose the mechanism. The available modes differ a little between VPA releases, so read the CRD with `k explain` when it matters. Never let an HPA and a VPA both act on the same CPU or memory metric.
+
+**In-place Pod resize** changes CPU or memory of a running Pod without recreating it. It is enabled in v1.37 (beta from 1.33, GA in 1.35). You patch the Pod's `resize` subresource:
 
 ```bash
 k patch pod api-0 -n shop --subresource resize \
   -p '{"spec":{"containers":[{"name":"app","resources":{"requests":{"cpu":"500m"},"limits":{"cpu":"500m"}}}]}}'
 ```
 
-Each container can declare how it wants to be resized:
+Each container can declare how it wants to be resized: `resizePolicy` entries per `resourceName` (`cpu`, `memory`) with `restartPolicy: NotRequired` (the default, applied live) or `RestartContainer` (that container restarts). Rules: only CPU and memory, the QoS class cannot change (a Guaranteed Pod keeps requests equal to limits, a BestEffort Pod cannot gain resources), requests and limits cannot be removed, and a plain `kubectl patch` without `--subresource resize` is rejected. Follow progress in `status.containerStatuses[].resources` (what is applied) and the Pod conditions `PodResizeInProgress` and `PodResizePending` (reason `Deferred` when the node lacks room for now, `Infeasible` when it never will). Editing a Deployment's template still causes a normal rolling update.
 
-```yaml
-    resizePolicy:
-    - resourceName: cpu
-      restartPolicy: NotRequired
-    - resourceName: memory
-      restartPolicy: RestartContainer
-```
-
-`NotRequired` (the default) applies the change to the running container; `RestartContainer` restarts that container to apply it. Rules to remember: only CPU and memory can be resized, the Pod's QoS class cannot change (a Guaranteed Pod must keep requests equal to limits), requests and limits cannot be removed, and a plain `kubectl patch` without `--subresource resize` is rejected because those fields are otherwise immutable on a Pod. Follow progress in `status.containerStatuses[].resources` (what is applied) and the Pod conditions `PodResizeInProgress` and `PodResizePending` (reason `Deferred` when the node lacks free room for now, `Infeasible` when it never will). Editing a Deployment's template resources still triggers a normal rolling update; the resize subresource is for individual Pods.
-
-The **Cluster Autoscaler** adds nodes when Pods are unschedulable and removes nodes that stay underused. kubeadm and kind clusters have none, so on the exam it is a question of concepts only.
+The **Cluster Autoscaler** adds nodes when Pods are unschedulable and removes underused ones. kubeadm and kind clusters have none, so on the exam it is a concept only.
 
 ### Exam traps
 
@@ -139,13 +133,14 @@ The **Cluster Autoscaler** adds nodes when Pods are unschedulable and removes no
 - Expecting the HPA to scale down quickly; the default window is 5 minutes.
 - Targeting a DaemonSet, or a name with a typo: the HPA reports `FailedGetScale` and does nothing.
 - Resizing a Pod with a normal patch instead of `--subresource resize`.
+- Testing an HPA on an idle Deployment and concluding it is broken: with no load there is nothing to scale.
 
 ### Do it fast
 
 ```bash
-k autoscale deploy NAME --min=2 --max=10 --cpu=70% -n NS
+k autoscale deploy NAME --min=2 --max=10 --cpu-percent=70 -n NS
 k autoscale deploy NAME --max=5 --dry-run=client -o yaml > hpa.yaml
-k get hpa -n NS
+k get hpa -n NS -w
 k describe hpa NAME -n NS
 k top pods -n NS --sort-by=cpu
 k get apiservice v1beta1.metrics.k8s.io

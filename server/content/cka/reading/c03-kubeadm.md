@@ -44,7 +44,7 @@ networking:
 
 ### Phases and the files init writes
 
-`kubeadm init` is a list of phases, and each can be run alone with `kubeadm init phase NAME` or skipped with `--skip-phases`. In order: `preflight` (checks), `certs` (the PKI), `kubeconfig` (admin, kubelet, controller-manager, scheduler), `etcd`, `control-plane` (static Pod manifests for the API server, controller manager and scheduler), `kubelet-start`, `wait-control-plane`, `upload-config` (the ConfigMaps), `upload-certs` (only with the flag), `mark-control-plane` (label and taint), `bootstrap-token`, `kubelet-finalize`, and `addon` (CoreDNS and kube-proxy).
+`kubeadm init` is a list of phases, and each can be run alone with `kubeadm init phase NAME` or skipped with `--skip-phases`. In order: `preflight` (checks), `certs` (the PKI), `kubeconfig` (admin, kubelet, controller-manager, scheduler), `etcd`, `control-plane` (static Pod manifests for the API server, controller manager and scheduler), `kubelet-start`, `wait-control-plane`, `upload-config` (the ConfigMaps), `upload-certs` (only with the flag), `mark-control-plane` (label and taint), `bootstrap-token`, `kubelet-finalize`, `addon` (CoreDNS and kube-proxy) and `show-join-command`. Print the real list for your version with `kubeadm init phase --help`.
 
 What lands on disk:
 
@@ -153,6 +153,9 @@ ls /etc/kubernetes/manifests
 crictl ps -a
 journalctl -u kubelet --no-pager -n 30
 kubeadm config print init-defaults
+kubeadm config images list
+kubeadm token create --ttl 2h
+kubeadm init phase upload-certs --upload-certs
 ```
 
 On the exam search the docs for "Creating a cluster with kubeadm", "Certificate Management with kubeadm" and "Create static Pods". The kubeadm join, token and certs pages are under the "kubeadm" reference.

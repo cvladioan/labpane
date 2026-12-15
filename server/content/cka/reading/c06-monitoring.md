@@ -3,7 +3,7 @@
 Kubernetes has no built-in dashboard of history. What it has is a small, live pipeline that answers one question: how much CPU and memory is being used right now? The chain:
 
 1. The container runtime and the kubelet measure each container (CPU time consumed, memory working set).
-2. **metrics-server**, an ordinary Deployment in `kube-system`, asks every kubelet for those numbers through the kubelet's resource metrics endpoint, by default every **15 seconds**. It keeps only the latest sample in memory.
+2. **metrics-server**, an ordinary Deployment in `kube-system`, asks every kubelet for those numbers through the kubelet's resource metrics endpoint, by default every **15 seconds** (the `--metric-resolution` flag of metrics-server sets that interval). It keeps only the latest sample in memory.
 3. It registers itself as an aggregated API through the APIService `v1beta1.metrics.k8s.io`, so the API server forwards `metrics.k8s.io` requests to it.
 4. `kubectl top` and the HorizontalPodAutoscaler read that API.
 
@@ -116,6 +116,17 @@ error: Metrics API not available
 ```
 
 means the aggregated API is not answering. Check in order: `k get apiservice v1beta1.metrics.k8s.io` (must be `Available True`), `k -n kube-system get deploy metrics-server`, its Pod and `k -n kube-system logs deploy/metrics-server`. A common cause on lab clusters is the kubelet's serving certificate not being trusted, which is why metrics-server is often started with `--kubelet-insecure-tls` (this lab cluster does so). `error: Metrics not available for pod ...` just means the Pod is too young.
+
+When metrics-server is missing or broken you can still reach the same data by hand. The aggregated API answers raw requests, and every kubelet publishes a summary of its node:
+
+```bash
+k get --raw /apis/metrics.k8s.io/v1beta1/nodes
+k get --raw /apis/metrics.k8s.io/v1beta1/namespaces/shop/pods
+k get --raw /api/v1/nodes/cka-worker/proxy/stats/summary
+k top pod -n shop --sum        # adds a total line for the namespace
+```
+
+The raw Metrics API returns JSON with one entry per container, each with a `usage` block. The kubelet summary also reports file system use, which `top` never shows. For disk questions go onto the node and run `df -h` (and `df -i` for inodes); a Pod's `ephemeral-storage` request and limit are the only per-Pod disk numbers the scheduler knows.
 
 metrics-server is not a monitoring system. It keeps no history, raises no alerts and knows only CPU and memory of nodes and Pods. Real clusters add **Prometheus** (scrapes `/metrics` endpoints, stores time series, evaluates alert rules), often with kube-state-metrics (object state) and node-exporter (host metrics), and Grafana for graphs. For the CKA you only need the idea, plus the fact that the HPA and `kubectl top` depend on metrics-server and nothing else.
 

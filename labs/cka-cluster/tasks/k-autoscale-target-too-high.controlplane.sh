@@ -22,9 +22,9 @@ spec:
         command: ["sh", "-c", "while true; do :; done"]
         resources:
           requests:
-            cpu: 50m
+            cpu: 25m
           limits:
-            cpu: 100m
+            cpu: 50m
 ---
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler

@@ -97,6 +97,8 @@ spec:
 
 A `local` PV (`local.path`) must carry a `nodeAffinity` naming the node that owns the disk, usually on `kubernetes.io/hostname`, so the scheduler puts the Pod where the data is.
 
+**Also on the exam:** the source block differs per backend. An NFS volume names the host and export, `nfs: {server: 10.0.0.5, path: /exports/data}`, and many nodes can mount it, so RWX is possible. A CSI volume names the driver and the driver's own ID, `csi: {driver: ebs.csi.example.com, volumeHandle: vol-0123}`; PVs made by provisioners usually look like this. `iscsi` and `fc` expose block storage. A **generic ephemeral volume** puts a claim template inline in the Pod (`ephemeral.volumeClaimTemplate`): the claim is created with the Pod and deleted with it, which gives a provisioned volume with Pod lifetime.
+
 ### How a claim binds
 
 The control plane matches a PVC to an Available PV when **all** of these hold:
@@ -109,7 +111,7 @@ The control plane matches a PVC to an Available PV when **all** of these hold:
 
 Binding is one-to-one. A claim that finds nothing stays **Pending** and retries as PVs appear. PV phases: **Available** (free), **Bound**, **Released** (its claim was deleted, but the PV still remembers it) and **Failed** (automatic reclamation failed). PVC phases: Pending, Bound, Lost.
 
-To reserve a PV for one claim, put the claim's name and namespace in the PV's `spec.claimRef`; to pick a PV from the claim side use `spec.volumeName`. Most PVC fields cannot be changed after creation: a wrong class or access mode means delete and recreate (only `resources.requests` may grow, and only when the class allows expansion).
+To reserve a PV for one claim, put the claim's name and namespace in the PV's `spec.claimRef`; to pick a PV from the claim side use `spec.volumeName`. Most PVC fields cannot be changed after creation: a wrong class or access mode means delete and recreate (only `resources.requests` may grow, and only when the class allows expansion; `volumeAttributesClassName`, which selects a driver-defined set of volume attributes, can also be changed on a live claim).
 
 ### Access modes and reclaim policies
 
@@ -134,7 +136,7 @@ The data is still on the volume; wipe it first if the next user must not see it.
 
 ### Using a claim and reading problems
 
-Mount a claim like any volume, with `readOnly` on the mount (or on the `persistentVolumeClaim` source) when the app should not write, and `subPath` to give each container its own directory of one volume:
+Mount a claim like any volume, with `readOnly` on the mount (or on the `persistentVolumeClaim` source) when the app should not write, and `subPath` to give each container its own directory of one volume. `subPathExpr` does the same with a name built from environment variables, for example `subPathExpr: $(POD_NAME)` gives every Pod of a Deployment its own folder (the variable must be defined in the container's `env`):
 
 ```yaml
 containers:

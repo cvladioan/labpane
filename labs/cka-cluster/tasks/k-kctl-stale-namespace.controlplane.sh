@@ -1,31 +1,26 @@
 # incidents/c01-kubectl.yaml k-kctl-stale-namespace
-fresh_ns kctl-inc-pay kctl-inc-old
-CF=/root/kctl-ops.kubeconfig
+fresh_ns kctl-inc-bill kctl-inc-legacy
+CF=/root/kctl-finops.kubeconfig
 cp /etc/kubernetes/admin.conf $CF
 CL=$(kubectl --kubeconfig $CF config view -o jsonpath='{.clusters[0].name}')
 US=$(kubectl --kubeconfig $CF config view -o jsonpath='{.users[0].name}')
-kubectl --kubeconfig $CF config set-context ops --cluster=$CL --user=$US --namespace=kctl-inc-old
-kubectl --kubeconfig $CF config use-context ops
-cat > /root/kctl-ledger.yaml <<'EOF'
-apiVersion: apps/v1
-kind: Deployment
+kubectl --kubeconfig $CF config set-context finops --cluster=$CL --user=$US --namespace=kctl-inc-legacy
+kubectl --kubeconfig $CF config use-context finops
+cat > /root/kctl-invoice.yaml <<'EOF'
+apiVersion: batch/v1
+kind: CronJob
 metadata:
-  name: ledger
-  labels:
-    app: ledger
+  name: invoice-run
 spec:
-  replicas: 2
-  selector:
-    matchLabels:
-      app: ledger
-  template:
-    metadata:
-      labels:
-        app: ledger
+  schedule: "15 4 * * *"
+  jobTemplate:
     spec:
-      containers:
-      - name: nginx
-        image: nginx:1.27-alpine
+      template:
+        spec:
+          restartPolicy: OnFailure
+          containers:
+          - name: invoice
+            image: busybox:1.37
+            command: ["echo", "invoice"]
 EOF
-kubectl --kubeconfig $CF apply -f /root/kctl-ledger.yaml
-wait_rollout kctl-inc-old deploy/ledger
+kubectl --kubeconfig $CF apply -f /root/kctl-invoice.yaml

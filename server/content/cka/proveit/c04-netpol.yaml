@@ -35,65 +35,90 @@ items:
     explain: Item one is an AND of two selectors, item two is an independent alternative.
 
   - id: p2
-    type: short
-    level: 3
-    shape: build
-    concept: ns-label
-    read: 'Selecting peers: AND versus OR'
-    prompt: Namespace `metrics` already carries `tier=old`. Set it to `tier=obs` with one command.
-    kind: kubectl
-    answer:
-      - kubectl label ns metrics tier=obs --overwrite
-    explain: Without `--overwrite` kubectl refuses to change a label that already has a value.
-
-  - id: p3
-    type: short
+    type: mcq
     level: 4
-    shape: diagnose
-    concept: ipblock
+    shape: predict
+    concept: named-port
     read: Ports, ranges and ipBlock
     prompt: |
-      The egress policy of Pod `report` has this single rule and the Pod cannot reach the in-cluster Pod `ledger` at 10.244.1.12:
-
-      ```yaml
-      egress:
-      - to:
-        - ipBlock:
-            cidr: 0.0.0.0/0
-            except:
-            - 10.0.0.0/8
-            - 172.16.0.0/12
-            - 192.168.0.0/16
-      ```
-
-      Which of the excluded ranges contains the address of `ledger`? Write the range.
-    kind: text
-    answer:
-      - 10.0.0.0/8
-    explain: 10.244.1.12 lies in 10.0.0.0/8. A private-range exclusion keeps Pods from the Pod network, so add a selector rule for `ledger`.
-
-  - id: p4
-    type: multi
-    level: 4
-    shape: fix
-    concept: dns-egress
-    read: Default deny and DNS
-    prompt: |
-      After a default-deny for egress, names no longer resolve in namespace `lab`. The policy that was meant to allow DNS lists only `podSelector: {matchLabels: {k8s-app: kube-dns}}` and `port: 53` with `protocol: TCP`. Which two changes repair it? (Choose two.)
+      An ingress rule of a policy reads `ports: [{protocol: TCP, port: metrics}]`. It selects two Pods. Pod `m-1` declares the container port `name: metrics, containerPort: 9100`. Pod `m-2` declares `name: metrics, containerPort: 9102`.
+      Which TCP ports does the rule open?
     options:
-      - Add a `namespaceSelector` for `kube-system` in the same item
-      - Add a UDP entry for port 53
-      - Move the rule into an `ingress` section
-      - Replace the `podSelector` with an `ipBlock` for the Service CIDR
-      - Remove `policyTypes` from the default-deny
-    answer: [0, 1]
+      - 9100 on `m-1` and 9102 on `m-2`
+      - Only 9100, taken from the first Pod
+      - Neither, because a policy port must be a number
+      - Both 9100 and 9102 on both Pods
+    answer: 0
     notes:
       - ''
+      - The name is resolved separately for every selected Pod.
+      - A port may be a number or a container port name; only `endPort` needs numbers.
+      - Each Pod opens its own number, not both.
+    explain: A named port is looked up on each selected Pod, so the same name can mean different numbers.
+
+  - id: p3
+    type: mcq
+    level: 4
+    shape: predict
+    concept: match-expressions
+    read: 'Selecting peers: AND versus OR'
+    prompt: |
+      ```yaml
+      ingress:
+      - from:
+        - namespaceSelector:
+            matchExpressions:
+            - key: kubernetes.io/metadata.name
+              operator: NotIn
+              values: [dev, test]
+      ```
+
+      Which Pods can connect?
+    options:
+      - Pods of every namespace except `dev` and `test`
+      - Only Pods of `dev` and `test`
+      - Pods of the policy's own namespace except `dev` and `test`
+      - Nobody, because `NotIn` is not allowed in network policies
+    answer: 0
+    notes:
       - ''
-      - Pods start the lookup, so the rule is an egress rule.
-      - Policies act on Pod addresses after translation, so the Service CIDR does not help.
-      - That would turn the default-deny into an ingress-only policy and leave the cause in place.
-    explain: A bare `podSelector` looks in the policy's own namespace, and resolvers talk UDP first.
+      - '`NotIn` excludes the listed values; it does not select them.'
+      - A `namespaceSelector` is not limited to the policy namespace.
+      - Label selectors accept `In`, `NotIn`, `Exists` and `DoesNotExist` everywhere.
+    explain: The selector matches all namespaces whose name is not in the list, which includes `kube-system`.
+
+  - id: p4
+    type: mcq
+    level: 3
+    shape: predict
+    concept: empty-rules
+    read: Anatomy of a policy
+    prompt: |
+      ```yaml
+      spec:
+        podSelector:
+          matchLabels:
+            app: fetcher
+        policyTypes: [Egress]
+        egress:
+        - ports:
+          - protocol: TCP
+            port: 443
+      ```
+
+      Where may the `fetcher` Pods connect?
+    options:
+      - To any destination, but only on TCP 443
+      - Nowhere, because no `to` is given
+      - Only to Pods of the same namespace on 443
+      - To any destination on any port
+    answer: 0
+    notes:
+      - ''
+      - A rule without `to` matches every destination; it does not match none.
+      - Without a peer there is no namespace restriction.
+      - The port list still limits the rule to 443.
+    explain: A rule without `to` allows all destinations on the listed ports, so only the port restricts it.
 
   - id: p5
     type: order
@@ -146,46 +171,45 @@ items:
     explain: Each rule keeps its own sources and ports, and the two policies are unioned.
 
   - id: p8
-    type: short
+    type: mcq
     level: 3
-    shape: build
-    concept: probe
-    read: Testing and inspecting
+    shape: predict
+    concept: and-or
+    read: 'Selecting peers: AND versus OR'
     prompt: |
-      From Pod `client` in namespace `ops`, test with busybox netcat (zero-I/O mode, 2 second timeout) whether Service `queue` accepts connections on TCP port 9000. One command.
-    kind: kubectl
-    answer:
-      - kubectl exec client -n ops -- nc -z -w 2 queue 9000
-    explain: '`nc -z -w 2` connects and exits, with a non-zero status when the packets are dropped.'
+      ```yaml
+      ingress:
+      - from:
+        - namespaceSelector: {}
+      ```
+
+      This is the only rule of a policy that selects the Pods `app=vault` in namespace `core`. Which sources may connect?
+    options:
+      - Every Pod in every namespace of the cluster
+      - Only Pods in namespace `core`
+      - Nobody, because the selector is empty
+      - Every address, including sources outside the Pod network
+    answer: 0
+    notes:
+      - ''
+      - 'A bare `podSelector: {}` would give that; a `namespaceSelector` reaches other namespaces too.'
+      - An empty selector matches everything, it does not match nothing.
+      - Only an `ipBlock` or a rule with no `from` can admit addresses outside the Pod network.
+    explain: An empty `namespaceSelector` matches all namespaces, so all Pods of the cluster are allowed in.
 
   - id: p9
     type: free
     level: 4
     shape: explain
-    concept: policy-types
+    concept: additive
     read: Isolation and additive rules
     prompt: |
-      Ana adds this policy to protect what her batch Pods can reach:
-
-      ```yaml
-      spec:
-        podSelector:
-          matchLabels:
-            app: batch
-        egress:
-        - to:
-          - podSelector:
-              matchLabels:
-                app: store
-      ```
-
-      Afterwards the monitoring system can no longer scrape the `batch` Pods. Explain why and how to fix it.
+      The security lead asks you to "add a NetworkPolicy that blocks the address 10.1.2.3 for all Pods in namespace `apps`". Explain why that cannot be written as a deny rule and how you would reach the goal anyway.
     points:
-      - Without policyTypes, Ingress is always inferred and Egress is added because of the egress section
-      - So the Pods are isolated for ingress too, with no ingress rule, and all incoming traffic is dropped
-      - Fix by writing policyTypes [Egress] explicitly, or add an ingress allow for the monitoring source
-      - Egress also needs a DNS rule if names are used
-    explain: The inferred policyTypes include Ingress, so a policy that "only does egress" silently isolates ingress as well.
+      - NetworkPolicy has only allow rules and no deny rule; policies add up
+      - Selecting the Pods for egress isolates them, and only the listed destinations then remain allowed
+      - To block one address, allow a wide range with `ipBlock` and put 10.1.2.3/32 in `except`
+      - Any other policy that allows the address still wins, so check all policies that select the Pods
 
   - id: p10
     type: mcq

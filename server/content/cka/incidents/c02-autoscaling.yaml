@@ -35,9 +35,9 @@ incidents:
                 command: ["sh", "-c", "while true; do :; done"]
                 resources:
                   requests:
-                    cpu: 50m
+                    cpu: 25m
                   limits:
-                    cpu: 100m
+                    cpu: 50m
         ---
         apiVersion: autoscaling/v2
         kind: HorizontalPodAutoscaler
@@ -98,7 +98,7 @@ incidents:
     ticket: |
       The `crunch` Deployment in namespace `as-crunch` processes the nightly batch queue and is far behind: its Pods are saturated and the queue keeps
       growing. The team says the HPA is "working, it just never adds anything". Get at least 5 Pods of `crunch` running and Ready by letting
-      autoscaling do its job. Keep the HPA, its CPU target and the Deployment as they are.
+      autoscaling do its job. Keep the HPA object (do not delete or recreate it) and its CPU target, and do not touch the Deployment.
     setup:
       controlplane: |
         fresh_ns as-crunch
@@ -124,9 +124,9 @@ incidents:
                 command: ["sh", "-c", "while true; do :; done"]
                 resources:
                   requests:
-                    cpu: 50m
+                    cpu: 25m
                   limits:
-                    cpu: 100m
+                    cpu: 50m
         ---
         apiVersion: autoscaling/v2
         kind: HorizontalPodAutoscaler
@@ -163,7 +163,7 @@ incidents:
     hints:
       - '`kubectl get hpa -n as-crunch` shows usage far above the target but only 2 replicas.'
       - '`kubectl describe hpa crunch` has a `ScalingLimited` condition. Read its reason.'
-      - The HPA is not allowed to go above its `maxReplicas`. Raise it.
+      - Compare the HPA's `minReplicas` and `maxReplicas` with the replica count it is stuck on.
     cause: The HPA has `minReplicas` and `maxReplicas` both 2, so although usage is about 200% against a 50% target, the computed count is clamped to 2 and the Deployment can never grow.
     find: |
       kubectl -n as-crunch describe hpa crunch shows `ScalingLimited True TooManyReplicas` and Max replicas 2 beside a measured `200%/50%`.
@@ -210,9 +210,9 @@ incidents:
                     cpu: 100m
         YAML
         wait_rollout as-cart deploy/cart
-        k -n as-cart autoscale deployment cart --min=3 --max=8 --cpu=60%
+        k -n as-cart autoscale deployment cart --min=3 --max=8 --cpu-percent=60
         k -n as-cart annotate hpa cart ticket=t-3315
-        k -n as-cart autoscale deployment cart --name=cart-demo --min=2 --max=4 --cpu=30%
+        k -n as-cart autoscale deployment cart --name=cart-demo --min=2 --max=4 --cpu-percent=30
     checks:
       - node: controlplane
         command: kubectl -n as-cart get hpa -o name
@@ -275,9 +275,9 @@ incidents:
                 command: ["sh", "-c", "while true; do :; done"]
                 resources:
                   requests:
-                    cpu: 50m
+                    cpu: 25m
                   limits:
-                    cpu: 100m
+                    cpu: 50m
         ---
         apiVersion: autoscaling/v2
         kind: HorizontalPodAutoscaler
@@ -334,36 +334,27 @@ incidents:
         - kubectl -n as-feed patch hpa feed --type merge -p '{"spec":{"behavior":{"scaleUp":{"selectPolicy":"Max"}}}}'
         - wait_for 240 bash -c 'n=$(kubectl -n as-feed get deploy feed -o jsonpath={.status.readyReplicas}); [ "${n:-0}" -ge 4 ]'
 
-  - id: k-autoscale-quota-ceiling
-    title: Trade service wants six Pods and gets three
+  - id: k-autoscale-pending-antiaffinity
+    title: Trade service wants four Pods and keeps one
     level: hard
     minutes: 25
     lab: cka-cluster
     start: controlplane
     ticket: |
-      In namespace `as-trade`, the `trade` Deployment is overloaded. Its HPA says it needs the maximum number of Pods, the cluster has plenty of free CPU,
-      and nobody touched the HPA. Yet the Deployment never gets beyond 3 Pods and the new Pods never even show up as Pending. Get `trade` to
-      its HPA maximum of 6 Ready Pods. Do not lower the HPA maximum and do not remove the HPA.
+      In namespace `as-trade`, the `trade` Deployment is overloaded and its HPA keeps asking for more Pods, but only one Pod ever runs.
+      Nothing is wrong with the metrics and nobody touched the HPA. Get `trade` to at least 4 Ready Pods. Keep the HPA and its bounds,
+      and do not delete the Deployment.
     setup:
       controlplane: |
         fresh_ns as-trade
         k apply -f - <<'YAML'
-        apiVersion: v1
-        kind: ResourceQuota
-        metadata:
-          name: trade-pods
-          namespace: as-trade
-        spec:
-          hard:
-            pods: "3"
-        ---
         apiVersion: apps/v1
         kind: Deployment
         metadata:
           name: trade
           namespace: as-trade
         spec:
-          replicas: 2
+          replicas: 1
           selector:
             matchLabels:
               app: trade
@@ -372,15 +363,22 @@ incidents:
               labels:
                 app: trade
             spec:
+              affinity:
+                podAntiAffinity:
+                  requiredDuringSchedulingIgnoredDuringExecution:
+                  - labelSelector:
+                      matchLabels:
+                        app: trade
+                    topologyKey: kubernetes.io/hostname
               containers:
               - name: spin
                 image: busybox:1.37
                 command: ["sh", "-c", "while true; do :; done"]
                 resources:
                   requests:
-                    cpu: 50m
+                    cpu: 25m
                   limits:
-                    cpu: 100m
+                    cpu: 50m
         ---
         apiVersion: autoscaling/v2
         kind: HorizontalPodAutoscaler
@@ -394,7 +392,7 @@ incidents:
             apiVersion: apps/v1
             kind: Deployment
             name: trade
-          minReplicas: 2
+          minReplicas: 1
           maxReplicas: 6
           metrics:
           - type: Resource
@@ -408,22 +406,22 @@ incidents:
     checks:
       - node: controlplane
         command: kubectl -n as-trade get deploy trade -o jsonpath={.status.readyReplicas}
-        expect: '^6$'
-        label: trade has 6 Ready Pods
+        expect: '^([4-9]|1[0-9])$'
+        label: trade has at least 4 Ready Pods
       - node: controlplane
         command: kubectl -n as-trade get hpa trade -o jsonpath='{.metadata.annotations.ticket} {.spec.minReplicas} {.spec.maxReplicas}'
-        expect: '^t-3519 2 6$'
-        label: the original HPA is kept with bounds 2 to 6
+        expect: '^t-3519 1 6$'
+        label: the original HPA is kept with bounds 1 to 6
     hints:
-      - '`kubectl describe rs -n as-trade` has events from the ReplicaSet controller. Look for `FailedCreate`.'
-      - The error says a quota is exceeded. List the quota objects of the namespace.
-      - Raise the `pods` limit of the ResourceQuota above 6 (or remove the quota if policy allows), then wait for the HPA.
-    cause: A ResourceQuota `trade-pods` caps the namespace at 3 Pods. The HPA scales the Deployment to 6, but the ReplicaSet controller's Pod creations are refused by quota admission, so no Pods are created (not even Pending ones).
+      - '`kubectl get pods -n as-trade` shows Pods that never leave Pending. Describe one of them.'
+      - The scheduling event says the Pod does not match its own anti-affinity rules. Only one node accepts normal Pods.
+      - Look at `affinity` in the Pod template. A rule that is required, with a node-level topology key, allows one Pod per node.
+    cause: The Pod template has a required Pod anti-affinity on `kubernetes.io/hostname` against its own label. The cluster has one schedulable worker, so only one Pod can ever be placed and all extra Pods the HPA asks for stay Pending.
     find: |
-      kubectl -n as-trade get hpa trade shows 3 current against a larger desired count. kubectl -n as-trade describe rs shows
-      `FailedCreate ... exceeded quota: trade-pods, requested: pods=1, used: pods=3, limited: pods=3`. kubectl -n as-trade get resourcequota
-      confirms it. Raise the limit with kubectl -n as-trade patch resourcequota trade-pods -p '{"spec":{"hard":{"pods":"10"}}}'.
+      kubectl -n as-trade get hpa trade shows desired Pods above current. kubectl -n as-trade get pods shows Pending Pods and describe shows
+      `FailedScheduling ... didn't match pod anti-affinity rules`. kubectl -n as-trade get deploy trade -o yaml shows the required anti-affinity.
+      Remove it, or relax it to a preferred rule, for example kubectl -n as-trade patch deploy trade --type json -p '[{"op":"remove","path":"/spec/template/spec/affinity"}]'.
     solution:
       controlplane:
-        - kubectl -n as-trade patch resourcequota trade-pods -p '{"spec":{"hard":{"pods":"10"}}}'
-        - wait_for 300 bash -c 'n=$(kubectl -n as-trade get deploy trade -o jsonpath={.status.readyReplicas}); [ "${n:-0}" -ge 6 ]'
+        - kubectl -n as-trade patch deploy trade --type json -p '[{"op":"remove","path":"/spec/template/spec/affinity"}]'
+        - wait_for 300 bash -c 'n=$(kubectl -n as-trade get deploy trade -o jsonpath={.status.readyReplicas}); [ "${n:-0}" -ge 4 ]'

@@ -24,5 +24,5 @@ spec:
             cpu: 100m
 YAML
 wait_rollout hpa-floor deploy/ledger
-k -n hpa-floor autoscale deployment ledger --min=2 --max=10 --cpu=80%
+k -n hpa-floor autoscale deployment ledger --min=2 --max=10 --cpu-percent=80
 k -n hpa-floor annotate hpa ledger ticket=floor-5

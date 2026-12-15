@@ -447,11 +447,13 @@ items:
     shape: recall
     concept: debug-endpoints
     read: Debugging DNS from inside a Pod
-    prompt: Show the Endpoints object of the Service `kube-dns` in namespace `kube-system`, to see whether any CoreDNS Pod is ready.
+    prompt: List the EndpointSlices of the Service `kube-dns` in namespace `kube-system` with one command (use the `kubernetes.io/service-name` label), to see whether CoreDNS Pods back it.
     kind: kubectl
     answer:
+      - kubectl get endpointslices -n kube-system -l kubernetes.io/service-name=kube-dns
+      - kubectl get endpointslices -n kube-system --selector=kubernetes.io/service-name=kube-dns
       - kubectl get endpoints kube-dns -n kube-system
-    explain: Ready Pod IPs with port 53 appear there; `<none>` means no ready CoreDNS Pod, and every lookup times out.
+    explain: EndpointSlices replace the Endpoints API (`get endpoints` still works but prints a deprecation warning). No slice or no ready endpoint means no ready CoreDNS Pod, and every lookup times out.
 
   - id: b16
     type: match
@@ -1242,9 +1244,9 @@ items:
     prompt: |
       Every Pod in the cluster hangs on DNS lookups. You find:
       ```
-      $ kubectl -n kube-system get endpoints kube-dns
-      NAME       ENDPOINTS   AGE
-      kube-dns   <none>      41d
+      $ kubectl -n kube-system get endpointslices -l kubernetes.io/service-name=kube-dns \
+          -o jsonpath='{.items[*].endpoints[*].conditions.ready}'
+      false false
       $ kubectl -n kube-system get pods -l k8s-app=kube-dns
       NAME                       READY   STATUS    RESTARTS   AGE
       coredns-76f75df574-4hk2n   0/1     Running   0          3m
@@ -1252,7 +1254,7 @@ items:
       ```
       What does this tell you?
     options:
-      - The Pods run but are not ready, so the Service has no backends
+      - The Pods run but are not ready, so no ready backends
       - The Service selector matches the wrong namespace
       - CoreDNS was never installed
       - The Pods need hostNetwork
@@ -1428,6 +1430,8 @@ items:
     answer:
       - kubectl run dnstest --image=busybox:1.37 --restart=Never --rm -it -n net -- nslookup kubernetes.default.svc.cluster.local
       - kubectl run dnstest --image=busybox:1.37 --restart=Never --rm -i --tty -n net -- nslookup kubernetes.default.svc.cluster.local
+      - kubectl run dnstest --image=busybox:1.37 --restart=Never --rm -i -t -n net -- nslookup kubernetes.default.svc.cluster.local
+      - kubectl run dnstest --image=busybox:1.37 --restart=Never --rm --stdin --tty -n net -- nslookup kubernetes.default.svc.cluster.local
     explain: '`--rm -it` attaches, prints the output and removes the Pod afterwards; `--restart=Never` makes it a plain Pod.'
 
   - id: d16

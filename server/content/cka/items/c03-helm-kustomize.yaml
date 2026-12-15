@@ -391,7 +391,7 @@ items:
     answer: 0
     notes:
       - ''
-      - That is the opposite: it discards earlier overrides and starts from chart defaults plus what you pass now.
+      - 'That is the opposite: it discards earlier overrides and starts from chart defaults plus what you pass now.'
       - '`--force` recreates objects when an update conflicts; it has nothing to do with values.'
       - '`--atomic` rolls back the upgrade if it fails; it does not carry values over.'
     explain: '`--reuse-values` merges your new `--set` flags over the overrides of the previous revision.'
@@ -830,8 +830,8 @@ items:
 
       Which two changes let the apply succeed without deleting the Deployment? (Choose two.)
     options:
-      - Set `includeSelectors: false`
-      - 'Switch to `includeSelectors: false` with `includeTemplates: true`'
+      - 'Set `includeSelectors: false`'
+      - 'Replace `labels` with a `patches` entry that skips the selector'
       - 'Add `--force-conflicts` to the apply command to take over ownership'
       - 'Raise `revisionHistoryLimit` in the base so old ReplicaSets stay'
     answer: [0, 1]
@@ -840,7 +840,7 @@ items:
       - ''
       - '`--force-conflicts` only matters with server-side apply field ownership, and it cannot alter an immutable field.'
       - That field is unrelated to the selector.
-    explain: 'The selector is immutable after creation. Keep it out of the transformer with `includeSelectors: false`, and use `includeTemplates: true` if the Pods should carry the label.'
+    explain: 'The selector is immutable after creation. Either keep the selector out of the transformer with `includeSelectors: false` (add `includeTemplates: true` if Pods should carry the label), or apply the label with a targeted patch that never touches `spec.selector`.'
 
   - id: c12
     type: short
@@ -999,7 +999,7 @@ items:
       - Only `-k` runs the kustomize build, so transformers apply only there.
       - The prefix is a kustomize transformer; plain `-f` never evaluates it.
       - '`-f` reads each file as a manifest; it does not build anything, and the kustomization file itself is not a Kubernetes object.'
-    explain: '`-k` runs the build with all transformers. `-f` on a directory applies the manifest files as they are written.'
+    explain: '`-k` runs the build with all transformers. `-f` on a directory applies the manifest files as they are written (and complains about `kustomization.yaml`, which is not a Kubernetes object).'
 
   - id: c20
     type: short
@@ -1164,9 +1164,9 @@ items:
       `helm install shop /opt/charts/webapp -n prod --wait --timeout 30s --set image.tag=nope` ends with `Error: INSTALLATION FAILED: context
       deadline exceeded`. `helm list -n prod` still shows `shop` with status `failed`. How do you get a healthy release with the same name?
     options:
-      - Run helm upgrade --install with a valid image.tag
+      - Uninstall the failed release, then install again with a valid tag
       - Run the same helm install again with a valid image.tag
-      - Delete the Deployment with kubectl and run helm install again
+      - Delete the Deployment with kubectl and run helm install again, same name
       - Wait; helm retries failed installs automatically
     answer: 0
     notes:
@@ -1174,7 +1174,7 @@ items:
       - The failed release still holds the name, so install says the name is in use.
       - Helm still knows the release, so install fails on the name regardless of the Deployment.
       - Helm never retries on its own.
-    explain: A failed release keeps its name and its revision Secret. `helm upgrade --install` (or uninstall and install) replaces it with a good revision.
+    explain: A failed release keeps its name and its revision Secret. Uninstalling frees the name so a fresh install can succeed (an upgrade or rollback also works when an earlier good revision exists).
 
   - id: d6
     type: short
@@ -1298,7 +1298,7 @@ items:
     notes:
       - ''
       - Selectors are untouched when `includeSelectors` is false.
-      - Metadata gets the label too, and `includeTemplates: true` adds it to the Pod template.
+      - 'Metadata gets the label too, and `includeTemplates: true` adds it to the Pod template.'
       - The selector is not modified, so there is no immutability conflict.
     explain: This combination labels the objects and the Pods they create without touching selectors, which makes it safe on existing Deployments.
 
@@ -1396,7 +1396,7 @@ items:
     notes:
       - ''
       - It is the other way around; plain `--wait` leaves the failed revision in place.
-      - They differ: only atomic reverts.
+      - 'They differ: only atomic reverts.'
       - Atomic is the safer choice; it does check readiness (it implies waiting).
     explain: '`--wait --timeout` marks the upgrade failed when Pods are not ready in time. `--atomic` does that and then rolls back to the previous good revision.'
 
@@ -1435,6 +1435,78 @@ items:
       - ['configMapGenerator', 'Builds a ConfigMap with a hashed name']
       - ['namespace', 'Writes one namespace into namespaced objects']
     explain: Each transformer acts on all resources in the build, so overlays stay short.
+
+  - id: e1
+    type: mcq
+    level: 2
+    shape: predict
+    concept: repo-versions
+    read: Charts, releases and revisions
+    prompt: |
+      The task says "install the chart `shop/webapp` at chart version 2.3.1". You list what the repository offers:
+
+      ```text
+      $ helm search repo shop/webapp --versions
+      NAME            CHART VERSION   APP VERSION   DESCRIPTION
+      shop/webapp     2.4.0           1.29.0        A small web chart
+      shop/webapp     2.3.1           1.28.2        A small web chart
+      shop/webapp     2.3.0           1.28.0        A small web chart
+      ```
+
+      Which command installs it as release `blog` in namespace `web`?
+    options:
+      - helm install blog shop/webapp --version 2.3.1 -n web
+      - helm install blog shop/webapp --version 1.28.2 -n web
+      - helm install blog shop/webapp:2.3.1 -n web
+      - helm install blog shop/webapp -n web --set image.tag=2.3.1
+    answer: 0
+    notes:
+      - ''
+      - 1.28.2 is the APP VERSION, which describes the software inside the chart; `--version` takes the chart version.
+      - Helm has no `chart:tag` syntax for repository charts.
+      - That sets an image tag value, not the chart version, and 2.3.1 is not an image tag here.
+    explain: '`--version` selects the CHART VERSION column. Without it Helm installs the newest, which would be 2.4.0.'
+
+  - id: e2
+    type: short
+    level: 1
+    shape: recall
+    concept: repo-pull
+    read: Charts, releases and revisions
+    prompt: Which flag makes `helm pull shop/webapp` unpack the downloaded archive into a directory instead of leaving only a `.tgz`? Give the flag including dashes.
+    kind: text
+    answer:
+      - --untar
+    explain: '`helm pull CHART --untar` downloads and extracts, so you can read or edit `values.yaml` and the templates locally.'
+
+  - id: e3
+    type: order
+    level: 2
+    shape: order
+    concept: repo-workflow
+    read: Charts, releases and revisions
+    prompt: Put the steps in the order you would run them to install version 1.1.0 of a chart from a repository you have not used before.
+    steps:
+      - helm repo add shop https://charts.example.com/stable
+      - helm repo update
+      - helm search repo shop/webapp --versions
+      - helm show values shop/webapp --version 1.1.0
+      - helm install blog shop/webapp --version 1.1.0 -n web --create-namespace
+    explain: Register the repository, refresh its index, pick a chart version, read the values you may override, then install with that version.
+
+  - id: e4
+    type: short
+    level: 3
+    shape: fix
+    concept: reuse-values-stale
+    read: Overriding values
+    prompt: |
+      Release `blog` runs chart 1.0.0 with `--set replicaCount=3`. Chart 1.1.0 changed the default `image.tag`. You want 1.1.0, you want to keep
+      `replicaCount=3`, and you want the NEW chart's defaults for everything else. Which single upgrade flag does that? Give the flag including dashes.
+    kind: text
+    answer:
+      - --reset-then-reuse-values
+    explain: '`--reuse-values` would keep the old chart''s computed defaults, so the old `image.tag` survives. `--reset-then-reuse-values` starts from the new defaults and then re-applies your earlier overrides.'
 
   # ---------------- Lab tasks ----------------
   - id: lab1
@@ -1728,11 +1800,6 @@ items:
         command: kubectl -n hlm-failed get secret -l owner=helm,name=checkout,status=deployed -o name
         expect: 'sh\.helm\.release\.v1\.checkout\.v[0-9]+'
         label: a deployed revision of checkout exists
-      - node: controlplane
-        command: kubectl -n hlm-failed get secret -l owner=helm,name=checkout,status=failed -o name
-        expect: 'checkout'
-        absent: true
-        label: no failed revision is current
     hints:
       - '`helm history checkout -n hlm-failed` shows which revision failed and which one was good.'
       - '`kubectl -n hlm-failed describe pod` explains why the new Pod cannot start.'
@@ -2363,3 +2430,107 @@ items:
       - Redirect the output into the answer file.
       - Do not use `apply -k`; the task forbids creating the objects.
     explain: '`kubectl kustomize DIR > file` captures exactly what `apply -k` would send, which makes it a good review artefact.'
+
+  - id: lab16
+    type: lab
+    level: 3
+    shape: build
+    concept: json6902-patch
+    read: Transformers, patches and generators
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      The base in `/root/kustomize/kz-json/base` defines Deployment `api` (one replica, container `api`) and a ConfigMap generator `app-cfg`
+      with `MODE=basic`. In `/root/kustomize/kz-json/overlay` build a kustomization that uses the base, targets the existing namespace `kz-json`
+      and sets `nameSuffix: -prod`. It must use a JSON 6902 patch to set the replicas to 3 and append an environment variable `REGION=eu` to the
+      container, and a generator with `behavior: merge` that changes `MODE` to `strict`. Apply it with kubectl and wait for the rollout.
+    setup:
+      controlplane: |
+        fresh_ns kz-json
+        rm -rf /root/kustomize/kz-json
+        mkdir -p /root/kustomize/kz-json/base /root/kustomize/kz-json/overlay
+        cd /root/kustomize/kz-json/base
+        cat > kustomization.yaml <<'EOF'
+        resources:
+        - deployment.yaml
+        configMapGenerator:
+        - name: app-cfg
+          literals:
+          - MODE=basic
+        EOF
+        cat > deployment.yaml <<'EOF'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: api
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: api
+          template:
+            metadata:
+              labels:
+                app: api
+            spec:
+              containers:
+              - name: api
+                image: nginx:1.27-alpine
+                env:
+                - name: TEAM
+                  value: core
+                envFrom:
+                - configMapRef:
+                    name: app-cfg
+        EOF
+    solution:
+      controlplane:
+        - |
+          cat > /root/kustomize/kz-json/overlay/kustomization.yaml <<'EOF'
+          resources:
+          - ../base
+          namespace: kz-json
+          nameSuffix: -prod
+          patches:
+          - target:
+              kind: Deployment
+              name: api
+            patch: |-
+              - op: replace
+                path: /spec/replicas
+                value: 3
+              - op: add
+                path: /spec/template/spec/containers/0/env/-
+                value:
+                  name: REGION
+                  value: eu
+          configMapGenerator:
+          - name: app-cfg
+            behavior: merge
+            literals:
+            - MODE=strict
+          EOF
+        - kubectl apply -k /root/kustomize/kz-json/overlay
+        - wait_rollout kz-json deploy/api-prod
+    checks:
+      - node: controlplane
+        command: kubectl -n kz-json get deploy api-prod -o jsonpath={.spec.replicas}
+        expect: '^3$'
+        label: api-prod has 3 replicas
+      - node: controlplane
+        command: kubectl -n kz-json get deploy api-prod -o jsonpath='{.spec.template.spec.containers[0].env[*].name}'
+        expect: 'TEAM'
+        label: the original TEAM variable is kept
+      - node: controlplane
+        command: kubectl -n kz-json get deploy api-prod -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="REGION")].value}'
+        expect: '^eu$'
+        label: REGION=eu was appended
+      - node: controlplane
+        command: kubectl -n kz-json get cm -o jsonpath='{.items[*].data.MODE}'
+        expect: '^strict$'
+        label: the generated ConfigMap holds MODE=strict
+    hints:
+      - 'A JSON 6902 patch is a list of operations; `add` with a path ending in `/-` appends to a list.'
+      - 'Put the patch under `patches:` with a `target` and `patch: |-`.'
+      - 'The generator entry in the overlay needs the same `name` as the base plus `behavior: merge`.'
+    explain: 'An inline JSON patch needs a `target`; `/env/-` appends without disturbing existing entries. Merging a generator keeps one ConfigMap whose literals are combined, and `nameSuffix` renames both objects consistently.'

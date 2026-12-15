@@ -66,5 +66,5 @@ client() {
 app ing-inc5 site
 client ing-inc5
 k -n ing-inc5-certs create secret tls site-tls --cert=/opt/ingress-lab/tls.crt --key=/opt/ingress-lab/tls.key
-k -n ing-inc5 create ingress site --class=traefik --rule="site.example.com/*=site:8081,tls=site-tls"
+k -n ing-inc5 create ingress site --class=traefik --rule="site.example.com/*=site:80,tls=site-tls"
 k -n ing-inc5 annotate ingress site ticket=t-5150

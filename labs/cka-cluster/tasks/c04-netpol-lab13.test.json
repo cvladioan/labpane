@@ -1,0 +1,45 @@
+{
+ "id": "c04-netpol-lab13",
+ "source": "items/c04-netpol.yaml lab13",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-duplex exec client -- wget -qO- -T 2 http://app",
+   "expect": "Welcome to nginx",
+   "label": "client reaches app"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-duplex exec stranger -- wget -qO- -T 2 http://app",
+   "expect": "Welcome to nginx",
+   "absent": true,
+   "label": "stranger cannot reach app"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-duplex exec app -- wget -qO- -T 2 http://db",
+   "expect": "Welcome to nginx",
+   "label": "app reaches db by name"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-duplex exec app -- wget -qO- -T 2 http://other",
+   "expect": "Welcome to nginx",
+   "absent": true,
+   "label": "app cannot reach other"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-duplex get netpol app-duplex -o jsonpath={.spec.policyTypes}",
+   "expect": "Ingress.*Egress|Egress.*Ingress",
+   "label": "the policy isolates both directions"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k apply -f - <<'EOF2'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: app-duplex\n  namespace: np-duplex\nspec:\n  podSelector:\n    matchLabels:\n      app: app\n  policyTypes: [Ingress, Egress]\n  ingress:\n  - from:\n    - podSelector:\n        matchLabels:\n          role: client\n    ports:\n    - protocol: TCP\n      port: 80\n  egress:\n  - to:\n    - namespaceSelector:\n        matchLabels:\n          kubernetes.io/metadata.name: kube-system\n      podSelector:\n        matchLabels:\n          k8s-app: kube-dns\n    ports:\n    - protocol: UDP\n      port: 53\n    - protocol: TCP\n      port: 53\n  - to:\n    - podSelector:\n        matchLabels:\n          app: db\n    ports:\n    - protocol: TCP\n      port: 80\nEOF2\n",
+   "wait_for 30 kubectl -n np-duplex exec client -- wget -qO- -T 2 http://app",
+   "wait_for 30 kubectl -n np-duplex exec app -- wget -qO- -T 2 http://db"
+  ]
+ }
+}

@@ -4,19 +4,26 @@ items:
     type: short
     level: 3
     shape: diagnose
-    concept: br-netfilter
+    concept: sysctl-order
     read: Kernel modules and sysctls
     prompt: |
-      After a reboot, `sysctl --system` prints the first line below for a node where it worked before the reboot. Which exact command do you add to the boot configuration so it never recurs? Give the name of the directory that must hold the file.
+      A node was prepared with `/etc/sysctl.d/10-k8s.conf` (`net.ipv4.ip_forward = 1`). After a security team change, `sysctl --system` leaves forwarding off and kubeadm preflight fails again:
 
       ```
-      sysctl: cannot stat /proc/sys/net/bridge/bridge-nf-call-ip6tables: No such file or directory
+      $ ls /etc/sysctl.d/
+      10-k8s.conf  50-default.conf  99-hardening.conf
+      $ grep -r ip_forward /etc/sysctl.d/
+      /etc/sysctl.d/10-k8s.conf:net.ipv4.ip_forward = 1
+      /etc/sysctl.d/99-hardening.conf:net.ipv4.ip_forward = 0
       ```
+
+      Which file wins and sets the final value? Write its file name.
     kind: text
     answer:
-      - /etc/modules-load.d
-      - /etc/modules-load.d/
-    explain: The module `br_netfilter` was loaded by hand last time. A file in `/etc/modules-load.d/` loads it before the sysctls are applied.
+      - 99-hardening.conf
+      - /etc/sysctl.d/99-hardening.conf
+    explain: Files are applied in file-name order and the last one to set a key wins. Remove the line from the hardening file, or name the Kubernetes file so that it sorts after it.
+
 
   - id: p2
     type: mcq
@@ -48,24 +55,34 @@ items:
     explain: '`failSwapOn: false` lets the kubelet start, and `NoSwap` keeps Pods from using the swap.'
 
   - id: p3
-    type: short
+    type: mcq
     level: 3
-    shape: fix
-    concept: systemd-cgroup
-    read: Installing and configuring containerd
+    shape: diagnose
+    concept: cri-dockerd-units
+    read: 'Runtimes: containerd and cri-dockerd'
     prompt: |
-      A teammate regenerated containerd's configuration from the default and restarted it. Pods now fail with cgroup path errors although nothing else changed. This is what you find; write the replacement for the line that is wrong.
+      On a freshly prepared Docker Engine node, an engineer worries that cri-dockerd is broken and wants to reinstall it:
 
       ```
-      $ grep cgroupDriver /var/lib/kubelet/config.yaml
-      cgroupDriver: systemd
-      $ grep -n SystemdCgroup /etc/containerd/config.toml
-      98:            SystemdCgroup = false
+      $ systemctl is-active cri-docker.socket cri-docker.service
+      active
+      inactive
+      $ docker ps
+      CONTAINER ID   IMAGE   COMMAND   CREATED   STATUS   PORTS   NAMES
       ```
-    kind: text
-    answer:
-      - SystemdCgroup = true
-    explain: The generated default is `false`. Regenerating the file undid the earlier change, so set it again and restart containerd.
+      Nothing has called the CRI socket yet. What is the correct reading?
+    options:
+      - 'Normal: the socket listens and starts the service on the first connection'
+      - 'Broken: the service must always be active, so reinstall the package'
+      - 'Broken: Docker Engine must be stopped before the socket can work'
+      - 'Normal only because `docker ps` returned no containers'
+    answer: 0
+    notes:
+      - ''
+      - Socket activation means the service legitimately sleeps until a client connects.
+      - Docker Engine and cri-dockerd are designed to run side by side.
+      - The empty list is unrelated to the unit states.
+    explain: The socket unit holds the listening socket and launches the service on demand, so an inactive service next to an active socket is healthy.
 
   - id: p4
     type: order
@@ -83,28 +100,34 @@ items:
     explain: The runtime needs its parts and its final configuration before it starts, then you confirm both the service and the CRI endpoint.
 
   - id: p5
-    type: short
+    type: mcq
     level: 4
     shape: diagnose
-    concept: crictl-endpoint
-    read: crictl and the runtime endpoint
+    concept: swap-unit
+    read: Swap, node identity and the cgroup driver
     prompt: |
-      On a node that ran cri-dockerd before it was rebuilt with containerd, this fails while the kubelet runs fine:
+      A node keeps failing kubelet startup with a swap error after every reboot, although the admin ran `swapoff -a` and commented every line in `/etc/fstab`:
 
       ```
-      $ crictl pods
-      E0508 17:40:02.553 "Connect" err="... dial unix /var/run/cri-dockerd.sock: connect: no such file or directory"
-      $ systemctl is-active containerd kubelet
-      active
-      active
+      $ swapon --show
+      NAME      TYPE      SIZE USED PRIO
+      /dev/sda3 partition 2G   0B   -2
+      $ grep -c swap /etc/fstab
+      0
       ```
-
-      Which value should the two endpoint lines of `/etc/crictl.yaml` have?
-    kind: text
-    answer:
-      - unix:///run/containerd/containerd.sock
-      - unix:///var/run/containerd/containerd.sock
-    explain: The leftover file still points at the old runtime's socket. Only crictl is affected, not the kubelet.
+      What should the admin check next?
+    options:
+      - List swap units with systemctl and mask the one you find
+      - Add `swapoff -a` to the kubelet configuration file
+      - Set vm.swappiness to 100 in /etc/sysctl.d
+      - Run `modprobe -r overlay` and reboot
+    answer: 0
+    notes:
+      - ''
+      - '`swapoff -a` is a command, not a kubelet setting.'
+      - Swappiness tunes how eagerly swap is used; it does not turn it off.
+      - The overlay module is for the runtime and has nothing to do with swap.
+    explain: Systemd can activate swap from a generated unit even without an fstab line. List the swap units and mask the one that returns.
 
   - id: p6
     type: multi
@@ -131,18 +154,25 @@ items:
     type: short
     level: 4
     shape: fix
-    concept: apt-install
+    concept: apt-hold
     read: Packages and the apt repository
     prompt: |
-      This source line exists but `apt-get update` says the repository has no Release file for the 1.37 packages. What exact text is wrong, and what should it be? Write the corrected version label of the path segment after `stable:/`.
+      A planned upgrade needs the newer kubeadm from the already configured repository, but apt refuses to move it:
 
       ```
-      deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v1.36/deb/ /
+      $ sudo apt-get install -y kubeadm=1.37.4-1.1
+      The following packages were kept back / held: kubeadm
+      E: Held packages were changed and -y was used without --allow-change-held-packages.
+      $ apt-mark showhold
+      kubeadm
+      kubectl
+      kubelet
       ```
+      Which one command (without sudo) releases the hold on kubeadm only?
     kind: text
     answer:
-      - v1.37
-    explain: Each minor version has its own repository path. To get 1.37 packages, the path must contain `v1.37`.
+      - apt-mark unhold kubeadm
+    explain: '`apt-mark unhold kubeadm` lifts the pin for that package. After the upgrade you put the hold back with `apt-mark hold kubeadm`.'
 
   - id: p8
     type: multi
@@ -196,40 +226,27 @@ items:
   - id: p11
     type: short
     level: 3
-    shape: predict
+    shape: fix
     concept: node-identity
     read: Swap, node identity and the cgroup driver
     prompt: |
-      Two nodes are compared before joining. Which value is the problem? Answer with the name of the file the second value came from.
-
-      ```
-      $ ssh n1 'hostname; ip -o link show eth0 | grep -o "link/ether [^ ]*"; cat /sys/class/dmi/id/product_uuid'
-      n1
-      link/ether 52:54:00:1a:2b:3c
-      4C4C4544-0042-5710-8051-C4C04F4D3532
-      $ ssh n2 'hostname; ip -o link show eth0 | grep -o "link/ether [^ ]*"; cat /sys/class/dmi/id/product_uuid'
-      n2
-      link/ether 52:54:00:9d:8e:7f
-      4C4C4544-0042-5710-8051-C4C04F4D3532
-      ```
+      Two cloned VMs both have hostname `ubuntu`. The first is already a node. On the second you must run `kubeadm join` without renaming the machine, and the node must register as `worker-b`. Which `kubeadm join` flag sets the node name? Write the flag only.
     kind: text
     answer:
-      - /sys/class/dmi/id/product_uuid
-      - product_uuid
-    explain: The hostnames and MACs differ, but the identical product_uuid breaks the uniqueness requirement.
+      - --node-name
+    explain: The node name defaults to the hostname, so two machines with the same hostname would collide. `--node-name` gives the new node its own name.
 
   - id: p12
-    type: short
+    type: order
     level: 4
-    shape: diagnose
-    concept: containerd-logs
-    read: Installing and configuring containerd
-    prompt: |
-      A node reports NotReady. On it, `systemctl is-active containerd` prints `inactive`, and the earlier failed start was fixed. Which single `systemctl` verb with the unit name starts it now? Write the full command.
-    kind: text
-    answer:
-      - systemctl start containerd
-      - sudo systemctl start containerd
-      - systemctl restart containerd
-      - sudo systemctl restart containerd
-    explain: Starting (or restarting) the unit brings the CRI socket back so the kubelet can report Ready again.
+    shape: order
+    concept: cri-dockerd-install
+    read: 'Runtimes: containerd and cri-dockerd'
+    prompt: Order the steps for turning a node that already runs Docker Engine into a kubeadm worker that keeps using Docker.
+    steps:
+      - Install the cri-dockerd package with dpkg
+      - Enable and start cri-docker.socket
+      - Check the socket with crictl --runtime-endpoint unix:///run/cri-dockerd.sock info
+      - Run kubeadm join with --cri-socket unix:///var/run/cri-dockerd.sock
+      - Confirm the node is Ready from the control plane
+    explain: The adapter must exist and answer before kubeadm is told to use its socket, and only the control plane can confirm the join.

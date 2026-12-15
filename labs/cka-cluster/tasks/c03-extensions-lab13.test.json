@@ -5,7 +5,7 @@
   {
    "node": "controlplane",
    "command": "kubectl get validatingadmissionpolicy c03-lab13-replica-cap -o jsonpath={.spec.validations[0].expression}",
-   "expect": "replicas\\s*(<=\\s*3|<\\s*4)",
+   "expect": "(replicas\\s*(<=\\s*3|<\\s*4))|((3\\s*>=|4\\s*>)\\s*object\\.spec\\.replicas)|(!\\s*\\(\\s*object\\.spec\\.replicas\\s*>\\s*3)",
    "label": "the policy caps replicas at 3"
   },
   {
@@ -19,11 +19,23 @@
    "command": "kubectl get validatingadmissionpolicybinding c03-lab13-replica-cap-binding -o jsonpath={.spec.matchResources.namespaceSelector.matchLabels.c03lab13}",
    "expect": "^guarded$",
    "label": "the binding is limited to the guarded namespaces"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl get validatingadmissionpolicy c03-lab13-replica-cap -o jsonpath={.spec.matchConstraints.resourceRules[*].resources[*]}",
+   "expect": "deployments",
+   "label": "the policy matches Deployments"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl get validatingadmissionpolicy c03-lab13-replica-cap -o jsonpath={.spec.validations[0].message}",
+   "expect": "^replicas must not exceed 3$",
+   "label": "the rejection message is set"
   }
  ],
  "solution": {
   "controlplane": [
-   "k apply -f - <<'YAML'\napiVersion: admissionregistration.k8s.io/v1\nkind: ValidatingAdmissionPolicy\nmetadata:\n  name: c03-lab13-replica-cap\nspec:\n  failurePolicy: Fail\n  matchConstraints:\n    resourceRules:\n    - 'apiGroups: [apps]'\n      apiVersions: [v1]\n      operations: [CREATE, UPDATE]\n      resources: [deployments]\n  validations:\n  - expression: \"object.spec.replicas <= 3\"\n    message: \"replicas must not exceed 3\"\n---\napiVersion: admissionregistration.k8s.io/v1\nkind: ValidatingAdmissionPolicyBinding\nmetadata:\n  name: c03-lab13-replica-cap-binding\nspec:\n  policyName: c03-lab13-replica-cap\n  validationActions: [Deny]\n  matchResources:\n    namespaceSelector:\n      matchLabels:\n        c03lab13: guarded\nYAML\n"
+   "k apply -f - <<'YAML'\napiVersion: admissionregistration.k8s.io/v1\nkind: ValidatingAdmissionPolicy\nmetadata:\n  name: c03-lab13-replica-cap\nspec:\n  failurePolicy: Fail\n  matchConstraints:\n    resourceRules:\n    - apiGroups: [apps]\n      apiVersions: [v1]\n      operations: [CREATE, UPDATE]\n      resources: [deployments]\n  validations:\n  - expression: \"object.spec.replicas <= 3\"\n    message: \"replicas must not exceed 3\"\n---\napiVersion: admissionregistration.k8s.io/v1\nkind: ValidatingAdmissionPolicyBinding\nmetadata:\n  name: c03-lab13-replica-cap-binding\nspec:\n  policyName: c03-lab13-replica-cap\n  validationActions: [Deny]\n  matchResources:\n    namespaceSelector:\n      matchLabels:\n        c03lab13: guarded\nYAML\n"
   ]
  }
 }

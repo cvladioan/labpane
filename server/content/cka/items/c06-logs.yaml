@@ -182,7 +182,7 @@ items:
     shape: recall
     concept: node-log-path
     read: Logs on the node
-    prompt: Inside `/var/log/pods/<ns>_<pod>_<uid>/app/` you find `0.log` and `1.log`. What does `1.log` hold?
+    prompt: Inside `/var/log/pods/<ns>_<pod>_<uid>/app/` (names shortened here) you find `0.log` and `1.log`. What does `1.log` hold?
     options:
       - Output of the container after its first restart
       - Output of a second container named `app`
@@ -233,14 +233,14 @@ items:
       You run `kubectl logs mixer -n ops` and the terminal prints this on stderr before the log lines.
 
       ```text
-      Defaulted container "app" out of: app, shipper (init: seed)
+      Defaulted container "app" out of: app, shipper, seed (init)
       ```
 
       Which container's log are you reading? Answer with its name.
     kind: text
     answer:
       - app
-    explain: Without `-c` kubectl takes the first regular container (or the annotated default) and tells you so. The shipper and the init container `seed` were not read.
+    explain: Without `-c` kubectl takes the first regular container (or the annotated default) and tells you so. The `shipper` and the init container `seed` were not read.
 
   - id: a18
     type: mcq
@@ -1432,6 +1432,57 @@ items:
         explain: The target file `2.log` is the third instance, i.e. two restarts happened.
 
   # ---------------- Lab tasks ----------------
+  - id: a82
+    type: short
+    level: 3
+    shape: build
+    concept: journal
+    read: Logs on the node
+    prompt: |
+      On the worker the kubelet looks unhealthy. Write the one command that prints only the last 50 lines of the kubelet's journal, without a pager.
+    kind: text
+    answer:
+      - journalctl -u kubelet -n 50 --no-pager
+      - journalctl -u kubelet --no-pager -n 50
+      - journalctl -n 50 --no-pager -u kubelet
+    explain: "`-u` selects the unit, `-n 50` limits the output to the newest 50 lines and `--no-pager` keeps it in the terminal."
+
+  - id: a83
+    type: mcq
+    level: 3
+    shape: justify
+    concept: journal
+    read: Logs on the node
+    prompt: |
+      A static Pod `etcd` never starts after you edited its manifest, and `kubectl` fails. You are root on the control plane. Which source is the best first read?
+    options:
+      - '`crictl ps -a` then `crictl logs`, plus `journalctl -u kubelet` for manifest errors'
+      - '`kubectl logs -n kube-system etcd-cka-control-plane --previous`'
+      - '`kubectl describe node cka-control-plane`, which prints the kubelet journal'
+      - '`systemctl status kube-apiserver`, since every component is its own unit'
+    answer: 0
+    notes:
+      - ''
+      - The API is the thing that is down, so kubectl cannot read anything.
+      - Describe shows node conditions, never the kubelet's own log lines.
+      - In a kubeadm cluster the control plane components are static Pods, not systemd units.
+    explain: With no API, use the runtime and the journal. The runtime knows exited containers, and the kubelet journal shows manifest parse errors and start failures.
+
+  - id: a84
+    type: short
+    level: 3
+    shape: build
+    concept: journal
+    read: Logs on the node
+    prompt: |
+      Write the one command that shows only error-level (and worse) messages from the `containerd` unit's journal, no pager.
+    kind: text
+    answer:
+      - journalctl -u containerd -p err --no-pager
+      - journalctl -u containerd --no-pager -p err
+      - journalctl -p err -u containerd --no-pager
+    explain: "`-p err` filters by priority, so only `err` and more severe entries are listed."
+
   - id: lab1
     type: lab
     level: 2
@@ -1445,6 +1496,7 @@ items:
       Save it, and nothing from `web`, to `/opt/answers/logs-lab1-audit.txt`.
     setup:
       controlplane: |
+        rm -f /opt/answers/logs-lab1-audit.txt
         fresh_ns logs-lab1
         k -n logs-lab1 apply -f - <<'EOF'
         apiVersion: v1
@@ -1495,6 +1547,7 @@ items:
       Write only the host name (without port) to `/opt/answers/logs-lab2-host.txt`. Leave the Deployment as it is.
     setup:
       controlplane: |
+        rm -f /opt/answers/logs-lab2-host.txt
         fresh_ns logs-lab2
         k -n logs-lab2 apply -f - <<'EOF'
         apiVersion: apps/v1
@@ -1720,6 +1773,7 @@ items:
       Write only the key ID (the value after `key-id=`) to `/opt/answers/logs-lab6-keyid.txt`.
     setup:
       controlplane: |
+        rm -f /opt/answers/logs-lab6-keyid.txt
         fresh_ns logs-lab6
         k -n logs-lab6 apply -f - <<'EOF'
         apiVersion: v1
@@ -1835,8 +1889,8 @@ items:
             args:
             - |
               echo "tick 1"
-              echo "warning code=1207"
-              echo "fault code=8841" >&2
+              echo "note code=1207"
+              echo "note code=8841" >&2
               echo "tick 2"
               sleep 3600
         EOF
@@ -1854,7 +1908,7 @@ items:
     hints:
       - '`ls /var/log/pods | grep trace` shows the Pod directory; the container directory is below it.'
       - Each line has the form `time stream flag message`; look for the stream `stderr`.
-    explain: '`kubectl logs` merges both streams. The CRI file records which stream each line used, so the decoy on stdout is easy to rule out.'
+    explain: '`kubectl logs` merges both streams. The CRI file records which stream each line used, so the line on stdout is easy to rule out.'
 
   - id: lab9
     type: lab
@@ -2072,4 +2126,3 @@ items:
       - One command can read the logs of all three Pods at once.
       - '`--prefix` shows which Pod each line came from.'
     explain: With `-l ... --prefix --tail=-1` every line carries its Pod, so a single `grep` identifies the one that logs the fatal line.
-

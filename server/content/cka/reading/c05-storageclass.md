@@ -37,9 +37,9 @@ The fields, and their defaults when omitted:
 - `volumeBindingMode`: `Immediate` (the default) or `WaitForFirstConsumer`.
 - `allowVolumeExpansion`: `false` unless set. Allows claims of this class to be grown.
 - `mountOptions`: passed to the mount of every PV. A bad option makes the mount fail, not the provisioning.
-- `allowedTopologies`: limits where volumes may be created (zones, nodes).
+- `allowedTopologies`: limits where volumes may be created (zones, nodes). It is also fixed after creation.
 
-`provisioner`, `parameters`, `reclaimPolicy` and `volumeBindingMode` cannot be changed after creation. To change one, delete the class and create it again; existing PVs are unaffected because they carry their own copy. `allowVolumeExpansion` can be patched at any time.
+`provisioner`, `parameters`, `reclaimPolicy`, `volumeBindingMode` and `allowedTopologies` cannot be changed after creation. To change one, delete the class and create it again; existing PVs are unaffected because they carry their own copy. `allowVolumeExpansion` can be patched at any time.
 
 Read the classes with `k get sc`:
 
@@ -83,6 +83,35 @@ Events:
 ```
 
 Create a Pod that mounts it, and the sequence continues: the claim gets a selected node, the provisioner reports `Provisioning` then `ProvisioningSucceeded`, the claim becomes `Bound`, and the Pod starts. Two consequences: describe the **PVC** to see why it waits, and never set `nodeName` on a Pod that uses such a claim, because that bypasses the scheduler and nobody ever picks a node for the volume.
+
+### StatefulSets and claim templates
+
+Pods of a Deployment that name one claim all share it, which is wrong for a database where every replica needs its own disk. A StatefulSet solves this with `volumeClaimTemplates`: a list of PVC blueprints. For every replica and every template the controller creates one claim named `<template>-<statefulset>-<ordinal>`, so template `data` of StatefulSet `ledger` gives `data-ledger-0`, `data-ledger-1` and so on. Two templates and three replicas mean six claims.
+
+```yaml
+spec:
+  serviceName: ledger
+  replicas: 2
+  template:
+    spec:
+      containers:
+      - name: ledger
+        image: busybox:1.37
+        volumeMounts:
+        - name: data
+          mountPath: /var/data
+  volumeClaimTemplates:
+  - metadata:
+      name: data
+    spec:
+      storageClassName: standard
+      accessModes: ["ReadWriteOnce"]
+      resources:
+        requests:
+          storage: 200Mi
+```
+
+The template name must match a `volumeMounts` name; you do not list it under `volumes`. With a WaitForFirstConsumer class each claim is provisioned on the node where its Pod lands. Claims are **kept** when a Pod is deleted, when the set scales down or even when the StatefulSet is deleted (the default retention policy is `Retain`; `persistentVolumeClaimRetentionPolicy` can change that), so a replica that comes back with the same ordinal finds its old data. Delete the claims yourself when you really want them gone.
 
 ### Expanding a PVC
 

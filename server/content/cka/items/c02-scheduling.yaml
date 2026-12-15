@@ -449,7 +449,7 @@ items:
     options:
       - Add a toleration for `dedicated=gpu:NoSchedule` to the Pod template
       - Add a toleration for the control-plane taint only, keeping the rest
-      - Add a nodeSelector for `kubernetes.io/hostname: cka-worker` only
+      - 'Add a nodeSelector for `kubernetes.io/hostname: cka-worker` only'
       - Give the Pods a higher PriorityClass than other workloads
     answer: 0
     notes:
@@ -483,9 +483,9 @@ items:
       nodes and one Pod is Pending. Which changes let all three replicas run while still preferring different nodes? (Choose two.)
     options:
       - Turn the rule into a preferred anti-affinity term
-      - Replace it with a topology spread constraint using `whenUnsatisfiable: ScheduleAnyway`
-      - Raise the PriorityClass of the Deployment
-      - Change `topologyKey` to `kubernetes.io/os`
+      - 'Use a spread constraint whose `whenUnsatisfiable` is `ScheduleAnyway`'
+      - Raise the PriorityClass of the Deployment above other workloads
+      - Change `topologyKey` to `kubernetes.io/os` for the anti-affinity
     answer: [0, 1]
     notes:
       - ''
@@ -1098,9 +1098,9 @@ items:
       A Pod has `nodeSelector: {labpane/disk: ssd}` and also a required node affinity `labpane/disk In [nvme]`. Nodes are labelled
       `ssd` or `nvme`, never both. What happens?
     options:
-      - The Pod is Pending: both rules must hold and no node satisfies both
+      - 'The Pod stays Pending: no node meets both rules'
       - It runs on ssd nodes because the selector wins
-      - It runs on nvme nodes because affinity wins
+      - It runs on nvme nodes because the affinity wins
       - It runs anywhere, the two cancel out
     answer: 0
     notes:
@@ -1154,7 +1154,7 @@ items:
     read: Pod affinity, anti-affinity and spread
     prompt: Six replicas must be spread evenly over three zones, tolerating a zone having one more Pod than another. Which tool fits best?
     options:
-      - A topology spread constraint with `maxSkew: 1` on the zone label
+      - 'A spread constraint with `maxSkew: 1` per zone'
       - Required pod anti-affinity on the zone label
       - A preferred node affinity for each zone
       - Taints on two zones
@@ -1273,7 +1273,7 @@ items:
       running without removing the control-plane taint? (Choose two.)
     options:
       - Add a toleration for the control-plane taint so both nodes are usable
-      - Set `nodeTaintsPolicy: Honor` on the constraint so the tainted node is not counted
+      - 'Set `nodeTaintsPolicy: Honor` on the constraint'
       - Delete the three Pending Pods so the controller starts fresh
       - Add a nodeSelector for the worker
     answer: [0, 1]
@@ -1411,7 +1411,7 @@ items:
 
       The redis Pods run on the worker with the labels `app=redis-main` and `tier=cache`. What fixes it?
     options:
-      - Point matchLabels at a label the redis Pods really have, such as `app: redis-main`
+      - 'Match the Pods'' real label, `app: redis-main`'
       - Add a toleration for the control-plane taint
       - Change the term to preferred anti-affinity
       - Set the topologyKey to `kubernetes.io/os`
@@ -1606,13 +1606,23 @@ items:
     type: short
     level: 2
     shape: recall
-    concept: priorityclass-default
+    concept: priority-read
     read: PriorityClass and preemption
-    prompt: Which boolean field of a PriorityClass makes it apply to Pods that do not name any class?
+    prompt: |
+      Which field name in this `kubectl describe pod` output tells you which PriorityClass the Pod was given?
+      ```text
+      Name:                 nightly-7f9d
+      Namespace:            batch
+      Priority:             1000
+      Priority Class Name:  low-batch
+      Node:                 cka-worker/172.18.0.3
+      ```
     kind: text
     answer:
-      - globalDefault
-    explain: 'At most one class may set `globalDefault: true`; it is read when a Pod is created.'
+      - Priority Class Name
+      - PriorityClassName
+      - priorityClassName
+    explain: '`Priority Class Name` shows the class and `Priority` its resolved number. Pods created before a class changed keep the number they were admitted with.'
 
   - id: e8
     type: short
@@ -2221,6 +2231,10 @@ items:
         absent: true
         label: it is not the global default
       - node: controlplane
+        command: kubectl -n sched-prio get deploy billing -o jsonpath={.status.replicas}/{.status.updatedReplicas}
+        expect: '^2/2$'
+        label: the rollout is finished
+      - node: controlplane
         command: kubectl -n sched-prio get pods -l app=billing -o jsonpath={.items[*].spec.priority}
         expect: '^900000( 900000)*$'
         label: every billing Pod has priority 900000
@@ -2434,3 +2448,88 @@ items:
       - DaemonSet Pods are tolerant of node-condition taints but not of the control-plane one.
     explain: The control-plane taint is a normal NoSchedule taint, so a DaemonSet needs an explicit toleration to place a Pod there.
 
+  - id: lab14
+    type: lab
+    level: 3
+    shape: diagnose
+    concept: read-events
+    read: Reading FailedScheduling events
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `sch-lab14`, the Pod `bulk` stays Pending. Without changing the Pod, find out which resource shortage the scheduler reports for `cka-worker`
+      and write exactly that phrase (for example `Insufficient memory`) as the only content of `/opt/answers/sched-reason.txt` on the control plane node.
+    setup:
+      controlplane: |
+        rm -f /opt/answers/sched-reason.txt
+        fresh_ns sch-lab14
+        k -n sch-lab14 apply -f - <<'YAML'
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: bulk
+        spec:
+          containers:
+          - name: app
+            image: nginx:1.27-alpine
+            resources:
+              requests:
+                cpu: "64"
+        YAML
+        wait_for 40 bash -c 'kubectl -n sch-lab14 describe pod bulk | grep -q FailedScheduling'
+    solution:
+      controlplane:
+        - kubectl -n sch-lab14 describe pod bulk | grep -o 'Insufficient cpu' | head -1 > /opt/answers/sched-reason.txt
+    checks:
+      - node: controlplane
+        command: cat /opt/answers/sched-reason.txt
+        expect: '^\s*[Ii]nsufficient cpu\s*$'
+        label: the answer file names the CPU shortage
+      - node: controlplane
+        command: kubectl -n sch-lab14 get pod bulk -o jsonpath={.status.phase}
+        expect: '^Pending$'
+        label: the Pod was left alone
+    hints:
+      - The reason is in the Events section at the end of `kubectl describe pod`.
+      - The event lists one reason per node; the control plane node is rejected for its taint, the worker for a resource.
+      - Copy the words after the node count for the worker, for example with grep -o into the file.
+    explain: The scheduler compares requests with allocatable. The event names the resource that does not fit on the worker, and the control plane is rejected separately for its taint.
+
+  - id: lab15
+    type: lab
+    level: 3
+    shape: build
+    concept: cordon
+    read: Taints and tolerations
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `sch-lab15`, Deployment `edge` runs 2 replicas on `cka-worker`. Stop new Pods from landing on `cka-worker` without evicting the running ones,
+      then scale `edge` to 4 replicas. At the end the 2 original Pods are still Ready and the extra Pods wait as Pending.
+    setup:
+      controlplane: |
+        fresh_ns sch-lab15
+        k -n sch-lab15 create deployment edge --image=nginx:1.27-alpine --replicas=2
+        wait_rollout sch-lab15 deploy/edge
+    solution:
+      controlplane:
+        - kubectl cordon cka-worker
+        - kubectl -n sch-lab15 scale deploy edge --replicas=4
+        - sleep 10
+    checks:
+      - node: controlplane
+        command: kubectl get node cka-worker -o jsonpath={.spec.unschedulable}
+        expect: '^true$'
+        label: cka-worker is cordoned
+      - node: controlplane
+        command: kubectl -n sch-lab15 get deploy edge -o jsonpath={.spec.replicas}/{.status.readyReplicas}
+        expect: '^4/2$'
+        label: 4 replicas wanted and only the original 2 are Ready
+      - node: controlplane
+        command: kubectl -n sch-lab15 get pods -l app=edge --field-selector status.phase=Pending -o name
+        expect: '^pod/'
+        label: the new Pods are Pending
+    hints:
+      - kubectl cordon marks the node unschedulable and leaves its Pods alone; drain would evict them.
+      - Cordon first, then scale, or the new Pods will simply land on the worker.
+    explain: A cordoned node gets the unschedulable taint, so new Pods are refused while running Pods continue. Pending Pods show `were unschedulable` in their events.

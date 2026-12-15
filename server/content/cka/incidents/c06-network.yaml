@@ -31,7 +31,7 @@ incidents:
               - name: httpd
                 image: httpd:2.4-alpine
                 ports:
-                - "containerPort: 80"
+                - containerPort: 80
                 readinessProbe:
                   httpGet:
                     path: /healthz
@@ -119,58 +119,71 @@ incidents:
         - k -n kube-system rollout status deploy/coredns --timeout=90s
         - wait_for 60 kubectl -n net-inc2 exec client -- wget -qO- -T 3 http://ledger
 
-  - id: k-net-corefile-zone-typo
-    title: Cluster names fail but the internet resolves
+  - id: k-net-policy-label-drift
+    title: Reporter job blocked from the ledger after a relabel
     level: medium
-    minutes: 20
+    minutes: 15
     lab: cka-cluster
     start: controlplane
     ticket: |
-      After a "DNS tuning" change, the `web` team in namespace `net-inc3` cannot call `http://reports` any more ("bad address"), yet lookups of external names from the same Pods still work.
-      CoreDNS Pods are Running and Ready. Find out what was changed and restore cluster name resolution. The Pod `client` in `net-inc3` is available for testing.
+      In namespace `net-inc3`, the Pod `reporter` used to read `http://ledger` without trouble. Since yesterday's tidy-up of labels its requests hang and time out.
+      The ledger Pods are Running and Ready, and the Service has endpoints. The NetworkPolicy that protects the ledger must keep admitting only the reporter, nobody else.
+      Restore the access. A second Pod `stranger` exists for testing that other clients stay blocked.
     setup:
       controlplane: |
         fresh_ns net-inc3
-        k -n net-inc3 create deployment reports --image=nginx:1.27-alpine
-        k -n net-inc3 expose deployment reports --port=80
-        wait_rollout net-inc3 deploy/reports
-        k -n net-inc3 run client --image=busybox:1.37 --command -- sleep 7200
-        wait_pod net-inc3 client
-        k -n kube-system get cm coredns -o jsonpath='{.data.Corefile}' > /tmp/net-inc3-corefile
-        sed -i 's/kubernetes cluster\.local/kubernetes cluster.locl/' /tmp/net-inc3-corefile
-        grep -q 'cluster.locl' /tmp/net-inc3-corefile
-        k -n kube-system create configmap coredns --from-file=Corefile=/tmp/net-inc3-corefile --dry-run=client -o yaml | k -n kube-system replace -f -
-        k -n kube-system rollout restart deploy/coredns
-        k -n kube-system rollout status deploy/coredns --timeout=90s
+        k -n net-inc3 create deployment ledger --image=nginx:1.27-alpine
+        k -n net-inc3 expose deployment ledger --port=80
+        wait_rollout net-inc3 deploy/ledger
+        k -n net-inc3 apply -f - <<'EOF2'
+        apiVersion: networking.k8s.io/v1
+        kind: NetworkPolicy
+        metadata:
+          name: ledger-ingress
+        spec:
+          podSelector:
+            matchLabels:
+              app: ledger
+          policyTypes:
+          - Ingress
+          ingress:
+          - from:
+            - podSelector:
+                matchLabels:
+                  role: reporter
+            ports:
+            - protocol: TCP
+              port: 80
+        EOF2
+        k -n net-inc3 run reporter --image=busybox:1.37 --labels=role=reporters --command -- sleep 7200
+        k -n net-inc3 run stranger --image=busybox:1.37 --labels=role=other --command -- sleep 7200
+        wait_pod net-inc3 reporter
+        wait_pod net-inc3 stranger
     checks:
       - node: controlplane
-        command: kubectl -n net-inc3 exec client -- wget -qO- -T 3 http://reports
+        command: kubectl -n net-inc3 exec reporter -- wget -qO- -T 3 http://ledger
         expect: 'Welcome to nginx'
-        label: the Service name resolves again
+        label: the reporter reaches the ledger
       - node: controlplane
-        command: kubectl -n kube-system get configmap coredns -o jsonpath={.data.Corefile}
-        expect: 'kubernetes cluster\.local in-addr\.arpa'
-        label: the Corefile serves cluster.local
+        command: kubectl -n net-inc3 exec stranger -- wget -qO- -T 3 http://ledger
+        expect: 'Welcome to nginx'
+        absent: true
+        label: other Pods are still blocked
       - node: controlplane
-        command: kubectl -n kube-system get deploy coredns -o jsonpath={.status.readyReplicas}
-        expect: '^[1-9]'
-        label: CoreDNS is Ready
+        command: kubectl -n net-inc3 get netpol ledger-ingress -o jsonpath={.spec.podSelector.matchLabels.app}
+        expect: '^ledger$'
+        label: the policy still protects the ledger
     hints:
-      - Compare which names fail (cluster names) with which work (external names).
-      - The `coredns` ConfigMap holds the Corefile; read the `kubernetes` plugin line.
-      - The zone name after `kubernetes` is spelled wrongly. Fix it and restart CoreDNS.
-    cause: The `kubernetes` plugin line in the Corefile names the zone `cluster.locl`. CoreDNS therefore is not authoritative for `cluster.local` and forwards those queries upstream, where they do not exist.
+      - Connection timeouts with healthy Pods and endpoints point at a NetworkPolicy, not at the Service.
+      - Read the policy's `from` selector and compare it letter by letter with the labels of the client Pod (`--show-labels`).
+      - The label value on `reporter` has an extra letter. Either correct the label on the Pod or the value in the policy.
+    cause: The policy admits Pods labeled `role=reporter`, but the tidy-up left the client labeled `role=reporters`, so it is no longer selected and the policy drops its traffic.
     find: |
-      `kubectl -n net-inc3 exec client -- nslookup reports` fails while `nslookup example.org` answers. `kubectl -n kube-system get cm coredns -o jsonpath='{.data.Corefile}'` shows `kubernetes cluster.locl ...`. Correct the zone in the ConfigMap, then `kubectl -n kube-system rollout restart deploy coredns` and wait for Ready.
+      `kubectl -n net-inc3 get netpol` and `describe netpol ledger-ingress` show the allowed label; `kubectl -n net-inc3 get pods --show-labels` shows `role=reporters` on the client. Relabel the Pod with `kubectl label pod reporter role=reporter --overwrite`, or fix the policy value, and test again from the Pod.
     solution:
       controlplane:
-        - |
-          k -n kube-system get cm coredns -o jsonpath='{.data.Corefile}' > /tmp/net-inc3-fixed
-          sed -i 's/cluster\.locl/cluster.local/' /tmp/net-inc3-fixed
-          k -n kube-system create configmap coredns --from-file=Corefile=/tmp/net-inc3-fixed --dry-run=client -o yaml | k -n kube-system replace -f -
-        - k -n kube-system rollout restart deploy/coredns
-        - k -n kube-system rollout status deploy/coredns --timeout=90s
-        - wait_for 60 kubectl -n net-inc3 exec client -- wget -qO- -T 3 http://reports
+        - k -n net-inc3 label pod reporter role=reporter --overwrite
+        - wait_for 60 kubectl -n net-inc3 exec reporter -- wget -qO- -T 3 http://ledger
 
   - id: k-net-policy-or-instead-of-and
     title: Batch job reaches the ledger database

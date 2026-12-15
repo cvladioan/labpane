@@ -17,31 +17,30 @@ items:
   - id: p2
     type: mcq
     level: 4
-    shape: predict
-    concept: crd-cel
+    shape: diagnose
+    concept: crd-scope-immutable
     read: CustomResourceDefinitions
     prompt: |
-      The `spec` node of a CRD schema carries a CEL rule:
+      The platform team decides that the `Region` kind of CRD `regions.geo.example.com` should be cluster-scoped instead of namespaced. They edit the file and apply it:
 
-      ```yaml
-      x-kubernetes-validations:
-      - rule: "self.minReplicas <= self.maxReplicas"
-        message: "minReplicas must not exceed maxReplicas"
+      ```text
+      $ kubectl apply -f regions-crd.yaml
+      The CustomResourceDefinition "regions.geo.example.com" is invalid: spec.scope: Invalid value: "Cluster": field is immutable
       ```
 
-      Both fields are integers in the schema. A user submits `spec: {minReplicas: 5, maxReplicas: 3}`. What happens?
+      Which plan achieves the change?
     options:
-      - The API rejects the object and shows the message
-      - The object is stored and the controller fixes it later
-      - The API swaps the two values
-      - The rule is ignored because `minimum` and `maximum` are not set
+      - Export the objects, delete the CRD, recreate it as Cluster, restore the objects
+      - Re-run the apply with `--force-conflicts` so the new scope overwrites it
+      - Patch only the `scope` field with `kubectl patch --type=merge`
+      - Add `x-kubernetes-preserve-unknown-fields` to the schema
     answer: 0
     notes:
       - ''
-      - Validation rules run in the API server before storage.
-      - The API server never rewrites values for you.
-      - CEL rules are independent of `minimum` and `maximum`.
-    explain: CEL rules run on create and update and can compare fields, which per-field keywords cannot.
+      - Field ownership conflicts are not the problem; the field is immutable for every client.
+      - A patch goes through the same validation and is rejected the same way.
+      - Pruning settings have nothing to do with scope.
+    explain: Scope cannot be changed on an existing CRD. Back the objects up, delete the CRD (which deletes all its objects), recreate it with the new scope and restore the objects.
 
   - id: p3
     type: short
@@ -102,16 +101,16 @@ items:
     type: order
     level: 3
     shape: order
-    concept: csi-provisioner-missing
-    read: 'CSI: storage drivers'
-    prompt: Put the steps of diagnosing a PVC that stays Pending with an ExternalProvisioning event in a sensible order.
+    concept: crd-version-migration
+    read: CustomResourceDefinitions
+    prompt: Order the steps that introduce a `v2` of a CRD with live `v1` objects (no conversion webhook, the schemas are compatible) and finally stop serving `v1`.
     steps:
-      - kubectl describe pvc and read the provisioner name in the event
-      - kubectl get sc and compare the class's provisioner with that name
-      - kubectl get csidrivers and kubectl get pods -A for the driver's controller Pod
-      - Fix or install the driver, or point the workload at a working class
-      - Recreate the PVC if its class has to change, then check that it binds
-    explain: 'Follow the name: event, class, driver. Since `storageClassName` of a PVC cannot be changed, a different class means a new PVC.'
+      - 'Add `v2` to the versions list with its schema, `served: true` and `storage: false`'
+      - Apply the CRD and check that objects can be read and created through `v2`
+      - 'Move `storage: true` to `v2` (and set it to false on `v1`), then apply again'
+      - Read and re-apply the existing objects so they are rewritten in the `v2` storage format
+      - 'Set `served: false` on `v1` and apply'
+    explain: 'Keep both versions served while you test, make `v2` the storage version, rewrite old objects, and only then stop serving `v1`. With `conversion.strategy: None` only the apiVersion label changes, so the schemas must really match.'
 
   - id: p7
     type: free
@@ -131,15 +130,16 @@ items:
     type: free
     level: 4
     shape: teach
-    concept: crd-pruning
-    read: CustomResourceDefinitions
+    concept: policy-vs-webhook
+    read: Installing operators and admission control
     prompt: |
-      A teammate says "my custom resource field `spec.window` vanishes after every apply, so the API server must be buggy". Explain what is happening and how to fix it properly.
+      A security lead asks why you enforced "no Deployment above 10 replicas in team namespaces" with a ValidatingAdmissionPolicy instead of a validating webhook, and what
+      exactly has to exist for it to take effect. Explain it.
     points:
-      - The CRD schema is structural and the API server prunes fields that the schema does not list
-      - The field must be added to the version's openAPIV3Schema (with its type) so it is kept
-      - x-kubernetes-preserve-unknown-fields is an escape hatch, not the right default
-      - After the CRD is updated, objects must be re-applied; pruned data is not restored
+      - The CEL rule is evaluated inside the API server, so there is no extra service, certificate or availability dependency
+      - The policy defines what it matches and the rule; a ValidatingAdmissionPolicyBinding is needed to turn it on
+      - The binding chooses the actions (Deny, Warn, Audit) and can limit the scope, for example with a namespace selector
+      - A policy without a binding, or a binding with only Warn or Audit, does not block anything
 
   - id: p9
     type: short
@@ -158,34 +158,34 @@ items:
     type: mcq
     level: 4
     shape: diagnose
-    concept: cr-rbac
+    concept: cr-rbac-cluster
     read: Custom resources and operators
     prompt: |
-      A ServiceAccount should list `backups.stash.example.com` in namespace `shop`, and the Role looks right at first glance.
+      The kind `Region` (group `geo.example.com`, plural `regions`) is cluster-scoped. A ServiceAccount in namespace `ops` must be able to list it.
 
       ```
-      $ kubectl auth can-i list backups.stash.example.com -n shop --as system:serviceaccount:shop:ci
-      no
-      $ kubectl -n shop get role ci-backups -o yaml
+      $ kubectl -n ops get role region-reader -o yaml
       rules:
-      - 'apiGroups: [""]'
-        resources: ["backups"]
-        verbs: ["get", "list", "watch"]
+      - apiGroups: ["geo.example.com"]
+        resources: ["regions"]
+        verbs: ["get", "list"]
+      $ kubectl auth can-i list regions.geo.example.com --as system:serviceaccount:ops:viewer
+      no
       ```
 
-      A RoleBinding to the ServiceAccount exists. What is the fix?
+      A RoleBinding in `ops` ties the Role to the ServiceAccount. What is the fix?
     options:
-      - Set `apiGroups` to `["stash.example.com"]`
-      - Change `resources` to `["backups.stash.example.com"]` and keep the empty group
-      - Replace the Role with a ClusterRole, as CRDs are cluster-scoped
-      - Add the verb `create` so that `list` works
+      - Use a ClusterRole plus a ClusterRoleBinding
+      - 'Put `namespace: ops` into each Region object so the Role applies'
+      - Change `apiGroups` to the empty string, the core group
+      - Add the verb `watch` as well, because list needs it internally
     answer: 0
     notes:
       - ''
-      - RBAC takes group and plural separately; the dotted form is not accepted in resources.
-      - Namespaced custom resources can be granted with a Role. The scope of the CRD does not matter.
-      - Verbs are independent of each other.
-    explain: The empty group is the core API. Custom resources belong to their own group and must be named in `apiGroups`.
+      - Cluster-scoped objects have no namespace to add; the grant itself must be cluster-wide.
+      - The empty group is the core API; Region lives in its own group.
+      - Verbs are independent; the rule is simply not applicable to a cluster-scoped resource through a Role.
+    explain: A namespaced Role only grants access inside its namespace. Cluster-scoped custom resources need a ClusterRole bound with a ClusterRoleBinding.
 
   - id: p11
     type: multi

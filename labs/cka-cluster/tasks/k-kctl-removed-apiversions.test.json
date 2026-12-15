@@ -4,28 +4,29 @@
  "checks": [
   {
    "node": "controlplane",
-   "command": "kubectl -n kctl-inc-rel get deploy web -o jsonpath='{.spec.replicas} {.status.readyReplicas}'",
+   "command": "kubectl -n kctl-inc-rel get deploy api -o jsonpath='{.spec.replicas} {.status.readyReplicas}'",
    "expect": "^2 2$",
-   "label": "Deployment web has 2 ready replicas"
+   "label": "Deployment api has 2 ready replicas"
   },
   {
    "node": "controlplane",
-   "command": "kubectl -n kctl-inc-rel get pdb web-pdb -o jsonpath='{.spec.minAvailable}'",
-   "expect": "^1$",
-   "label": "web-pdb exists with minAvailable 1"
+   "command": "kubectl -n kctl-inc-rel get hpa api-hpa -o jsonpath='{.spec.minReplicas} {.spec.maxReplicas}'",
+   "expect": "^2 4$",
+   "label": "api-hpa exists with its limits 2 and 4"
   },
   {
    "node": "controlplane",
-   "command": "kubectl -n kctl-inc-rel get cronjob web-clean -o jsonpath='{.spec.schedule}'",
-   "expect": "^0 3 \\* \\* \\*$",
-   "label": "web-clean exists with the original schedule"
+   "command": "kubectl -n kctl-inc-rel get ingress api-ing -o jsonpath='{.spec.rules[0].host} {.spec.rules[0].http.paths[0].path} {.spec.rules[0].http.paths[0].backend.service.name}'",
+   "expect": "^api\\.example\\.test /v1 api$",
+   "label": "api-ing routes api.example.test/v1 to the api Service"
   }
  ],
  "solution": {
   "controlplane": [
-   "sed -i 's#^apiVersion:.*#apiVersion: apps/v1#' /root/kctl-release/web-deploy.yaml\nsed -i 's#^apiVersion:.*#apiVersion: policy/v1#' /root/kctl-release/web-pdb.yaml\nsed -i 's#^apiVersion:.*#apiVersion: batch/v1#' /root/kctl-release/web-cron.yaml\n",
+   "sed -i 's#^apiVersion:.*#apiVersion: autoscaling/v2#' /root/kctl-release/api-hpa.yaml",
+   "cat > /root/kctl-release/api-ing.yaml <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata:\n  name: api-ing\n  namespace: kctl-inc-rel\nspec:\n  rules:\n  - host: api.example.test\n    http:\n      paths:\n      - path: /v1\n        pathType: Prefix\n        backend:\n          service:\n            name: api\n            port:\n              number: 80\nEOF\n",
    "kubectl apply -f /root/kctl-release/",
-   "kubectl -n kctl-inc-rel rollout status deploy/web --timeout=120s"
+   "kubectl -n kctl-inc-rel rollout status deploy/api --timeout=120s"
   ]
  }
 }
