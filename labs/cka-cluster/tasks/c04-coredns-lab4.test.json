@@ -1,0 +1,42 @@
+{
+ "id": "c04-coredns-lab4",
+ "source": "items/c04-coredns.yaml lab4",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n dns-none get pod resolver-only -o jsonpath={.spec.dnsPolicy}",
+   "expect": "^None$",
+   "label": "dnsPolicy is None"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n dns-none exec resolver-only -- cat /etc/resolv.conf",
+   "expect": "^nameserver 10\\.96\\.0\\.10$",
+   "label": "the only nameserver is 10.96.0.10"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n dns-none exec resolver-only -- cat /etc/resolv.conf",
+   "expect": "^search dns-none\\.svc\\.cluster\\.local svc\\.cluster\\.local$",
+   "label": "the search list has the two given domains"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n dns-none exec resolver-only -- cat /etc/resolv.conf",
+   "expect": "^options ndots:2$",
+   "label": "ndots is 2"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n dns-none exec resolver-only -- nslookup kubernetes.default.svc.cluster.local",
+   "expect": "Address:\\s+10\\.96\\.0\\.1$",
+   "label": "the Pod resolves the kubernetes Service"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "kubectl apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: resolver-only\n  namespace: dns-none\nspec:\n  dnsPolicy: None\n  dnsConfig:\n    nameservers:\n    - 10.96.0.10\n    searches:\n    - dns-none.svc.cluster.local\n    - svc.cluster.local\n    options:\n    - name: ndots\n      value: \"2\"\n  containers:\n  - name: main\n    image: busybox:1.37\n    command: [\"sleep\", \"3600\"]\nEOF",
+   "kubectl -n dns-none wait pod/resolver-only --for=condition=Ready --timeout=90s"
+  ]
+ }
+}

@@ -1,0 +1,427 @@
+module: c02-autoscaling
+incidents:
+  - id: k-autoscale-target-too-high
+    title: Orders API pinned at full CPU, no extra Pods
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The `orders-api` Deployment in namespace `as-orders` has been running hot for hours: `kubectl top pods` shows every Pod at its CPU ceiling
+      and customers complain about slow responses. There is an HPA for it, so the on-call expected extra Pods by now, but the Deployment is still at its
+      starting size. Get the Deployment to scale out under this load. Do not delete the HPA and do not change its minimum or maximum.
+    setup:
+      controlplane: |
+        fresh_ns as-orders
+        k apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: orders-api
+          namespace: as-orders
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: orders-api
+          template:
+            metadata:
+              labels:
+                app: orders-api
+            spec:
+              containers:
+              - name: spin
+                image: busybox:1.37
+                command: ["sh", "-c", "while true; do :; done"]
+                resources:
+                  requests:
+                    cpu: 25m
+                  limits:
+                    cpu: 50m
+        ---
+        apiVersion: autoscaling/v2
+        kind: HorizontalPodAutoscaler
+        metadata:
+          name: orders-api
+          namespace: as-orders
+          annotations:
+            ticket: t-3101
+        spec:
+          scaleTargetRef:
+            apiVersion: apps/v1
+            kind: Deployment
+            name: orders-api
+          minReplicas: 2
+          maxReplicas: 6
+          metrics:
+          - type: Resource
+            resource:
+              name: cpu
+              target:
+                type: Utilization
+                averageUtilization: 500
+        YAML
+        wait_rollout as-orders deploy/orders-api
+    checks:
+      - node: controlplane
+        command: kubectl -n as-orders get hpa orders-api -o jsonpath='{.spec.metrics[0].resource.target.averageUtilization}'
+        expect: '^([1-9]|[1-9][0-9]|1[0-4][0-9])$'
+        label: the CPU target is realistic (below 150%)
+      - node: controlplane
+        command: kubectl -n as-orders get deploy orders-api -o jsonpath={.status.readyReplicas}
+        expect: '^[3-6]$'
+        label: the Deployment has scaled out beyond 2 Pods
+      - node: controlplane
+        command: kubectl -n as-orders get hpa orders-api -o jsonpath='{.metadata.annotations.ticket} {.spec.minReplicas} {.spec.maxReplicas}'
+        expect: '^t-3101 2 6$'
+        label: the original HPA is kept with bounds 2 to 6
+    hints:
+      - '`kubectl get hpa -n as-orders` shows the current value next to the target. Compare the two numbers.'
+      - The Pods use roughly twice their request, so any target above that is never reached.
+      - Patch `spec.metrics[0].resource.target.averageUtilization` to a sensible value, for example 70.
+    cause: The HPA target was set to 500% of the CPU request, while the Pods use about 200% of their request, so the measured value never exceeds the target and the HPA keeps the minimum.
+    find: |
+      kubectl -n as-orders get hpa shows `cpu: 200%/500%`. Usage is high but below the target, so no scale-up. Lower the target with
+      kubectl -n as-orders patch hpa orders-api --type merge -p '{"spec":{"metrics":[{"type":"Resource","resource":{"name":"cpu","target":{"type":"Utilization","averageUtilization":70}}}]}}'
+      and wait for the new Pods.
+    solution:
+      controlplane:
+        - kubectl -n as-orders patch hpa orders-api --type merge -p '{"spec":{"metrics":[{"type":"Resource","resource":{"name":"cpu","target":{"type":"Utilization","averageUtilization":70}}}]}}'
+        - wait_for 240 bash -c 'n=$(kubectl -n as-orders get deploy orders-api -o jsonpath={.status.readyReplicas}); [ "${n:-0}" -ge 3 ]'
+
+  - id: k-autoscale-max-ceiling
+    title: Crunch workers stuck at two Pods under load
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The `crunch` Deployment in namespace `as-crunch` processes the nightly batch queue and is far behind: its Pods are saturated and the queue keeps
+      growing. The team says the HPA is "working, it just never adds anything". Get at least 5 Pods of `crunch` running and Ready by letting
+      autoscaling do its job. Keep the HPA object (do not delete or recreate it) and its CPU target, and do not touch the Deployment.
+    setup:
+      controlplane: |
+        fresh_ns as-crunch
+        k apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: crunch
+          namespace: as-crunch
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: crunch
+          template:
+            metadata:
+              labels:
+                app: crunch
+            spec:
+              containers:
+              - name: spin
+                image: busybox:1.37
+                command: ["sh", "-c", "while true; do :; done"]
+                resources:
+                  requests:
+                    cpu: 25m
+                  limits:
+                    cpu: 50m
+        ---
+        apiVersion: autoscaling/v2
+        kind: HorizontalPodAutoscaler
+        metadata:
+          name: crunch
+          namespace: as-crunch
+          annotations:
+            ticket: t-3207
+        spec:
+          scaleTargetRef:
+            apiVersion: apps/v1
+            kind: Deployment
+            name: crunch
+          minReplicas: 2
+          maxReplicas: 2
+          metrics:
+          - type: Resource
+            resource:
+              name: cpu
+              target:
+                type: Utilization
+                averageUtilization: 50
+        YAML
+        wait_rollout as-crunch deploy/crunch
+    checks:
+      - node: controlplane
+        command: kubectl -n as-crunch get deploy crunch -o jsonpath={.status.readyReplicas}
+        expect: '^([5-9]|1[0-9])$'
+        label: at least 5 Pods are Ready
+      - node: controlplane
+        command: kubectl -n as-crunch get hpa crunch -o jsonpath='{.metadata.annotations.ticket} {.spec.metrics[0].resource.target.averageUtilization}'
+        expect: '^t-3207 50$'
+        label: the original HPA is kept with its 50% target
+    hints:
+      - '`kubectl get hpa -n as-crunch` shows usage far above the target but only 2 replicas.'
+      - '`kubectl describe hpa crunch` has a `ScalingLimited` condition. Read its reason.'
+      - Compare the HPA's `minReplicas` and `maxReplicas` with the replica count it is stuck on.
+    cause: The HPA has `minReplicas` and `maxReplicas` both 2, so although usage is about 200% against a 50% target, the computed count is clamped to 2 and the Deployment can never grow.
+    find: |
+      kubectl -n as-crunch describe hpa crunch shows `ScalingLimited True TooManyReplicas` and Max replicas 2 beside a measured `200%/50%`.
+      Raise the maximum, for example kubectl -n as-crunch patch hpa crunch -p '{"spec":{"maxReplicas":8}}', and wait for the Pods.
+    solution:
+      controlplane:
+        - kubectl -n as-crunch patch hpa crunch -p '{"spec":{"maxReplicas":8}}'
+        - wait_for 240 bash -c 'n=$(kubectl -n as-crunch get deploy crunch -o jsonpath={.status.readyReplicas}); [ "${n:-0}" -ge 5 ]'
+
+  - id: k-autoscale-duplicate-hpa
+    title: Cart HPA reads unknown although metrics work
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      In namespace `as-cart`, the HPA `cart` (the official one, maintained by the platform team) has shown `<unknown>` for CPU since Friday and the cart service
+      no longer follows load. The Deployment has CPU requests and `kubectl top pods -n as-cart` returns numbers, so nobody can explain it.
+      A trainee ran some autoscaling demos in that namespace last week. Get `cart` working again. Keep the `cart` HPA itself, its settings and the Deployment untouched.
+    setup:
+      controlplane: |
+        fresh_ns as-cart
+        k apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: cart
+          namespace: as-cart
+        spec:
+          replicas: 3
+          selector:
+            matchLabels:
+              app: cart
+          template:
+            metadata:
+              labels:
+                app: cart
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+                resources:
+                  requests:
+                    cpu: 100m
+        YAML
+        wait_rollout as-cart deploy/cart
+        k -n as-cart autoscale deployment cart --min=3 --max=8 --cpu-percent=60
+        k -n as-cart annotate hpa cart ticket=t-3315
+        k -n as-cart autoscale deployment cart --name=cart-demo --min=2 --max=4 --cpu-percent=30
+    checks:
+      - node: controlplane
+        command: kubectl -n as-cart get hpa -o name
+        expect: 'cart-demo'
+        absent: true
+        label: only one HPA targets the Deployment
+      - node: controlplane
+        command: kubectl -n as-cart get hpa cart -o jsonpath='{.status.conditions[?(@.type=="ScalingActive")].status}'
+        expect: '^True$'
+        label: the cart HPA is active again
+      - node: controlplane
+        command: kubectl -n as-cart get hpa cart -o jsonpath='{.metadata.annotations.ticket} {.spec.minReplicas} {.spec.maxReplicas}'
+        expect: '^t-3315 3 8$'
+        label: the original cart HPA is untouched
+    hints:
+      - '`kubectl describe hpa cart -n as-cart` lists conditions with a reason for `ScalingActive`.'
+      - The reason has to do with the HPA's selector. List all HPAs in the namespace.
+      - Two HPAs target the same Deployment. Remove the one that is not official.
+    cause: A second HPA (`cart-demo`) left by the trainee targets the same Deployment. When more than one HPA matches the same Pods, each reports `AmbiguousSelector` and none of them scales.
+    find: |
+      kubectl -n as-cart get hpa lists two HPAs with the same REFERENCE. describe shows ScalingActive False with reason AmbiguousSelector.
+      Delete the extra one with kubectl -n as-cart delete hpa cart-demo and wait for `cart` to become active.
+    solution:
+      controlplane:
+        - kubectl -n as-cart delete hpa cart-demo
+        - wait_for 120 bash -c 'kubectl -n as-cart get hpa cart -o jsonpath="{.status.conditions[?(@.type==\"ScalingActive\")].status}" | grep -qx True'
+
+  - id: k-autoscale-scaleup-disabled
+    title: Feed service never grows during peaks
+    level: medium
+    minutes: 20
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The `feed` Deployment in namespace `as-feed` is overloaded, every Pod is at its CPU ceiling, and its HPA reports a healthy, real utilization
+      number far above the target. Still, it stays at 2 Pods. Last month someone used the same HPA during a freeze; nobody remembers what they changed.
+      Make `feed` scale out again (at least 4 Ready Pods). Keep the HPA and its target.
+    setup:
+      controlplane: |
+        fresh_ns as-feed
+        k apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: feed
+          namespace: as-feed
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: feed
+          template:
+            metadata:
+              labels:
+                app: feed
+            spec:
+              containers:
+              - name: spin
+                image: busybox:1.37
+                command: ["sh", "-c", "while true; do :; done"]
+                resources:
+                  requests:
+                    cpu: 25m
+                  limits:
+                    cpu: 50m
+        ---
+        apiVersion: autoscaling/v2
+        kind: HorizontalPodAutoscaler
+        metadata:
+          name: feed
+          namespace: as-feed
+          annotations:
+            ticket: t-3402
+        spec:
+          scaleTargetRef:
+            apiVersion: apps/v1
+            kind: Deployment
+            name: feed
+          minReplicas: 2
+          maxReplicas: 6
+          metrics:
+          - type: Resource
+            resource:
+              name: cpu
+              target:
+                type: Utilization
+                averageUtilization: 50
+          behavior:
+            scaleUp:
+              selectPolicy: Disabled
+            scaleDown:
+              stabilizationWindowSeconds: 600
+        YAML
+        wait_rollout as-feed deploy/feed
+    checks:
+      - node: controlplane
+        command: kubectl -n as-feed get hpa feed -o jsonpath={.spec.behavior.scaleUp.selectPolicy}
+        expect: 'Disabled'
+        absent: true
+        label: scale-up is no longer disabled
+      - node: controlplane
+        command: kubectl -n as-feed get deploy feed -o jsonpath={.status.readyReplicas}
+        expect: '^[4-6]$'
+        label: at least 4 Pods are Ready
+      - node: controlplane
+        command: kubectl -n as-feed get hpa feed -o jsonpath='{.metadata.annotations.ticket} {.spec.metrics[0].resource.target.averageUtilization}'
+        expect: '^t-3402 50$'
+        label: the original HPA is kept with its 50% target
+    hints:
+      - '`kubectl get hpa feed -n as-feed -o yaml` shows more than the metric. Look at everything under `spec`.'
+      - There is a `behavior` block. Which direction is restricted?
+      - Set `spec.behavior.scaleUp.selectPolicy` back to `Max`, or remove the setting.
+    cause: 'The HPA carries a leftover `behavior.scaleUp.selectPolicy: Disabled` from the freeze, so it computes that more Pods are needed but is forbidden to add any.'
+    find: |
+      kubectl -n as-feed get hpa feed -o yaml shows `behavior.scaleUp.selectPolicy: Disabled`. The metrics work (`200%/50%`), so the block is the cause.
+      Patch it back with kubectl -n as-feed patch hpa feed --type merge -p '{"spec":{"behavior":{"scaleUp":{"selectPolicy":"Max"}}}}' and wait.
+    solution:
+      controlplane:
+        - kubectl -n as-feed patch hpa feed --type merge -p '{"spec":{"behavior":{"scaleUp":{"selectPolicy":"Max"}}}}'
+        - wait_for 240 bash -c 'n=$(kubectl -n as-feed get deploy feed -o jsonpath={.status.readyReplicas}); [ "${n:-0}" -ge 4 ]'
+
+  - id: k-autoscale-pending-antiaffinity
+    title: Trade service wants four Pods and keeps one
+    level: hard
+    minutes: 25
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      In namespace `as-trade`, the `trade` Deployment is overloaded and its HPA keeps asking for more Pods, but only one Pod ever runs.
+      Nothing is wrong with the metrics and nobody touched the HPA. Get `trade` to at least 4 Ready Pods. Keep the HPA and its bounds,
+      and do not delete the Deployment.
+    setup:
+      controlplane: |
+        fresh_ns as-trade
+        k apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: trade
+          namespace: as-trade
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: trade
+          template:
+            metadata:
+              labels:
+                app: trade
+            spec:
+              affinity:
+                podAntiAffinity:
+                  requiredDuringSchedulingIgnoredDuringExecution:
+                  - labelSelector:
+                      matchLabels:
+                        app: trade
+                    topologyKey: kubernetes.io/hostname
+              containers:
+              - name: spin
+                image: busybox:1.37
+                command: ["sh", "-c", "while true; do :; done"]
+                resources:
+                  requests:
+                    cpu: 25m
+                  limits:
+                    cpu: 50m
+        ---
+        apiVersion: autoscaling/v2
+        kind: HorizontalPodAutoscaler
+        metadata:
+          name: trade
+          namespace: as-trade
+          annotations:
+            ticket: t-3519
+        spec:
+          scaleTargetRef:
+            apiVersion: apps/v1
+            kind: Deployment
+            name: trade
+          minReplicas: 1
+          maxReplicas: 6
+          metrics:
+          - type: Resource
+            resource:
+              name: cpu
+              target:
+                type: Utilization
+                averageUtilization: 50
+        YAML
+        wait_rollout as-trade deploy/trade
+    checks:
+      - node: controlplane
+        command: kubectl -n as-trade get deploy trade -o jsonpath={.status.readyReplicas}
+        expect: '^([4-9]|1[0-9])$'
+        label: trade has at least 4 Ready Pods
+      - node: controlplane
+        command: kubectl -n as-trade get hpa trade -o jsonpath='{.metadata.annotations.ticket} {.spec.minReplicas} {.spec.maxReplicas}'
+        expect: '^t-3519 1 6$'
+        label: the original HPA is kept with bounds 1 to 6
+    hints:
+      - '`kubectl get pods -n as-trade` shows Pods that never leave Pending. Describe one of them.'
+      - The scheduling event says the Pod does not match its own anti-affinity rules. Only one node accepts normal Pods.
+      - Look at `affinity` in the Pod template. A rule that is required, with a node-level topology key, allows one Pod per node.
+    cause: The Pod template has a required Pod anti-affinity on `kubernetes.io/hostname` against its own label. The cluster has one schedulable worker, so only one Pod can ever be placed and all extra Pods the HPA asks for stay Pending.
+    find: |
+      kubectl -n as-trade get hpa trade shows desired Pods above current. kubectl -n as-trade get pods shows Pending Pods and describe shows
+      `FailedScheduling ... didn't match pod anti-affinity rules`. kubectl -n as-trade get deploy trade -o yaml shows the required anti-affinity.
+      Remove it, or relax it to a preferred rule, for example kubectl -n as-trade patch deploy trade --type json -p '[{"op":"remove","path":"/spec/template/spec/affinity"}]'.
+    solution:
+      controlplane:
+        - kubectl -n as-trade patch deploy trade --type json -p '[{"op":"remove","path":"/spec/template/spec/affinity"}]'
+        - wait_for 300 bash -c 'n=$(kubectl -n as-trade get deploy trade -o jsonpath={.status.readyReplicas}); [ "${n:-0}" -ge 4 ]'

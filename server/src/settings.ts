@@ -50,18 +50,21 @@ export interface StudyProfile {
 }
 export const EXPERIENCE = ['', 'new', 'some', 'working'] as const;
 
-export function studyProfile(): StudyProfile {
-  return { examDate: get('profile.examDate') ?? '', experience: (get('profile.experience') as StudyProfile['experience']) ?? '' };
+/** The exam date is per track (CCNA and CKA are booked separately); CCNA keeps the original key. */
+const examKey = (track = 'ccna') => (track === 'ccna' ? 'profile.examDate' : `profile.examDate.${track}`);
+
+export function studyProfile(track = 'ccna'): StudyProfile {
+  return { examDate: get(examKey(track)) ?? '', experience: (get('profile.experience') as StudyProfile['experience']) ?? '' };
 }
 
-export function saveStudyProfile(p: Partial<StudyProfile>): StudyProfile {
+export function saveStudyProfile(p: Partial<StudyProfile>, track = 'ccna'): StudyProfile {
   if (p.examDate !== undefined) {
     if (p.examDate !== '' && !/^\d{4}-\d{2}-\d{2}$/.test(p.examDate)) throw new Error('examDate must be YYYY-MM-DD');
-    set('profile.examDate', p.examDate);
+    set(examKey(track), p.examDate);
   }
   if (p.experience !== undefined) {
     if (!(EXPERIENCE as readonly string[]).includes(p.experience)) throw new Error(`Unknown experience ${p.experience}`);
     set('profile.experience', p.experience);
   }
-  return studyProfile();
+  return studyProfile(track);
 }

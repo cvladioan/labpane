@@ -1,0 +1,37 @@
+{
+ "id": "c04-gateway-lab14",
+ "source": "items/c04-gateway.yaml lab14",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n gw-tls get secret blog-cert -o jsonpath={.type}",
+   "expect": "^kubernetes\\.io/tls$",
+   "label": "Secret blog-cert is a TLS Secret"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n gw-tls get gateway edge -o jsonpath='{.spec.listeners[?(@.name==\"secure\")].protocol} {.spec.listeners[?(@.name==\"secure\")].port} {.spec.listeners[?(@.name==\"secure\")].tls.certificateRefs[0].name}'",
+   "expect": "^HTTPS 8443 blog-cert$",
+   "label": "listener secure terminates TLS with blog-cert"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n gw-tls get gateway edge -o jsonpath='{.spec.listeners[?(@.name==\"web\")].port}'",
+   "expect": "^8000$",
+   "label": "the web listener is still there"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n gw-tls get httproute blog -o jsonpath='{.spec.parentRefs[0].name} {.spec.hostnames[0]} {.spec.rules[0].backendRefs[0].name}'",
+   "expect": "^edge blog\\.tls\\.test blog$",
+   "label": "route blog sends blog.tls.test to Service blog"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "kubectl -n gw-tls create secret tls blog-cert --cert=/opt/answers/tls/blog.crt --key=/opt/answers/tls/blog.key",
+   "k -n gw-tls patch gateway edge --type=json -p '[{\"op\":\"add\",\"path\":\"/spec/listeners/-\",\"value\":{\"name\":\"secure\",\"protocol\":\"HTTPS\",\"port\":8443,\"hostname\":\"blog.tls.test\",\"tls\":{\"mode\":\"Terminate\",\"certificateRefs\":[{\"name\":\"blog-cert\"}]}}}]'\n",
+   "k -n gw-tls apply -f - <<'EOF'\napiVersion: gateway.networking.k8s.io/v1\nkind: HTTPRoute\nmetadata:\n  name: blog\nspec:\n  parentRefs:\n  - name: edge\n  hostnames: [blog.tls.test]\n  rules:\n  - backendRefs:\n    - name: blog\n      port: 80\nEOF\n"
+  ]
+ }
+}

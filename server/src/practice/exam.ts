@@ -9,13 +9,23 @@ import { allItems, publicItem, recordAttempt } from './engine.js';
 import { rng } from './rng.js';
 import type { PracticeItem } from './types.js';
 
-export const DOMAINS = [
+export const CCNA_DOMAINS = [
   { id: '1', name: 'Network infrastructure and connectivity', weight: 0.25 },
   { id: '2', name: 'Switching and network access', weight: 0.25 },
   { id: '3', name: 'IP routing', weight: 0.2 },
   { id: '4', name: 'Network services and security', weight: 0.2 },
   { id: '5', name: 'AI, network operations and management', weight: 0.1 },
-] as const;
+];
+// CKA curriculum v1.37 (CNCF): exam tags 1.x storage ... 5.x services and networking.
+export const CKA_DOMAINS = [
+  { id: '1', name: 'Storage', weight: 0.1 },
+  { id: '2', name: 'Troubleshooting', weight: 0.3 },
+  { id: '3', name: 'Workloads and scheduling', weight: 0.15 },
+  { id: '4', name: 'Cluster architecture, installation and configuration', weight: 0.25 },
+  { id: '5', name: 'Services and networking', weight: 0.2 },
+];
+export const DOMAINS = CCNA_DOMAINS;
+export const domainsFor = (track: string) => (track === 'cka' ? CKA_DOMAINS : CCNA_DOMAINS);
 export const EXAM_SIZES = [20, 50, 100] as const;
 export const SECONDS_PER_ITEM = 72; // 100 items in 120 minutes
 export const PASS_TARGET = 0.85; // Cisco does not publish a cut score; aim well above ~82%
@@ -76,6 +86,7 @@ export function buildExam(track: string, size: number, seed = Date.now()): ExamI
   if (!course) throw new Error('No course for this track');
   const r = rng(seed);
   const mods = course.chapters.flatMap((c) => c.modules).filter((m) => !m.optional && !m.id.startsWith('ch12'));
+  const DOMAINS = domainsFor(track);
   const counts = DOMAINS.map((d) => Math.round(size * d.weight));
   counts[0] += size - counts.reduce((a, b) => a + b, 0);
   const units: ExamItem[][] = [];
@@ -197,7 +208,7 @@ export function submitExam(id: string, answers: Record<string, string | number>)
     correct,
     total: items.length,
     target: PASS_TARGET,
-    domains: DOMAINS.map((d) => ({ id: d.id, name: d.name, weight: d.weight, ...(per.get(d.id) ?? { correct: 0, total: 0 }) })),
+    domains: domainsFor(row.track).map((d) => ({ id: d.id, name: d.name, weight: d.weight, ...(per.get(d.id) ?? { correct: 0, total: 0 }) })),
     weakest: [...perModule.entries()]
       .map(([module, v]) => ({ module, ...v, pct: v.correct / v.total }))
       .filter((m) => m.correct < m.total)
@@ -226,7 +237,7 @@ export function readiness(track: string) {
   const byModule = new Map<string, typeof rows>();
   for (const r of rows) byModule.set(r.module, [...(byModule.get(r.module) ?? []), r]);
   const last = listExams(track).find((e) => e.score !== undefined);
-  const domains = DOMAINS.map((d) => {
+  const domains = domainsFor(track).map((d) => {
     const dm = mods.filter((m) => domainOf(m) === d.id);
     const attempts = dm.flatMap((m) => byModule.get(m.id) ?? []);
     const recent = attempts.slice(-60);

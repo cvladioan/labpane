@@ -1,0 +1,388 @@
+module: c02-controllers
+incidents:
+  - id: k-ctl-ds-legacy-toleration
+    title: Control plane node missing from the log shipping
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The platform team gets logs from the worker but nothing from the control plane node. The DaemonSet `log-shipper` in namespace `ctl-logs` was supposed to
+      cover every node and someone told us it "already tolerates the control plane". Make it run on both nodes. Do not delete and recreate the DaemonSet.
+    setup:
+      controlplane: |
+        fresh_ns ctl-logs
+        k -n ctl-logs apply -f - <<'EOF2'
+        apiVersion: apps/v1
+        kind: DaemonSet
+        metadata:
+          name: log-shipper
+          annotations:
+            ticket: t-8841
+        spec:
+          selector:
+            matchLabels:
+              app: log-shipper
+          template:
+            metadata:
+              labels:
+                app: log-shipper
+            spec:
+              tolerations:
+              - key: node-role.kubernetes.io/master
+                operator: Exists
+                effect: NoSchedule
+              containers:
+              - name: shipper
+                image: busybox:1.37
+                command: ["sh", "-c", "sleep 3600"]
+        EOF2
+        k -n ctl-logs rollout status ds/log-shipper --timeout=60s
+    checks:
+      - node: controlplane
+        command: kubectl -n ctl-logs get ds log-shipper -o jsonpath={.status.desiredNumberScheduled}
+        expect: '^2$'
+        label: the DaemonSet targets both nodes
+      - node: controlplane
+        command: kubectl -n ctl-logs get ds log-shipper -o jsonpath={.status.numberReady}
+        expect: '^2$'
+        label: both Pods are Ready
+      - node: controlplane
+        command: kubectl -n ctl-logs get ds log-shipper -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-8841$'
+        label: the original DaemonSet was kept
+    hints:
+      - Compare the taints on the control plane node with the tolerations in the DaemonSet.
+      - kubectl describe node cka-control-plane shows the taint key.
+      - The toleration names an old taint key. Replace it with the current one.
+    cause: The toleration uses the retired key node-role.kubernetes.io/master. Control plane nodes now carry node-role.kubernetes.io/control-plane:NoSchedule, so the Pod is not admitted there.
+    find: |
+      kubectl -n ctl-logs get ds shows DESIRED 1. kubectl describe node cka-control-plane lists Taints: node-role.kubernetes.io/control-plane:NoSchedule, while
+      kubectl -n ctl-logs get ds log-shipper -o yaml shows a toleration for ...master. Patch the toleration key and wait for the rollout.
+    solution:
+      controlplane:
+        - kubectl -n ctl-logs patch ds log-shipper --type=json -p '[{"op":"replace","path":"/spec/template/spec/tolerations/0/key","value":"node-role.kubernetes.io/control-plane"}]'
+        - kubectl -n ctl-logs rollout status ds/log-shipper --timeout=120s
+
+  - id: k-ctl-cron-suspended
+    title: The daily digest mail stopped
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Nobody has received the digest from CronJob `digest` in namespace `ctl-mail` since the maintenance window. The CronJob exists and its schedule is fine.
+      Get it producing Jobs again and make sure at least one Job finishes successfully. Do not recreate the CronJob.
+    setup:
+      controlplane: |
+        fresh_ns ctl-mail
+        k -n ctl-mail create cronjob digest --image=busybox:1.37 --schedule='* * * * *' -- sh -c 'echo digest sent'
+        k -n ctl-mail annotate cronjob digest ticket=t-1207
+        k -n ctl-mail patch cronjob digest -p '{"spec":{"suspend":true}}'
+    checks:
+      - node: controlplane
+        command: kubectl -n ctl-mail get cronjob digest -o jsonpath={.spec.suspend}
+        expect: '^false$'
+        label: the CronJob is no longer suspended
+      - node: controlplane
+        command: kubectl -n ctl-mail get jobs -o jsonpath='{.items[*].status.succeeded}'
+        expect: '1'
+        label: a Job from the CronJob has succeeded
+      - node: controlplane
+        command: kubectl -n ctl-mail get cronjob digest -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-1207$'
+        label: the original CronJob is still there
+    hints:
+      - kubectl get cronjob has a SUSPEND column.
+      - LAST SCHEDULE shows <none> if nothing was ever created.
+      - Flip spec.suspend back to false and wait a minute or so.
+    cause: The CronJob was suspended during the maintenance window and never resumed, so the controller created no Jobs.
+    find: |
+      kubectl -n ctl-mail get cronjob digest shows SUSPEND True and no active Jobs. Patch spec.suspend to false, then watch kubectl -n ctl-mail get jobs until a Job completes.
+    solution:
+      controlplane:
+        - kubectl -n ctl-mail patch cronjob digest -p '{"spec":{"suspend":false}}'
+        - timeout 150 bash -c 'until [ "$(kubectl -n ctl-mail get jobs -o jsonpath={.items[0].status.succeeded})" = 1 ]; do sleep 3; done'
+
+  - id: k-ctl-storefront-two-ports
+    title: Storefront returns nothing behind its Service
+    level: medium
+    minutes: 20
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The Deployment `storefront` in namespace `ctl-shop` shows 0/2 ready, and even when the Pods briefly looked fine the Service `storefront` did not answer.
+      The container serves nginx on port 80. A test Pod `client` is running in the namespace. Make `http://storefront` work from that Pod. Do not delete the Deployment or the Service.
+    setup:
+      controlplane: |
+        fresh_ns ctl-shop
+        k -n ctl-shop apply -f - <<'EOF2'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: storefront
+          annotations:
+            ticket: t-7731
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: storefront
+          template:
+            metadata:
+              labels:
+                app: storefront
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+                readinessProbe:
+                  httpGet:
+                    path: /
+                    port: 8080
+                  periodSeconds: 5
+        EOF2
+        k -n ctl-shop create service clusterip storefront --tcp=80:8080
+        k -n ctl-shop annotate service storefront ticket=t-7731
+        k -n ctl-shop run client --image=busybox:1.37 --command -- sleep 3600
+        wait_pod ctl-shop client
+    checks:
+      - node: controlplane
+        command: kubectl -n ctl-shop get deploy storefront -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both storefront Pods are Ready
+      - node: controlplane
+        command: kubectl -n ctl-shop exec client -- wget -qO- -T 3 http://storefront
+        expect: 'Welcome to nginx'
+        label: the Service answers from the client Pod
+      - node: controlplane
+        command: kubectl -n ctl-shop get deploy storefront -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-7731$'
+        label: the original Deployment was kept
+      - node: controlplane
+        command: kubectl -n ctl-shop get svc storefront -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-7731$'
+        label: the original Service was kept
+    hints:
+      - There are two separate faults; fixing one is not enough.
+      - kubectl describe pod shows why the Pods are not Ready, and kubectl get endpointslices shows what the Service sees.
+      - Compare the readiness probe port and the Service targetPort with the port nginx listens on.
+    cause: The readiness probe targets port 8080 where nothing listens, so the Pods never become Ready. The Service also maps its port to targetPort 8080 instead of 80.
+    find: |
+      kubectl -n ctl-shop describe pod -l app=storefront shows "Readiness probe failed ... connection refused" for port 8080. After fixing the probe with a JSON patch,
+      kubectl -n ctl-shop get svc storefront -o yaml still shows targetPort 8080, so traffic is sent to a closed port. Patch the targetPort to 80.
+    solution:
+      controlplane:
+        - kubectl -n ctl-shop patch deploy storefront --type=json -p '[{"op":"replace","path":"/spec/template/spec/containers/0/readinessProbe/httpGet/port","value":80}]'
+        - kubectl -n ctl-shop patch svc storefront --type=json -p '[{"op":"replace","path":"/spec/ports/0/targetPort","value":80}]'
+        - kubectl -n ctl-shop rollout status deploy/storefront --timeout=120s
+
+  - id: k-ctl-duplicate-pdb
+    title: Maintenance drain on the worker never finishes
+    level: medium
+    minutes: 20
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Operations tried `kubectl drain cka-worker --ignore-daemonsets` before maintenance and it keeps printing errors for the Pods of Deployment `ledger` in namespace
+      `ctl-ledger` instead of evicting them. The Deployment has 2 healthy replicas and a PodDisruptionBudget that should allow one Pod to go at a time.
+      Fix the cause so that a drain could proceed (do not drain yourself). Keep one working budget that still guarantees one Pod stays up, and leave the Deployment alone.
+    setup:
+      controlplane: |
+        fresh_ns ctl-ledger
+        k -n ctl-ledger create deployment ledger --image=nginx:1.27-alpine --replicas=2
+        k -n ctl-ledger annotate deployment ledger ticket=t-3302
+        wait_rollout ctl-ledger deploy/ledger
+        k -n ctl-ledger create pdb ledger-pdb --selector=app=ledger --max-unavailable=1
+        k -n ctl-ledger create pdb legacy-ledger-pdb --selector=app=ledger --min-available=2
+    checks:
+      - node: controlplane
+        command: kubectl -n ctl-ledger get pdb -o jsonpath='{.items[*].metadata.name}'
+        expect: '^\S+$'
+        label: exactly one PDB selects the Pods
+      - node: controlplane
+        command: kubectl -n ctl-ledger get pdb -o jsonpath={.items[0].status.disruptionsAllowed}
+        expect: '^1$'
+        label: the remaining budget allows one disruption
+      - node: controlplane
+        command: kubectl -n ctl-ledger get deploy ledger -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-3302$'
+        label: the Deployment was not recreated
+      - node: controlplane
+        command: kubectl -n ctl-ledger get deploy ledger -o jsonpath={.spec.replicas}
+        expect: '^2$'
+        label: the Deployment still has 2 replicas
+    hints:
+      - kubectl get pdb -n ctl-ledger lists the budgets in the namespace; count them.
+      - A Pod matched by more than one PodDisruptionBudget cannot be evicted through the eviction API.
+      - Delete the stale budget that allows no disruptions.
+    cause: A stale PDB left from an earlier setup (legacy-ledger-pdb, minAvailable 2) selects the same Pods as ledger-pdb. The eviction API refuses Pods covered by more than one PDB, and the legacy one also allows zero disruptions.
+    find: |
+      kubectl -n ctl-ledger get pdb shows two budgets, one with ALLOWED DISRUPTIONS 0. The drain error says the Pod has more than one PodDisruptionBudget. Delete the legacy one:
+      kubectl -n ctl-ledger delete pdb legacy-ledger-pdb.
+    solution:
+      controlplane:
+        - kubectl -n ctl-ledger delete pdb legacy-ledger-pdb
+        - timeout 60 bash -c 'until [ "$(kubectl -n ctl-ledger get pdb ledger-pdb -o jsonpath={.status.disruptionsAllowed})" = 1 ]; do sleep 1; done'
+
+  - id: k-ctl-broker-never-ready
+    title: Only one broker Pod exists
+    level: hard
+    minutes: 30
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      StatefulSet `broker` in namespace `ctl-bus` should run 3 replicas, but after a day only `broker-0` exists and it shows `0/1 Running`.
+      Nothing is crashing. Get all three brokers Ready. Keep the StatefulSet and its headless Service; do not scale it down or switch it to parallel start.
+    setup:
+      controlplane: |
+        fresh_ns ctl-bus
+        k -n ctl-bus apply -f - <<'EOF2'
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: bus
+        spec:
+          clusterIP: None
+          selector:
+            app: broker
+          ports:
+          - port: 80
+        ---
+        apiVersion: apps/v1
+        kind: StatefulSet
+        metadata:
+          name: broker
+          annotations:
+            ticket: t-9015
+        spec:
+          serviceName: bus
+          replicas: 3
+          selector:
+            matchLabels:
+              app: broker
+          template:
+            metadata:
+              labels:
+                app: broker
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+                readinessProbe:
+                  exec:
+                    command: ["cat", "/tmp/ready"]
+                  periodSeconds: 5
+        EOF2
+        wait_for 60 kubectl -n ctl-bus get pod broker-0
+    checks:
+      - node: controlplane
+        command: kubectl -n ctl-bus get sts broker -o jsonpath={.status.readyReplicas}
+        expect: '^3$'
+        label: all three brokers are Ready
+      - node: controlplane
+        command: kubectl -n ctl-bus get sts broker -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-9015$'
+        label: the original StatefulSet was kept
+      - node: controlplane
+        command: kubectl -n ctl-bus get sts broker -o jsonpath={.spec.podManagementPolicy}
+        expect: '^OrderedReady$'
+        label: ordered start is unchanged
+    hints:
+      - Look at the Events of broker-0 with kubectl describe pod.
+      - With OrderedReady, broker-1 is not created while broker-0 is not Ready.
+      - The probe reads a file that nothing creates. Fix the probe in the template; an unhealthy Pod is not replaced by a template change on its own, so delete broker-0 afterwards.
+    cause: The readiness probe cats /tmp/ready, a file no process creates, so broker-0 never becomes Ready and OrderedReady never creates broker-1 and broker-2. Creating the file by hand would only help broker-0.
+    find: |
+      kubectl -n ctl-bus describe pod broker-0 shows "Readiness probe failed: cat: can't open '/tmp/ready'". Replace the probe with something the app can satisfy (for example an httpGet on / port 80) with a patch,
+      then delete broker-0 so it is recreated from the new template; the others then follow in order.
+    solution:
+      controlplane:
+        - kubectl -n ctl-bus patch sts broker --type=json -p '[{"op":"replace","path":"/spec/template/spec/containers/0/readinessProbe","value":{"httpGet":{"path":"/","port":80},"periodSeconds":5}}]'
+        - kubectl -n ctl-bus delete pod broker-0 --wait=false
+        - kubectl -n ctl-bus rollout status sts/broker --timeout=180s
+
+  - id: k-ctl-drain-local-storage
+    title: Worker maintenance blocked by a stuck drain
+    level: medium
+    minutes: 20
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The hardware team wants `cka-worker` emptied for maintenance. `kubectl drain cka-worker --ignore-daemonsets` stops with errors for the Pods of Deployment `scratch`
+      in namespace `ctl-drain` and leaves the node cordoned. These Pods use throwaway scratch space and may be evicted; they are allowed to run on the control plane node meanwhile.
+      Finish the drain so that no `scratch` Pod remains on `cka-worker`, leave the node cordoned, and keep the Deployment as it is.
+    setup:
+      controlplane: |
+        fresh_ns ctl-drain
+        k -n ctl-drain apply -f - <<'EOF2'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: scratch
+          annotations:
+            ticket: t-5560
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: scratch
+          template:
+            metadata:
+              labels:
+                app: scratch
+            spec:
+              tolerations:
+              - key: node-role.kubernetes.io/control-plane
+                operator: Exists
+                effect: NoSchedule
+              affinity:
+                nodeAffinity:
+                  preferredDuringSchedulingIgnoredDuringExecution:
+                  - weight: 100
+                    preference:
+                      matchExpressions:
+                      - key: kubernetes.io/hostname
+                        operator: In
+                        values: ["cka-worker"]
+              containers:
+              - name: app
+                image: nginx:1.27-alpine
+                volumeMounts:
+                - name: tmp
+                  mountPath: /scratch
+              volumes:
+              - name: tmp
+                emptyDir: {}
+        EOF2
+        wait_rollout ctl-drain deploy/scratch
+    checks:
+      - node: controlplane
+        command: kubectl get node cka-worker -o jsonpath={.spec.unschedulable}
+        expect: '^true$'
+        label: cka-worker is cordoned
+      - node: controlplane
+        command: kubectl -n ctl-drain get pods -o jsonpath='{.items[*].spec.nodeName}'
+        expect: 'cka-worker'
+        absent: true
+        label: no scratch Pod runs on cka-worker
+      - node: controlplane
+        command: kubectl -n ctl-drain get deploy scratch -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both scratch replicas are Ready again
+      - node: controlplane
+        command: kubectl -n ctl-drain get deploy scratch -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-5560$'
+        label: the original Deployment was kept
+    hints:
+      - Read the error lines of the drain; they name the Pods and the reason.
+      - Pods with an emptyDir volume are refused by default because their data is lost on eviction.
+      - There is a drain flag that accepts the loss of emptyDir data. Rerun the drain with it.
+    cause: The scratch Pods use emptyDir volumes. By default kubectl drain refuses to evict such Pods, since their local data is deleted with them, and it needs the explicit flag --delete-emptydir-data.
+    find: |
+      The drain output says "cannot delete Pods with local storage (use --delete-emptydir-data to override)" for the scratch Pods. kubectl -n ctl-drain get pods -o wide shows them on cka-worker.
+      Rerun kubectl drain cka-worker --ignore-daemonsets --delete-emptydir-data and wait until the replacements are Ready on the control plane node.
+    solution:
+      controlplane:
+        - kubectl drain cka-worker --ignore-daemonsets --delete-emptydir-data --timeout=150s
+        - kubectl -n ctl-drain rollout status deploy/scratch --timeout=120s

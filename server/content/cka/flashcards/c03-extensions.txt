@@ -1,0 +1,66 @@
+# Extension interfaces, CRDs and operators
+Which interface does the kubelet use to start containers? :: CRI, the Container Runtime Interface, over gRPC on a Unix socket
+Which interface gives a Pod its IP and route? :: CNI, called by the container runtime with the operation ADD or DEL
+Which interface creates, attaches and mounts volumes through a vendor driver? :: CSI, the Container Storage Interface
+What does a CRD add to the cluster? :: A new resource type served by the API server and stored in etcd
+Default containerd socket :: `unix:///run/containerd/containerd.sock`
+Default CRI-O socket :: `unix:///var/run/crio/crio.sock`
+Socket of Docker Engine through the CRI adapter :: `unix:///run/cri-dockerd.sock` (cri-dockerd)
+Since which version is dockershim gone from the kubelet? :: Kubernetes 1.24
+Kubelet flag for the runtime socket :: `--container-runtime-endpoint=unix:///run/containerd/containerd.sock`
+File that sets the default endpoint for crictl :: `/etc/crictl.yaml` with `runtime-endpoint:`, `image-endpoint:` and `timeout:`
+Run crictl against a specific socket :: `crictl --runtime-endpoint unix:///run/containerd/containerd.sock ps`
+List running containers on a node :: `crictl ps` (add `-a` for exited ones)
+List Pod sandboxes on a node :: `crictl pods`
+List images known to the runtime :: `crictl images`
+Show logs of a container by runtime ID :: `crictl logs CONTAINER_ID`
+Which runtime does each node use? :: `kubectl get nodes -o wide`, column CONTAINER-RUNTIME
+Where are CNI network configs read from? :: `/etc/cni/net.d`, the first file in lexical order wins
+Where are CNI plugin binaries kept? :: `/opt/cni/bin`
+What is the CNI chain file called? :: A conflist: a `plugins` list such as ptp then portmap
+Which CNI plugin type allocates IPs from a per-node range? :: `host-local` (IPAM)
+Where do I read the Pod range of a node? :: `kubectl get node NODE -o jsonpath={.spec.podCIDR}`
+Which CNI does this lab cluster use? :: kindnet, a DaemonSet in kube-system writing `/etc/cni/net.d/10-kindnet.conflist`
+Node NotReady with `cni plugin not initialized` means :: No CNI config in `/etc/cni/net.d` yet; check the CNI DaemonSet Pod on the node
+`failed to find plugin "bridge" in path [/opt/cni/bin]` means :: The CNI executable is missing on that node
+A CNI without NetworkPolicy support does what with a policy? :: Stores it and ignores it, nothing is enforced
+Two halves of a CSI driver :: Controller plugin (Deployment or StatefulSet) and node plugin (DaemonSet)
+Which object describes how the kubelet treats a CSI driver? :: `CSIDriver` (attachRequired, podInfoOnMount, fsGroupPolicy ...)
+Which object lists the drivers registered on one node? :: `CSINode`
+List installed CSI drivers :: `kubectl get csidrivers`
+Which field of a StorageClass names the driver? :: `provisioner`, equal to the CSIDriver name
+Which fields of a StorageClass cannot be updated? :: `provisioner`, `parameters`, `reclaimPolicy`, `volumeBindingMode`
+Which provisioner does `standard` use on this cluster? :: `rancher.io/local-path` (not a CSI driver)
+Which PV field shows the CSI driver and volume ID? :: `spec.csi.driver` and `spec.csi.volumeHandle`
+PVC Pending, event `Waiting for a volume to be created either by the external provisioner` :: No running provisioner for that class; check the driver Pods and the `provisioner` name
+Which objects record attaches for drivers with attachRequired? :: `VolumeAttachment` (cluster-scoped)
+Exact name of a CRD object :: `<plural>.<group>`, e.g. `backups.stash.example.com`
+apiVersion of a CRD :: `apiextensions.k8s.io/v1`
+Scope values of a CRD :: `Namespaced` or `Cluster`; it cannot be changed later
+How many versions have `storage: true`? :: Exactly one
+What does `served: false` do? :: The version answers `no matches for kind`; stored objects remain
+Wait until a CRD is usable :: `kubectl wait --for=condition=Established crd/NAME`
+What happens to unknown fields in a custom resource? :: They are pruned unless the schema lists them or sets `x-kubernetes-preserve-unknown-fields: true`
+Root type of a CRD schema :: `type: object`
+Add columns to `kubectl get` for a CRD :: `additionalPrinterColumns` with name, type and jsonPath per version
+Give a custom resource a /status endpoint :: `subresources: {status: {}}` under the version
+Cross-field validation in a CRD :: CEL rules in `x-kubernetes-validations`
+Default conversion between CRD versions :: `strategy: None`, only apiVersion changes; real changes need a webhook
+List the API resources of a group :: `kubectl api-resources --api-group=stash.example.com`
+Read the schema of a custom kind :: `kubectl explain backup.spec` (add `--recursive` for the tree)
+RBAC for custom resources :: `apiGroups: ["group"]`, `resources: ["plural"]`, subresources as `plural/status`
+Does `kubectl get crd` need `-n`? :: No: CRDs are cluster-scoped, `-n` is ignored
+What does deleting a CRD do? :: Deletes every object of that type in every namespace
+What is an operator? :: CRDs plus a controller (Deployment with RBAC) that reconciles their custom resources
+Custom resource stuck Terminating, controller gone :: A finalizer remains; clear it with `kubectl patch ... -p '{"metadata":{"finalizers":null}}' --type=merge`
+Install a large operator manifest without the annotation error :: `kubectl apply --server-side -f operator.yaml`
+Does `helm upgrade` update CRDs in `crds/`? :: No; Helm installs them once and never upgrades or deletes them
+Right order to install an operator :: CRDs, wait Established, controller and RBAC, wait available, then custom resources
+Built-in alternative to a validating webhook :: ValidatingAdmissionPolicy with CEL, activated by a ValidatingAdmissionPolicyBinding
+Binding action that blocks a request :: `validationActions: [Deny]` (Warn and Audit let it through)
+Pod field that selects a RuntimeClass :: `spec.runtimeClassName`
+RuntimeClass fields :: `handler` (runtime configured in containerd, default `runc`); cluster-scoped, `node.k8s.io/v1`
+KubeletConfiguration field for the CRI socket :: `containerRuntimeEndpoint` in `/var/lib/kubelet/config.yaml` (the flag wins if both are set)
+`crictl images` fails but `crictl ps` works :: check `image-endpoint` in `/etc/crictl.yaml`
+Grant a cluster-scoped custom resource :: ClusterRole plus ClusterRoleBinding; a Role cannot
+Field of a CRD that cannot change after creation :: `spec.scope`

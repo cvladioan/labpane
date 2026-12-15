@@ -1,0 +1,61 @@
+# Helm and Kustomize
+Chart vs release vs revision :: Chart is the package, release is one named installation of it, revision is each install/upgrade/rollback of that release
+Where does Helm 3 store release data? :: As Secrets (`sh.helm.release.v1.<name>.v<n>`, type `helm.sh/release.v1`) in the release's namespace
+File with the chart's default values :: `values.yaml`
+Install chart `/opt/charts/webapp` as release `blog` in new namespace `web` :: `helm install blog /opt/charts/webapp -n web --create-namespace`
+Install if missing, otherwise upgrade :: `helm upgrade --install blog CHART -n web`
+Override a nested value on the command line :: `--set image.tag=1.28-alpine` (dots mean nesting)
+Override values from a file :: `-f values.yaml` (repeatable, later files win)
+Value precedence in Helm :: Chart defaults < `-f` files in order < `--set`
+Does `helm upgrade` remember earlier `--set` values? :: No; repeat them or add `--reuse-values`
+Keep earlier overrides on upgrade :: `helm upgrade REL CHART --reuse-values --set k=v`
+List releases in every namespace :: `helm list -A`
+Show failed and superseded releases too :: `helm list -a`
+List releases removed with `--keep-history` :: `helm list --uninstalled`
+Show the status and notes of a release :: `helm status REL -n NS`
+Show the revisions of a release :: `helm history REL -n NS`
+Columns of `helm history` :: REVISION, UPDATED, STATUS, CHART, APP VERSION, DESCRIPTION
+Roll back release `blog` to revision 2 :: `helm rollback blog 2 -n web`
+What revision number does a rollback produce? :: A new highest number, described as `Rollback to N`
+Roll back with no revision number :: Goes to the previous revision
+Uninstall a release :: `helm uninstall REL -n NS` (history is deleted too)
+Uninstall but keep the history :: `helm uninstall REL -n NS --keep-history`
+See only the user-supplied values of a release :: `helm get values REL -n NS`
+See merged values including chart defaults :: `helm get values REL -n NS --all`
+See the YAML a release applied :: `helm get manifest REL -n NS`
+Print a chart's default values :: `helm show values CHART`
+Render a chart locally, no cluster changes :: `helm template REL CHART --set k=v`
+Render and simulate an install :: `helm install REL CHART --dry-run`
+Wait until Pods are ready on install or upgrade :: `--wait --timeout 90s`
+Wait and auto-rollback on failure :: `--atomic`
+Add, refresh and search repositories :: `helm repo add NAME URL`, `helm repo update`, `helm search repo KEYWORD`
+Error "cannot re-use a name that is still in use" :: The release name exists in that namespace; use `helm upgrade` or `upgrade --install`
+Error `namespaces "x" not found` on install :: Add `--create-namespace`
+`--set` key that the chart does not use :: Accepted silently and does nothing; check `helm show values`
+Dotted key inside a values file (`image.tag: x`) :: Creates a literal key `image.tag`; use nested YAML
+Kustomize file name :: `kustomization.yaml` in the directory
+Render a kustomization without applying :: `kubectl kustomize DIR`
+Build and apply a kustomization :: `kubectl apply -k DIR`
+Delete what a kustomization creates :: `kubectl delete -k DIR`
+Preview cluster changes of an overlay :: `kubectl diff -k DIR`
+Standard kustomize layout :: `base/` with plain manifests and `overlays/<env>/` with `resources: [../../base]`
+Which field lists manifests and base directories? :: `resources`
+Put every object in one namespace :: `namespace: NAME` (does not create the Namespace)
+Add a prefix to all names :: `namePrefix: prod-` (also `nameSuffix`)
+Change an image tag without editing the Deployment :: `images: [{name: nginx, newTag: 1.28-alpine}]`
+Set a replica count in kustomize :: `replicas: [{name: web, count: 4}]`
+Label everything but leave selectors alone :: `labels: [{pairs: {env: prod}, includeSelectors: false, includeTemplates: true}]`
+Why does `includeSelectors: true` break an existing Deployment? :: The selector is immutable, so apply is rejected
+Two patch styles in `patches` :: JSON 6902 (list of op/path/value, needs `target`) and strategic merge (partial manifest with kind and name)
+How do strategic merge patches treat `containers` and `env`? :: They merge list entries by their `name` key
+JSON patch op that appends to a list :: `op: add` with a path ending in `/-`
+Generate a ConfigMap from a file :: `configMapGenerator: [{name: settings, files: [app.properties]}]`
+What does the generated ConfigMap name look like? :: `settings-<10-char hash>`, and references to `settings` are rewritten
+Why do Pods roll when a generator input changes? :: The hash and so the name changes, which changes the Pod template
+`apply -f dir/` vs `apply -k dir/` :: `-f` applies the files as written; `-k` builds the kustomization first
+Which column of `helm search repo` does `--version` take :: `CHART VERSION`, not `APP VERSION`
+Download a chart and unpack it locally :: `helm pull REPO/CHART --version X --untar`
+Check a chart directory for mistakes :: `helm lint DIR`
+Upgrade to a new chart version, keep overrides, take new defaults :: `helm upgrade REL CHART --reset-then-reuse-values`
+Append an env var with a JSON 6902 patch :: `op: add`, `path: /spec/template/spec/containers/0/env/-`
+Merge a literal into a base generator from an overlay :: `configMapGenerator` entry with the same name and `behavior: merge`

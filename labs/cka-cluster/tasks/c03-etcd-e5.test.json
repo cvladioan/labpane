@@ -1,0 +1,46 @@
+{
+ "id": "c03-etcd-e5",
+ "source": "items/c03-etcd.yaml e5",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "grep -c '^ *path: /var/lib/etcd-restore-e5$' /etc/kubernetes/manifests/etcd.yaml",
+   "expect": "^1$",
+   "label": "the etcd-data hostPath points at the restored directory"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n e5-orders get configmap kept -o jsonpath={.data.state}",
+   "expect": "^snapshotted$",
+   "label": "the deleted ConfigMap is back"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n e5-orders get configmap -o name",
+   "expect": "configmap/lost",
+   "absent": true,
+   "label": "the ConfigMap created after the snapshot is gone"
+  },
+  {
+   "node": "controlplane",
+   "command": "etcdctl endpoint health --endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/healthcheck-client.crt --key=/etc/kubernetes/pki/etcd/healthcheck-client.key",
+   "expect": "is healthy",
+   "label": "etcd reports healthy"
+  },
+  {
+   "node": "controlplane",
+   "command": "ls /var/lib/etcd/member/snap",
+   "expect": "^db$",
+   "label": "the original data directory was left in place"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "etcdutl snapshot status /opt/backup/e5.db",
+   "etcdutl snapshot restore /opt/backup/e5.db --data-dir /var/lib/etcd-restore-e5",
+   "sed -i 's#^\\( *\\)path: /var/lib/etcd$#\\1path: /var/lib/etcd-restore-e5#' /etc/kubernetes/manifests/etcd.yaml\n",
+   "sleep 15",
+   "wait_for 240 kubectl -n e5-orders get configmap kept"
+  ]
+ }
+}

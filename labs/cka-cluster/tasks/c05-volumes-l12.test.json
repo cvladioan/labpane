@@ -1,0 +1,25 @@
+{
+ "id": "c05-volumes-l12",
+ "source": "items/c05-volumes.yaml l12",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n volhp get pod ingest -o jsonpath={.status.phase}/{.spec.volumes[0].hostPath.type}",
+   "expect": "^Running/DirectoryOrCreate$",
+   "label": "ingest runs with type DirectoryOrCreate"
+  },
+  {
+   "node": "worker",
+   "command": "ls /var/labpane/volhp/incoming",
+   "expect": "^ready$",
+   "label": "the container created its marker file"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n volhp delete pod ingest --grace-period=0 --force --wait=false",
+   "k apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: ingest\n  namespace: volhp\nspec:\n  containers:\n  - name: main\n    image: busybox:1.37\n    command: [\"sh\", \"-c\", \"touch /in/ready; sleep 3600\"]\n    volumeMounts:\n    - name: inbox\n      mountPath: /in\n  volumes:\n  - name: inbox\n    hostPath:\n      path: /var/labpane/volhp/incoming\n      type: DirectoryOrCreate\nEOF\n",
+   "k -n volhp wait --for=condition=Ready pod/ingest --timeout=90s"
+  ]
+ }
+}

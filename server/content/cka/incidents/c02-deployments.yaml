@@ -1,0 +1,236 @@
+module: c02-deployments
+incidents:
+  - id: k-deploy-crashloop-args
+    title: New docs release never goes live
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Release 2 of the `docs` Deployment in namespace `site` was pushed an hour ago. Users still see the old
+      version, and the release dashboard shows the rollout as "in progress" forever. Nothing is down. Make the
+      Deployment healthy with all 3 replicas Ready and up to date. Do not delete or recreate the Deployment.
+    setup:
+      controlplane: |
+        fresh_ns site
+        k apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: docs
+          namespace: site
+          annotations:
+            labpane/original: "yes"
+        spec:
+          replicas: 3
+          selector:
+            matchLabels:
+              app: docs
+          template:
+            metadata:
+              labels:
+                app: docs
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+        YAML
+        wait_rollout site deploy/docs
+        k -n site patch deploy docs --type=json -p '[{"op":"add","path":"/spec/template/spec/containers/0/command","value":["nginx","-c","/etc/nginx/site.conf","-g","daemon off;"]}]'
+        wait_for 40 k -n site get rs -o name
+    checks:
+      - node: controlplane
+        command: kubectl -n site get deploy docs -o jsonpath='{.status.readyReplicas} {.status.updatedReplicas} {.status.replicas}'
+        expect: '^3 3 3$'
+        label: 3 Pods Ready, updated and no leftovers
+      - node: controlplane
+        command: kubectl -n site get deploy docs -o jsonpath={.spec.template.spec.containers[0].command}
+        expect: 'site\.conf'
+        absent: true
+        label: the template no longer points nginx at a missing config
+      - node: controlplane
+        command: kubectl -n site get deploy docs -o jsonpath='{.metadata.annotations.labpane/original}'
+        expect: '^yes$'
+        label: the original Deployment still exists
+    hints:
+      - Compare the ReplicaSets and look at the status of the new Pod.
+      - The new Pod restarts again and again. Read its logs, including the previous run.
+      - Either restore the previous revision or remove the faulty setting from the Pod template.
+    cause: The release added a `command` that starts nginx with a config file that is not in the image. The container exits at once and crash-loops, so the new Pod never becomes Ready and the rollout stalls while old Pods keep serving.
+    find: '`kubectl -n site rollout status deploy/docs`, `kubectl -n site get rs`, then `kubectl -n site get pods` shows CrashLoopBackOff on the new Pod. `kubectl -n site logs POD --previous` prints the nginx emergency message about the missing file. `rollout history --revision=1` and `--revision=2` show the added command.'
+    solution:
+      controlplane:
+        - k -n site rollout undo deploy/docs
+        - k -n site rollout status deploy/docs --timeout=120s
+
+  - id: k-deploy-pending-nodeselector
+    title: Mailer release leaves one Pod waiting
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The `mailer` Deployment in namespace `post` got a new release this morning. The old Pods still handle mail, but
+      the rollout never completes and one new Pod has been waiting for hours. Get all 3 replicas Ready on the
+      newest template. Keep the existing Deployment object.
+    setup:
+      controlplane: |
+        fresh_ns post
+        k -n post create deployment mailer --image=nginx:1.27-alpine --replicas=3
+        wait_rollout post deploy/mailer
+        k -n post annotate deploy/mailer labpane/original=yes
+        k -n post patch deploy mailer -p '{"spec":{"template":{"spec":{"nodeSelector":{"disktype":"ssd"}}}}}'
+        wait_for 40 k -n post get rs -o name
+    checks:
+      - node: controlplane
+        command: kubectl -n post get deploy mailer -o jsonpath='{.status.readyReplicas} {.status.updatedReplicas} {.status.replicas}'
+        expect: '^3 3 3$'
+        label: 3 Pods Ready, updated and no leftovers
+      - node: controlplane
+        command: kubectl -n post get deploy mailer -o jsonpath='{.metadata.annotations.labpane/original}'
+        expect: '^yes$'
+        label: the original Deployment still exists
+    hints:
+      - Look at the Pod that is not Running and read its events.
+      - The scheduler says no node matches something the Pod asks for.
+      - Either the Pod template or a node has to change. Both fixes work.
+    cause: The new template carries a `nodeSelector` for `disktype=ssd`, and no node has that label, so the new Pod stays Pending and the rollout cannot finish.
+    find: '`kubectl -n post get pods` shows one Pending Pod; `kubectl -n post describe pod` has `FailedScheduling ... node(s) didn''t match Pod''s node affinity/selector`. `kubectl -n post get deploy mailer -o yaml` shows the `nodeSelector`. Remove it (or undo the rollout), or label a node `disktype=ssd`.'
+    solution:
+      controlplane:
+        - k -n post patch deploy mailer --type=json -p '[{"op":"remove","path":"/spec/template/spec/nodeSelector"}]'
+        - k -n post rollout status deploy/mailer --timeout=120s
+
+  - id: k-deploy-quota-blocks-surge
+    title: Orders update hangs with no new Pods
+    level: hard
+    minutes: 25
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The `orders` Deployment in namespace `ops` was updated to `nginx:1.28-alpine` a few minutes ago, but the rollout
+      is stuck and no new Pod exists at all. The platform team says the namespace Pod limit is intentional and
+      must stay as it is. Finish the update so that all 3 replicas run `nginx:1.28-alpine` and are Ready, without
+      touching the quota.
+    setup:
+      controlplane: |
+        fresh_ns ops
+        k -n ops create quota pod-cap --hard=pods=3
+        k -n ops create deployment orders --image=nginx:1.27-alpine --replicas=3
+        wait_rollout ops deploy/orders
+        k -n ops set image deploy/orders nginx=nginx:1.28-alpine
+        wait_for 30 k -n ops get rs -o name
+    checks:
+      - node: controlplane
+        command: kubectl -n ops get deploy orders -o jsonpath='{.spec.template.spec.containers[0].image} {.status.readyReplicas} {.status.updatedReplicas}'
+        expect: '^nginx:1\.28-alpine 3 3$'
+        label: 3 Ready Pods on nginx:1.28-alpine
+      - node: controlplane
+        command: kubectl -n ops get resourcequota pod-cap -o jsonpath={.spec.hard.pods}
+        expect: '^3$'
+        label: the quota is unchanged
+    hints:
+      - Describe the newest ReplicaSet and read its events.
+      - The default strategy wants a fourth Pod while the quota allows three.
+      - Change the strategy so an old Pod goes away before its replacement is created.
+    cause: With 3 replicas the default strategy surges by 1 and forbids unavailability, so the new ReplicaSet needs a fourth Pod. The quota of 3 Pods rejects it, which deadlocks the rollout.
+    find: '`kubectl -n ops get rs`, then `kubectl -n ops describe rs <new>` shows FailedCreate with "exceeded quota: pod-cap". `kubectl -n ops describe deploy orders` shows the 25% surge settings.'
+    solution:
+      controlplane:
+        - k -n ops patch deploy orders -p '{"spec":{"strategy":{"rollingUpdate":{"maxSurge":0,"maxUnavailable":1}}}}'
+        - k -n ops rollout status deploy/orders --timeout=120s
+
+  - id: k-deploy-immutable-selector
+    title: Gallery relabel cannot be applied
+    level: medium
+    minutes: 20
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The media team prepared `/opt/answers/gallery-v2.yaml` (Deployment `gallery`, namespace `media`) that switches
+      the app to the `tier: front` label scheme. `kubectl apply -f` fails with an error and the live Deployment still
+      uses the old labels. A short interruption is acceptable. Get the Deployment from that file running with
+      both replicas Ready.
+    setup:
+      controlplane: |
+        mkdir -p /opt/answers
+        fresh_ns media
+        k -n media create deployment gallery --image=nginx:1.27-alpine --replicas=2
+        wait_rollout media deploy/gallery
+        cat > /opt/answers/gallery-v2.yaml <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: gallery
+          namespace: media
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              tier: front
+          template:
+            metadata:
+              labels:
+                tier: front
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+        YAML
+    checks:
+      - node: controlplane
+        command: kubectl -n media get deploy gallery -o jsonpath='{.spec.selector.matchLabels.tier} {.status.readyReplicas}'
+        expect: '^front 2$'
+        label: gallery uses the tier=front selector with 2 Pods Ready
+      - node: controlplane
+        command: kubectl -n media get pods -l tier=front -o jsonpath={.items[*].status.phase}
+        expect: '^Running Running$'
+        label: both Pods carry the new label and run
+    hints:
+      - Read the exact error text from `kubectl apply`.
+      - A Deployment selector is immutable once created.
+      - The object has to be replaced rather than patched.
+    cause: The `apps/v1` Deployment selector is immutable. The file changes it, so the update is rejected as "field is immutable".
+    find: '`kubectl apply -f /opt/answers/gallery-v2.yaml` prints `spec.selector ... field is immutable`; `kubectl -n media get deploy gallery -o yaml` shows the old `app: gallery` selector.'
+    solution:
+      controlplane:
+        - k delete -f /opt/answers/gallery-v2.yaml
+        - k apply -f /opt/answers/gallery-v2.yaml
+        - k -n media rollout status deploy/gallery --timeout=120s
+
+  - id: k-deploy-recreate-outage
+    title: Every gateway release causes a brief outage
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Each time the `gateway` Deployment in namespace `pay` is released, customers get errors for about 20 seconds.
+      The team wants future releases to keep all 3 replicas serving at every moment and to start at most
+      one extra Pod. Change the Deployment so that is true. Do not start a rollout yourself and keep the
+      existing object.
+    setup:
+      controlplane: |
+        fresh_ns pay
+        k -n pay create deployment gateway --image=nginx:1.27-alpine --replicas=3
+        wait_rollout pay deploy/gateway
+        k -n pay annotate deploy/gateway labpane/original=yes
+        k -n pay patch deploy gateway -p '{"spec":{"strategy":{"type":"Recreate","rollingUpdate":null}}}'
+    checks:
+      - node: controlplane
+        command: kubectl -n pay get deploy gateway -o jsonpath='{.spec.strategy.type} {.spec.strategy.rollingUpdate.maxUnavailable} {.spec.strategy.rollingUpdate.maxSurge}'
+        expect: '^RollingUpdate (0|0%) (1|([1-9]|[12][0-9]|3[0-3])%)$'
+        label: RollingUpdate with no unavailability and a small surge
+      - node: controlplane
+        command: kubectl -n pay get deploy gateway -o jsonpath='{.metadata.annotations.labpane/original} {.status.readyReplicas}'
+        expect: '^yes 3$'
+        label: original Deployment, 3 Pods Ready
+    hints:
+      - Look at `spec.strategy` on the Deployment.
+      - The strategy type stops all old Pods before starting new ones.
+      - Switch the type and set the two rollingUpdate values in one patch.
+    cause: 'The Deployment uses `strategy.type: Recreate`, which stops every old Pod before any new Pod starts.'
+    find: '`kubectl -n pay describe deploy gateway` shows `StrategyType: Recreate`; the events during a release show the old ReplicaSet scaled to 0 before the new one scales up.'
+    solution:
+      controlplane:
+        - k -n pay patch deploy gateway -p '{"spec":{"strategy":{"type":"RollingUpdate","rollingUpdate":{"maxSurge":1,"maxUnavailable":0}}}}'

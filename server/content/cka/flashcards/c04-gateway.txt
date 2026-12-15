@@ -1,0 +1,53 @@
+# The Gateway API
+Who owns GatewayClass, Gateway and HTTPRoute? :: Infrastructure provider, cluster operator and application developer, in that order
+API group of the Gateway API kinds :: `gateway.networking.k8s.io`
+Which field ties a GatewayClass to a controller? :: `spec.controllerName` (here `traefik.io/gateway-controller`)
+Is GatewayClass namespaced? :: No, it is cluster-scoped; Gateway and HTTPRoute are namespaced
+List GatewayClasses :: `kubectl get gatewayclass`
+List Gateways of all namespaces :: `kubectl get gateway -A`
+List HTTPRoutes in namespace media :: `kubectl get httproute -n media`
+Which port must an HTTP listener use on the lab cluster, and on the exam? :: Lab only: 8000, the Traefik web entrypoint behind Service port 80. Exam: the port the task states
+Listener fields :: `name`, `port`, `protocol`, `hostname`, `allowedRoutes`, `tls`
+Which HTTPRoute field says where it attaches? :: `parentRefs` (name, namespace, sectionName)
+What must `sectionName` equal? :: The `name` of a listener of the parent Gateway
+Rule of route hostnames vs listener hostname :: They must intersect, otherwise Accepted is False (NoMatchingListenerHostname)
+Which `port` in a backendRef? :: The Service port, not the container port
+Default of `allowedRoutes.namespaces.from` :: `Same`, only the Gateway's own namespace
+Allow only labelled namespaces to attach :: `from: Selector` with `selector.matchLabels`, then label the Namespace
+Label namespace team-a for a selector :: `kubectl label namespace team-a gateway-access=granted`
+Path match types :: `Exact`, `PathPrefix`, `RegularExpression` (implementation-specific)
+Does PathPrefix `/api` match `/apix`? :: No, prefixes match whole path elements; it matches `/api` and `/api/x`
+Within one match, how are conditions combined? :: ANDed; separate entries in `matches` are ORed
+Which request wins when several rules match? :: Exact path, then longest prefix, then method, then more headers, then more query params, then oldest route
+Rule with no `matches` means :: Every request (PathPrefix `/`)
+Default weight of a backendRef :: 1; weight 0 sends no traffic
+Weights 3 and 1 give :: 75% and 25%; weights are ratios, not percentages
+Header modifier filter :: `RequestHeaderModifier` with `set`, `add`, `remove`
+Redirect filter and its default code :: `RequestRedirect`; `statusCode` defaults to 302
+Replace only a path prefix :: `URLRewrite` with `path.type: ReplacePrefixMatch` and `replacePrefixMatch`
+Replace the whole path :: `URLRewrite` with `path.type: ReplaceFullPath` and `replaceFullPath`
+Three important conditions :: Accepted, Programmed (Gateway/listener), ResolvedRefs (routes)
+Where are route conditions? :: `status.parents[*].conditions`, one entry per parent
+What does `attachedRoutes` count? :: Accepted routes on a listener (`status.listeners[*].attachedRoutes`)
+Reason NoMatchingParent :: The sectionName/parent does not match any listener
+Reason NotAllowedByListeners :: The route's namespace is not allowed by allowedRoutes
+Reason RefNotPermitted :: Cross-namespace reference without a ReferenceGrant
+Reason BackendNotFound :: The Service in a backendRef does not exist
+Gateway has empty status and no PROGRAMMED value :: Check `spec.gatewayClassName`, a typo leaves it without a controller
+Wait for a Gateway to be Programmed :: `kubectl wait --for=condition=Programmed gateway/NAME -n NS --timeout=60s`
+Print a Gateway's Programmed status :: `kubectl get gateway NAME -n NS -o jsonpath='{.status.conditions[?(@.type=="Programmed")].status}'`
+Read why a route is not working :: `kubectl describe httproute NAME -n NS`
+Where does a ReferenceGrant live? :: In the namespace of the referenced object (the target)
+ReferenceGrant spec fields :: `from` (group, kind, namespace) and `to` (group, kind, optional name)
+Test a route from a Pod :: `wget -qO- -T 3 --header 'Host: HOST' http://traefik.traefik.svc/PATH`
+Gateway answers 404 :: No route matched host and path
+Gateway answers 503 :: A route matched but its backend has no ready endpoints
+Ingress host becomes :: HTTPRoute `hostnames`
+Ingress pathType Prefix becomes :: A `PathPrefix` path match
+Ingress `spec.tls` becomes :: An HTTPS listener with `tls.certificateRefs` on the Gateway
+Ingress annotations become :: Filters or implementation-specific features, no direct equivalent
+Tool converting Ingress to Gateway API :: `ingress2gateway`, review its output before applying
+Route kind for gRPC services and methods :: `GRPCRoute`
+Route kind for SNI-based TLS routing :: `TLSRoute` (check `kubectl api-resources` for what is installed)
+Document a route field :: `kubectl explain httproute.spec.rules.backendRefs`
+List installed Gateway API kinds :: `kubectl api-resources --api-group=gateway.networking.k8s.io`

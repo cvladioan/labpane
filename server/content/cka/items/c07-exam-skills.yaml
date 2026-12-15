@@ -1,0 +1,2004 @@
+items:
+  # ---------------- Lab tasks (speed workflows on the live cluster) ----------------
+  - id: lab1
+    type: lab
+    level: 3
+    shape: build
+    concept: generate-then-apply
+    read: Generate YAML, then edit it
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      Namespace `spd-gen` exists. Work like on the exam: do not type the manifest by hand.
+
+      1. Generate (do not create) the manifest of a Deployment named `landing` with image `nginx:1.28-alpine` and 2 replicas, and save it as `/opt/answers/spd-landing.yaml`.
+      2. Change the replica count in that file to 3.
+      3. Apply the file to namespace `spd-gen` and wait until all three Pods are ready.
+    setup:
+      controlplane: |
+        fresh_ns spd-gen
+        rm -f /opt/answers/spd-landing.yaml
+    solution:
+      controlplane:
+        - k create deployment landing --image=nginx:1.28-alpine --replicas=2 --dry-run=client -o yaml > /opt/answers/spd-landing.yaml
+        - "sed -i 's/replicas: 2/replicas: 3/' /opt/answers/spd-landing.yaml"
+        - k -n spd-gen apply -f /opt/answers/spd-landing.yaml
+        - k -n spd-gen rollout status deploy/landing --timeout=120s
+    checks:
+      - node: controlplane
+        command: "grep -c 'replicas: 3' /opt/answers/spd-landing.yaml"
+        expect: '^1$'
+        label: the saved manifest says replicas 3
+      - node: controlplane
+        command: kubectl -n spd-gen get deploy landing -o jsonpath={.status.readyReplicas}
+        expect: '^3$'
+        label: three replicas of landing are ready in spd-gen
+      - node: controlplane
+        command: kubectl -n spd-gen get deploy landing -o jsonpath={.spec.template.spec.containers[0].image}
+        expect: '^nginx:1\.28-alpine$'
+        label: landing runs nginx:1.28-alpine
+    hints:
+      - '`kubectl create deployment ... --dry-run=client -o yaml` prints the manifest; redirect it into the file.'
+      - The replica count is a single line, so `sed -i` is faster than opening an editor.
+    explain: Generate with --dry-run=client -o yaml into the path the task names, change only the field you need, then apply with -n. The same three steps solve most create tasks.
+
+  - id: lab2
+    type: lab
+    level: 3
+    shape: build
+    concept: kubeconfig-copy
+    read: Context and namespace on every task
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      Namespace `spd-ctx` holds a Pod. Do not change `/etc/kubernetes/admin.conf`; work in a copy.
+
+      1. Copy `/etc/kubernetes/admin.conf` to `/root/exam.conf`.
+      2. In the copy, create a context named `spd-ctx` that uses cluster `cka`, user `kubernetes-admin` and default namespace `spd-ctx`, and make it the current context of the copy.
+      3. Using only the copy and no `-n` flag, list the Pod names in the default namespace of that context (`get pods -o name`) and save the output to `/opt/answers/spd-ctx-pods.txt`.
+    setup:
+      controlplane: |
+        fresh_ns spd-ctx
+        rm -f /root/exam.conf /opt/answers/spd-ctx-pods.txt
+        k -n spd-ctx run spd-probe --image=busybox:1.37 -- sleep 3600
+        wait_pod spd-ctx spd-probe
+    solution:
+      controlplane:
+        - cp /etc/kubernetes/admin.conf /root/exam.conf
+        - kubectl --kubeconfig /root/exam.conf config set-context spd-ctx --cluster=cka --user=kubernetes-admin --namespace=spd-ctx
+        - kubectl --kubeconfig /root/exam.conf config use-context spd-ctx
+        - kubectl --kubeconfig /root/exam.conf get pods -o name > /opt/answers/spd-ctx-pods.txt
+    checks:
+      - node: controlplane
+        command: kubectl --kubeconfig /root/exam.conf config current-context
+        expect: '^spd-ctx$'
+        label: the copy's current context is spd-ctx
+      - node: controlplane
+        command: kubectl --kubeconfig /root/exam.conf config view --minify -o jsonpath={..namespace}
+        expect: '^spd-ctx$'
+        label: that context has namespace spd-ctx
+      - node: controlplane
+        command: cat /opt/answers/spd-ctx-pods.txt
+        expect: '^pod/spd-probe$'
+        label: the answer file lists pod/spd-probe
+      - node: controlplane
+        command: grep -c spd-ctx /etc/kubernetes/admin.conf
+        expect: '^0$'
+        label: the original admin.conf is untouched
+    hints:
+      - '`kubectl --kubeconfig FILE config ...` edits that file instead of the default one.'
+      - '`set-context NAME --cluster=... --user=... --namespace=...` creates a context; `use-context` makes it current.'
+    explain: A copied kubeconfig lets you practise context switching without risking the real file. The namespace belongs to the context, so a command without -n lands in it.
+
+  - id: lab3
+    type: lab
+    level: 4
+    shape: fix
+    concept: fix-manifest
+    read: Generate YAML, then edit it
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      A colleague left the manifest `/root/spd-fix/notes.yaml` for Deployment `notes` in namespace `spd-fix`. It is meant to run 2 replicas of `nginx:1.28-alpine`, but `kubectl apply -f` on it does not go through, and once it does, the Pods will not start for a second reason.
+
+      Fix the file in place and apply it. Both Pods must end up ready.
+    setup:
+      controlplane: |
+        fresh_ns spd-fix
+        mkdir -p /root/spd-fix
+        cat > /root/spd-fix/notes.yaml <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: notes
+          namespace: spd-fix
+        spec:
+          replica: 2
+          selector:
+            matchLabels:
+              app: notes
+          template:
+            metadata:
+              labels:
+                app: notes
+            spec:
+              containers:
+              - name: web
+                image: nginx:1.28-alpin
+        YAML
+    solution:
+      controlplane:
+        - "sed -i 's/replica: 2/replicas: 2/' /root/spd-fix/notes.yaml"
+        - sed -i 's/nginx:1.28-alpin$/nginx:1.28-alpine/' /root/spd-fix/notes.yaml
+        - k apply -f /root/spd-fix/notes.yaml
+        - k -n spd-fix rollout status deploy/notes --timeout=120s
+    checks:
+      - node: controlplane
+        command: kubectl -n spd-fix get deploy notes -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both replicas of notes are ready
+      - node: controlplane
+        command: kubectl -n spd-fix get deploy notes -o jsonpath={.spec.template.spec.containers[0].image}
+        expect: '^nginx:1\.28-alpine$'
+        label: the image is nginx:1.28-alpine
+      - node: controlplane
+        command: grep -c 'replica:' /root/spd-fix/notes.yaml
+        expect: '^0$'
+        label: the field typo is gone from the file
+    hints:
+      - The apply error names the unknown field.
+      - Once the Deployment exists, `kubectl -n spd-fix describe pod` tells you why the Pods are not starting.
+      - Fix the file, then run apply again; it updates the object.
+    explain: Read the error text first, it names the field. The second fault is silent at apply time, so you only find it by checking the Pods afterwards, which is the verify step of every task.
+
+  - id: lab4
+    type: lab
+    level: 4
+    shape: fix
+    concept: replace-force
+    read: Generate YAML, then edit it
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `spd-force`, Pod `spd-job` runs `busybox:1.37` with `sleep 3600` and the label `team=ops`. It must also have the environment variable `MODE=fast`. Editing the live Pod does not work, and recreating it is allowed.
+
+      End state: Pod `spd-job` in `spd-force`, same image, same command and the label `team=ops`, with `MODE=fast`, Running. Use one replace command rather than delete-then-recreate by hand if you can.
+    setup:
+      controlplane: |
+        fresh_ns spd-force
+        k -n spd-force run spd-job --image=busybox:1.37 --labels=team=ops -- sleep 3600
+        wait_pod spd-force spd-job
+    solution:
+      controlplane:
+        - k -n spd-force run spd-job --image=busybox:1.37 --labels=team=ops --env=MODE=fast --dry-run=client -o yaml -- sleep 3600 | k replace --force -f -
+        - wait_pod spd-force spd-job
+    checks:
+      - node: controlplane
+        command: kubectl -n spd-force get pod spd-job -o jsonpath={.spec.containers[0].env[0].value}
+        expect: '^fast$'
+        label: MODE is fast
+      - node: controlplane
+        command: kubectl -n spd-force get pod spd-job -o jsonpath={.status.phase}
+        expect: '^Running$'
+        label: the Pod is Running
+      - node: controlplane
+        command: kubectl -n spd-force get pod spd-job -o jsonpath={.metadata.labels.team}
+        expect: '^ops$'
+        label: the team=ops label is kept
+      - node: controlplane
+        command: kubectl -n spd-force get pod spd-job -o jsonpath='{.spec.containers[0].command[*]} {.spec.containers[0].args[*]}'
+        expect: 'sleep 3600'
+        label: the command is still sleep 3600
+    hints:
+      - Pod env vars are immutable, so `kubectl edit` or `patch` will be rejected.
+      - Generate the corrected Pod with `kubectl run ... --dry-run=client -o yaml` and feed it to `kubectl replace --force -f`.
+    explain: '`replace --force` deletes and recreates the object from the manifest you give it. That is the fast route for an immutable field when recreation is allowed.'
+
+  - id: lab5
+    type: lab
+    level: 3
+    shape: build
+    concept: api-resources
+    read: 'Finding the field: explain and the docs'
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      Use the cluster's own discovery (`kubectl api-resources` or `kubectl explain`), not the browser. Write a file `/opt/answers/spd-api.txt` with exactly two lines:
+
+      - line 1: the short name of the resource kind `PodDisruptionBudget`
+      - line 2: the full `apiVersion` string used by the kind `Ingress`
+    setup:
+      controlplane: |
+        rm -f /opt/answers/spd-api.txt
+    solution:
+      controlplane:
+        - echo pdb > /opt/answers/spd-api.txt
+        - echo networking.k8s.io/v1 >> /opt/answers/spd-api.txt
+    checks:
+      - node: controlplane
+        command: grep -cx pdb /opt/answers/spd-api.txt
+        expect: '^1$'
+        label: line with the PodDisruptionBudget short name
+      - node: controlplane
+        command: grep -cx networking.k8s.io/v1 /opt/answers/spd-api.txt
+        expect: '^1$'
+        label: line with the Ingress apiVersion
+      - node: controlplane
+        command: wc -l /opt/answers/spd-api.txt
+        expect: '^2 '
+        label: exactly two lines
+    hints:
+      - '`kubectl api-resources` has columns for SHORTNAMES, APIVERSION and KIND.'
+      - '`kubectl explain ingress` prints the group and version at the top.'
+    explain: api-resources answers "what is the short name and API group of this kind" in one line, faster than a docs search.
+
+  - id: lab6
+    type: lab
+    level: 3
+    shape: build
+    concept: namespace-discipline
+    read: Context and namespace on every task
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      Namespaces `spd-red`, `spd-green` and `spd-blue` exist. In each of them create a Deployment named `echo` with image `httpd:2.4-alpine` and 1 replica, and wait until each is ready. Do not put anything in any other namespace.
+    setup:
+      controlplane: |
+        fresh_ns spd-red spd-green spd-blue
+    solution:
+      controlplane:
+        - |
+          for ns in spd-red spd-green spd-blue; do
+            k -n $ns create deployment echo --image=httpd:2.4-alpine --replicas=1
+          done
+        - |
+          for ns in spd-red spd-green spd-blue; do
+            k -n $ns rollout status deploy/echo --timeout=120s
+          done
+    checks:
+      - node: controlplane
+        command: kubectl -n spd-red get deploy echo -o jsonpath={.status.readyReplicas}
+        expect: '^1$'
+        label: echo is ready in spd-red
+      - node: controlplane
+        command: kubectl -n spd-green get deploy echo -o jsonpath={.status.readyReplicas}
+        expect: '^1$'
+        label: echo is ready in spd-green
+      - node: controlplane
+        command: kubectl -n spd-blue get deploy echo -o jsonpath={.spec.template.spec.containers[0].image}
+        expect: '^httpd:2\.4-alpine$'
+        label: spd-blue echo uses httpd:2.4-alpine
+      - node: controlplane
+        command: kubectl -n default get deploy -o name
+        expect: 'echo'
+        absent: true
+        label: nothing leaked into default
+    hints:
+      - A shell `for` loop over the three names saves typing and avoids a forgotten `-n`.
+    explain: The same command in three namespaces is where a forgotten -n bites. Looping over the namespace names makes the namespace part of the command, not of your memory.
+
+  - id: lab7
+    type: lab
+    level: 4
+    shape: build
+    concept: explain-then-edit
+    read: 'Finding the field: explain and the docs'
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `spd-explain`, create a Pod named `quick` running `busybox:1.37` with `sleep 3600`, `restartPolicy: Never`, and a termination grace period of 5 seconds. Find the grace period field with `kubectl explain`; the imperative `kubectl run` has no flag for it. Keep the manifest at `/root/quick.yaml`. The Pod must be Running.
+    setup:
+      controlplane: |
+        fresh_ns spd-explain
+        rm -f /root/quick.yaml
+    solution:
+      controlplane:
+        - k -n spd-explain run quick --image=busybox:1.37 --restart=Never --dry-run=client -o yaml -- sleep 3600 > /root/quick.yaml
+        - sed -i '/terminationGracePeriodSeconds/d' /root/quick.yaml
+        - |
+          sed -i 's/^spec:/spec:\n  terminationGracePeriodSeconds: 5/' /root/quick.yaml
+        - k -n spd-explain apply -f /root/quick.yaml
+        - wait_pod spd-explain quick
+    checks:
+      - node: controlplane
+        command: kubectl -n spd-explain get pod quick -o jsonpath={.spec.terminationGracePeriodSeconds}
+        expect: '^5$'
+        label: terminationGracePeriodSeconds is 5
+      - node: controlplane
+        command: kubectl -n spd-explain get pod quick -o jsonpath={.spec.restartPolicy}
+        expect: '^Never$'
+        label: restartPolicy is Never
+      - node: controlplane
+        command: kubectl -n spd-explain get pod quick -o jsonpath={.status.phase}
+        expect: '^Running$'
+        label: the Pod is Running
+      - node: controlplane
+        command: grep -c terminationGracePeriodSeconds /root/quick.yaml
+        expect: '^1$'
+        label: the manifest at /root/quick.yaml has the field
+    hints:
+      - '`kubectl explain pod.spec --recursive` shows every field under spec; look for one ending in Seconds.'
+      - The field sits directly under `spec`, at the same level as `containers`.
+    explain: Generate with run, add the one field that has no flag, apply. explain tells you the exact spelling and where it lives.
+
+  # ---------------- Level 1: recall ----------------
+  - id: a1
+    type: mcq
+    level: 1
+    shape: recall
+    concept: terminal-paste
+    read: How the exam terminal works
+    prompt: Which key combination pastes text into the exam terminal?
+    options:
+      - Ctrl+Shift+V
+      - Ctrl+V alone
+      - Ctrl+Z
+      - Alt+Insert
+    answer: 0
+    notes:
+      - ''
+      - In a Linux terminal a bare Ctrl+V does not paste; it is a literal-next key.
+      - Ctrl+Z suspends the running program.
+      - Alt+Insert is not a paste shortcut in the exam terminal.
+    explain: In the terminal, copy and paste use Ctrl+Shift+C and Ctrl+Shift+V, because a plain Ctrl+C is an interrupt. Practise it before exam day.
+
+  - id: a2
+    type: short
+    level: 1
+    shape: recall
+    concept: node-session
+    read: How the exam terminal works
+    prompt: You ran `ssh` to a node and then `sudo -i`. How many times must you type `exit` to get back to where you started?
+    kind: number
+    answer:
+      - '2'
+    explain: One `exit` leaves the root shell, a second leaves the ssh session. Stopping after one leaves you on the node, where kubectl has no kubeconfig.
+
+  - id: a3
+    type: short
+    level: 1
+    shape: recall
+    concept: use-context
+    read: Context and namespace on every task
+    prompt: 'The task starts with "Use context `kubernetes-admin@cka`". Write the command that switches to it.'
+    kind: kubectl
+    answer:
+      - kubectl config use-context kubernetes-admin@cka
+    explain: Every exam task begins with this command. `use-context` rewrites `current-context` in the kubeconfig.
+
+  - id: a4
+    type: short
+    level: 1
+    shape: recall
+    concept: set-namespace
+    read: Context and namespace on every task
+    prompt: Make `blue` the default namespace of the current context, so later commands need no `-n`. One command.
+    kind: kubectl
+    answer:
+      - kubectl config set-context --current --namespace=blue
+      - kubectl config set-context --current --namespace blue
+    explain: '`--current` edits the active context. Without it, `set-context` would create or edit a context by name.'
+
+  - id: a5
+    type: short
+    level: 1
+    shape: recall
+    concept: config-minify
+    read: Context and namespace on every task
+    prompt: Print only the cluster, user and namespace of the context you are using now (not the whole kubeconfig).
+    kind: kubectl
+    answer:
+      - kubectl config view --minify
+    explain: '`config view --minify` filters the file down to the current context, the quickest way to see where you are working.'
+
+  - id: a6
+    type: short
+    level: 1
+    shape: recall
+    concept: dry-run-flags
+    read: Generate YAML, then edit it
+    prompt: Which two kubectl flags together print an object's manifest to the screen without creating anything? Write them as you would type them.
+    kind: text
+    answer:
+      - --dry-run=client -o yaml
+      - -o yaml --dry-run=client
+      - --dry-run=client --output yaml
+      - --dry-run=client --output=yaml
+      - --dry-run=client -oyaml
+    explain: '`--dry-run=client` builds the object locally and sends nothing; `-o yaml` prints it. Add `> file` to save it.'
+
+  - id: a7
+    type: mcq
+    level: 1
+    shape: recall
+    concept: replace-force
+    read: Generate YAML, then edit it
+    prompt: What does `kubectl replace --force -f file.yaml` do to an object that already exists?
+    options:
+      - Deletes it, then creates it again from the file
+      - Merges the file into the live object like apply
+      - Updates only the fields that differ, keeping the UID
+      - Fails with AlreadyExists
+    answer: 0
+    notes:
+      - ''
+      - Merging is what `apply` does; replace overwrites the entire object.
+      - A forced replace deletes first, so the UID changes.
+      - AlreadyExists is what `create` reports.
+    explain: '`--force` makes replace delete the object and create it anew. The name is kept, the UID and the Pods are not.'
+
+  - id: a8
+    type: short
+    level: 1
+    shape: recall
+    concept: vim-expandtab
+    read: Editing YAML fast in vim
+    prompt: Which vim option makes the Tab key insert spaces instead of a tab character? Give the option name.
+    kind: text
+    answer:
+      - expandtab
+      - et
+    explain: YAML does not allow tab characters for indentation, so `expandtab` (with `shiftwidth=2`) is the first thing to set.
+
+  - id: a9
+    type: short
+    level: 1
+    shape: recall
+    concept: vim-moves
+    read: Editing YAML fast in vim
+    prompt: In vim normal mode, which key sequence deletes the whole current line?
+    kind: text
+    answer:
+      - dd
+    explain: '`dd` cuts the line into the register, so `p` pastes it back elsewhere. `3dd` cuts three lines.'
+
+  - id: a10
+    type: short
+    level: 1
+    shape: recall
+    concept: vim-paste
+    read: Editing YAML fast in vim
+    prompt: Which vim command stops auto-indent from turning pasted text into a staircase?
+    kind: text
+    answer:
+      - ':set paste'
+      - set paste
+    explain: '`:set paste` disables auto-indent while you paste. Switch it back with `:set nopaste`.'
+
+  - id: a11
+    type: short
+    level: 1
+    shape: recall
+    concept: explain-path
+    read: 'Finding the field: explain and the docs'
+    prompt: Show the documentation of the field `strategy` of a Deployment's spec using kubectl itself.
+    kind: kubectl
+    answer:
+      - kubectl explain deployment.spec.strategy
+      - kubectl explain deploy.spec.strategy
+    explain: '`kubectl explain` takes a dotted path, starting with the kind. It is quicker than the browser for field names.'
+
+  - id: a12
+    type: short
+    level: 1
+    shape: recall
+    concept: api-resources
+    read: 'Finding the field: explain and the docs'
+    prompt: List every resource kind that is NOT namespaced (nodes, PersistentVolumes and so on).
+    kind: kubectl
+    answer:
+      - kubectl api-resources --namespaced=false
+    explain: '`api-resources --namespaced=false` lists the cluster-scoped kinds with their short names and API groups.'
+
+  - id: a13
+    type: mcq
+    level: 1
+    shape: recall
+    concept: flagging
+    read: Budgeting two hours
+    prompt: You have used your planned time on a task and the end is not in sight. What does the two-pass plan say to do?
+    options:
+      - Flag the task, move on and come back in the second pass
+      - Keep going until it works, whatever it costs
+      - Delete what you did so far and restart it
+      - Skip it for good and never look at it again
+    answer: 0
+    notes:
+      - ''
+      - One stuck task can eat the time of three easy ones.
+      - Deleting work throws away anything that might still earn partial credit.
+      - A flagged task is revisited if time allows, because it may be worth a lot.
+    explain: Flag it, take the quick wins first, and return with the time that is left. Leave partial work in place.
+
+  - id: a14
+    type: short
+    level: 1
+    shape: recall
+    concept: exam-length
+    read: Budgeting two hours
+    prompt: How many minutes does the CKA exam last?
+    kind: number
+    answer:
+      - '120'
+    explain: Two hours for 15 to 20 tasks, so a first-pass average of about six minutes per task.
+
+  - id: a15
+    type: short
+    level: 1
+    shape: recall
+    concept: pass-mark
+    read: How the exam terminal works
+    prompt: What percentage do you need to pass the CKA?
+    kind: number
+    answer:
+      - '66'
+    explain: The pass mark is 66%. You can miss a third of the points, which is why skipping a hard task early is a sound choice.
+
+  # ---------------- Level 2: apply ----------------
+  - id: b1
+    type: mcq
+    level: 2
+    shape: predict
+    concept: minify-namespace
+    read: Context and namespace on every task
+    prompt: |
+      You run `k config view --minify` and see:
+
+      ```
+      contexts:
+      - context:
+          cluster: cka
+          namespace: blue
+          user: kubernetes-admin
+        name: kubernetes-admin@cka
+      current-context: kubernetes-admin@cka
+      ```
+
+      In which namespace does `k get pods` look?
+    options:
+      - blue
+      - default
+      - kube-system
+      - all namespaces
+    answer: 0
+    notes:
+      - ''
+      - '`default` applies only when the context has no namespace set.'
+      - kube-system is never implied by a kubeconfig.
+      - Listing all namespaces needs `-A`.
+    explain: A command without `-n` uses the namespace of the current context. Reading `--minify` before you start tells you where you are.
+
+  - id: b2
+    type: short
+    level: 2
+    shape: predict
+    concept: namespace-override
+    read: Context and namespace on every task
+    prompt: |
+      The current context has namespace `blue`. You run `k -n red get pods`, then `k get pods`. In which namespace does the second command look? Answer with its name.
+    kind: text
+    answer:
+      - blue
+    explain: '`-n` is a per-command override. Only `set-context` and `use-context` change the kubeconfig.'
+
+  - id: b3
+    type: short
+    level: 2
+    shape: build
+    concept: context-flag
+    read: Context and namespace on every task
+    prompt: Without changing the current context, list the Pods in namespace `red` of the context `ci-cluster`. One command.
+    kind: kubectl
+    answer:
+      - kubectl --context ci-cluster -n red get pods
+      - kubectl --context=ci-cluster --namespace=red get pods
+    explain: '`--context` selects the context for one command, `-n` the namespace. Neither modifies the file.'
+
+  - id: b4
+    type: multi
+    level: 2
+    shape: recall
+    concept: what-persists
+    read: Context and namespace on every task
+    prompt: |
+      Which two commands change the kubeconfig file, so that the change is still there in the next command? (Choose two.)
+    options:
+      - '`k config use-context ci`'
+      - '`k config set-context --current --namespace=red`'
+      - '`k --context ci --namespace red get pods`'
+      - '`k --namespace red get pods --show-labels`'
+    answer: [0, 1]
+    notes:
+      - ''
+      - ''
+      - '`-n` applies to that command only.'
+      - '`--context` applies to that command only.'
+    explain: '`use-context` and `set-context` write to the kubeconfig. `-n` and `--context` are one-off overrides.'
+
+  - id: b5
+    type: short
+    level: 2
+    shape: build
+    concept: set-context-new
+    read: Context and namespace on every task
+    prompt: 'Create a new context named `qa` that uses cluster `cka`, user `kubernetes-admin` and namespace `qa`. One command; do not switch to it.'
+    kind: kubectl
+    answer:
+      - kubectl config set-context qa --cluster=cka --user=kubernetes-admin --namespace=qa
+    explain: '`set-context NAME` with `--cluster`, `--user` and `--namespace` creates the context. `use-context qa` would activate it.'
+
+  - id: b6
+    type: mcq
+    level: 2
+    shape: diagnose
+    concept: namespace-mismatch
+    read: Context and namespace on every task
+    prompt: |
+      You run `k apply -f app.yaml -n red` and get:
+
+      ```
+      error: the namespace from the provided object "blue" does not match the namespace "red". You must pass '--namespace=blue' to perform this operation.
+      ```
+
+      What is the cause?
+    options:
+      - 'The manifest has `metadata.namespace: blue` and the command says red'
+      - The namespace blue has not been created in this cluster yet
+      - The kubeconfig context points at the wrong cluster entirely
+      - Applying objects into a namespace needs cluster-admin rights
+    answer: 0
+    notes:
+      - ''
+      - A missing namespace gives a NotFound error, not a mismatch.
+      - The message compares the file with the flag; the context is not the issue.
+      - Permissions would give Forbidden.
+    explain: A namespace written in the manifest and a different `-n` conflict. Drop the flag, or edit the file, depending on what the task asks.
+
+  - id: b7
+    type: short
+    level: 2
+    shape: build
+    concept: generate-pod
+    read: Generate YAML, then edit it
+    prompt: Print (do not create) the manifest of a Pod `probe` running `busybox:1.37` with the command `sleep 3600`. One command.
+    kind: kubectl
+    answer:
+      - kubectl run probe --image=busybox:1.37 --dry-run=client -o yaml -- sleep 3600
+    explain: 'Everything after `--` becomes the container command. Redirect with `> /path/file.yaml` when the task wants a file.'
+
+  - id: b8
+    type: short
+    level: 2
+    shape: build
+    concept: generate-service
+    read: Generate YAML, then edit it
+    prompt: Deployment `api` exists in namespace `shop`. Print the manifest of a ClusterIP Service that exposes it on port 80, without creating it.
+    kind: kubectl
+    answer:
+      - kubectl expose deployment api --port=80 --dry-run=client -o yaml -n shop
+      - kubectl expose deployment api --port 80 --dry-run=client -o yaml -n shop
+    explain: '`expose` copies the Deployment''s selector for you. The dry-run form lets you add fields before applying.'
+
+  - id: b9
+    type: order
+    level: 2
+    shape: order
+    concept: generate-apply-flow
+    read: Generate YAML, then edit it
+    prompt: 'Put the steps of a "create it from generated YAML" task in a sensible order.'
+    steps:
+      - Read the whole task for the file path, namespace and values
+      - Generate the manifest with --dry-run=client -o yaml into the named file
+      - Change only the fields the task asks for
+      - Apply the file with the right namespace
+      - Check the objects and their Pods
+    explain: Reading first prevents the wrong path or namespace; the final check proves the result rather than the command.
+
+  - id: b10
+    type: short
+    level: 2
+    shape: fix
+    concept: immutable-edit
+    read: Generate YAML, then edit it
+    prompt: |
+      Editing Pod `web` in namespace `shop` fails:
+
+      ```
+      error: pods "web" is invalid
+      A copy of your changes has been stored to "/tmp/kubectl-edit-2937184.yaml"
+      ```
+
+      Recreation of the Pod is allowed. Push your saved copy in one command.
+    kind: kubectl
+    answer:
+      - kubectl replace --force -f /tmp/kubectl-edit-2937184.yaml -n shop
+    explain: The edited copy is kept in /tmp. `replace --force` deletes the Pod and creates it from that file, which is how you change an immutable field.
+
+  - id: b11
+    type: match
+    level: 2
+    shape: compare
+    concept: create-apply-replace
+    read: Generate YAML, then edit it
+    prompt: Match each command with what it does to an object that already exists.
+    pairs:
+      - ['`kubectl create -f`', 'Fails with AlreadyExists']
+      - ['`kubectl apply -f`', 'Merges the file into the live object']
+      - ['`kubectl replace -f`', 'Overwrites the whole stored object']
+      - ['`kubectl replace --force -f`', 'Deletes the object, then creates it again']
+    explain: Create refuses, apply merges, replace overwrites, and forced replace recreates. Pick by what the task allows.
+
+  - id: b12
+    type: mcq
+    level: 2
+    shape: justify
+    concept: immutable-edit
+    read: Generate YAML, then edit it
+    prompt: |
+      Pod `batch` must get a different `command`. The task says the Pod may be recreated. What is the fastest correct approach?
+    options:
+      - Dump it to YAML, change the command, `replace --force`
+      - Run `kubectl patch pod batch` on the command
+      - Run `kubectl set image` on the Pod
+      - Edit with `kubectl edit` and save normally
+    answer: 0
+    notes:
+      - ''
+      - The command of a running Pod cannot be patched; the API rejects it.
+      - '`set image` changes only the image.'
+      - The save is rejected for the same reason, so you end up in `/tmp` anyway.
+    explain: Only a few Pod fields are mutable. For the rest, recreate from a corrected manifest.
+
+  - id: b13
+    type: short
+    level: 2
+    shape: build
+    concept: server-dry-run
+    read: Generate YAML, then edit it
+    prompt: Validate `/root/app.yaml` against the API server (admission and schema) without storing anything. One command.
+    kind: kubectl
+    answer:
+      - kubectl apply -f /root/app.yaml --dry-run=server
+      - kubectl create -f /root/app.yaml --dry-run=server
+    explain: '`--dry-run=server` runs the full request path but stops before persisting, so it catches problems that a client dry-run cannot.'
+
+  - id: b14
+    type: mcq
+    level: 2
+    shape: diagnose
+    concept: vim-paste
+    read: Editing YAML fast in vim
+    prompt: |
+      You paste a Deployment into vim in insert mode and get this, with every line indented further than the one above:
+
+      ```
+      spec:
+        containers:
+          - name: app
+              image: nginx:1.27-alpine
+                ports:
+                  - containerPort: 80
+      ```
+
+      Why?
+    options:
+      - Auto-indent added indentation to every pasted line
+      - The file was saved with tab characters
+      - The terminal font is too wide
+      - YAML requires staircase indentation after `-`
+    answer: 0
+    notes:
+      - ''
+      - Tabs would show differently and trigger a parse error, not drift steadily.
+      - Fonts do not change the characters in the file.
+      - YAML nests by indentation, it does not demand growth on each line.
+    explain: Auto-indent re-indents each pasted line. Run `:set paste` before pasting.
+
+  - id: b15
+    type: short
+    level: 2
+    shape: recall
+    concept: vim-moves
+    read: Editing YAML fast in vim
+    prompt: Which two normal-mode commands copy the current line and paste it below? Write them in order.
+    kind: text
+    answer:
+      - yy p
+      - yyp
+    explain: '`yy` copies (yanks) a line and `p` pastes it after the cursor line. Handy for repeating a list entry.'
+
+  - id: b16
+    type: multi
+    level: 2
+    shape: recall
+    concept: vim-settings
+    read: Editing YAML fast in vim
+    prompt: Which two settings belong in the vim setup for YAML? (Choose two.)
+    options:
+      - '`expandtab`'
+      - '`shiftwidth=2`'
+      - '`hlsearch`'
+      - '`syntax off`'
+    answer: [0, 1]
+    notes:
+      - ''
+      - ''
+      - Search highlighting is cosmetic and does not affect indentation.
+      - Turning syntax off changes colours only.
+    explain: '`expandtab` and `shiftwidth=2` (with `tabstop=2`) make Tab and `>>` produce two spaces.'
+
+  - id: b17
+    type: short
+    level: 2
+    shape: build
+    concept: vim-substitute
+    read: Editing YAML fast in vim
+    prompt: Write the vim command that replaces every `nginx:1.27` with `nginx:1.28` in the whole file.
+    kind: text
+    answer:
+      - ':%s/nginx:1.27/nginx:1.28/g'
+      - '%s/nginx:1.27/nginx:1.28/g'
+    explain: '`:%s/old/new/g` substitutes on every line (`%`) and every match on a line (`g`).'
+
+  - id: b18
+    type: order
+    level: 2
+    shape: order
+    concept: vim-indent-block
+    read: Editing YAML fast in vim
+    prompt: Put the keystrokes in order to indent a block of three lines by two spaces in vim.
+    steps:
+      - Press Esc to be in normal mode
+      - Move the cursor to the first of the three lines
+      - Press V to start a line selection
+      - Press j twice to extend it
+      - Press > to indent the selection
+    explain: Visual line mode plus `>` indents the whole block by one shiftwidth, which beats pressing Tab on every line.
+
+  - id: b19
+    type: short
+    level: 2
+    shape: build
+    concept: explain-recursive
+    read: 'Finding the field: explain and the docs'
+    prompt: Print the whole tree of field names under `pod.spec.affinity` in one command, so you can see where `nodeAffinity` sits.
+    kind: kubectl
+    answer:
+      - kubectl explain pod.spec.affinity --recursive
+      - kubectl explain pods.spec.affinity --recursive
+    explain: '`--recursive` prints every nested field name without the long descriptions, perfect for locating a field in a deep structure.'
+
+  - id: b20
+    type: multi
+    level: 2
+    shape: predict
+    concept: explain-output
+    read: 'Finding the field: explain and the docs'
+    prompt: |
+      `kubectl explain deployment.spec.strategy` prints, among other things:
+
+      ```
+      GROUP:      apps
+      KIND:       Deployment
+      VERSION:    v1
+
+      FIELD: strategy <DeploymentStrategy>
+
+      FIELDS:
+        rollingUpdate	<RollingUpdateDeployment>
+        type	<string>
+          Type of deployment. Can be "Recreate" or "RollingUpdate". Default is
+          RollingUpdate.
+      ```
+
+      Which two values can `type` take? (Choose two.)
+    options:
+      - Recreate
+      - RollingUpdate
+      - BlueGreenUpdate
+      - CanaryRollout
+    answer: [0, 1]
+    notes:
+      - ''
+      - ''
+      - Blue-green is a pattern you build, not a field value.
+      - Canary is likewise not a strategy type of the Deployment API.
+    explain: The description line lists the legal values. Reading `explain` output is faster than searching the docs for an enum.
+
+  - id: b21
+    type: match
+    level: 2
+    shape: compare
+    concept: docs-search-terms
+    read: 'Finding the field: explain and the docs'
+    prompt: Match each task with the docs search that lands on the right page fastest.
+    pairs:
+      - ['Restrict traffic between Pods', 'network policies']
+      - ['Snapshot the etcd database', 'operating etcd clusters']
+      - ['Move a kubeadm cluster to a new minor version', 'upgrading kubeadm clusters']
+      - ['Keep Pods off a node unless they tolerate it', 'taints and tolerations']
+      - ['Route HTTP paths with the Gateway API', 'gateway api httproute']
+    explain: Search with the object's own name or the doc page title. The page usually has a YAML you can copy and adapt.
+
+  - id: b22
+    type: short
+    level: 2
+    shape: build
+    concept: api-resources
+    read: 'Finding the field: explain and the docs'
+    prompt: List only the API resources of the group `networking.k8s.io`.
+    kind: kubectl
+    answer:
+      - kubectl api-resources --api-group=networking.k8s.io
+      - kubectl api-resources --api-group networking.k8s.io
+    explain: '`--api-group` filters the table. The APIVERSION column then gives you the exact apiVersion string for a manifest.'
+
+  - id: b23
+    type: mcq
+    level: 2
+    shape: diagnose
+    concept: verify-pods
+    read: Verify before you move on
+    prompt: |
+      Your create command returned without an error. You check:
+
+      ```
+      NAME                  READY   UP-TO-DATE   AVAILABLE   AGE
+      deployment.apps/api   0/2     2            0           40s
+
+      NAME                      READY   STATUS             RESTARTS   AGE
+      pod/api-6f7d9c8b5-4tkd2   0/1     ImagePullBackOff   0          40s
+      pod/api-6f7d9c8b5-r2x8m   0/1     ImagePullBackOff   0          40s
+      ```
+
+      What is the best next command?
+    options:
+      - '`k describe pod` on one Pod, read the Events'
+      - '`k delete deployment api`, then recreate it'
+      - '`k scale deploy api --replicas=4`'
+      - 'Nothing: the object exists, so the task is done'
+    answer: 0
+    notes:
+      - ''
+      - Recreating with the same image repeats the failure.
+      - More replicas of a failing Pod only add more failures.
+      - The Pods are not running, so the task is not done.
+    explain: The Events section of `describe` names the failing image or registry. The existence of an object is not proof that it works.
+
+  - id: b24
+    type: short
+    level: 2
+    shape: build
+    concept: verify-endpoints
+    read: Verify before you move on
+    prompt: Check the endpoints behind Service `api` in namespace `shop`. One command.
+    kind: kubectl
+    answer:
+      - kubectl get endpointslices -l kubernetes.io/service-name=api -n shop
+      - kubectl describe service api -n shop
+    explain: Empty endpoints mean the selector matches no ready Pods. `describe svc` shows the same list in its Endpoints line.
+
+  - id: b25
+    type: short
+    level: 2
+    shape: build
+    concept: rollout-status
+    read: Verify before you move on
+    prompt: Wait for Deployment `api` in namespace `shop` to finish rolling out, giving up after 60 seconds. One command.
+    kind: kubectl
+    answer:
+      - kubectl rollout status deployment/api -n shop --timeout=60s
+      - kubectl rollout status deployment api -n shop --timeout=60s
+    explain: '`rollout status` blocks until done and exits non-zero on timeout, a quick pass-or-fail verification.'
+
+  - id: b26
+    type: short
+    level: 2
+    shape: build
+    concept: events-sort
+    read: Verify before you move on
+    prompt: Show the events of namespace `blue` ordered by time, oldest first. One command.
+    kind: kubectl
+    answer:
+      - kubectl get events -n blue --sort-by=.lastTimestamp
+      - kubectl events -n blue
+    explain: Events are not sorted by default. `--sort-by=.lastTimestamp` puts the latest at the bottom, where you are looking anyway.
+
+  - id: b27
+    type: order
+    level: 2
+    shape: order
+    concept: two-pass
+    read: Budgeting two hours
+    prompt: Put the parts of a two-pass exam run in order.
+    steps:
+      - Read each task fully and do the ones you can finish confidently
+      - Flag any task that goes over its planned time and move on
+      - Return to flagged tasks, biggest weight first
+      - Spend the last ten minutes re-verifying finished tasks
+    explain: Quick wins come first so that the points are banked, hard tasks get the leftover time, and the sweep catches slips.
+
+  - id: b28
+    type: mcq
+    level: 2
+    shape: justify
+    concept: weight-vs-time
+    read: Budgeting two hours
+    prompt: |
+      A task worth 4% has taken you 12 minutes and still fails. Eight tasks remain untouched. What is the best move?
+    options:
+      - Flag it and move to the next task
+      - Spend ten more minutes, it must be close
+      - Skip the rest of the exam to fix it
+      - Delete the objects and start over
+    answer: 0
+    notes:
+      - ''
+      - Sunk cost; 4% does not justify taking time from eight other tasks.
+      - Untouched tasks are far likelier to earn points.
+      - Starting over repeats the cost and drops any partial credit.
+    explain: Budget by weight. A low-value task that overruns is flagged, and revisited only if time is left.
+
+  - id: b29
+    type: short
+    level: 2
+    shape: predict
+    concept: time-math
+    read: Budgeting two hours
+    prompt: You plan 18 tasks in 120 minutes and keep 12 minutes for a final verification sweep. How many minutes is the average budget per task?
+    kind: number
+    answer:
+      - '6'
+    explain: (120 - 12) / 18 = 6. Weighted tasks will differ, but the average tells you when you are behind.
+
+  - id: b30
+    type: multi
+    level: 2
+    shape: justify
+    concept: partial-credit
+    read: Budgeting two hours
+    prompt: Which two habits protect partial credit? (Choose two.)
+    options:
+      - Finish the parts of a task that can be checked before polishing the rest
+      - Leave half-correct objects in place rather than deleting them in frustration
+      - Delete the objects of a failing task so the cluster is clean
+      - Change the namespace to default so checks can find the objects
+    answer: [0, 1]
+    notes:
+      - ''
+      - ''
+      - A clean cluster earns nothing; correct end state earns points.
+      - The task names the namespace; moving objects away from it loses credit.
+    explain: Scoring looks at the end state, so each correct piece may count. Do not destroy it.
+
+  - id: b31
+    type: mcq
+    level: 2
+    shape: diagnose
+    concept: node-session
+    read: How the exam terminal works
+    prompt: |
+      After finishing a node task you run `k get nodes` and see:
+
+      ```
+      The connection to the server localhost:8080 was refused - did you specify the right host or port?
+      ```
+
+      What most likely happened?
+    options:
+      - You are still logged in on a node
+      - The API server is down
+      - Your context points at the wrong namespace
+      - Your token expired
+    answer: 0
+    notes:
+      - ''
+      - The API server would not be down just because a task ended; this message means no server address was configured.
+      - A namespace problem never produces a refused connection.
+      - An expired credential gives Unauthorized, not a refused connection to localhost.
+    explain: With no kubeconfig, kubectl falls back to localhost:8080. Leave the node with `exit` twice and you are back where kubectl works.
+
+  - id: b32
+    type: free
+    level: 2
+    shape: explain
+    concept: read-whole-task
+    read: Budgeting two hours
+    prompt: |
+      A task reads: "Use context `ci`. In namespace `qa`, scale Deployment `web` to 4 replicas. Save the output of `kubectl get deploy -n qa` to `/opt/answers/web.txt`." Explain what you do, in order, and name two details people typically miss.
+    rubric: Switches context first; reads the whole task including the last sentence; scales with -n qa; writes the file after the scale and verifies it (cat); typical misses are the context switch, the namespace and producing the output file after the change instead of before.
+    explain: The task has three requirements spread over three sentences. Reading all of it before typing is what prevents a perfect answer to half the task.
+
+  # ---------------- Level 3: read and build ----------------
+  - id: c1
+    type: mcq
+    level: 3
+    shape: diagnose
+    concept: wrong-namespace
+    read: Context and namespace on every task
+    prompt: |
+      The current context's namespace is `default`. You ran:
+
+      ```
+      $ k create deployment web --image=nginx:1.28-alpine -n blue
+      $ k create service clusterip web --tcp=80:80
+      $ k -n blue get svc
+      No resources found in blue namespace.
+      ```
+
+      Where is the Service?
+    options:
+      - In `default`, because the second command had no `-n`
+      - In `blue`, but it is hidden until the Pods are ready
+      - Nowhere, because the command failed without printing anything
+      - In `kube-system`, where generated Services are placed
+    answer: 0
+    notes:
+      - ''
+      - Services appear immediately; readiness affects endpoints only.
+      - A failed command prints an error. This one succeeded and created the Service where the context points.
+      - A kubeconfig never defaults to kube-system.
+    explain: Every command needs its own namespace, and a command without `-n` lands wherever the context points. Put `-n <ns>` on every command so a slip like this cannot happen.
+
+  - id: c2
+    type: short
+    level: 3
+    shape: fix
+    concept: wrong-namespace
+    read: Context and namespace on every task
+    prompt: |
+      Following c1, the Deployment `web` exists in `blue`, but a stray Service `web` was created in `default` by mistake. Delete just that Service, in one command, without touching `blue`.
+    kind: kubectl
+    answer:
+      - kubectl delete service web -n default
+      - kubectl delete svc web --namespace=default
+      - kubectl delete service web
+    explain: Remove the stray Service by name and namespace, and verify `blue` still has the Deployment. Then recreate the Service with `-n blue`.
+
+  - id: c3
+    type: short
+    level: 3
+    shape: predict
+    concept: get-contexts
+    read: Context and namespace on every task
+    prompt: |
+      ```
+      CURRENT   NAME                   CLUSTER   AUTHINFO           NAMESPACE
+      *         kubernetes-admin@cka   cka       kubernetes-admin   blue
+                ci@cka                 cka       kubernetes-admin
+      ```
+
+      You run `k config use-context ci@cka` and then `k get pods`. Which namespace do the Pods come from? Answer with its name.
+    kind: text
+    answer:
+      - default
+    explain: The `ci@cka` context has an empty NAMESPACE column, so kubectl uses `default`. The `blue` setting belonged to the other context.
+
+  - id: c4
+    type: mcq
+    level: 3
+    shape: predict
+    concept: set-context-name
+    read: Context and namespace on every task
+    prompt: |
+      No context named `red` exists. You run `k config set-context red --namespace=red`. What is the result?
+    options:
+      - A new context `red`, holding only a namespace
+      - The current context changes its namespace to red
+      - The command fails because the context does not exist
+      - A namespace `red` is created in the cluster
+    answer: 0
+    notes:
+      - ''
+      - That needs `--current`; without it the named context is edited or created.
+      - '`set-context` creates the entry when it is missing.'
+      - It only edits the kubeconfig and never talks to the cluster.
+    explain: '`set-context NAME` creates or updates that entry, and the current context stays as it was. Add `--current` to edit the active one.'
+
+  - id: c5
+    type: mcq
+    level: 3
+    shape: diagnose
+    concept: yaml-tabs
+    read: Editing YAML fast in vim
+    prompt: |
+      Applying a hand-edited manifest fails:
+
+      ```
+      error: error parsing /root/api.yaml: error converting YAML to JSON: yaml: line 11: found character that cannot start any token
+      ```
+
+      Line 11 looks perfectly aligned in the editor. What is the likely cause?
+    options:
+      - The line is indented with a tab character
+      - The image name has a typo
+      - The namespace is missing in the file
+      - The apiVersion is too new
+    answer: 0
+    notes:
+      - ''
+      - A bad image name is not a parse error; the file would apply.
+      - A missing namespace is not a syntax problem.
+      - Version problems show as "no matches for kind".
+    explain: Tabs look aligned but are illegal in YAML indentation. Set `expandtab`, then convert with `:retab` or retype the indentation.
+
+  - id: c6
+    type: short
+    level: 3
+    shape: fix
+    concept: unknown-field
+    read: Generate YAML, then edit it
+    prompt: |
+      Applying a Deployment manifest prints:
+
+      ```
+      Error from server (BadRequest): error when creating "app.yaml": Deployment in version "v1" cannot be handled as a Deployment: strict decoding error: unknown field "spec.replica"
+      ```
+
+      What is the correct name of the field?
+    kind: text
+    answer:
+      - replicas
+      - spec.replicas
+    explain: The server validates field names strictly, and the message names the exact bad key. `kubectl explain deployment.spec` shows the correct spelling.
+
+  - id: c7
+    type: order
+    level: 3
+    shape: order
+    concept: immutable-edit
+    read: Generate YAML, then edit it
+    prompt: A running Pod needs a new environment variable and recreation is allowed. Put the recovery steps in order.
+    steps:
+      - 'Try `k edit pod`, and note that the save is rejected and a copy kept in /tmp'
+      - Or dump it yourself with `k get pod NAME -o yaml > pod.yaml`
+      - Add the env entry in the file
+      - Run `k replace --force -f pod.yaml`
+      - Check that the new Pod is Running with the variable
+    explain: Dump, change, force-replace, then verify. Remember the Pod gets a new UID, so do not use this where recreation is forbidden.
+
+  - id: c8
+    type: short
+    level: 3
+    shape: build
+    concept: explain-field
+    read: 'Finding the field: explain and the docs'
+    prompt: You need the exact spelling and place of the tolerations field of a Pod. Which kubectl command shows it?
+    kind: kubectl
+    answer:
+      - kubectl explain pod.spec.tolerations
+      - kubectl explain pods.spec.tolerations
+    explain: Tolerations live under `pod.spec`, a sibling of `containers`. `explain` also lists the keys inside each entry (key, operator, value, effect).
+
+  - id: c9
+    type: short
+    level: 3
+    shape: fix
+    concept: yaml-indent
+    read: Editing YAML fast in vim
+    prompt: |
+      This container list will not parse. Which key has the wrong indentation? Answer with the key name.
+
+      ```
+          containers:
+          - name: web
+              image: nginx:1.28-alpine
+          ports:
+          - containerPort: 80
+      ```
+    kind: text
+    answer:
+      - image
+    explain: '`image` belongs at the same indentation as `name`. In vim, `<<` on that line fixes it.'
+
+  - id: c10
+    type: mcq
+    level: 3
+    shape: diagnose
+    concept: verify-endpoints
+    read: Verify before you move on
+    prompt: |
+      Verifying a new Service:
+
+      ```
+      $ k -n shop get svc,ep
+      Warning: v1 Endpoints is deprecated in v1.33+; use discovery.k8s.io/v1 EndpointSlice
+      NAME          TYPE        CLUSTER-IP     EXTERNAL-IP   PORT(S)   AGE
+      service/api   ClusterIP   10.96.41.200   <none>        80/TCP    2m
+
+      NAME            ENDPOINTS   AGE
+      endpoints/api   <none>      2m
+      ```
+
+      What do you check next?
+    options:
+      - The Service selector against the Pods' labels
+      - The kube-proxy logs on every node
+      - The ClusterIP range of the cluster
+      - Whether the Warning means the API is broken
+    answer: 0
+    notes:
+      - ''
+      - kube-proxy matters only after endpoints exist.
+      - A valid ClusterIP is already assigned.
+      - The warning is just a deprecation notice for the old Endpoints API.
+    explain: Empty endpoints mean no ready Pod matches the selector. Compare `k get svc api -o wide` with `k get pods --show-labels`.
+
+  - id: c11
+    type: short
+    level: 3
+    shape: predict
+    concept: weights
+    read: Budgeting two hours
+    prompt: |
+      Your estimates for the tasks in front of you (weights as printed on the tasks):
+
+      ```
+      Task  Weight  Estimate
+      1     4%      3 min
+      2     7%      8 min
+      3     13%     25 min
+      4     5%      4 min
+      5     6%      6 min
+      ```
+
+      On the first pass you take the cheap ones and leave exactly one task for the second pass. Which task number is it?
+    kind: number
+    answer:
+      - '3'
+    explain: Task 3 is the long one. Tasks 1, 2, 4 and 5 give 22% for 21 minutes; task 3 is worth 13% but costs 25 minutes, so it waits for the second pass.
+
+  - id: c12
+    type: mcq
+    level: 3
+    shape: justify
+    concept: replace-force-risk
+    read: Generate YAML, then edit it
+    prompt: |
+      The task says: "Change the command of the running Pod `ledger` in `fin`. The Pod must not be deleted." Which reading is right?
+    options:
+      - '`replace --force` is not allowed; find another way or flag the task'
+      - Use `replace --force`; deletion and recreation is only an implementation detail
+      - Use `kubectl edit` and ignore the error
+      - Use `kubectl delete pod ledger` then apply the old file
+    answer: 0
+    notes:
+      - ''
+      - A forced replace deletes the Pod and changes its UID, which the task forbids.
+      - The edit cannot succeed for an immutable field.
+      - That deletes the Pod, which is exactly what the task forbids.
+    explain: Read for forbidden actions. Here the honest options are a different approach or flagging; breaking the constraint scores nothing.
+
+  - id: c13
+    type: short
+    level: 3
+    shape: build
+    concept: generate-with-labels
+    read: Generate YAML, then edit it
+    prompt: In namespace `qa`, print (do not create) a Pod manifest named `tier-pod` for `busybox:1.37` running `sleep 3600` with the label `tier=exam`. One command.
+    kind: kubectl
+    answer:
+      - kubectl run tier-pod --image=busybox:1.37 --labels=tier=exam --dry-run=client -o yaml -n qa -- sleep 3600
+      - kubectl run tier-pod --image=busybox:1.37 --labels tier=exam --dry-run=client -o yaml -n qa -- sleep 3600
+    explain: '`run` has `--labels`. The dry run writes nothing, so remember `-n qa` again when you apply the file.'
+
+  - id: c14
+    type: mcq
+    level: 3
+    shape: predict
+    concept: apply-reverts-scale
+    read: Generate YAML, then edit it
+    prompt: |
+      You applied `web.yaml` (it says `replicas: 1`), then ran `k scale deploy web --replicas=3`, then ran `k apply -f web.yaml` again unchanged. How many replicas does the Deployment have afterwards?
+    options:
+      - 1, because the file specifies it
+      - 3, because apply never lowers the count
+      - 2, because apply averages the two
+      - 3, because scale is permanent
+    answer: 0
+    notes:
+      - ''
+      - Apply sets every field present in the file back to the file's value.
+      - There is no averaging in apply.
+      - Scale changes the live object, not the file, so the next apply overrides it.
+    explain: Apply enforces the file. If you scale imperatively, change the file as well, or skip the second apply.
+
+  - id: c15
+    type: short
+    level: 3
+    shape: build
+    concept: set-env-quick
+    read: Generate YAML, then edit it
+    prompt: Deployment `shop` in namespace `store` needs the environment variable `REGION=eu`. Do it imperatively, in one command, without editing a file.
+    kind: kubectl
+    answer:
+      - kubectl set env deployment/shop REGION=eu -n store
+      - kubectl set env deployment shop REGION=eu -n store
+    explain: '`set env` changes the template, so it rolls the Pods. It is quicker than dumping and editing a manifest.'
+
+  - id: c16
+    type: mcq
+    level: 3
+    shape: diagnose
+    concept: apply-old-copy
+    read: Exam traps
+    prompt: |
+      You fixed a typo in `/root/app.yaml` with sed, ran `k get deploy` and the old image still shows. Which mistake explains it best?
+    options:
+      - You edited the file but never ran `k apply -f` on it
+      - The cluster ignores manifests changed on disk until restart
+      - sed cannot edit YAML
+      - The Deployment controller is paused
+    answer: 0
+    notes:
+      - ''
+      - The cluster never reads files on its own; only kubectl sends them.
+      - sed edits any text file.
+      - A paused Deployment is rare and would show in the rollout status.
+    explain: A file on disk is not the cluster state. Apply it, then check the result.
+
+  - id: c17
+    type: free
+    level: 3
+    shape: teach
+    concept: context-discipline
+    read: Context and namespace on every task
+    prompt: |
+      A friend keeps losing points because the work lands in the wrong cluster or namespace. Teach them a routine for the first ten seconds of every task.
+    rubric: Run the use-context line from the task first; confirm with config current-context or view --minify; decide per task between -n on every command and set-context --current --namespace; name the namespace from the task, not memory; for node tasks, remember ssh and exit twice.
+    explain: A fixed opening routine is cheap and removes the single most expensive mistake in the exam.
+
+  - id: c18
+    type: match
+    level: 3
+    shape: compare
+    concept: imperative-generate
+    read: Generate YAML, then edit it
+    prompt: Match each task start to the quickest first command.
+    pairs:
+      - ['Need a Deployment manifest to edit', 'kubectl create deployment web --image=IMG --dry-run=client -o yaml']
+      - ['Need a Service for an existing Deployment', 'kubectl expose deployment web --port=80 --dry-run=client -o yaml']
+      - ['Need a Pod with a custom command', 'kubectl run p --image=IMG --dry-run=client -o yaml -- CMD']
+      - ['Need to check a manifest on the server side', 'kubectl apply -f FILE --dry-run=server']
+    explain: Generate with the closest imperative command, then edit. Only write YAML from scratch when no imperative form exists.
+
+  - id: c19
+    type: short
+    level: 3
+    shape: build
+    concept: kubeconfig-flag
+    read: Context and namespace on every task
+    prompt: A copy of the kubeconfig is at `/root/work.conf`. List the Pods of namespace `blue` through that file, without touching the default kubeconfig. One command.
+    kind: kubectl
+    answer:
+      - kubectl --kubeconfig /root/work.conf get pods -n blue
+      - kubectl --kubeconfig=/root/work.conf get pods -n blue
+    explain: '`--kubeconfig` points one command at a different file; the `KUBECONFIG` variable does it for the whole shell.'
+
+  - id: c20
+    type: mcq
+    level: 3
+    shape: justify
+    concept: namespace-strategy
+    read: Context and namespace on every task
+    prompt: |
+      A task has eleven commands, all in namespace `audit`. Which habit is the safest?
+    options:
+      - Put `-n audit` on every command, so no command can land elsewhere
+      - Set the namespace on the context and never look at it again
+      - Work in `default` and move the objects to `audit` afterwards
+      - Run `use-context` before every command to be sure
+    answer: 0
+    notes:
+      - ''
+      - It works until you forget to undo it, and the next task silently inherits the namespace. If you use it, confirm with `config view --minify`.
+      - Moving objects is not possible; they must be recreated.
+      - '`use-context` changes cluster, not the namespace you want.'
+    explain: An explicit `-n` on each command cannot be forgotten by the next task. A context default is an optional shortcut that you must verify and undo.
+
+  # ---------------- Level 4: troubleshoot the exam mistakes ----------------
+  - id: d1
+    level: 4
+    shape: diagnose
+    concept: wrong-namespace
+    read: Context and namespace on every task
+    prompt: |
+      A task said: "In namespace `shop` create Deployment `web` with image `nginx:1.28-alpine`." You typed this and checked:
+
+      ```
+      $ k config current-context
+      kubernetes-admin@cka
+      $ k create deployment web --image=nginx:1.28-alpine --replicas=2
+      deployment.apps/web created
+      $ k -n shop get deploy web
+      Error from server (NotFound): deployments.apps "web" not found
+      ```
+    parts:
+      - type: short
+        kind: text
+        prompt: In which namespace is the Deployment?
+        answer:
+          - default
+        explain: The context has no namespace set, so the create went to `default`.
+      - type: short
+        kind: kubectl
+        prompt: Remove the misplaced Deployment with one command.
+        answer:
+          - kubectl delete deployment web -n default
+          - kubectl delete deployment web
+        explain: Objects cannot be moved between namespaces; delete the stray one so it does not confuse a checker or a later command.
+      - type: short
+        kind: kubectl
+        prompt: Create it where it belongs, with the same image and 2 replicas.
+        answer:
+          - kubectl create deployment web --image=nginx:1.28-alpine --replicas=2 -n shop
+        explain: Always read the namespace out of the task and put it on the command, or set it on the context first.
+
+  - id: d2
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: wrong-cluster
+    read: Exam traps
+    prompt: |
+      The task asks for work on a context named `ci`. You do the task, then `k get nodes` shows:
+
+      ```
+      NAME                 STATUS   ROLES           AGE   VERSION
+      cka-control-plane    Ready    control-plane   42d   v1.37.0
+      cka-worker           Ready    <none>          42d   v1.37.0
+      ```
+
+      The previous task used a different cluster whose nodes were called `prod-cp` and `prod-w1`. What is likely true?
+    options:
+      - You never switched, so the work went to the previous cluster
+      - The nodes got renamed during the task
+      - The context switched itself because the task ended
+      - Nodes in `Ready` state ignore contexts
+    answer: 0
+    notes:
+      - ''
+      - Nodes cannot be renamed at runtime.
+      - Contexts never change without a command.
+      - Every kubectl call uses a context.
+    explain: Different node names tell you the cluster. Compare them with what the task says and run `use-context` again, then redo the work.
+
+  - id: d3
+    type: short
+    level: 4
+    shape: diagnose
+    concept: verify-logs
+    read: Verify before you move on
+    prompt: |
+      Checking your work in namespace `blue`:
+
+      ```
+      NAME    READY   STATUS             RESTARTS      AGE
+      cache   0/1     CrashLoopBackOff   4 (22s ago)   2m
+      ```
+
+      See the output of the crashed previous container of Pod `cache`. One command.
+    kind: kubectl
+    answer:
+      - kubectl logs cache --previous -n blue
+      - kubectl logs cache -p -n blue
+    explain: A crash-looping container's current logs may be empty; `--previous` shows what the last instance printed before it died.
+
+  - id: d4
+    type: mcq
+    level: 4
+    shape: predict
+    concept: replace-force-risk
+    read: Generate YAML, then edit it
+    prompt: |
+      You run `k replace --force -f deploy.yaml` on a Deployment with 3 healthy Pods. What happens?
+    options:
+      - The Deployment is deleted and created again, and its Pods are replaced
+      - Only the changed fields are updated, with a rolling update
+      - The command fails because the Deployment exists
+      - The Pods stay and just get new owner references
+    answer: 0
+    notes:
+      - ''
+      - That describes `apply`; forced replace deletes first, so there is no rolling update.
+      - Failing on existing objects is what `create` does.
+      - The new Deployment has a new UID, and its ReplicaSet and Pods are recreated.
+    explain: Force-replace on a workload means downtime. For a Deployment, prefer apply or patch.
+
+  - id: d5
+    level: 4
+    shape: fix
+    concept: fix-manifest
+    read: Generate YAML, then edit it
+    prompt: |
+      A colleague's manifest fails to apply, with this output:
+
+      ```
+      $ k apply -f /root/job.yaml
+      Error from server (BadRequest): error when creating "/root/job.yaml": Job in version "v1" cannot be handled as a Job: strict decoding error: unknown field "spec.template.spec.container"
+      ```
+
+      The relevant part of the file:
+
+      ```
+      spec:
+        template:
+          spec:
+            container:
+            - name: run
+              image: busybox:1.37
+              command: ["sh", "-c", "echo done"]
+            restartPolicy: Never
+      ```
+    parts:
+      - type: short
+        kind: text
+        prompt: Which key must be renamed, and to what? Answer with the new key only.
+        answer:
+          - containers
+        explain: The Pod spec key is plural, `containers`. The error names the unknown path.
+      - type: short
+        kind: kubectl
+        prompt: Which command lists the valid children of `job.spec.template.spec` so you could have checked the spelling yourself?
+        answer:
+          - kubectl explain job.spec.template.spec
+          - kubectl explain jobs.spec.template.spec
+          - kubectl explain job.spec.template.spec --recursive
+        explain: '`explain` shows every field name of the structure. With `--recursive` you see the full tree at once.'
+
+  - id: d6
+    type: short
+    level: 4
+    shape: fix
+    concept: old-api-version
+    read: 'Finding the field: explain and the docs'
+    prompt: |
+      You copied an Ingress example from an old blog post and applied it:
+
+      ```
+      error: resource mapping not found for name: "site" namespace: "" from "ing.yaml": no matches for kind "Ingress" in version "networking.k8s.io/v1beta1"
+      ensure CRDs are installed first
+      ```
+
+      What `apiVersion` value must the first line of the manifest have in v1.37?
+    kind: text
+    answer:
+      - networking.k8s.io/v1
+    explain: The beta Ingress API was removed long ago. The stable group version is `networking.k8s.io/v1`, and its fields differ (`pathType`, `backend.service`), so check against the docs page.
+
+  - id: d7
+    type: free
+    level: 4
+    shape: teach
+    concept: time-plan
+    read: Budgeting two hours
+    prompt: |
+      You are coaching a candidate who finished only 11 of 17 tasks last time because three long troubleshooting tasks ate the clock. Teach them the plan for the next attempt.
+    rubric: Two passes with quick wins first; set an overrun limit per task and flag; return by weight; keep partial work; reserve about ten minutes to verify; read the task fully; do not retype or rebuild tools (fresh session per task).
+    explain: The loss came from time, not knowledge. A plan with flags and limits protects the easy points.
+
+  - id: d8
+    type: order
+    level: 4
+    shape: order
+    concept: node-task-flow
+    read: How the exam terminal works
+    prompt: Put the steps of a task that says "Use context `ops`; on node `worker-1` change a file" in order.
+    steps:
+      - Switch to the named context
+      - 'Connect with `ssh worker-1`'
+      - 'Become root with `sudo -i`'
+      - Make and check the change on the node
+      - Run `exit` twice to return to the starting terminal
+    explain: The context step comes first even for node work, because later steps in the same task may use kubectl once you are back.
+
+  - id: d9
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: exact-names
+    read: Verify before you move on
+    prompt: |
+      The task asked for Deployment `webapp` in namespace `shop`. Your check shows:
+
+      ```
+      $ k -n shop get deploy
+      NAME      READY   UP-TO-DATE   AVAILABLE   AGE
+      web-app   2/2     2            2           3m
+      ```
+
+      What do you do?
+    options:
+      - Create `webapp` as asked and delete `web-app`
+      - Leave it, the Pods are running so a checker will accept it
+      - Rename it with `kubectl rename`
+      - Edit `metadata.name` of the live object
+    answer: 0
+    notes:
+      - ''
+      - A checker looks for the exact name in the task.
+      - kubectl has no rename command for objects.
+      - Object names are immutable.
+    explain: Names are copied from the task, never typed from memory. A wrong name means recreating the object.
+
+  - id: d10
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: scheduling-events
+    read: Verify before you move on
+    prompt: |
+      After creating a Pod the describe output ends with:
+
+      ```
+      Events:
+        Type     Reason            Age   From               Message
+        ----     ------            ----  ----               -------
+        Warning  FailedScheduling  18s   default-scheduler  0/2 nodes are available: 1 node(s) didn't match Pod's node affinity/selector, 1 node(s) had untolerated taint {node-role.kubernetes.io/control-plane: }. preemption: 0/2 nodes are available: 2 Preemption is not helpful for scheduling.
+      ```
+
+      The manifest contains `nodeSelector: {disk: ssd}` which you copied from a docs page. What does the evidence suggest?
+    options:
+      - No node has the label disk=ssd, so remove the copied selector
+      - The scheduler is broken and should be restarted
+      - The cluster has no worker nodes registered at all
+      - The Pod needs a bigger memory request to fit
+    answer: 0
+    notes:
+      - ''
+      - The scheduler answered with a reason; it works.
+      - Two nodes exist, one tainted and one not matching.
+      - Memory problems show as Insufficient memory.
+    explain: Copying a docs example brings fields the task never asked for. Remove anything you do not need, then recheck the Events.
+
+  - id: d11
+    type: short
+    level: 4
+    shape: fix
+    concept: apply-wrong-context
+    read: Exam traps
+    prompt: |
+      You applied `/root/app.yaml` and then realised the previous task's context was still active. Before you clean up or redo anything, which command confirms the context you are on right now?
+    kind: kubectl
+    answer:
+      - kubectl config current-context
+      - kubectl config view --minify
+    explain: Confirm first. A cleanup run in the wrong context deletes the wrong thing. Then switch with `use-context` and redo the work, using `--context OLD` for any removal in the old cluster.
+
+  - id: d12
+    type: mcq
+    level: 4
+    shape: justify
+    concept: partial-credit
+    read: Budgeting two hours
+    prompt: |
+      A 8% task has four requirements: a Deployment, 3 replicas, a Service and a NodePort. You have done the first three and 2 minutes remain for this task. What is the best use of the time?
+    options:
+      - Finish the NodePort if quick, else verify and move on
+      - Delete everything and start over to be consistent
+      - Stop; partial work earns nothing
+      - Keep working until all four are right, whatever the clock says
+    answer: 0
+    notes:
+      - ''
+      - Deleting gives up the points already earned.
+      - Many tasks are scored on several checks, so finished parts count.
+      - Open-ended persistence is how you lose later tasks.
+    explain: Bank what you can with a quick finish, verify, flag if needed and go on.
+
+  - id: d13
+    type: short
+    level: 4
+    shape: build
+    concept: verify-wide
+    read: Verify before you move on
+    prompt: The task says the Pods of Deployment `api` in namespace `shop` must run on node `cka-worker`. Which one command shows each Pod together with the node it runs on?
+    kind: kubectl
+    answer:
+      - kubectl get pods -n shop -o wide
+      - kubectl get pods -n shop --output=wide
+      - kubectl get pod -n shop -o wide
+    explain: '`-o wide` adds the NODE column. Verifying the placement, not just Running, is what the task asks for.'
+
+  - id: d14
+    type: mcq
+    level: 4
+    shape: justify
+    concept: tool-building
+    read: Exam traps
+    prompt: |
+      You spent four minutes on a task defining aliases, functions and a custom prompt. The next task starts. What is the lesson?
+    options:
+      - Each task is a fresh session, so keep setup to seconds
+      - Aliases carry over automatically, so it was time well spent
+      - Aliases are forbidden by the exam rules
+      - Only bash functions get lost; aliases always persist
+    answer: 0
+    notes:
+      - ''
+      - Only `k` and completion are guaranteed; your additions do not carry over.
+      - Nothing forbids them; they are just not persistent.
+      - Neither survives a fresh session.
+    explain: Keep your setup to a few seconds of typing, such as `export do="--dry-run=client -o yaml"` where you need it.
+
+  - id: d15
+    type: short
+    level: 4
+    shape: fix
+    concept: yaml-staircase
+    read: Editing YAML fast in vim
+    prompt: |
+      A pasted manifest has drifted to the right on every line. After `:set paste` you pasted again and it is correct. Which command do you type afterwards to return to normal editing behaviour?
+    kind: text
+    answer:
+      - ':set nopaste'
+      - set nopaste
+    explain: Leaving paste mode on disables auto-indent and mappings, which makes later typing awkward.
+
+  # ---------------- More level 2 and 3 practice ----------------
+  - id: e1
+    type: multi
+    level: 2
+    shape: recall
+    concept: allowed-docs
+    read: How the exam terminal works
+    prompt: Which two of these may be opened in the exam's one browser tab? (Choose two.)
+    options:
+      - kubernetes.io/docs
+      - helm.sh/docs
+      - stackoverflow.com
+      - medium.com
+    answer: [0, 1]
+    notes:
+      - ''
+      - ''
+      - Forums and blogs of third parties are not allowed.
+      - Articles of third parties are not allowed.
+    explain: The tab is limited to kubernetes.io/docs, kubernetes.io/blog, helm.sh/docs and github.com/kubernetes.
+
+  - id: e2
+    type: short
+    level: 2
+    shape: recall
+    concept: current-context
+    read: Context and namespace on every task
+    prompt: Print only the name of the context you are using.
+    kind: kubectl
+    answer:
+      - kubectl config current-context
+    explain: Cheap and quick; run it after `use-context` to see the result before you start.
+
+  - id: e3
+    type: short
+    level: 2
+    shape: build
+    concept: apply-namespace
+    read: Generate YAML, then edit it
+    prompt: Apply the manifest `/opt/answers/api.yaml` into namespace `shop`. One command.
+    kind: kubectl
+    answer:
+      - kubectl apply -f /opt/answers/api.yaml -n shop
+    explain: With no `metadata.namespace` in the file, `-n` decides where the objects go.
+
+  - id: e4
+    type: short
+    level: 2
+    shape: build
+    concept: verify-describe
+    read: Verify before you move on
+    prompt: Show the full details and Events of Pod `web` in namespace `shop`.
+    kind: kubectl
+    answer:
+      - kubectl describe pod web -n shop
+    explain: '`describe` ends with the Events section, where the scheduler and kubelet explain what went wrong.'
+
+  - id: e5
+    type: match
+    level: 2
+    shape: compare
+    concept: do-it-fast
+    read: Do it fast
+    prompt: Match the situation to the move.
+    pairs:
+      - ['Task begins', 'kubectl config use-context NAME']
+      - ['Need the namespace on all commands', 'kubectl config set-context --current --namespace=NS']
+      - ['Need a manifest', 'kubectl create deployment NAME --image=IMG --dry-run=client -o yaml > FILE']
+      - ['Field name unknown', 'kubectl explain pod.spec --recursive']
+      - ['Immutable field, recreation allowed', 'kubectl replace --force -f FILE']
+    explain: These five moves open most tasks. If you can type them without thinking, the thinking goes to the task itself.
+
+  - id: e6
+    type: multi
+    level: 3
+    shape: justify
+    concept: exam-traps
+    read: Exam traps
+    prompt: Which two behaviours cost the most points on this exam? (Choose two.)
+    options:
+      - Skipping `use-context` at the start of a task
+      - Spending twenty minutes on a task worth a few percent
+      - Reading the whole task before typing
+      - Checking the Pods after creating a Deployment
+    answer: [0, 1]
+    notes:
+      - ''
+      - ''
+      - That is the habit that prevents mistakes.
+      - That is the verification step; it saves points.
+    explain: Wrong cluster and overrun time are the two big losses. The other two habits are the cure.
+
+  - id: e7
+    type: short
+    level: 3
+    shape: predict
+    concept: vim-delete-paste
+    read: Editing YAML fast in vim
+    prompt: |
+      In vim a file has the lines `a`, `b`, `c`, `d` (one per line) and the cursor is on `a`. You type `2ddp` in normal mode. What is the third line of the file now?
+    kind: text
+    answer:
+      - b
+    explain: '`2dd` cuts a and b, leaving c as the cursor line. `p` pastes both lines after c, so the file reads c, a, b, d and the third line is b.'
+
+  - id: e8
+    type: short
+    level: 2
+    shape: build
+    concept: speed-delete
+    read: Generate YAML, then edit it
+    prompt: In namespace `blue`, delete Pod `stuck` without waiting for the termination grace period. One command.
+    kind: kubectl
+    answer:
+      - kubectl delete pod stuck -n blue --now
+      - kubectl delete pod stuck -n blue --grace-period=0 --force
+      - kubectl delete pod stuck -n blue --force --grace-period=0
+    explain: "`--now` shortens the grace period to one second. `--force --grace-period=0` removes the API object immediately, so use it only when the task allows."
+
+  - id: e9
+    type: short
+    level: 3
+    shape: build
+    concept: answer-files
+    read: Generate YAML, then edit it
+    prompt: |
+      Write the one command that saves the names of all Pods in namespace `blue`, space separated, to `/opt/answers/blue-pods.txt` by using a jsonpath expression and a redirect.
+    kind: text
+    answer:
+      - kubectl get pods -n blue -o jsonpath='{.items[*].metadata.name}' > /opt/answers/blue-pods.txt
+      - kubectl get pods -n blue -o jsonpath={.items[*].metadata.name} > /opt/answers/blue-pods.txt
+    explain: "`-o jsonpath` picks the field, `[*]` walks every item, and the redirect writes the result to the path the task names."
+
+  - id: e10
+    type: mcq
+    level: 3
+    shape: predict
+    concept: run-command
+    read: Generate YAML, then edit it
+    prompt: |
+      You run `k run tick --image=busybox:1.37 --dry-run=client -o yaml --command -- sleep 600`. Which part of the container spec holds `sleep 600`?
+    options:
+      - '`command`, because `--command` puts the words after `--` there'
+      - '`args`, since the image keeps its own entrypoint either way'
+      - '`env`, as the words become a variable named sleep'
+      - Nowhere, because dry-run drops the words after `--`
+    answer: 0
+    notes:
+      - ''
+      - Without `--command` they would go to `args`; with it they replace the entrypoint.
+      - Words after `--` are never turned into environment variables.
+      - The words after `--` are kept in the generated manifest.
+    explain: With `--command` the words land in `command`, which replaces the image entrypoint. Without it they become `args`.
+
+  - id: e11
+    type: short
+    level: 3
+    shape: build
+    concept: create-generators
+    read: Generate YAML, then edit it
+    prompt: |
+      In namespace `blue`, create a Role `pod-reader` that allows `get` and `list` on `pods`, with one imperative command.
+    kind: kubectl
+    answer:
+      - kubectl create role pod-reader --verb=get,list --resource=pods -n blue
+      - kubectl create role pod-reader --verb=get --verb=list --resource=pods -n blue
+    explain: "`create role` generates the Role with no YAML. Add `--dry-run=client -o yaml` when the task wants a file."

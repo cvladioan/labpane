@@ -1,0 +1,215 @@
+# Prove it: held-out items for c03-ha. Never shown in practice, exams or flashcards.
+items:
+  - id: p1
+    type: short
+    level: 3
+    shape: predict
+    concept: tolerance
+    read: Quorum and failure tolerance
+    prompt: A team runs six etcd members, three per data hall. How many members can fail at the same time before writes stop?
+    kind: number
+    answer:
+      - '2'
+    explain: Quorum of six is four, so tolerance is two. A whole hall (three members) takes the cluster down, so six members across two halls gives no hall-level safety.
+
+  - id: p2
+    type: mcq
+    level: 3
+    shape: justify
+    concept: topologies
+    read: Stacked and external etcd
+    prompt: A small company has exactly three servers for Kubernetes and wants a control plane that survives one server failure. Which topology fits?
+    options:
+      - Stacked etcd, three control plane nodes with an etcd member each
+      - External etcd on all three servers plus three more for the control plane
+      - A single control plane node with a nightly backup
+      - Two control plane nodes with stacked etcd
+    answer: 0
+    notes:
+      - ''
+      - That needs six servers, more than they have.
+      - A backup restores data but does not keep the control plane running through a failure.
+      - Two members tolerate no failure at all.
+    explain: Three stacked nodes is the smallest layout that survives a node loss and uses the hardware at hand.
+
+  - id: p3
+    type: order
+    level: 3
+    shape: order
+    concept: external-etcd
+    read: Stacked and external etcd
+    prompt: Order the steps for creating a kubeadm cluster that uses an external etcd cluster.
+    steps:
+      - Set up the three-member etcd cluster on its own hosts
+      - Copy the etcd CA and the API server client certificate and key to the first control plane node
+      - Write a ClusterConfiguration with `etcd.external` endpoints and certificate paths and the control plane endpoint
+      - Run `kubeadm init --config` with `--upload-certs` on the first control plane node
+      - Join the other control plane nodes with `--control-plane --certificate-key`
+    explain: The data store has to exist, and be reachable with client certificates, before the first API server starts.
+
+  - id: p4
+    type: short
+    level: 3
+    shape: build
+    concept: stacked-etcd
+    read: Looking at it on a live cluster
+    prompt: List the controller-manager Pods of namespace `kube-system` by the label `component=kube-controller-manager`, showing the node each runs on. One command.
+    kind: kubectl
+    answer:
+      - kubectl get pods -n kube-system -l component=kube-controller-manager -o wide
+      - kubectl get pods -n kube-system --selector component=kube-controller-manager -o wide
+    explain: There is one controller-manager Pod per control plane node, but only the Lease holder acts.
+
+  - id: p5
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: join-expired
+    read: Building it with kubeadm
+    prompt: |
+      A control plane join, run 30 hours after init, fails with this output. What is the fix?
+
+      ```
+      [preflight] Running pre-flight checks
+      error execution phase preflight: couldn't validate the identity of the API Server:
+      could not find a JWS signature in the cluster-info ConfigMap for token ID "abcdef"
+      ```
+    options:
+      - Create a new token with `kubeadm token create --print-join-command`
+      - Run `kubeadm reset` on the existing control plane nodes first
+      - Add the new node to the load balancer backends before joining
+      - Change the `--discovery-token-ca-cert-hash` to a different value
+    answer: 0
+    notes:
+      - ''
+      - The existing control plane is fine; only the join credential is stale.
+      - The load balancer is reachable, otherwise discovery would not have got an answer at all.
+      - The CA hash pins the CA; a random value would be rejected.
+    explain: Bootstrap tokens last 24 hours. Mint a new one, then add `--control-plane --certificate-key` with a certificate key that is still valid.
+
+  - id: p6
+    type: free
+    level: 4
+    shape: explain
+    concept: odd-members
+    read: Quorum and failure tolerance
+    prompt: Explain why etcd clusters are built with an odd number of members, using the numbers for 3, 4, 5 and 6 members.
+    points:
+      - Quorum is floor(n/2) + 1 and tolerance is n minus quorum
+      - 3 and 4 members both tolerate one failure, 5 and 6 both tolerate two
+      - The even member adds cost and write latency without extra tolerance
+      - An even split of members across two sides can leave neither side with a majority
+    explain: Every step from an odd count to the next even count adds a replica without raising tolerance.
+
+  - id: p7
+    type: short
+    level: 3
+    shape: predict
+    concept: external-etcd
+    read: Stacked and external etcd
+    prompt: A cluster has three control plane nodes and an external etcd cluster of five hosts. What is the largest number of etcd hosts that can be down at the same time while the API still accepts writes?
+    kind: number
+    answer:
+      - '2'
+    explain: Five members have quorum three, so two may fail. The control plane nodes do not take part in that arithmetic.
+
+  - id: p8
+    type: free
+    level: 4
+    shape: teach
+    concept: topologies
+    read: Stacked and external etcd
+    prompt: A junior colleague asks when to choose external etcd instead of the kubeadm default. Teach them the decision.
+    points:
+      - Stacked puts an etcd member on each control plane node; fewer machines, simpler, but a node failure takes out both roles
+      - External separates the data store, so control plane and etcd failures are independent and etcd can be tuned and backed up on its own
+      - External needs roughly twice as many hosts and extra certificate handling
+      - Either way use an odd number of etcd members, at least three
+    explain: The choice is hardware cost and operational simplicity against failure isolation.
+
+  - id: p9
+    type: mcq
+    level: 4
+    shape: predict
+    concept: failure-domains
+    read: Quorum and failure tolerance
+    prompt: Three stacked control plane nodes are placed two in building A and one in building B. The link between the buildings is cut. What do users of each building experience?
+    options:
+      - Building A keeps quorum; building B can no longer write to the cluster
+      - Both buildings keep full write access and the nodes sync up later on
+      - Building B keeps quorum because it has fewer nodes to coordinate with
+      - Neither building can read from the API any more after the cut
+    answer: 0
+    notes:
+      - ''
+      - etcd never accepts writes on both sides of a split; that is what quorum prevents.
+      - A single member never forms a majority of three.
+      - The side with two members can still read and write.
+    explain: The side with 2 of 3 members forms the majority. The minority side cannot accept writes.
+
+  - id: p10
+    type: short
+    level: 3
+    shape: build
+    concept: lease-logs
+    read: Looking at it on a live cluster
+    prompt: Print the last 20 log lines of the Pods with label `component=kube-scheduler` in namespace `kube-system`. One command with the label selector and `--tail`.
+    kind: kubectl
+    answer:
+      - kubectl logs -n kube-system -l component=kube-scheduler --tail=20
+      - kubectl logs -n kube-system --selector component=kube-scheduler --tail 20
+    explain: A label selector with `kubectl logs` reads from all matching Pods, handy when you do not know which node leads.
+
+  - id: p11
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: join-nodes
+    read: Building it with kubeadm
+    prompt: |
+      A third control plane node's join hangs at "waiting for the new etcd member to start". On cp1 you see this.
+
+      ```
+      +------------------+-----------+------+------------------------+--------------------------+
+      |        ID        |  STATUS   | NAME |       PEER ADDRS       |       CLIENT ADDRS       |
+      +------------------+-----------+------+------------------------+--------------------------+
+      | 1a4b2c9d3e5f6a71 |   started | cp1  | https://10.0.0.11:2380 | https://10.0.0.11:2379   |
+      | 2b5c3d0e4f6a7b82 |   started | cp2  | https://10.0.0.12:2380 | https://10.0.0.12:2379   |
+      | 3c6d4e1f5a7b8c93 | unstarted |      | https://10.0.0.13:2380 |                          |
+      +------------------+-----------+------+------------------------+--------------------------+
+      ```
+
+      What is the most likely cause?
+    options:
+      - Peer traffic on port 2380 between the new node and the others is blocked
+      - The scheduler Lease expired during the join and could not be renewed
+      - The load balancer is sending 6443 traffic to the wrong node entirely
+      - The kubelet certificate has the wrong common name for this node
+    answer: 0
+    notes:
+      - ''
+      - Leader election of the scheduler has no part in etcd membership.
+      - The member was already registered; the remaining step is peer connectivity.
+      - That would show up as a node authentication error, not a stuck etcd member.
+    explain: The member is registered but never started and has no client address. Check firewall rules for 2380 in both directions.
+
+  - id: p12
+    type: mcq
+    level: 4
+    shape: justify
+    concept: load-balancer
+    read: The load balancer and --control-plane-endpoint
+    prompt: |
+      A balancer in front of three API servers only checks that a TCP connection to port 6443 succeeds. During a rolling restart, one API server accepts connections but answers every request with an error until it has finished starting. Which change fixes the balancer?
+    options:
+      - Probe `/readyz` over HTTPS so an unready server leaves the rotation
+      - Switch the balancer to terminate TLS so it can read the replies
+      - Move the balancer to port 2379 so etcd answers the checks
+      - Run the balancer on the node that holds the scheduler Lease
+    answer: 0
+    notes:
+      - ''
+      - Termination breaks certificate verification and does not add a readiness signal.
+      - 2379 is the etcd client port, not an API server port.
+      - The balancer has nothing to do with leader election.
+    explain: A plain TCP check cannot tell a ready server from a starting one. The `/readyz` endpoint reports readiness.

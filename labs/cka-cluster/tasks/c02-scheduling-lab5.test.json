@@ -1,0 +1,30 @@
+{
+ "id": "c02-scheduling-lab5",
+ "source": "items/c02-scheduling.yaml lab5",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n sched-cp get deploy cpprobe -o jsonpath={.status.readyReplicas}",
+   "expect": "^2$",
+   "label": "both replicas are Ready"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n sched-cp get pods -l app=cpprobe -o jsonpath={.items[*].spec.nodeName}",
+   "expect": "^cka-control-plane( cka-control-plane)*$",
+   "label": "every Pod runs on cka-control-plane"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl get node cka-control-plane -o jsonpath={.spec.taints[*].key}",
+   "expect": "node-role\\.kubernetes\\.io/control-plane",
+   "label": "the control-plane taint is still in place"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n sched-cp apply -f - <<'YAML'\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: cpprobe\nspec:\n  replicas: 2\n  selector:\n    matchLabels:\n      app: cpprobe\n  template:\n    metadata:\n      labels:\n        app: cpprobe\n    spec:\n      nodeSelector:\n        node-role.kubernetes.io/control-plane: \"\"\n      tolerations:\n      - key: node-role.kubernetes.io/control-plane\n        operator: Exists\n        effect: NoSchedule\n      containers:\n      - name: probe\n        image: busybox:1.37\n        command: [\"sleep\", \"3600\"]\nYAML\n",
+   "k -n sched-cp rollout status deploy/cpprobe --timeout=90s"
+  ]
+ }
+}

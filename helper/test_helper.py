@@ -34,5 +34,25 @@ class AllowList(unittest.TestCase):
             h.container_name("ccna-routing", "R9", meta)
 
 
+class KindChecks(unittest.TestCase):
+    """Same vectors as server/src/k8s/allow.test.ts: helper and content checker must agree."""
+
+    def test_vectors(self):
+        import json
+        with open(os.path.join(os.path.dirname(__file__), "check_vectors.json")) as f:
+            vectors = json.load(f)
+        for v in vectors:
+            self.assertEqual(h.allowed_check(v["command"]), v["argv"], v["command"])
+
+    def test_kind_lab(self):
+        meta, d = h.load_lab("cka-cluster")
+        self.assertEqual(meta["engine"], "kind")
+        self.assertEqual(h.kind_container("worker"), "cka-worker")
+        with self.assertRaises(ValueError):
+            h.kind_container("R1")
+        with self.assertRaises(ValueError):
+            h.kind_task(d, "../../etc/passwd")
+
+
 if __name__ == "__main__":
     unittest.main()

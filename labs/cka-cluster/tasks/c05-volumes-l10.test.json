@@ -1,0 +1,30 @@
+{
+ "id": "c05-volumes-l10",
+ "source": "items/c05-volumes.yaml l10",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl get pv vollocal-pv -o jsonpath={.spec.local.path}/{.spec.nodeAffinity.required.nodeSelectorTerms[0].matchExpressions[0].values[0]}",
+   "expect": "^/var/labpane/vollocal/cka-worker$",
+   "label": "the local PV pins the worker node"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n vollocal get pvc scratchdisk -o jsonpath={.status.phase}/{.spec.volumeName}",
+   "expect": "^Bound/vollocal-pv$",
+   "label": "scratchdisk is Bound to vollocal-pv"
+  },
+  {
+   "node": "worker",
+   "command": "cat /var/labpane/vollocal/hello.txt",
+   "expect": "^on-disk$",
+   "label": "the Pod wrote to the local disk"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k apply -f - <<'EOF'\napiVersion: v1\nkind: PersistentVolume\nmetadata:\n  name: vollocal-pv\nspec:\n  capacity:\n    storage: 1Gi\n  accessModes: [\"ReadWriteOnce\"]\n  persistentVolumeReclaimPolicy: Retain\n  storageClassName: vollocal-disk\n  local:\n    path: /var/labpane/vollocal\n  nodeAffinity:\n    required:\n      nodeSelectorTerms:\n      - matchExpressions:\n        - key: kubernetes.io/hostname\n          operator: In\n          values: [\"cka-worker\"]\n---\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: scratchdisk\n  namespace: vollocal\nspec:\n  accessModes: [\"ReadWriteOnce\"]\n  storageClassName: vollocal-disk\n  resources:\n    requests:\n      storage: 1Gi\n---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: localapp\n  namespace: vollocal\nspec:\n  containers:\n  - name: main\n    image: busybox:1.37\n    command: [\"sh\", \"-c\", \"echo on-disk > /disk/hello.txt; sleep 3600\"]\n    volumeMounts:\n    - name: disk\n      mountPath: /disk\n  volumes:\n  - name: disk\n    persistentVolumeClaim:\n      claimName: scratchdisk\nEOF\n",
+   "wait_for 90 k -n vollocal exec localapp -- cat /disk/hello.txt"
+  ]
+ }
+}

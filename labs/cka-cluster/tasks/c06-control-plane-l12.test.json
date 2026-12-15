@@ -1,0 +1,33 @@
+{
+ "id": "c06-control-plane-l12",
+ "source": "items/c06-control-plane.yaml l12",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "grep -c 'server.crtt' /etc/kubernetes/manifests/etcd.yaml",
+   "expect": "^0$",
+   "label": "the etcd manifest no longer has the wrong certificate path"
+  },
+  {
+   "node": "controlplane",
+   "command": "cat /opt/answers/etcd-bad-path.txt",
+   "expect": "server\\.crtt",
+   "label": "the wrong path was written to the answer file"
+  },
+  {
+   "node": "controlplane",
+   "command": "etcdctl --endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/server.crt --key=/etc/kubernetes/pki/etcd/server.key endpoint health",
+   "expect": "is healthy",
+   "label": "etcd answers a health check again"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "echo /etc/kubernetes/pki/etcd/server.crtt > /opt/answers/etcd-bad-path.txt",
+   "sed -i 's#etcd/server\\.crtt#etcd/server.crt#' /etc/kubernetes/manifests/etcd.yaml",
+   "wait_for 240 kubectl get nodes",
+   "wait_for 120 kubectl -n kube-system get pod etcd-cka-control-plane",
+   "kubectl -n kube-system wait --for=condition=Ready pod/etcd-cka-control-plane --timeout=150s"
+  ]
+ }
+}

@@ -1,3 +1,4 @@
+import { getTrack } from '../tracks';
 import { useEffect, useState } from 'react';
 
 interface Domain {
@@ -20,11 +21,11 @@ interface Data {
 }
 const pct = (x: number | null) => (x === null ? '–' : `${Math.round(x * 100)}%`);
 
-/** Exam readiness per CCNA v2.0 domain, from practice and the last mock exam. */
+/** Exam readiness per exam domain (CCNA v2.0 or CKA v1.37), from practice and the last mock exam. */
 export function Readiness(props: { refreshKey?: unknown; onExam?: () => void; quietWhenEmpty?: boolean }) {
   const [d, setD] = useState<Data | null>(null);
   useEffect(() => {
-    fetch('/api/readiness?track=ccna')
+    fetch(`/api/readiness?track=${getTrack()}`)
       .then((r) => (r.ok ? r.json() : null))
       .then(setD)
       .catch(() => {});

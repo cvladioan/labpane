@@ -1,0 +1,32 @@
+{
+ "id": "k-pods-shipper-wrong-volume",
+ "source": "incidents/c01-pods.yaml k-pods-shipper-wrong-volume",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n pods-weblog logs weblog -c shipper",
+   "expect": "tick",
+   "label": "the shipper prints the lines written by app"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n pods-weblog get pod weblog -o jsonpath='{.spec.containers[*].name}'",
+   "expect": "^app shipper$",
+   "label": "both containers keep their names"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n pods-weblog get pod weblog -o jsonpath='{.status.containerStatuses[*].ready}'",
+   "expect": "^true true$",
+   "label": "both containers are ready"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n pods-weblog delete pod weblog --force --grace-period=0",
+   "k apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: weblog\n  namespace: pods-weblog\nspec:\n  volumes:\n  - name: shared\n    emptyDir: {}\n  containers:\n  - name: app\n    image: busybox:1.37\n    command: [\"sh\", \"-c\", \"while true; do echo tick >> /out/app.log; sleep 2; done\"]\n    volumeMounts:\n    - name: shared\n      mountPath: /out\n  - name: shipper\n    image: busybox:1.37\n    command: [\"sh\", \"-c\", \"touch /in/ready; tail -F /in/app.log\"]\n    volumeMounts:\n    - name: shared\n      mountPath: /in\nEOF\n",
+   "k -n pods-weblog wait --for=condition=Ready pod/weblog --timeout=90s",
+   "sleep 6"
+  ]
+ }
+}

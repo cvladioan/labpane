@@ -1,0 +1,81 @@
+# kubectl fluency for the exam
+What does `kubectl run` create? :: A single bare Pod, never a Deployment
+Flag pair that prints a manifest without creating the object :: `--dry-run=client -o yaml`
+Difference between `--dry-run=client` and `--dry-run=server` :: Server sends the request through admission and validation but does not persist it; client only builds it locally
+Generate Pod YAML for busybox:1.37 running sleep 3600 :: `kubectl run probe --image=busybox:1.37 --dry-run=client -o yaml -- sleep 3600`
+What do words after `--` mean in `kubectl run`? :: Container args (or the command, if `--command` is given); kubectl flags must come before it
+Create a Deployment web, nginx:1.27-alpine, 3 replicas :: `kubectl create deployment web --image=nginx:1.27-alpine --replicas=3`
+Container name given by `create deployment --image=nginx:1.27-alpine` :: `nginx` (the image name without registry and tag)
+Create a Job that runs `echo hi` :: `kubectl create job hi --image=busybox:1.37 -- echo hi`
+Create a CronJob every 5 minutes :: `kubectl create cronjob tick --image=busybox:1.37 --schedule="*/5 * * * *" -- date`
+Expose Deployment api, Service port 80 to container port 8080 :: `kubectl expose deployment api --port=80 --target-port=8080`
+Where does `expose` take its selector from? :: From the object it exposes; `create service` builds `app=NAME` instead
+Can `kubectl expose` choose a nodePort number? :: No; generate the YAML and edit it, or use `create service nodeport --node-port`
+Scale deploy web to 5 :: `kubectl scale deploy web --replicas=5`
+Set the image of container nginx in deploy web :: `kubectl set image deploy/web nginx=nginx:1.28-alpine`
+Add env var MODE=blue to deploy web :: `kubectl set env deploy/web MODE=blue`
+Set CPU request 50m and memory limit 128Mi on deploy web :: `kubectl set resources deploy/web --requests=cpu=50m --limits=memory=128Mi`
+Add label env=prod to pod web :: `kubectl label pod web env=prod`
+Change an existing label value :: Add `--overwrite`
+Remove label env from pod web :: `kubectl label pod web env-`
+Add annotation owner=ops to deploy api :: `kubectl annotate deploy api owner=ops`
+Default type of `kubectl patch` :: Strategic merge patch; `--type=merge` and `--type=json` are the alternatives
+Remove all finalizers from pod stuck :: `kubectl patch pod stuck --type=merge -p '{"metadata":{"finalizers":null}}'`
+Why does `create -f` fail on an existing object? :: `create` only creates (AlreadyExists); use `apply -f` to update
+What does `replace --force -f` do? :: Deletes the object and creates it again from the file; the way to change immutable Pod fields
+Delete a stuck pod immediately :: `kubectl delete pod NAME --force --grace-period=0`
+Does force deletion remove a finalizer? :: No; the object stays Terminating until the finalizer is cleared
+What does `kubectl delete all --all` leave behind? :: ConfigMaps, Secrets, PVCs, Ingresses and other types outside the `all` category
+Three lists of a kubeconfig :: `clusters` (server + CA), `users` (credentials), `contexts` (cluster + user + namespace)
+Field that selects the active context :: `current-context`
+Order kubectl uses to find a kubeconfig :: `--kubeconfig`, then `KUBECONFIG`, then `~/.kube/config`
+List contexts :: `kubectl config get-contexts`
+Print the active context :: `kubectl config current-context`
+Switch context :: `kubectl config use-context NAME`
+Set the default namespace of the active context :: `kubectl config set-context --current --namespace=NS`
+Create context ci for cluster cka, user kubernetes-admin, ns build :: `kubectl config set-context ci --cluster=cka --user=kubernetes-admin --namespace=build`
+Show only the active context's settings :: `kubectl config view --minify`
+Run one command in another context without switching :: `kubectl --context NAME -n NS get pods`
+Which wins: `-n` or the context namespace? :: `-n` on the command line
+All Pods in all namespaces :: `kubectl get pods -A`
+Show labels of Pods / add a column for one label :: `--show-labels` / `-L key`
+Select Pods with env prod or staging :: `kubectl get pods -l 'env in (prod,staging)'`
+Select Pods that have no `canary` label :: `kubectl get pods -l '!canary'`
+Does `app!=web` match Pods with no app label? :: Yes; add the bare key (`-l 'app,app!=web'`) to require the label
+Pods running on node cka-worker via field selector :: `kubectl get pods --field-selector spec.nodeName=cka-worker`
+Which operators do field selectors support? :: `=`, `==` and `!=` only, on a short list of supported fields
+Print kind/name lines :: `kubectl get TYPE -o name`
+jsonpath for the node of pod web :: `kubectl get pod web -o jsonpath='{.spec.nodeName}'`
+jsonpath: all Pod names on one line :: `-o jsonpath='{.items[*].metadata.name}'`
+jsonpath: one name per line :: `-o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}'`
+jsonpath: InternalIP of a node :: `{.status.addresses[?(@.type=="InternalIP")].address}`
+Escape a dot in a jsonpath label key :: `{.metadata.labels.kubernetes\.io/name}`
+Why does `.items[*]` print nothing for a single Pod? :: A single object has no items list; start at `.spec` or `.metadata`
+custom-columns for name and node :: `-o custom-columns=NAME:.metadata.name,NODE:.spec.nodeName`
+Drop the header of custom-columns :: `--no-headers`
+Sort Pods by creation time :: `kubectl get pods --sort-by=.metadata.creationTimestamp`
+Sort Pods by restart count :: `--sort-by='.status.containerStatuses[0].restartCount'`
+Show the whole field tree of cronjob.spec :: `kubectl explain cronjob.spec --recursive`
+What does the angle-bracket word in `explain` output mean? :: The field's type, such as `<string>`, `<integer>` or `<[]Object>`
+List cluster-scoped resource types :: `kubectl api-resources --namespaced=false`
+Resource types of the apps group, names only :: `kubectl api-resources --api-group=apps -o name`
+Where do you find the right apiVersion for a kind? :: The APIVERSION column of `kubectl api-resources`
+Error "strict decoding error: unknown field" means :: A field name in the manifest is misspelled or does not exist; check with `kubectl explain`
+Error "namespace from the provided object does not match" means :: metadata.namespace in the file conflicts with `-n`
+After `ssh node` on the exam, can you run kubectl there? :: No; exit back to the base terminal
+Do aliases you define survive into the next exam task? :: No; each task may be a fresh session, only `k` and completion are preset
+Run a throwaway Pod that fetches http://web and is deleted afterwards :: `kubectl run tmp --rm -it --image=busybox:1.37 --restart=Never -- wget -qO- http://web`
+Create a Secret with two literal keys :: `kubectl create secret generic db --from-literal=user=app --from-literal=pass=s3cret`
+Role that may get and list pods :: `kubectl create role reader --verb=get,list --resource=pods`
+Bind Role `reader` to ServiceAccount `builder` in namespace blue :: `kubectl create rolebinding rb --role=reader --serviceaccount=blue:builder -n blue`
+Can ServiceAccount `builder` of blue list secrets? :: `kubectl auth can-i list secrets -n blue --as=system:serviceaccount:blue:builder`
+Go back to the previous Deployment revision :: `kubectl rollout undo deployment/api`
+Wait until a Deployment is Available :: `kubectl wait --for=condition=Available deployment/api --timeout=60s`
+NodePort Service with a fixed port, imperatively :: `kubectl create service nodeport web --tcp=80:8080 --node-port=30080`
+Two kubeconfig files define context `ops`: which one wins with KUBECONFIG=a:b? :: The first file in the list (a)
+Quick pod with an environment variable :: `kubectl run lint --image=httpd:2.4-alpine --env=MODE=strict`
+Output reads `Error from server (Forbidden): pods is forbidden`: what do you check? :: RBAC, for example `kubectl auth can-i list pods --as=USER`
+Deployment apply error `field is immutable` on `spec.selector`: fix? :: Delete and recreate the Deployment (or `kubectl replace --force -f FILE`)
+`jsonpath` prints nothing and no error: likely cause? :: A path that does not exist, such as `.items` on a single object or a misspelled field
+Output `no matches for kind "X" in version "Y"`: what next? :: Look up the served version with `kubectl api-resources` and fix `apiVersion`
+Pod stuck `Terminating` after force delete: what remains? :: A finalizer; clear it with `kubectl patch ... --type=merge -p '{"metadata":{"finalizers":null}}'`

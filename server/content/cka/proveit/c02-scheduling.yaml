@@ -1,0 +1,227 @@
+# Prove it: held-out items for c02-scheduling. Never shown in practice, exams or flashcards.
+items:
+  - id: p1
+    type: short
+    level: 3
+    shape: build
+    concept: taint-add
+    read: Taints and tolerations
+    prompt: 'Mark node `cka-worker` as a place the scheduler should avoid when it can, without forbidding it: key `tier`, value `cold`, soft effect. One command.'
+    kind: kubectl
+    answer:
+      - kubectl taint node cka-worker tier=cold:PreferNoSchedule
+      - kubectl taint nodes cka-worker tier=cold:PreferNoSchedule
+    explain: The soft effect is `PreferNoSchedule`; the scheduler still uses the node when nothing better exists.
+
+  - id: p2
+    type: mcq
+    level: 3
+    shape: predict
+    concept: affinity-operators
+    read: Node affinity
+    prompt: |
+      Node labels:
+
+      ```
+      node-1   labpane/cores=4
+      node-2   labpane/cores=8
+      node-3   labpane/cores=16
+      node-4   (no labpane/cores label)
+      ```
+
+      A Pod has required node affinity `labpane/cores Gt ["8"]`. Which nodes can it use?
+    options:
+      - node-3 only
+      - node-2 and node-3
+      - node-3 and node-4
+      - node-1, node-2 and node-3
+    answer: 0
+    notes:
+      - ''
+      - '`Gt` is strictly greater, so 8 does not qualify.'
+      - A node without the label does not satisfy `Gt`; the key must exist.
+      - That would be the behaviour of `Lt` with a bigger bound, not of `Gt`.
+    explain: '`Gt` needs the label to exist and to parse as an integer larger than the value.'
+
+  - id: p3
+    type: short
+    level: 4
+    shape: fix
+    concept: toleration-match
+    read: Taints and tolerations
+    prompt: |
+      Worker taint: `batch=night:NoSchedule`. The Pod stays Pending with `had untolerated taint {batch: night}` even though it carries:
+
+      ```yaml
+      tolerations:
+      - key: Batch
+        operator: Equal
+        value: night
+        effect: NoSchedule
+      ```
+
+      Which exact key must the toleration use?
+    kind: text
+    answer:
+      - batch
+    explain: Keys are case sensitive. `Batch` is a different key from `batch`, so nothing matches.
+
+  - id: p4
+    type: multi
+    level: 4
+    shape: fix
+    concept: selector-mismatch
+    read: Node labels, nodeName and nodeSelector
+    prompt: |
+      A Pod has `nodeSelector: {labpane/gpu: "yes"}` and is Pending with `1 node(s) didn't match Pod's node affinity/selector`
+      for the worker, which is labelled `labpane/gpu=true`. Which two actions can solve it? (Choose two.)
+    options:
+      - Relabel the worker to `labpane/gpu=yes`
+      - 'Recreate the Pod with the selector value "true"'
+      - Add a toleration for `labpane/gpu` to the Pod spec
+      - Give the Pod a higher PriorityClass than its neighbours
+    answer: [0, 1]
+    notes:
+      - ''
+      - ''
+      - The rejection is a label mismatch, not a taint, so a toleration changes nothing.
+      - Preemption cannot fix a selector mismatch.
+    explain: 'Either side of the mismatch can move: the node''s label value or the Pod''s selector. A Pod''s selector is edited by recreating the Pod, a Deployment''s by editing its template.'
+
+  - id: p5
+    type: order
+    level: 3
+    shape: order
+    concept: preemption-flow
+    read: PriorityClass and preemption
+    prompt: A node is full of low-priority Pods and a new high-priority Pod arrives. Put what happens in order.
+    steps:
+      - The new Pod gets its priority number from its PriorityClass at admission
+      - The scheduler finds no node with enough free requests and tries preemption
+      - Lower-priority victims on one chosen node are deleted
+      - The new Pod shows that node as its nominated node
+      - The new Pod is bound once the victims have terminated
+    explain: Preemption only starts after normal placement fails, and the Pod waits for the graceful termination of its victims before it is bound.
+
+  - id: p6
+    type: short
+    level: 4
+    shape: predict
+    concept: skew
+    read: Pod affinity, anti-affinity and spread
+    prompt: |
+      Three zones hold 5, 3 and 2 matching Pods. What is the smallest `maxSkew` that would still allow `DoNotSchedule` to place the
+      next Pod in the zone that already has 5?
+    kind: number
+    answer:
+      - '4'
+    explain: After placement that zone holds 6 and the emptiest holds 2, so the skew is 4.
+
+  - id: p7
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: priorityclass-missing
+    read: PriorityClass and preemption
+    prompt: |
+      Deployment `quote` shows `0/3` ready and no Pods at all.
+
+      ```
+      $ kubectl describe rs quote-7d9c5b6f4 | tail -3
+      Events:
+        Warning  FailedCreate  8s (x14 over 40s)  replicaset-controller  Error creating: pods "quote-7d9c5b6f4-" is forbidden:
+        no PriorityClass with name rush-hour was found
+      ```
+
+      What is the fix?
+    options:
+      - Create the class `rush-hour` or use an existing one
+      - Add a toleration for `rush-hour` to the Pod template
+      - Raise the replica count of the Deployment to 6
+      - Taint the nodes so the scheduler notices the new Pods
+    answer: 0
+    notes:
+      - ''
+      - The Pods were never created; no scheduler or taint is involved yet.
+      - More replicas cannot succeed while admission rejects every Pod.
+      - Nothing reaches the scheduler, so node taints are irrelevant.
+    explain: Admission resolves `priorityClassName` when the Pod is created. A name that does not exist stops the ReplicaSet from creating Pods.
+
+  - id: p8
+    type: short
+    level: 3
+    shape: build
+    concept: priorityclass-create
+    read: PriorityClass and preemption
+    prompt: Create a PriorityClass `ops-low` with the value -10, so its Pods rank below plain Pods. One imperative command.
+    kind: kubectl
+    answer:
+      - kubectl create priorityclass ops-low --value=-10
+    explain: Negative values are legal and rank below the default priority of 0.
+
+  - id: p9
+    type: free
+    level: 4
+    shape: explain
+    concept: selector-and-taint
+    read: Reading FailedScheduling events
+    prompt: |
+      A Deployment has `nodeSelector: {labpane/team: ingest}` and the worker carries exactly that label, yet the Pods are Pending.
+      Explain how that is possible and how you find out which mechanism is responsible.
+    points:
+      - Filters are independent; matching the selector does not lift a taint on the same node
+      - The worker may carry an untolerated taint, or lack free requests for the Pod
+      - '`kubectl describe pod` shows per-node reasons in FailedScheduling such as untolerated taint or Insufficient cpu'
+      - Fix with a toleration (or by removing the taint) or by lowering requests, then confirm with `kubectl get pod -o wide`
+    explain: 'Read the event, not the manifest: each node is listed with the first filter that rejected it.'
+
+  - id: p10
+    type: free
+    level: 4
+    shape: teach
+    concept: global-default-priority
+    read: PriorityClass and preemption
+    prompt: |
+      A colleague created a PriorityClass with `globalDefault: true` and value 800 and expects all running Pods in the cluster to
+      be "more important" now. Correct the expectation and explain how the Pods actually get a priority.
+    points:
+      - The class name is resolved and the number copied into spec.priority at Pod creation (admission)
+      - Running Pods keep their priority (0 without a default); spec.priority cannot be edited
+      - Only Pods created afterwards get 800; existing workloads need a rollout or recreation
+      - Only one class may be the global default and the class value is immutable
+    explain: Priority is a creation-time property of the Pod, so a new default changes only the future.
+
+  - id: p11
+    type: multi
+    level: 3
+    shape: compare
+    concept: scheduling-time
+    read: How the scheduler picks a node
+    prompt: |
+      Which two mechanisms are evaluated only when a Pod is being placed and never remove a Pod that already runs? (Choose two.)
+    options:
+      - A `NoSchedule` taint added to a node
+      - Required node affinity (`IgnoredDuringExecution`)
+      - A `NoExecute` taint added to a node afterwards
+      - Preemption by a higher-priority Pod that needs room
+    answer: [0, 1]
+    notes:
+      - ''
+      - ''
+      - '`NoExecute` is the effect that evicts running Pods.'
+      - Preemption evicts running lower-priority Pods to make room.
+    explain: NoSchedule and `IgnoredDuringExecution` rules only filter candidates. NoExecute and preemption delete Pods.
+
+  - id: p12
+    type: short
+    level: 4
+    shape: build
+    concept: find-pending
+    read: Do it fast
+    prompt: List every Pending Pod in all namespaces with one command, using a field selector on the Pod phase.
+    kind: kubectl
+    answer:
+      - kubectl get pods -A --field-selector status.phase=Pending
+      - kubectl get pods --all-namespaces --field-selector status.phase=Pending
+      - kubectl get pods -A --field-selector=status.phase=Pending
+    explain: '`status.phase` is a supported field selector for Pods; it finds scheduling trouble across the cluster in one line.'

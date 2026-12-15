@@ -1,0 +1,224 @@
+# Prove it: held-out items for c02-config. Never shown in practice, exams or flashcards.
+items:
+  - id: p1
+    type: short
+    level: 3
+    shape: build
+    concept: create-cm-mixed
+    read: Creating ConfigMaps
+    prompt: |
+      In namespace `studio`, create ConfigMap `render-cfg` from the env file `/data/render.env` (one key per line) and add the literal `MODE=draft`. One imperative command.
+    kind: kubectl
+    answer:
+      - kubectl create configmap render-cfg --from-env-file=/data/render.env --from-literal=MODE=draft -n studio
+    explain: Env-file and literal sources can be combined; each KEY=VALUE line of the file becomes its own key.
+
+  - id: p2
+    type: mcq
+    level: 4
+    shape: predict
+    concept: update-propagation
+    read: When the source changes
+    prompt: |
+      A CronJob's Pod template reads `REPORT_FORMAT` from ConfigMap `report-cfg` through `configMapKeyRef`. Between two scheduled runs someone edits the ConfigMap from `csv` to `json`. What does the next run's Pod get?
+    options:
+      - json, because every new Pod resolves its env vars when it starts
+      - csv, because the CronJob template copied the value when it was created
+      - csv, until the CronJob object itself is deleted and recreated
+      - Nothing; the Pod fails because the ConfigMap changed
+    answer: 0
+    notes:
+      - ''
+      - The template holds a reference, not a copy of the value.
+      - The reference is resolved for each new Pod; nothing is cached in the CronJob.
+      - Editing a ConfigMap never invalidates references to it.
+    explain: Env vars are resolved at container start, and a new Pod starts after the edit, so it sees the current value. Only already-running Pods keep the old one.
+
+  - id: p3
+    type: short
+    level: 4
+    shape: diagnose
+    concept: missing-key
+    read: Missing references
+    prompt: |
+      Pod `ledger-0` in namespace `billing` has status `CreateContainerConfigError`:
+
+      ```text
+      Warning  Failed  kubelet  Error: couldn't find key api-token in Secret billing/pay-keys
+      ```
+
+      ```text
+      $ kubectl get secret pay-keys -n billing -o jsonpath={.data}
+      {"api_token":"bWludC00NDE3","region":"ZXU="}
+      ```
+
+      Which key name must the Pod's `secretKeyRef` use so the Pod can start without changing the Secret?
+    kind: text
+    answer:
+      - api_token
+    explain: The key in the Secret uses an underscore. Key names must match exactly, including punctuation and case.
+
+  - id: p4
+    type: multi
+    level: 3
+    shape: predict
+    concept: envfrom-prefix
+    read: Using them as environment variables
+    prompt: |
+      ConfigMap `svc` has the keys `HOST` and `PORT`. A container declares:
+
+      ```yaml
+      envFrom:
+      - configMapRef:
+          name: svc
+        prefix: SVC_
+      env:
+      - name: REGION
+        value: north
+      ```
+
+      Which two variable names exist in the container because of the ConfigMap? (Choose two.)
+    options:
+      - SVC_HOST, imported with the prefix
+      - SVC_PORT, imported with the prefix
+      - HOST, imported without the prefix
+      - PORT, imported without the prefix
+    answer: [0, 1]
+    notes:
+      - ''
+      - ''
+      - The prefix is added to every imported key; the bare name is not created.
+      - The prefix is added to every imported key; the bare name is not created.
+    explain: '`prefix` is prepended to every key, so only `SVC_HOST` and `SVC_PORT` appear (plus the explicit `REGION`).'
+
+  - id: p5
+    type: order
+    level: 4
+    shape: order
+    concept: tls-rotation
+    read: When the source changes
+    prompt: |
+      An nginx Deployment mounts TLS Secret `edge-tls` as a plain volume (no `subPath`). Put the steps in order to rotate the certificate without recreating the Pods.
+    steps:
+      - Obtain the new certificate and key files
+      - Replace the Secret with `kubectl create secret tls edge-tls --cert=... --key=... --dry-run=client -o yaml | kubectl apply -f -`
+      - Wait until `kubectl exec` shows the new certificate file in the Pod
+      - Tell nginx to reload with `kubectl exec POD -- nginx -s reload`
+      - Verify the served certificate
+    explain: The kubelet refreshes the mounted files after a delay, and nginx only reads certificates at start or reload.
+
+  - id: p6
+    type: short
+    level: 3
+    shape: diagnose
+    concept: pull-secret-field
+    read: Creating Secrets
+    prompt: |
+      A Pod in namespace `ci` sits in `ImagePullBackOff`. The event says the registry answered `401 Unauthorized`. A docker-registry Secret
+      `gh-pull` with correct credentials exists in `ci`, but nothing references it. Which field of the Pod spec must list it? Field name only.
+    kind: text
+    answer:
+      - imagePullSecrets
+      - spec.imagePullSecrets
+    explain: The kubelet only uses registry credentials that the Pod (or its ServiceAccount) names under `imagePullSecrets`.
+
+  - id: p7
+    type: mcq
+    level: 4
+    shape: justify
+    concept: secret-protection
+    read: Secrets are encoded, not encrypted
+    prompt: |
+      A security review finds that every developer can run `kubectl get secret -n prod -o yaml`. Which change reduces the exposure most directly?
+    options:
+      - Remove `get` and `list` on Secrets from the developers' Roles, and enable encryption at rest
+      - Re-encode the Secret values with base64 a second time
+      - Move the credentials into a ConfigMap, which is not listed with Secrets
+      - Mark the Secrets immutable so they cannot be read after creation
+    answer: 0
+    notes:
+      - ''
+      - A second encoding is still trivially reversible.
+      - ConfigMaps have no extra protection; this would make exposure worse.
+      - Immutable stops edits, not reads.
+    explain: Access control (RBAC) decides who can read Secrets; encryption at rest additionally protects etcd and its backups.
+
+  - id: p8
+    type: free
+    level: 4
+    shape: teach
+    concept: env-vs-volume
+    read: Using them as environment variables
+    prompt: |
+      A junior engineer asks "should I inject my ConfigMap as env vars or mount it as a file?". Teach them how to decide, including what happens when the ConfigMap changes later.
+    points:
+      - Env vars suit a few scalar settings and are simple to consume, but are fixed when the container starts
+      - A volume suits whole files or many keys and is refreshed by the kubelet after a delay, if the app re-reads the file
+      - subPath mounts and env vars need a Pod restart (such as rollout restart) to see changes
+      - Choose by how the application reads its config and whether it must pick changes up without a restart
+
+  - id: p9
+    type: short
+    level: 3
+    shape: predict
+    concept: binary-data
+    read: Creating ConfigMaps
+    prompt: |
+      You run `kubectl create configmap brand --from-file=/srv/logo.png`, where `logo.png` is a binary image. In which top-level field of the
+      resulting ConfigMap does the image end up? Field name only.
+    kind: text
+    answer:
+      - binaryData
+    explain: Text goes under `data`; content that is not valid UTF-8 is stored base64-encoded under `binaryData`, still keyed by the file name.
+
+  - id: p10
+    type: short
+    level: 4
+    shape: predict
+    concept: octal-mode
+    read: Using them as files
+    prompt: |
+      A Pod's volume shows `defaultMode: 256` in `kubectl get pod -o yaml` output. Written in octal, which permissions do the mounted files have?
+    kind: number
+    answer:
+      - '0400'
+      - '400'
+    explain: The API shows the mode in decimal. 256 decimal is 0400 octal, readable by the owner only. In a manifest you would write `0400`.
+
+  - id: p11
+    type: free
+    level: 4
+    shape: explain
+    concept: size-limit
+    read: Why configuration lives outside the image
+    prompt: |
+      A team wants to put a 5 MiB data file into a ConfigMap so all Pods can mount it. Explain why this is a problem and name a better approach.
+    points:
+      - ConfigMaps and Secrets are capped at about 1 MiB of data
+      - They are stored in etcd and sent through the API server, so large objects hurt the control plane
+      - Use a volume (PVC, image layer or an init container that downloads the file) for large data
+      - Keep ConfigMaps for small settings and config files only
+
+  - id: p12
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: delete-referenced
+    read: Missing references
+    prompt: |
+      Someone deleted ConfigMap `api-env` by mistake on Monday. The five Pods of Deployment `api`, which read it through `envFrom`, kept
+      running without a problem. On Friday one Pod crashes and its replacement sits in `CreateContainerConfigError`.
+
+      Why did only the new Pod fail?
+    options:
+      - Env vars are resolved each time a container starts, and running containers keep the values they started with
+      - The ConfigMap was restored automatically on Monday and deleted again on Friday
+      - Pods only read a ConfigMap when the Deployment is created, so replacements read a cached copy that expired
+      - Running Pods hold a lock on the ConfigMap, which Kubernetes released when the Pod crashed
+    answer: 0
+    notes:
+      - ''
+      - Nothing recreates a deleted ConfigMap; the reference simply resolves to nothing.
+      - There is no cache of the data; the kubelet looks the object up at every container start.
+      - Kubernetes has no such lock; deleting a referenced object is allowed.
+    explain: A deleted ConfigMap harms nobody until a container starts again, then the missing reference blocks it. Recreate the ConfigMap and the kubelet retries.

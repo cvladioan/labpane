@@ -2,7 +2,8 @@
 // gets only the user's complaint, a clock, up to three hints, and a check that the symptom is gone.
 import { db } from '../db.js';
 import { incidentDefs, simDeploy, type IncidentDef } from '../sim/labs.js';
-import { execLab } from '../labs.js';
+import { execLab, getLab, deployLab, setupTask } from '../labs.js';
+import { CLUSTER_LAB } from '../k8s/tasks.js';
 import type { IncidentPane } from '../types.js';
 
 db.exec(`CREATE TABLE IF NOT EXISTS incident_runs (
@@ -67,6 +68,24 @@ const def = (id: string): IncidentDef => {
   if (!d) throw new IncidentError('No such incident', 404);
   return d;
 };
+
+export const isClusterIncident = (id: string) => incidentDefs().get(id)?.lab === CLUSTER_LAB;
+
+/** Cluster incidents: make sure the cluster runs, heal it, break it the incident's way, then start the clock. */
+export async function startClusterIncident(id: string): Promise<IncidentPane> {
+  const d = def(id);
+  const info = await getLab(CLUSTER_LAB).catch(() => undefined);
+  if (!info) throw new IncidentError('The Kubernetes cluster lab is not installed on this server.', 503);
+  const states = Object.values(info.nodes);
+  if (!states.length || !states.every((s) => s === 'running')) {
+    const r = await deployLab(CLUSTER_LAB);
+    if (!r.ok) throw new IncidentError(`Could not start the cluster: ${r.error ?? ''}`, 500);
+  }
+  const r = await setupTask(CLUSTER_LAB, d.id).catch((e) => ({ ok: false, error: String(e?.message ?? e) }));
+  if (!r.ok) throw new IncidentError(`Could not set up the incident: ${r.error ?? ''}`, 500);
+  const run = db.prepare('INSERT INTO incident_runs (incident, module) VALUES (?, ?)').run(d.id, d.module);
+  return { id: d.id, module: d.module, title: d.title, level: d.level, minutes: d.minutes, ticket: d.ticket, lab: CLUSTER_LAB, runId: Number(run.lastInsertRowid), startedAt: Date.now(), hints: [], hintsTotal: d.hints.length };
+}
 
 /** Build the broken lab fresh and start the clock. */
 export function startIncident(id: string): IncidentPane {

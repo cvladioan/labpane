@@ -1,0 +1,31 @@
+{
+ "id": "k-netpol-policy-wrong-namespace",
+ "source": "incidents/c04-netpol.yaml k-netpol-policy-wrong-namespace",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-parcel exec tracker -- wget -qO- -T 2 http://parcel-db",
+   "expect": "Welcome to nginx",
+   "label": "tracker reaches parcel-db"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-parcel exec stranger -- wget -qO- -T 2 http://parcel-db",
+   "expect": "Welcome to nginx",
+   "absent": true,
+   "label": "stranger is still blocked"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-parcel get pod parcel-db -o jsonpath={.metadata.annotations.ticket}",
+   "expect": "^t-7011$",
+   "label": "the database Pod was not recreated"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: parcel-db-in\n  namespace: np-parcel\nspec:\n  podSelector:\n    matchLabels:\n      app: parcel-db\n  policyTypes: [Ingress]\n  ingress:\n  - from:\n    - podSelector:\n        matchLabels:\n          role: tracker\n    ports:\n    - protocol: TCP\n      port: 80\nEOF\n",
+   "wait_for 30 kubectl -n np-parcel exec tracker -- wget -qO- -T 2 http://parcel-db"
+  ]
+ }
+}

@@ -1,0 +1,59 @@
+# RBAC and ServiceAccounts
+Which gate returns 401, and which returns 403? :: 401 is authentication (who are you), 403 is authorization (RBAC said no)
+Is there a User object in Kubernetes? :: No. A user is the name the authenticator reports, such as the CN of a client certificate
+What do CN and O in a client certificate become? :: CN is the user name, each O is a group
+Can RBAC deny something? :: No. Rules only allow; access is the union of all matching rules, and the default is deny
+Role vs ClusterRole? :: A Role is namespaced; a ClusterRole has no namespace and is for cluster-scoped resources, non-resource URLs or reuse
+RoleBinding to a ClusterRole: where does it apply? :: Only in the RoleBinding's namespace
+ClusterRoleBinding: where does it apply? :: Every namespace, plus cluster-scoped resources
+Which field of a binding is immutable? :: `roleRef`; delete and recreate the binding to change it
+Three subject kinds? :: `User`, `Group`, `ServiceAccount` (the last one needs `namespace`)
+apiGroups value for Pods, Services, ConfigMaps, Secrets? :: The empty string `""` (core group)
+apiGroups value for Deployments and StatefulSets? :: `apps`
+apiGroups value for Jobs and CronJobs? :: `batch`
+Which resource do you list for `kubectl logs`? :: `pods/log` with verb `get`
+Which resources do you list for `kubectl exec`? :: `pods/exec` with verb `create` (plus `get` on `pods`)
+Which resource lets `kubectl scale` work? :: `deployments/scale` with `update` or `patch`
+What is `resourceNames` for? :: Restricts a rule to named objects; useful for get, update, patch, delete, never for create
+Create a Role for get,list on pods in ns dev :: `kubectl create role pod-reader --verb=get,list --resource=pods -n dev`
+Create a Role for one named ConfigMap :: `kubectl create role cm-edit --verb=get,update --resource=configmaps --resource-name=app-config -n dev`
+Role for a non-core resource, e.g. Deployments :: `kubectl create role dep --verb=get --resource=deployments.apps -n dev`
+Create a ClusterRole for nodes :: `kubectl create clusterrole node-viewer --verb=get,list,watch --resource=nodes`
+ClusterRole for a URL :: `kubectl create clusterrole m --verb=get --non-resource-url=/metrics`
+Bind a Role to a user :: `kubectl create rolebinding NAME --role=ROLE --user=jane -n dev`
+Bind a ClusterRole in one namespace :: `kubectl create rolebinding NAME --clusterrole=view --group=team -n dev`
+Bind a ServiceAccount :: `kubectl create rolebinding NAME --role=ROLE --serviceaccount=ns:name -n ns`
+Bind cluster-wide :: `kubectl create clusterrolebinding NAME --clusterrole=view --user=jane`
+Test as a user :: `kubectl auth can-i list pods -n dev --as jane`
+Test as a ServiceAccount :: `kubectl auth can-i list pods -n dev --as system:serviceaccount:dev:robot`
+Test as a group member :: `kubectl auth can-i list pods -n dev --as x --as-group dev-team`
+Test a subresource :: `kubectl auth can-i get pods --subresource=log -n dev --as jane`
+Test one named object :: `kubectl auth can-i update configmap/app-config -n dev --as jane`
+List everything an identity may do :: `kubectl auth can-i --list -n dev --as jane`
+Who am I according to the API server? :: `kubectl auth whoami`
+Exit code of can-i when the answer is no? :: 1, and it prints `no`
+Why is can-i without --as useless on the exam? :: cluster-admin answers yes to everything
+Format of a ServiceAccount user name :: `system:serviceaccount:<namespace>:<name>`
+Group of all ServiceAccounts in ns dev :: `system:serviceaccounts:dev`
+Create a ServiceAccount :: `kubectl create sa robot -n dev`
+Get a short-lived token :: `kubectl create token robot -n dev --duration=1h`
+Make a Deployment use a ServiceAccount :: `kubectl set serviceaccount deploy/web robot -n dev`
+Which Pod field names the ServiceAccount? :: `spec.serviceAccountName`
+Opt a Pod out of the API token :: `automountServiceAccountToken: false` on the Pod spec or ServiceAccount (Pod wins)
+Where is the token inside a Pod? :: `/var/run/secrets/kubernetes.io/serviceaccount/token`, next to `ca.crt` and `namespace`
+Does a ServiceAccount automatically get a Secret token? :: Not since v1.24; Pods get a projected, expiring token
+Make a key and a request for user jane :: `openssl genrsa -out jane.key 2048` then `openssl req -new -key jane.key -out jane.csr -subj "/CN=jane/O=dev-team"`
+Base64 for the CSR manifest :: `base64 -w0 jane.csr`
+signerName and usages for a user certificate :: `kubernetes.io/kube-apiserver-client` and `client auth`
+Approve a CSR :: `kubectl certificate approve jane`
+Fetch the issued certificate :: `kubectl get csr jane -o jsonpath='{.status.certificate}' | base64 -d > jane.crt`
+Minimum expirationSeconds :: 600
+CONDITION column after approval and signing :: `Approved,Issued`
+Add the user to a kubeconfig :: `kubectl config set-credentials jane --client-certificate=jane.crt --client-key=jane.key --embed-certs=true`
+Link cluster and user in a kubeconfig :: `kubectl config set-context jane@cka --cluster=cka --user=jane`
+Approved CSR but Forbidden everywhere? :: Authentication works; there is no binding for the user or the O group
+Which verbs prevent privilege escalation checks? :: `escalate` (write bigger roles) and `bind` (create bindings to roles you do not hold)
+What does an aggregationRule do? :: Fills a ClusterRole's rules from all ClusterRoles whose labels match its selectors
+Label that extends the built-in view role :: `rbac.authorization.k8s.io/aggregate-to-view: "true"`
+Does the built-in view role include Secrets? :: No
+Find the group and plural of a resource :: `kubectl api-resources -o wide`

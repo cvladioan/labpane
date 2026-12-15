@@ -1,0 +1,31 @@
+{
+ "id": "k-logs-shipper-wrong-path",
+ "source": "incidents/c06-logs.yaml k-logs-shipper-wrong-path",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n logs-inc1 logs deploy/invoices -c shipper --tail=-1",
+   "expect": "order=\\d+ status=shipped",
+   "label": "the shipper prints invoice lines"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n logs-inc1 get deploy invoices -o jsonpath={.metadata.annotations.ticket}",
+   "expect": "^t-3140$",
+   "label": "the original Deployment is still there"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n logs-inc1 get deploy invoices -o jsonpath={.status.readyReplicas}",
+   "expect": "^1$",
+   "label": "the Deployment is ready"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n logs-inc1 patch deploy invoices -p '{\"spec\":{\"template\":{\"spec\":{\"containers\":[{\"name\":\"shipper\",\"command\":[\"sh\",\"-c\",\"tail -n+1 -F /var/log/invoices/app.log\"]}]}}}}'\n",
+   "k -n logs-inc1 rollout status deploy/invoices --timeout=120s",
+   "sleep 5"
+  ]
+ }
+}

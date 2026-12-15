@@ -1,0 +1,218 @@
+# Prove it: held-out items for c06-logs. Never shown in practice, exams or flashcards.
+items:
+  - id: p1
+    type: short
+    level: 3
+    shape: build
+    concept: selector-logs
+    read: 'Many Pods at once: selectors, workloads and prefixes'
+    prompt: |
+      In namespace `stage`, the Pods labelled `role=worker` each run the containers `main` and `proxy`. Print the last 5 lines per Pod of `main` from the last hour, tagged with the Pod name. One command, flags last.
+    kind: kubectl
+    answer:
+      - kubectl logs -l role=worker -n stage -c main --tail=5 --since=1h --prefix
+      - kubectl logs -n stage -l role=worker --container main --since=1h --tail=5 --prefix
+    explain: Selector, container, tail, time window and prefix all combine in a single call.
+
+  - id: p2
+    type: short
+    level: 3
+    shape: predict
+    concept: selector-tail
+    read: 'Many Pods at once: selectors, workloads and prefixes'
+    prompt: |
+      Four Pods labelled `app=mesh` have printed 12 lines each. You run `kubectl logs -l app=mesh --prefix` with no other flag. How many lines come back in total?
+    kind: number
+    answer:
+      - '40'
+    explain: The default tail with a selector is 10 lines per Pod, so 4 x 10.
+
+  - id: p3
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: exit-codes
+    read: The right container and the previous instance
+    prompt: |
+      A Pod restarts about once a minute, yet its logs look healthy.
+
+      ```text
+      NAME      READY   STATUS             RESTARTS      AGE
+      export-0  0/1     CrashLoopBackOff   14 (20s ago)  16m
+
+      $ kubectl logs export-0 --previous
+      exported 2210 rows
+      done
+
+      Last State:     Terminated
+        Reason:       Completed
+        Exit Code:    0
+      ```
+
+      What is the cause?
+    options:
+      - "The script ends cleanly and `restartPolicy: Always` reruns it"
+      - The node kills the container because it logs too little
+      - The container exceeds its memory limit at the end of each run
+      - The previous log belongs to a different Pod
+    answer: 0
+    notes:
+      - ''
+      - Log volume plays no role in restarts.
+      - An OOM kill shows `OOMKilled` and exit code 137, not Completed.
+      - '`--previous` always reads the same Pod and container.'
+    explain: Exit code 0 means the process ended on its own. A one-shot task belongs in a Job or CronJob, where it is not restarted.
+
+  - id: p4
+    type: short
+    level: 3
+    shape: build
+    concept: node-log-path
+    read: Logs on the node
+    prompt: |
+      Pod `pg-0` in namespace `data` has the UID `a1b2c3d4-0000-4aaa-bbbb-1234567890ab`. Its container `db` has restarted twice. Write the full path of the log file of the latest instance on the node.
+    kind: text
+    answer:
+      - /var/log/pods/data_pg-0_a1b2c3d4-0000-4aaa-bbbb-1234567890ab/db/2.log
+    explain: Two restarts make the third instance, whose file is `2.log`.
+
+  - id: p5
+    type: order
+    level: 3
+    shape: order
+    concept: log-lifetime
+    read: Exam traps
+    prompt: A task says "find why Deployment `intake` crashes, keep the evidence and fix it". Order the steps.
+    steps:
+      - Run `kubectl logs deploy/intake --previous` and save it to a file in `/opt/answers`
+      - Read the saved output and identify the faulty setting
+      - Patch the Deployment template with the corrected value
+      - Wait with `kubectl rollout status deploy/intake`
+      - Check that the new Pod stays Running with `kubectl get pod`
+    explain: The fix replaces the Pods and their logs, so the evidence must be saved before the patch.
+
+  - id: p6
+    type: free
+    level: 4
+    shape: explain
+    concept: log-source
+    read: Where container output comes from
+    prompt: |
+      Explain how the text printed by `kubectl logs web-0` gets from the application to your terminal, and what that implies for an application that writes to a file.
+    points:
+      - The application writes to stdout and stderr and the container runtime stores each line in a file on the node (CRI format under /var/log/pods)
+      - kubectl asks the API server, which proxies to the kubelet of that node, and the kubelet serves the file
+      - Files written inside the container are not captured, so the app needs to log to stdout or a sidecar must tail the file
+      - Logs live and die with the Pod and are rotated by the kubelet (containerLogMaxSize, containerLogMaxFiles)
+
+  - id: p7
+    type: short
+    level: 3
+    shape: build
+    concept: workload-logs
+    read: Reading logs with kubectl logs
+    prompt: |
+      In namespace `monitoring`, the DaemonSet `node-agent` has a container `exporter`. Show the last 50 lines of `exporter` from one of its Pods, addressing the DaemonSet by name. One command.
+    kind: kubectl
+    answer:
+      - kubectl logs ds/node-agent -n monitoring -c exporter --tail=50
+      - kubectl logs daemonset/node-agent -n monitoring -c exporter --tail=50
+    explain: Workload names work for DaemonSets too; `-c` picks the container.
+
+  - id: p8
+    type: multi
+    level: 3
+    shape: explain
+    concept: rotation
+    read: Logs on the node
+    prompt: Which two statements about container log rotation are correct? (Choose two.)
+    options:
+      - The kubelet rotates the files by `containerLogMaxSize`
+      - After rotation `kubectl logs` reads the newest file only
+      - The API server rotates logs once a day
+      - Rotation merges all files into the previous-instance log
+    answer: [0, 1]
+    notes:
+      - ''
+      - ''
+      - The API server stores no logs and does not rotate anything.
+      - Rotation and restarts are separate; `--previous` concerns restarts.
+    explain: Rotation is a kubelet job and leaves older lines in rotated files on the node.
+
+  - id: p9
+    type: mcq
+    level: 4
+    shape: fix
+    concept: native-sidecar
+    read: Sidecars, attach and debugging distroless images
+    prompt: |
+      Applying a Pod manifest fails.
+
+      ```text
+      The Pod "queue-0" is invalid: spec.containers[1].restartPolicy: Forbidden: may not be set for non-init containers
+      ```
+
+      The author put the log-tail container with `restartPolicy: Always` under `containers`. What is the fix?
+    options:
+      - Move that container under `initContainers`
+      - Remove `restartPolicy` and set `terminationGracePeriodSeconds`
+      - Change the policy to `OnFailure`
+      - "Add `hostPID: true` to the Pod"
+    answer: 0
+    notes:
+      - ''
+      - The field is what makes the container a sidecar; removing it changes the behaviour.
+      - '`OnFailure` is a Pod-level policy value, not valid there.'
+      - Sharing the host PID namespace is unrelated.
+    explain: A container-level `restartPolicy` exists only for init containers, where `Always` makes them native sidecars.
+
+  - id: p10
+    type: free
+    level: 4
+    shape: teach
+    concept: node-api-down
+    read: Logs on the node
+    prompt: |
+      A new teammate asks what to do when `kubectl get pods` answers "connection refused" and the kube-apiserver is the suspect. Teach them how to read its logs without the API.
+    points:
+      - Log in to the control plane node and use crictl, which talks to containerd without the API server
+      - '`crictl ps -a --name kube-apiserver` finds the exited container; `crictl logs --tail=N ID` shows its last lines'
+      - The same output is in /var/log/pods/kube-system_kube-apiserver-*/kube-apiserver/N.log (use a wildcard for the uid)
+      - The cause is usually in the static Pod manifest under /etc/kubernetes/manifests; fix it and the kubelet restarts the Pod
+
+  - id: p11
+    type: short
+    level: 3
+    shape: diagnose
+    concept: node-log-path
+    read: Logs on the node
+    prompt: |
+      Two Pods share the name `auth-0` in different namespaces.
+
+      ```text
+      $ ls /var/log/pods
+      edge_auth-0_3d7e1c52-9f10-4b6a-8a2d-5c0e77b1f4a9
+      kube-system_coredns-6d4b75cb6d-xk9p2_0f3a9c44-1b52-4d0e-9a77-2d8e6c10b3aa
+      staging_auth-0_c82b5f06-44aa-4e11-9d3c-70b8e1a2d6f5
+      ```
+
+      You need the logs of `auth-0` in namespace `edge`. Which directory do you open? Write its name.
+    kind: text
+    answer:
+      - edge_auth-0_3d7e1c52-9f10-4b6a-8a2d-5c0e77b1f4a9
+    explain: The namespace is the first part of the directory name. Same Pod names in other namespaces are different directories.
+
+  - id: p12
+    type: short
+    level: 3
+    shape: build
+    concept: previous
+    read: The right container and the previous instance
+    prompt: |
+      In namespace `pay`, Pod `invoice-0` has a container `worker` that restarted. Print the log of the instance before the restart with the runtime timestamp on every line. One command.
+    kind: kubectl
+    answer:
+      - kubectl logs invoice-0 -n pay -c worker --previous --timestamps
+      - kubectl logs invoice-0 -n pay -c worker -p --timestamps
+    explain: Container, previous instance and timestamps combine freely.
+

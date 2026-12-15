@@ -1,0 +1,229 @@
+# Prove it: held-out items for c04-pod-network. Never shown in practice, exams or flashcards.
+items:
+  - id: p1
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: slice-exhausted
+    read: Pod CIDRs, veth pairs and the CNI plugin
+    prompt: |
+      New Pods scheduled to node `worker-3` stay in `ContainerCreating`, while the same Deployment places Pods on other nodes without trouble.
+
+      ```text
+      $ kubectl -n shop describe pod api-5c7d-q2x | grep -A2 Warning
+      Warning  FailedCreatePodSandBox  kubelet  failed to set up sandbox: plugin type="host-local" failed (add):
+               failed to allocate for range 0: no IP addresses available in range set: 10.244.2.1-10.244.2.254
+      $ kubectl get node worker-3 -o jsonpath={.spec.podCIDR}
+      10.244.2.0/24
+      ```
+
+      What is the cause?
+    options:
+      - The node's own /24 slice has no free addresses left
+      - The whole cluster CIDR is exhausted
+      - The CNI binaries are missing on the node
+      - kube-proxy cannot program rules on the node
+    answer: 0
+    notes:
+      - ''
+      - Other nodes still get addresses from their own slices.
+      - Missing binaries give a different error, not an address range message.
+      - kube-proxy deals with Services, not Pod IP allocation.
+    explain: Each node hands out addresses only from its own slice. Free the slice (finished or leaked Pods count) or spread the load; a larger node mask helps only for nodes added later.
+
+  - id: p2
+    type: short
+    level: 3
+    shape: predict
+    concept: cidr-math
+    read: Pod CIDRs, veth pairs and the CNI plugin
+    kind: number
+    prompt: A cluster has `--cluster-cidr=172.20.0.0/14` and the default node mask size of /24. How many /24 node slices exist? Answer with a number.
+    answer:
+      - '1024'
+    explain: From /14 to /24 is 10 bits, so 2^10 = 1024 slices.
+
+  - id: p3
+    type: short
+    level: 3
+    shape: diagnose
+    concept: cidr-flags
+    read: Service CIDR versus Pod CIDR
+    kind: text
+    prompt: |
+      An engineer reads these two lines and writes down the Service CIDR as `10.30.0.0/16`.
+      ```
+      kube-apiserver:          --service-cluster-ip-range=10.96.0.0/16
+      kube-controller-manager: --cluster-cidr=10.30.0.0/16
+      ```
+      What is the real Service CIDR? Write it as CIDR.
+    answer:
+      - 10.96.0.0/16
+    explain: The Service range is the API server flag. `--cluster-cidr` is the Pod range.
+
+  - id: p4
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: kubeadm-config-drift
+    read: Service CIDR versus Pod CIDR
+    prompt: |
+      An engineer wants the Pod range that the cluster actually uses.
+
+      ```text
+      $ kubectl -n kube-system get cm kubeadm-config -o yaml | grep podSubnet
+          podSubnet: 10.244.0.0/16
+      $ grep cluster-cidr /etc/kubernetes/manifests/kube-controller-manager.yaml
+          - --cluster-cidr=10.10.0.0/16
+      $ kubectl get node -o custom-columns=NAME:.metadata.name,CIDR:.spec.podCIDR
+      NAME      CIDR
+      cp        10.10.0.0/24
+      worker    10.10.1.0/24
+      ```
+
+      Which range is in effect?
+    options:
+      - 10.10.0.0/16, because the running controller manager cut the slices from it
+      - 10.244.0.0/16, because the kubeadm-config ConfigMap is the source of truth
+      - Both ranges, because a Pod may take its address from either of them
+      - Neither range, because the node slices are only a hint to the plugin
+    answer: 0
+    notes:
+      - ''
+      - kubeadm-config is a stored record for later kubeadm operations; it does not allocate anything.
+      - A Pod gets an address only from its node's slice.
+      - The slices in `spec.podCIDR` are exactly what is allocated.
+    explain: The live flag and the node slices show what is in use. The ConfigMap can drift from it, so trust the running components and fix the record afterwards.
+
+  - id: p5
+    type: order
+    level: 3
+    shape: order
+    concept: debug-flow
+    read: Following a packet between two nodes
+    prompt: Order the packet's journey from Pod A (node 1) to Pod B (node 2) in a VXLAN overlay.
+    steps:
+      - A sends the packet out of eth0 across the veth pair to node 1
+      - Node 1 finds that B's slice belongs to node 2 and hands the packet to the tunnel device
+      - The tunnel wraps it in a packet from node 1's IP to node 2's IP
+      - Node 2 receives and unwraps the packet
+      - Node 2 routes the inner packet to B's veth
+    explain: The overlay adds an encapsulation step between node 1's routing decision and node 2's delivery.
+
+  - id: p6
+    type: short
+    level: 3
+    shape: build
+    concept: throwaway-client
+    read: Testing connectivity from a throwaway Pod
+    kind: kubectl
+    prompt: |
+      In namespace `lab`, resolve the name `cache.lab.svc.cluster.local` from a throwaway Pod `dns-t` (`busybox:1.37`) that is removed afterwards and prints the result in your terminal. One imperative command.
+    answer:
+      - kubectl run dns-t -n lab --rm -it --restart=Never --image=busybox:1.37 -- nslookup cache.lab.svc.cluster.local
+      - kubectl run dns-t -n lab --rm -i --restart=Never --image=busybox:1.37 -- nslookup cache.lab.svc.cluster.local
+    explain: '`kubectl run --rm -i --restart=Never` creates a one-shot Pod, shows its output and deletes it; `nslookup` tests cluster DNS from inside the network.'
+
+  - id: p7
+    type: short
+    level: 3
+    shape: recall
+    concept: nft-rules
+    read: What kube-proxy does
+    kind: text
+    prompt: On a node that runs kube-proxy in nftables mode, which command (three words) lists the kernel's full ruleset so you can grep it for `KUBE`?
+    answer:
+      - nft list ruleset
+    explain: '`nft list ruleset` prints every table. In iptables mode the equivalent is `iptables-save -t nat`.'
+
+  - id: p8
+    type: mcq
+    level: 3
+    shape: justify
+    concept: service-no-ping
+    read: Service CIDR versus Pod CIDR
+    prompt: A Pod can `wget` a Service on port 80 but `ping` to the same ClusterIP fails. What does this show?
+    options:
+      - Nothing is wrong; a ClusterIP matches only the Service's port
+      - kube-proxy is only half working on this node
+      - The Service range overlaps the Pod range of the cluster
+      - ICMP is blocked by the CNI plugin on every node
+    answer: 0
+    notes:
+      - ''
+      - A broken proxy would fail the TCP request too.
+      - An overlap would show random misrouting, not a clean ICMP failure.
+      - The CNI does not make a special case for ClusterIPs.
+    explain: The rules match TCP port 80 for that address. ICMP never matches, and no interface answers.
+
+  - id: p9
+    type: short
+    level: 4
+    shape: build
+    concept: endpointslices-read
+    read: Testing connectivity from a throwaway Pod
+    kind: kubectl
+    prompt: |
+      Requests to Service `web` in namespace `shop` are refused immediately. List the EndpointSlices that belong to that Service with one kubectl command (use the label selector).
+    answer:
+      - kubectl get endpointslices -n shop -l kubernetes.io/service-name=web
+      - kubectl get endpointslice -n shop -l kubernetes.io/service-name=web
+      - kubectl get endpointslices -n shop --selector kubernetes.io/service-name=web
+    explain: 'EndpointSlices carry the label `kubernetes.io/service-name`. An empty list (or no ready endpoints) explains an immediate "connection refused" on the ClusterIP.'
+
+  - id: p10
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: refused-clusterip
+    read: Testing connectivity from a throwaway Pod
+    prompt: |
+      From a throwaway Pod, `wget -T 3 http://10.96.30.5` fails instantly with `wget: can't connect to remote host: Connection refused`, not after a timeout.
+
+      ```text
+      $ kubectl -n shop get endpointslices -l kubernetes.io/service-name=web
+      NAME        ADDRESSTYPE   PORTS   ENDPOINTS   AGE
+      web-4kq2z   IPv4          80      <unset>     2d
+      ```
+
+      What is the most likely cause?
+    options:
+      - The Service selects no ready Pods, so nothing can receive the traffic
+      - kube-proxy is not running on the node that hosts the client Pod
+      - The Pod CIDR slice of the node that hosts the client is exhausted
+      - CoreDNS returned a wrong address when the client looked up `web`
+    answer: 0
+    notes:
+      - ''
+      - A missing kube-proxy would leave the request hanging until the timeout.
+      - Exhaustion stops Pods from starting; this client already runs.
+      - The request used an IP address, so DNS was not involved.
+    explain: With no ready endpoint the node rejects traffic to the ClusterIP at once. Check the selector and the Pods' readiness.
+
+  - id: p11
+    type: free
+    level: 4
+    shape: explain
+    concept: network-model
+    read: The Kubernetes network model
+    prompt: |
+      Explain the Kubernetes network model to a new colleague and say what the CNI plugin and kube-proxy each contribute.
+    points:
+      - Every Pod has its own IP, and Pods reach each other directly across nodes without NAT
+      - Node agents can reach Pods on their node
+      - The CNI plugin wires each Pod (veth, IP, routes) and keeps cross-node paths working
+      - kube-proxy only handles Service virtual IPs with node rules and is separate from Pod-to-Pod routing
+
+  - id: p12
+    type: free
+    level: 4
+    shape: teach
+    concept: cidr-ranges
+    read: Service CIDR versus Pod CIDR
+    prompt: |
+      A colleague has mixed up the Pod CIDR and the Service CIDR in a design document. Teach them the difference, where each is configured and how to read both on a live cluster.
+    points:
+      - Pod CIDR holds Pod IPs and is sliced per node (`node.spec.podCIDR`); Service CIDR holds virtual ClusterIPs
+      - Pod range is `--cluster-cidr` on the controller manager; Service range is `--service-cluster-ip-range` on the API server
+      - Read them from the static Pod manifests or the `kubeadm-config` ConfigMap
+      - The ranges must not overlap each other or the node network

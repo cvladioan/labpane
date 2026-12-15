@@ -1,0 +1,30 @@
+{
+ "id": "c05-storageclass-lab9",
+ "source": "items/c05-storageclass.yaml lab9",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n scl-sts get sts ledger -o jsonpath={.status.readyReplicas}",
+   "expect": "^2$",
+   "label": "both replicas are ready"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n scl-sts get pvc -o jsonpath='{.items[*].metadata.name}'",
+   "expect": "^data-ledger-0 data-ledger-1$",
+   "label": "each replica got its own claim"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n scl-sts get pvc -o jsonpath='{.items[*].status.phase}'",
+   "expect": "^Bound Bound$",
+   "label": "both claims are Bound"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "kubectl apply -n scl-sts -f - <<'EOF2'\napiVersion: apps/v1\nkind: StatefulSet\nmetadata:\n  name: ledger\nspec:\n  serviceName: ledger\n  replicas: 2\n  selector:\n    matchLabels:\n      app: ledger\n  template:\n    metadata:\n      labels:\n        app: ledger\n    spec:\n      containers:\n      - name: ledger\n        image: busybox:1.37\n        command: [\"sleep\", \"3600\"]\n        volumeMounts:\n        - name: data\n          mountPath: /var/data\n  volumeClaimTemplates:\n  - metadata:\n      name: data\n    spec:\n      storageClassName: standard\n      accessModes: [ReadWriteOnce]\n      resources:\n        requests:\n          storage: 200Mi\nEOF2\n",
+   "kubectl -n scl-sts rollout status sts/ledger --timeout=240s"
+  ]
+ }
+}

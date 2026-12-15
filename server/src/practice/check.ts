@@ -1,6 +1,7 @@
 // Answer checking for auto-graded items.
 import type { PracticeItem, AnswerKind } from './types.js';
 import { expand6 } from './ipv6.js';
+import { kubectlKey } from './kubectl.js';
 
 const portName = (s: string) =>
   s.trim().toLowerCase()
@@ -10,6 +11,8 @@ const portName = (s: string) =>
 export function normalize(kind: AnswerKind | undefined, v: string): string {
   const s = v.trim();
   switch (kind) {
+    case 'kubectl':
+      return kubectlKey(s);
     case 'ip':
       return s.replace(/\/\d+$/, '').split('.').map((o) => String(Number(o))).join('.');
     case 'number':

@@ -1,0 +1,35 @@
+{
+ "id": "k-vol-claim-stuck-terminating",
+ "source": "incidents/c05-volumes.yaml k-vol-claim-stuck-terminating",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n volinc5 get pvc archive-store -o jsonpath={.status.phase}/{.metadata.deletionTimestamp}/{.spec.volumeName}",
+   "expect": "^Bound//volinc5-pv$",
+   "label": "archive-store is Bound to volinc5-pv and no longer Terminating"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n volinc5 get deploy archive -o jsonpath={.status.readyReplicas}",
+   "expect": "^1$",
+   "label": "archive is ready (its readiness probe reads old.txt)"
+  },
+  {
+   "node": "worker",
+   "command": "cat /var/labpane/volinc5/old.txt",
+   "expect": "^archive-data$",
+   "label": "the data is intact on the node"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n volinc5 scale deploy archive --replicas=0",
+   "for i in $(seq 60); do kubectl -n volinc5 get pvc archive-store >/dev/null 2>&1 || break; sleep 1; done",
+   "for i in $(seq 30); do [ \"$(kubectl get pv volinc5-pv -o jsonpath={.status.phase})\" = Released ] && break; sleep 1; done",
+   "k patch pv volinc5-pv --type=json -p='[{\"op\":\"remove\",\"path\":\"/spec/claimRef\"}]'",
+   "k apply -f - <<'EOF2'\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: archive-store\n  namespace: volinc5\nspec:\n  accessModes: [\"ReadWriteOnce\"]\n  storageClassName: volinc5\n  resources:\n    requests:\n      storage: 1Gi\nEOF2\n",
+   "k -n volinc5 scale deploy archive --replicas=1",
+   "k -n volinc5 rollout status deploy/archive --timeout=120s"
+  ]
+ }
+}

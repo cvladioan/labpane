@@ -169,6 +169,7 @@ export interface PracticeItemView {
   lab?: string;
   checks?: { node: string; label: string }[];
   start?: string; // lab: device whose console opens first
+  task?: string; // lab on the real cluster: set up by the helper before the learner starts
   level?: number;
   byTutor?: boolean;
   shape?: string; // predict, explain, diagnose ... (question redesign)
@@ -213,6 +214,7 @@ export interface PracticePane {
   lab?: string; // the module's hands-on lab template, if any
   needsTutor?: boolean; // every written item was answered today and there are no generators
   topology?: Topology; // the map that goes with the current item (module default, item or lab override)
+  taskReady?: string; // id of the cluster lab item whose task setup has run
 }
 
 /** One thing drawn on the whiteboard. Coordinates are on a 1000 x 600 board. */

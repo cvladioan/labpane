@@ -1,0 +1,275 @@
+# Prove it: held-out items for c04-netpol. Never shown in practice, exams or flashcards.
+items:
+  - id: p1
+    type: mcq
+    level: 3
+    shape: predict
+    concept: and-or
+    read: 'Selecting peers: AND versus OR'
+    prompt: |
+      ```yaml
+      ingress:
+      - from:
+        - podSelector:
+            matchLabels:
+              app: scraper
+          namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: metrics
+        - ipBlock:
+            cidr: 192.0.2.0/24
+      ```
+
+      Which sources may connect?
+    options:
+      - '`app=scraper` Pods in `metrics`, and any source in 192.0.2.0/24'
+      - 'Every Pod in `metrics`, and every `app=scraper` Pod anywhere'
+      - '`app=scraper` Pods in `metrics` that are also inside 192.0.2.0/24'
+      - 'Only addresses in 192.0.2.0/24'
+    answer: 0
+    notes:
+      - ''
+      - The two selectors share one item, so they intersect instead of adding up.
+      - The `ipBlock` is a separate item and an alternative, not an extra condition.
+      - The first item admits Pods as well.
+    explain: Item one is an AND of two selectors, item two is an independent alternative.
+
+  - id: p2
+    type: mcq
+    level: 4
+    shape: predict
+    concept: named-port
+    read: Ports, ranges and ipBlock
+    prompt: |
+      An ingress rule of a policy reads `ports: [{protocol: TCP, port: metrics}]`. It selects two Pods. Pod `m-1` declares the container port `name: metrics, containerPort: 9100`. Pod `m-2` declares `name: metrics, containerPort: 9102`.
+      Which TCP ports does the rule open?
+    options:
+      - 9100 on `m-1` and 9102 on `m-2`
+      - Only 9100, taken from the first Pod
+      - Neither, because a policy port must be a number
+      - Both 9100 and 9102 on both Pods
+    answer: 0
+    notes:
+      - ''
+      - The name is resolved separately for every selected Pod.
+      - A port may be a number or a container port name; only `endPort` needs numbers.
+      - Each Pod opens its own number, not both.
+    explain: A named port is looked up on each selected Pod, so the same name can mean different numbers.
+
+  - id: p3
+    type: mcq
+    level: 4
+    shape: predict
+    concept: match-expressions
+    read: 'Selecting peers: AND versus OR'
+    prompt: |
+      ```yaml
+      ingress:
+      - from:
+        - namespaceSelector:
+            matchExpressions:
+            - key: kubernetes.io/metadata.name
+              operator: NotIn
+              values: [dev, test]
+      ```
+
+      Which Pods can connect?
+    options:
+      - Pods of every namespace except `dev` and `test`
+      - Only Pods of `dev` and `test`
+      - Pods of the policy's own namespace except `dev` and `test`
+      - Nobody, because `NotIn` is not allowed in network policies
+    answer: 0
+    notes:
+      - ''
+      - '`NotIn` excludes the listed values; it does not select them.'
+      - A `namespaceSelector` is not limited to the policy namespace.
+      - Label selectors accept `In`, `NotIn`, `Exists` and `DoesNotExist` everywhere.
+    explain: The selector matches all namespaces whose name is not in the list, which includes `kube-system`.
+
+  - id: p4
+    type: mcq
+    level: 3
+    shape: predict
+    concept: empty-rules
+    read: Anatomy of a policy
+    prompt: |
+      ```yaml
+      spec:
+        podSelector:
+          matchLabels:
+            app: fetcher
+        policyTypes: [Egress]
+        egress:
+        - ports:
+          - protocol: TCP
+            port: 443
+      ```
+
+      Where may the `fetcher` Pods connect?
+    options:
+      - To any destination, but only on TCP 443
+      - Nowhere, because no `to` is given
+      - Only to Pods of the same namespace on 443
+      - To any destination on any port
+    answer: 0
+    notes:
+      - ''
+      - A rule without `to` matches every destination; it does not match none.
+      - Without a peer there is no namespace restriction.
+      - The port list still limits the rule to 443.
+    explain: A rule without `to` allows all destinations on the listed ports, so only the port restricts it.
+
+  - id: p5
+    type: order
+    level: 3
+    shape: order
+    concept: endport
+    read: Ports, ranges and ipBlock
+    prompt: Order the work for opening TCP ports 9000 to 9010 of `app=stream` Pods to `role=viewer` Pods.
+    steps:
+      - Check the Pod labels with `kubectl get pods --show-labels`
+      - Write an ingress policy that selects `app=stream`
+      - 'Add a `from` podSelector for `role=viewer` with `port: 9000` and `endPort: 9010`'
+      - Apply it with `kubectl apply -f`
+      - Test one port inside the range and one outside it
+    explain: Check labels, write selector and peer, apply, then verify the edges of the allowed range and one blocked port.
+
+  - id: p6
+    type: short
+    level: 3
+    shape: predict
+    concept: ipblock
+    read: Ports, ranges and ipBlock
+    prompt: |
+      An `ipBlock` uses `cidr: 198.51.100.0/24` with `except: [198.51.100.64/26]`. How many addresses remain inside the allowed range?
+    kind: number
+    answer:
+      - '192'
+    explain: A /24 holds 256 addresses and the excluded /26 holds 64, which leaves 192.
+
+  - id: p7
+    type: mcq
+    level: 4
+    shape: predict
+    concept: additive
+    read: Isolation and additive rules
+    prompt: |
+      A Pod carries the labels `tier=db` and `app=cache`. Policy A selects `tier=db` and allows TCP 5432 from `role=x`. Policy B selects `app=cache` and allows TCP 6379 from `role=y`. No other policy selects the Pod.
+      Which connections reach it?
+    options:
+      - '`role=x` on 5432 and `role=y` on 6379 only'
+      - 'Both `role=x` and `role=y` on both ports'
+      - 'Only traffic that both policies allow, which is none'
+      - 'Every source, because two policies cancel each other'
+    answer: 0
+    notes:
+      - ''
+      - Ports belong to the rule they are written in, not to the whole policy.
+      - Allowed traffic is a union, not an intersection.
+      - Policies never cancel each other.
+    explain: Each rule keeps its own sources and ports, and the two policies are unioned.
+
+  - id: p8
+    type: mcq
+    level: 3
+    shape: predict
+    concept: and-or
+    read: 'Selecting peers: AND versus OR'
+    prompt: |
+      ```yaml
+      ingress:
+      - from:
+        - namespaceSelector: {}
+      ```
+
+      This is the only rule of a policy that selects the Pods `app=vault` in namespace `core`. Which sources may connect?
+    options:
+      - Every Pod in every namespace of the cluster
+      - Only Pods in namespace `core`
+      - Nobody, because the selector is empty
+      - Every address, including sources outside the Pod network
+    answer: 0
+    notes:
+      - ''
+      - 'A bare `podSelector: {}` would give that; a `namespaceSelector` reaches other namespaces too.'
+      - An empty selector matches everything, it does not match nothing.
+      - Only an `ipBlock` or a rule with no `from` can admit addresses outside the Pod network.
+    explain: An empty `namespaceSelector` matches all namespaces, so all Pods of the cluster are allowed in.
+
+  - id: p9
+    type: free
+    level: 4
+    shape: explain
+    concept: additive
+    read: Isolation and additive rules
+    prompt: |
+      The security lead asks you to "add a NetworkPolicy that blocks the address 10.1.2.3 for all Pods in namespace `apps`". Explain why that cannot be written as a deny rule and how you would reach the goal anyway.
+    points:
+      - NetworkPolicy has only allow rules and no deny rule; policies add up
+      - Selecting the Pods for egress isolates them, and only the listed destinations then remain allowed
+      - To block one address, allow a wide range with `ipBlock` and put 10.1.2.3/32 in `except`
+      - Any other policy that allows the address still wins, so check all policies that select the Pods
+
+  - id: p10
+    type: mcq
+    level: 4
+    shape: fix
+    concept: and-or
+    read: 'Selecting peers: AND versus OR'
+    prompt: |
+      The intent is "only `role=etl` Pods from namespace `lake`", but Pods of `lake` without that label get through.
+
+      ```yaml
+      - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: lake
+        - podSelector:
+            matchLabels:
+              role: etl
+      ```
+
+      What is the fix?
+    options:
+      - Drop the dash before `podSelector` so it joins the first item
+      - Add a second `namespaceSelector` item for `lake`
+      - Replace the `podSelector` with an `ipBlock` range
+      - 'Add `policyTypes: [Egress]` to the policy'
+    answer: 0
+    notes:
+      - ''
+      - That adds another alternative and widens access.
+      - '`ipBlock` is for addresses and cannot express a label.'
+      - The problem is an ingress peer, not the direction list.
+    explain: Both selectors must live in one item to intersect.
+
+  - id: p11
+    type: short
+    level: 3
+    shape: recall
+    concept: ns-label
+    read: 'Selecting peers: AND versus OR'
+    prompt: |
+      Write the key=value label that already exists on namespace `qa` and can be used in a `namespaceSelector` without any labelling.
+    kind: text
+    answer:
+      - kubernetes.io/metadata.name=qa
+      - kubernetes.io/metadata.name=qa
+      - 'kubernetes.io/metadata.name: qa'
+    explain: Every namespace carries `kubernetes.io/metadata.name` set to its own name.
+
+  - id: p12
+    type: free
+    level: 4
+    shape: teach
+    concept: verification
+    read: Testing and inspecting
+    prompt: |
+      A new teammate says "I applied the policy, kubectl said created, so it works". Teach them how to verify a NetworkPolicy and what to do when the result surprises them.
+    points:
+      - Created only means the API stored it; the CNI must enforce it, and selectors must match labels
+      - Test one path that should pass and one that should be blocked from real Pods, with wget -T 2 or nc -z -w 2
+      - A timeout means a drop, "connection refused" means the packet arrived, "bad address" means DNS is blocked
+      - Inspect with kubectl get netpol, describe, --show-labels on Pods and namespaces, and check the namespace of the policy
+    explain: Always prove behaviour with traffic, and use labels and describe to find out why it differs.

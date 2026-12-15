@@ -1,0 +1,30 @@
+{
+ "id": "c05-volumes-l1",
+ "source": "items/c05-volumes.yaml l1",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n volpair get pod pair -o jsonpath={.spec.volumes[*].name}",
+   "expect": "^shared$",
+   "label": "Pod pair has exactly the volume shared"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n volpair get pod pair -o jsonpath={.spec.containers[*].name}",
+   "expect": "writer",
+   "label": "container writer exists"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n volpair exec pair -c reader -- cat /shared/log",
+   "expect": "[0-9]{2}:[0-9]{2}:[0-9]{2}",
+   "label": "reader sees timestamps written by writer"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: pair\n  namespace: volpair\nspec:\n  containers:\n  - name: writer\n    image: busybox:1.37\n    command: [\"sh\", \"-c\", \"while true; do date >> /shared/log; sleep 2; done\"]\n    volumeMounts:\n    - name: shared\n      mountPath: /shared\n  - name: reader\n    image: busybox:1.37\n    command: [\"sleep\", \"3600\"]\n    volumeMounts:\n    - name: shared\n      mountPath: /shared\n  volumes:\n  - name: shared\n    emptyDir: {}\nEOF\n",
+   "wait_for 90 k -n volpair exec pair -c reader -- cat /shared/log"
+  ]
+ }
+}

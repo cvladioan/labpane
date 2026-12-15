@@ -1,0 +1,252 @@
+# Prove it: held-out items for c03-infra. Never shown in practice, exams or flashcards.
+items:
+  - id: p1
+    type: short
+    level: 3
+    shape: diagnose
+    concept: sysctl-order
+    read: Kernel modules and sysctls
+    prompt: |
+      A node was prepared with `/etc/sysctl.d/10-k8s.conf` (`net.ipv4.ip_forward = 1`). After a security team change, `sysctl --system` leaves forwarding off and kubeadm preflight fails again:
+
+      ```
+      $ ls /etc/sysctl.d/
+      10-k8s.conf  50-default.conf  99-hardening.conf
+      $ grep -r ip_forward /etc/sysctl.d/
+      /etc/sysctl.d/10-k8s.conf:net.ipv4.ip_forward = 1
+      /etc/sysctl.d/99-hardening.conf:net.ipv4.ip_forward = 0
+      ```
+
+      Which file wins and sets the final value? Write its file name.
+    kind: text
+    answer:
+      - 99-hardening.conf
+      - /etc/sysctl.d/99-hardening.conf
+    explain: Files are applied in file-name order and the last one to set a key wins. Remove the line from the hardening file, or name the Kubernetes file so that it sorts after it.
+
+
+  - id: p2
+    type: mcq
+    level: 4
+    shape: predict
+    concept: swap-options
+    read: Swap, node identity and the cgroup driver
+    prompt: |
+      Node `edge1` has this kubelet configuration and an active swap file. What happens when the kubelet starts?
+
+      ```yaml
+      apiVersion: kubelet.config.k8s.io/v1beta1
+      kind: KubeletConfiguration
+      failSwapOn: false
+      memorySwap:
+        swapBehavior: NoSwap
+      ```
+    options:
+      - The kubelet starts, and workloads are not given swap
+      - The kubelet refuses to start because swap exists
+      - The kubelet starts and every Pod can use all the swap
+      - The kubelet starts but marks the node NotReady
+    answer: 0
+    notes:
+      - ''
+      - That would be the case with failSwapOn set to true.
+      - NoSwap keeps workloads off swap even though the node has some.
+      - Swap alone does not make a node NotReady.
+    explain: '`failSwapOn: false` lets the kubelet start, and `NoSwap` keeps Pods from using the swap.'
+
+  - id: p3
+    type: mcq
+    level: 3
+    shape: diagnose
+    concept: cri-dockerd-units
+    read: 'Runtimes: containerd and cri-dockerd'
+    prompt: |
+      On a freshly prepared Docker Engine node, an engineer worries that cri-dockerd is broken and wants to reinstall it:
+
+      ```
+      $ systemctl is-active cri-docker.socket cri-docker.service
+      active
+      inactive
+      $ docker ps
+      CONTAINER ID   IMAGE   COMMAND   CREATED   STATUS   PORTS   NAMES
+      ```
+      Nothing has called the CRI socket yet. What is the correct reading?
+    options:
+      - 'Normal: the socket listens and starts the service on the first connection'
+      - 'Broken: the service must always be active, so reinstall the package'
+      - 'Broken: Docker Engine must be stopped before the socket can work'
+      - 'Normal only because `docker ps` returned no containers'
+    answer: 0
+    notes:
+      - ''
+      - Socket activation means the service legitimately sleeps until a client connects.
+      - Docker Engine and cri-dockerd are designed to run side by side.
+      - The empty list is unrelated to the unit states.
+    explain: The socket unit holds the listening socket and launches the service on demand, so an inactive service next to an active socket is healthy.
+
+  - id: p4
+    type: order
+    level: 3
+    shape: order
+    concept: containerd-install
+    read: Installing and configuring containerd
+    prompt: Order the steps for bringing up a node's runtime so the kubelet can start containers afterwards.
+    steps:
+      - Install containerd and runc
+      - Put the CNI plugin binaries into /opt/cni/bin
+      - Generate config.toml and set SystemdCgroup = true
+      - Run systemctl enable --now containerd
+      - Check systemctl is-active containerd and crictl ps
+    explain: The runtime needs its parts and its final configuration before it starts, then you confirm both the service and the CRI endpoint.
+
+  - id: p5
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: swap-unit
+    read: Swap, node identity and the cgroup driver
+    prompt: |
+      A node keeps failing kubelet startup with a swap error after every reboot, although the admin ran `swapoff -a` and commented every line in `/etc/fstab`:
+
+      ```
+      $ swapon --show
+      NAME      TYPE      SIZE USED PRIO
+      /dev/sda3 partition 2G   0B   -2
+      $ grep -c swap /etc/fstab
+      0
+      ```
+      What should the admin check next?
+    options:
+      - List swap units with systemctl and mask the one you find
+      - Add `swapoff -a` to the kubelet configuration file
+      - Set vm.swappiness to 100 in /etc/sysctl.d
+      - Run `modprobe -r overlay` and reboot
+    answer: 0
+    notes:
+      - ''
+      - '`swapoff -a` is a command, not a kubelet setting.'
+      - Swappiness tunes how eagerly swap is used; it does not turn it off.
+      - The overlay module is for the runtime and has nothing to do with swap.
+    explain: Systemd can activate swap from a generated unit even without an fstab line. List the swap units and mask the one that returns.
+
+  - id: p6
+    type: multi
+    level: 3
+    shape: diagnose
+    concept: ports
+    read: Ports and firewalls
+    prompt: |
+      A new control plane node joins, but two things fail afterwards: `kubectl logs` for Pods on it hangs, and the new etcd member cannot form a quorum with the first. The firewall on the new node allows only 22, 6443, 2379 and 10259. Which two ports must be added? (Choose two.)
+    options:
+      - 10250
+      - 2380
+      - 30000
+      - 10256
+    answer: [0, 1]
+    notes:
+      - ''
+      - ''
+      - Only the NodePort range as a whole is relevant, and it is irrelevant for these symptoms.
+      - kube-proxy health is a worker-node concern and not tied to either symptom.
+    explain: Logs go through the kubelet on 10250; etcd peers talk on 2380.
+
+  - id: p7
+    type: short
+    level: 4
+    shape: fix
+    concept: apt-hold
+    read: Packages and the apt repository
+    prompt: |
+      A planned upgrade needs the newer kubeadm from the already configured repository, but apt refuses to move it:
+
+      ```
+      $ sudo apt-get install -y kubeadm=1.37.4-1.1
+      The following packages were kept back / held: kubeadm
+      E: Held packages were changed and -y was used without --allow-change-held-packages.
+      $ apt-mark showhold
+      kubeadm
+      kubectl
+      kubelet
+      ```
+      Which one command (without sudo) releases the hold on kubeadm only?
+    kind: text
+    answer:
+      - apt-mark unhold kubeadm
+    explain: '`apt-mark unhold kubeadm` lifts the pin for that package. After the upgrade you put the hold back with `apt-mark hold kubeadm`.'
+
+  - id: p8
+    type: multi
+    level: 4
+    shape: justify
+    concept: runtime-choice
+    read: 'Runtimes: containerd and cri-dockerd'
+    prompt: |
+      A node must run `docker ps` for a legacy monitoring agent and also be a Kubernetes worker. Which two statements are correct? (Choose two.)
+    options:
+      - The kubelet needs cri-dockerd to reach Docker Engine
+      - kubeadm join should receive the cri-dockerd socket
+      - Installing containerd is not possible next to Docker
+      - The kubelet can use Docker Engine directly through dockershim
+    answer: [0, 1]
+    notes:
+      - ''
+      - ''
+      - Both can be installed; kubeadm then needs to be told which to use.
+      - Dockershim no longer exists in the kubelet.
+    explain: Keeping Docker on the node requires cri-dockerd for the kubelet; pass its socket to kubeadm.
+
+  - id: p9
+    type: free
+    level: 3
+    shape: explain
+    concept: node-prep
+    read: The node checklist
+    prompt: A cluster admin skips node preparation and runs `kubeadm init` on a fresh server. Explain which preflight failures you expect and what you would change for each.
+    points:
+      - ip_forward is 0, so preflight fails; set net.ipv4.ip_forward to 1 and persist it in /etc/sysctl.d
+      - swap is on, so the kubelet will refuse to start; swapoff -a and remove the fstab entry
+      - no container runtime or no usable CRI socket; install containerd and enable it, or pass --cri-socket
+      - modules and bridge sysctls are missing; load overlay and br_netfilter now and at boot
+    explain: kubeadm checks the basics before changing anything, so each failure points at one item on the node checklist.
+
+  - id: p10
+    type: free
+    level: 4
+    shape: teach
+    concept: crictl-endpoint
+    read: crictl and the runtime endpoint
+    prompt: Teach a junior engineer how to decide whether the container runtime is down or only the client is misconfigured, using three or four commands.
+    points:
+      - systemctl is-active containerd tells whether the runtime service is up
+      - crictl ps fails with a connection error when the endpoint is wrong; check /etc/crictl.yaml
+      - crictl --runtime-endpoint with the real socket proves the runtime is reachable without editing the file
+      - journalctl -u containerd shows startup errors such as a TOML parse failure
+    explain: Separating runtime health from client configuration avoids restarting a healthy daemon.
+
+  - id: p11
+    type: short
+    level: 3
+    shape: fix
+    concept: node-identity
+    read: Swap, node identity and the cgroup driver
+    prompt: |
+      Two cloned VMs both have hostname `ubuntu`. The first is already a node. On the second you must run `kubeadm join` without renaming the machine, and the node must register as `worker-b`. Which `kubeadm join` flag sets the node name? Write the flag only.
+    kind: text
+    answer:
+      - --node-name
+    explain: The node name defaults to the hostname, so two machines with the same hostname would collide. `--node-name` gives the new node its own name.
+
+  - id: p12
+    type: order
+    level: 4
+    shape: order
+    concept: cri-dockerd-install
+    read: 'Runtimes: containerd and cri-dockerd'
+    prompt: Order the steps for turning a node that already runs Docker Engine into a kubeadm worker that keeps using Docker.
+    steps:
+      - Install the cri-dockerd package with dpkg
+      - Enable and start cri-docker.socket
+      - Check the socket with crictl --runtime-endpoint unix:///run/cri-dockerd.sock info
+      - Run kubeadm join with --cri-socket unix:///var/run/cri-dockerd.sock
+      - Confirm the node is Ready from the control plane
+    explain: The adapter must exist and answer before kubeadm is told to use its socket, and only the control plane can confirm the join.

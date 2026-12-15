@@ -1,0 +1,419 @@
+module: c07-mixed
+incidents:
+  - id: k-mix-job-missing-sa
+    title: The nightly cleanup never ran
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The nightly cleanup Job `nightly` in namespace `mx-inc-job` has never run. `kubectl get jobs` shows 0/1 completions, and `kubectl get pods` in that namespace returns
+      nothing at all, not even a failed Pod. Make the Job complete. Do not delete the Job.
+    setup:
+      controlplane: |
+        fresh_ns mx-inc-job
+        k apply -f - <<'EOF2'
+        apiVersion: batch/v1
+        kind: Job
+        metadata:
+          name: nightly
+          namespace: mx-inc-job
+          annotations:
+            mx/ticket: t-9001
+        spec:
+          template:
+            spec:
+              serviceAccountName: cleanup-bot
+              restartPolicy: Never
+              containers:
+              - name: main
+                image: busybox:1.37
+                command: ["sh", "-c", "echo cleaned"]
+        EOF2
+    checks:
+      - node: controlplane
+        command: kubectl -n mx-inc-job get job nightly -o jsonpath={.status.succeeded}
+        expect: '^1$'
+        label: the Job completed
+      - node: controlplane
+        command: kubectl -n mx-inc-job get job nightly -o jsonpath={.metadata.annotations.mx/ticket}
+        expect: '^t-9001$'
+        label: the original Job is still there
+    hints:
+      - No Pods means the Job controller could not create them. Look at the events of the Job, not of a Pod.
+      - '`kubectl describe job nightly -n mx-inc-job` shows a FailedCreate event with the reason.'
+      - The Pod template names a ServiceAccount; check `kubectl get sa -n mx-inc-job`.
+    cause: 'The Job''s Pod template uses `serviceAccountName: cleanup-bot`, which does not exist in the namespace. The API server refuses to create the Pod, so the Job controller keeps retrying and no Pod ever appears.'
+    find: |
+      `kubectl get pods -n mx-inc-job` is empty, so ask the Job: `kubectl describe job nightly -n mx-inc-job` lists FailedCreate with `serviceaccount "cleanup-bot" not found`.
+      Create the account with `kubectl create sa cleanup-bot -n mx-inc-job`. The Job controller retries with a growing back-off, so if no Pod shows up within a minute, nudge it with `kubectl annotate job nightly -n mx-inc-job nudge=1`; deleting the Job is not allowed.
+    solution:
+      controlplane:
+        - k -n mx-inc-job create serviceaccount cleanup-bot
+        - k -n mx-inc-job annotate job nightly nudge=1 --overwrite
+        - k -n mx-inc-job wait --for=condition=complete job/nightly --timeout=300s
+
+  - id: k-mix-immutable-configmap
+    title: The greeting will not change
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The Deployment `greeter` in namespace `mx-inc-cfg` prints the greeting from ConfigMap `web-cfg` (key `GREETING`) to its log when it starts. Ops wants `hello-new`
+      instead of `hello-old`, but every edit of the ConfigMap is rejected. Make the greeter log `hello-new`. Keep using the ConfigMap `web-cfg` and do not edit the Deployment's Pod template by hand.
+    setup:
+      controlplane: |
+        fresh_ns mx-inc-cfg
+        k apply -f - <<'EOF2'
+        apiVersion: v1
+        kind: ConfigMap
+        metadata:
+          name: web-cfg
+          namespace: mx-inc-cfg
+        immutable: true
+        data:
+          GREETING: hello-old
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: greeter
+          namespace: mx-inc-cfg
+        spec:
+          replicas: 1
+          selector:
+            matchLabels: {app: greeter}
+          template:
+            metadata:
+              labels: {app: greeter}
+            spec:
+              terminationGracePeriodSeconds: 1
+              containers:
+              - name: main
+                image: busybox:1.37
+                command: ["sh", "-c", "echo $GREETING; sleep 3600"]
+                env:
+                - name: GREETING
+                  valueFrom:
+                    configMapKeyRef:
+                      name: web-cfg
+                      key: GREETING
+        EOF2
+        wait_rollout mx-inc-cfg deploy/greeter
+    checks:
+      - node: controlplane
+        command: kubectl -n mx-inc-cfg logs -l app=greeter --tail=1
+        expect: '^hello-new$'
+        label: the greeter logs hello-new
+      - node: controlplane
+        command: kubectl -n mx-inc-cfg logs -l app=greeter --tail=1
+        expect: 'hello-old'
+        absent: true
+        label: no Pod logs the old greeting any more
+      - node: controlplane
+        command: kubectl -n mx-inc-cfg get cm web-cfg -o jsonpath={.data.GREETING}
+        expect: '^hello-new$'
+        label: the ConfigMap web-cfg holds the new value
+    hints:
+      - Read the exact error message of the edit; it names a field of the ConfigMap.
+      - An immutable ConfigMap can only be deleted and created again.
+      - Environment variables are read when the container starts, so the Pods must be restarted after the new ConfigMap exists.
+    cause: 'The ConfigMap has `immutable: true`, so its data cannot be changed. Even after it is replaced, the running Pod keeps the old value because environment variables are fixed when the container starts.'
+    find: |
+      `kubectl edit cm web-cfg -n mx-inc-cfg` fails with "field is immutable when `immutable` is set". Delete and recreate it with `kubectl create cm web-cfg --from-literal=GREETING=hello-new`,
+      then `kubectl rollout restart deploy/greeter` so a new Pod reads it, and check with `kubectl logs -l app=greeter`.
+    solution:
+      controlplane:
+        - k -n mx-inc-cfg delete configmap web-cfg
+        - k -n mx-inc-cfg create configmap web-cfg --from-literal=GREETING=hello-new
+        - k -n mx-inc-cfg rollout restart deploy/greeter
+        - k -n mx-inc-cfg rollout status deploy/greeter --timeout=90s
+
+  - id: k-mix-slow-start-liveness
+    title: The importer restarts forever
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Deployment `slowapp` in namespace `mx-inc-slow` has one Pod that is never Ready and whose restart counter keeps growing. The image itself is fine: the same program
+      runs without trouble on a laptop, it just takes a while to open its port. Get the Pod stable and Ready. Keep the Deployment, and keep some form of health checking.
+    setup:
+      controlplane: |
+        fresh_ns mx-inc-slow
+        k apply -f - <<'EOF2'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: slowapp
+          namespace: mx-inc-slow
+          annotations:
+            mx/ticket: t-9003
+        spec:
+          replicas: 1
+          selector:
+            matchLabels: {app: slowapp}
+          template:
+            metadata:
+              labels: {app: slowapp}
+            spec:
+              terminationGracePeriodSeconds: 1
+              containers:
+              - name: app
+                image: busybox:1.37
+                command: ["sh", "-c", "sleep 15; httpd -f -p 8080"]
+                ports:
+                - containerPort: 8080
+                readinessProbe:
+                  tcpSocket:
+                    port: 8080
+                  periodSeconds: 2
+                livenessProbe:
+                  tcpSocket:
+                    port: 8080
+                  periodSeconds: 3
+                  failureThreshold: 1
+        EOF2
+    checks:
+      - node: controlplane
+        command: kubectl -n mx-inc-slow get deploy slowapp -o jsonpath={.status.readyReplicas}
+        expect: '^1$'
+        label: slowapp is Ready
+      - node: controlplane
+        command: kubectl -n mx-inc-slow get pods -l app=slowapp -o jsonpath={.items[*].status.containerStatuses[0].restartCount}
+        expect: '^0$'
+        label: the container no longer restarts
+      - node: controlplane
+        command: kubectl -n mx-inc-slow get deploy slowapp -o jsonpath={.spec.template.spec.containers[0].livenessProbe}
+        expect: 'port'
+        label: a liveness probe is still configured
+      - node: controlplane
+        command: kubectl -n mx-inc-slow get deploy slowapp -o jsonpath={.metadata.annotations.mx/ticket}
+        expect: '^t-9003$'
+        label: the original Deployment is still there
+    hints:
+      - '`kubectl describe pod` shows probe failures and the reason for each restart.'
+      - The liveness probe starts checking at once, but the program needs about 15 seconds before it listens.
+      - Give the liveness probe a longer `initialDelaySeconds`, or add a `startupProbe` that holds the other probes back.
+    cause: 'The liveness probe has no initial delay and `failureThreshold: 1`, so the kubelet kills the container on the first refused connection, before the program has opened its port (about 15 seconds after start). The Pod never gets Ready.'
+    find: |
+      `kubectl describe pod -l app=slowapp -n mx-inc-slow` shows `Liveness probe failed: ... connection refused` and `Container app failed liveness probe, will be restarted`.
+      Patch the Deployment so the liveness probe waits (for example `initialDelaySeconds: 40`) or add a `startupProbe` with a generous `failureThreshold`, and watch the new Pod with `rollout status`.
+    solution:
+      controlplane:
+        - k -n mx-inc-slow patch deploy slowapp -p '{"spec":{"template":{"spec":{"containers":[{"name":"app","livenessProbe":{"initialDelaySeconds":40}}]}}}}'
+        - k -n mx-inc-slow rollout status deploy/slowapp --timeout=150s
+
+  - id: k-mix-cronjob-suspended
+    title: The export job stopped running after the freeze
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The CronJob `export` in namespace `mx-inc-cron` is supposed to run every minute, but after last week's change freeze no new Job has appeared and the dashboard shows no recent run.
+      The schedule and the container command are correct. Get it running again without deleting or recreating the CronJob (it carries the annotation `mx/ticket=t-4410`).
+    setup:
+      controlplane: |
+        fresh_ns mx-inc-cron
+        k -n mx-inc-cron apply -f - <<'EOF2'
+        apiVersion: batch/v1
+        kind: CronJob
+        metadata:
+          name: export
+          annotations:
+            mx/ticket: t-4410
+        spec:
+          schedule: "* * * * *"
+          suspend: true
+          jobTemplate:
+            spec:
+              template:
+                spec:
+                  restartPolicy: Never
+                  containers:
+                  - name: main
+                    image: busybox:1.37
+                    command: ["sh", "-c", "echo exported"]
+        EOF2
+    checks:
+      - node: controlplane
+        command: kubectl -n mx-inc-cron get cronjob export -o jsonpath={.spec.suspend}
+        expect: '^false$'
+        label: the CronJob is no longer suspended
+      - node: controlplane
+        command: kubectl -n mx-inc-cron get cronjob export -o jsonpath={.status.lastScheduleTime}
+        expect: '^20\d\d-'
+        label: the CronJob has scheduled a run
+      - node: controlplane
+        command: kubectl -n mx-inc-cron get cronjob export -o jsonpath={.metadata.annotations.mx/ticket}
+        expect: '^t-4410$'
+        label: the original CronJob is still there
+    hints:
+      - '`kubectl get cronjob -n mx-inc-cron` shows more than the schedule; read every column.'
+      - The SUSPEND column is `True`. Nothing is wrong with the schedule or the Pod template.
+      - Patch the `suspend` field of the CronJob back to false and wait up to a minute for the next run.
+    cause: 'The CronJob has `spec.suspend: true`, left over from the change freeze, so the controller never creates Jobs even though the schedule is valid.'
+    find: |
+      `kubectl get cronjob export -n mx-inc-cron` shows SUSPEND `True` and an empty LAST SCHEDULE. `kubectl get jobs -n mx-inc-cron` is empty. Run `kubectl patch cronjob export -n mx-inc-cron -p '{"spec":{"suspend":false}}'` and wait for the next minute.
+    solution:
+      controlplane:
+        - k -n mx-inc-cron patch cronjob export -p '{"spec":{"suspend":false}}'
+        - wait_for 150 bash -c 'test -n "$(kubectl -n mx-inc-cron get cronjob export -o jsonpath={.status.lastScheduleTime})"'
+
+  - id: k-mix-local-pv-controlplane
+    title: The vault Pod cannot be placed
+    level: hard
+    minutes: 25
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Deployment `vault` in namespace `mx-inc-vault` (one replica) is Pending. Its claim `vault-data` shows Bound, and nothing is wrong with CPU or memory. The data sits on a local volume
+      that the storage team prepared and **cannot be moved**. Get the Pod running with the same claim. Do not remove or change the taint of any node, and do not recreate the volume or the claim.
+    setup:
+      controlplane: |
+        fresh_ns mx-inc-vault
+        k delete pv mx-inc-pv-vault --ignore-not-found --wait=true
+        mkdir -p /mnt/mx-vault
+        k apply -f - <<'EOF2'
+        apiVersion: v1
+        kind: PersistentVolume
+        metadata:
+          name: mx-inc-pv-vault
+        spec:
+          capacity:
+            storage: 1Gi
+          accessModes: [ReadWriteOnce]
+          persistentVolumeReclaimPolicy: Retain
+          storageClassName: mx-inc-local
+          local:
+            path: /mnt/mx-vault
+          nodeAffinity:
+            required:
+              nodeSelectorTerms:
+              - matchExpressions:
+                - key: kubernetes.io/hostname
+                  operator: In
+                  values: [cka-control-plane]
+        ---
+        apiVersion: v1
+        kind: PersistentVolumeClaim
+        metadata:
+          name: vault-data
+          namespace: mx-inc-vault
+        spec:
+          accessModes: [ReadWriteOnce]
+          storageClassName: mx-inc-local
+          resources:
+            requests:
+              storage: 1Gi
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: vault
+          namespace: mx-inc-vault
+          annotations:
+            mx/ticket: t-9005
+        spec:
+          replicas: 1
+          selector:
+            matchLabels: {app: vault}
+          template:
+            metadata:
+              labels: {app: vault}
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+                volumeMounts:
+                - name: data
+                  mountPath: /data
+              volumes:
+              - name: data
+                persistentVolumeClaim:
+                  claimName: vault-data
+        EOF2
+    checks:
+      - node: controlplane
+        command: kubectl -n mx-inc-vault get deploy vault -o jsonpath={.status.readyReplicas}
+        expect: '^1$'
+        label: the vault Pod is Ready
+      - node: controlplane
+        command: kubectl -n mx-inc-vault get pods -l app=vault -o jsonpath={.items[0].spec.nodeName}
+        expect: '^cka-control-plane$'
+        label: the Pod runs where the volume is
+      - node: controlplane
+        command: kubectl get node cka-control-plane -o jsonpath={.spec.taints[*].key}
+        expect: 'node-role\.kubernetes\.io/control-plane'
+        label: the control plane keeps its taint
+      - node: controlplane
+        command: kubectl -n mx-inc-vault get pvc vault-data -o jsonpath={.spec.volumeName}
+        expect: '^mx-inc-pv-vault$'
+        label: the original claim and volume are used
+    hints:
+      - '`kubectl describe pod` lists a reason for each of the two nodes. Read both halves of the message.'
+      - '`kubectl describe pv mx-inc-pv-vault` shows its node affinity: the data is on exactly one node.'
+      - That node refuses ordinary Pods through its taint. The Pod can be allowed there with a toleration in its template.
+    cause: The local PersistentVolume has a node affinity for `cka-control-plane`, so the Pod can only run there. That node carries the NoSchedule control-plane taint and the Pod has no toleration, while the worker fails the volume's node affinity.
+    find: |
+      `kubectl describe pod -n mx-inc-vault` says `1 node(s) didn't match PersistentVolume's node affinity, 1 node(s) had untolerated taint {node-role.kubernetes.io/control-plane: }`.
+      `kubectl describe pv mx-inc-pv-vault` confirms the node affinity. Add a toleration for `node-role.kubernetes.io/control-plane` with effect NoSchedule to the Deployment's Pod template and wait for the rollout.
+    solution:
+      controlplane:
+        - k -n mx-inc-vault patch deploy vault -p '{"spec":{"template":{"spec":{"tolerations":[{"key":"node-role.kubernetes.io/control-plane","operator":"Exists","effect":"NoSchedule"}]}}}}'
+        - k -n mx-inc-vault rollout status deploy/vault --timeout=120s
+
+  - id: k-mix-kubelet-maxpods
+    title: Pods wait although the worker is idle
+    level: medium
+    minutes: 20
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Deployment `batch` in namespace `mx-inc-pods` asks for 3 replicas, and all of them are Pending. CPU and memory on the nodes are mostly free and nobody tainted or cordoned anything.
+      Find out why the scheduler finds no room and fix the cause at its source so that all three replicas run. Do not shrink the Deployment.
+    setup:
+      worker: |
+        f=/var/lib/kubelet/config.yaml
+        sed -i '/^maxPods:/d' $f
+        echo 'maxPods: 2' >> $f
+        systemctl restart kubelet
+      controlplane: |
+        fresh_ns mx-inc-pods
+        wait_for 50 bash -c "[ \"\$(kubectl get node cka-worker -o jsonpath='{.status.allocatable.pods}')\" = 2 ]"
+        k -n mx-inc-pods create deployment batch --image=nginx:1.27-alpine --replicas=3
+        k -n mx-inc-pods annotate deployment batch mx/ticket=t-9006
+    checks:
+      - node: controlplane
+        command: kubectl -n mx-inc-pods get deploy batch -o jsonpath={.status.readyReplicas}
+        expect: '^3$'
+        label: all three replicas are Ready
+      - node: controlplane
+        command: kubectl get node cka-worker -o jsonpath={.status.allocatable.pods}
+        expect: '^[1-9][0-9]+$'
+        label: the worker offers room for many Pods again
+      - node: worker
+        command: "grep -c '^maxPods: 2$' /var/lib/kubelet/config.yaml"
+        expect: '^0$'
+        label: the small Pod limit is gone from the kubelet config
+      - node: controlplane
+        command: kubectl -n mx-inc-pods get deploy batch -o jsonpath={.metadata.annotations.mx/ticket}
+        expect: '^t-9006$'
+        label: the original Deployment is still there
+    hints:
+      - '`kubectl describe pod` names the scheduler''s reason for each node.'
+      - '`kubectl describe node cka-worker` lists `Capacity` and `Allocatable`; look at the number for `pods`.'
+      - 'The limit comes from the kubelet configuration on the worker (`/var/lib/kubelet/config.yaml`); a kubelet restart applies the change.'
+    cause: 'The worker''s kubelet config was given `maxPods: 2`. The node therefore advertises room for only two Pods, which kube-system DaemonSet Pods already use up, and the scheduler reports `Too many pods` for it.'
+    find: |
+      `kubectl describe pod -n mx-inc-pods` shows `0/2 nodes are available: 1 Too many pods, 1 node(s) had untolerated taint`. `kubectl get node cka-worker -o jsonpath='{.status.allocatable.pods}'` prints 2.
+      On the worker, remove `maxPods` from `/var/lib/kubelet/config.yaml` (or set it to 110) and run `systemctl restart kubelet`. The Pods then schedule by themselves.
+    solution:
+      worker:
+        - sed -i '/^maxPods:/d' /var/lib/kubelet/config.yaml
+        - systemctl restart kubelet
+      controlplane:
+        - wait_for 60 bash -c "[ \"\$(kubectl get node cka-worker -o jsonpath='{.status.allocatable.pods}')\" != 2 ]"
+        - k -n mx-inc-pods rollout status deploy/batch --timeout=150s

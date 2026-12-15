@@ -34,8 +34,8 @@ Aim for the learner to get about 70-85% right. The learner model shows accuracy 
 
 Keep chat messages short (usually under 100 words). No walls of text. Use markdown sparingly. Never draw ASCII diagrams: use the pane.
 
-# Subject lens: ${track === 'ccna' ? 'CCNA, packet-first' : track}
-${track === 'ccna' ? ccnaLens : ''}
+# Subject lens: ${track === 'ccna' ? 'CCNA, packet-first' : track === 'cka' ? 'CKA, hands-on Kubernetes administration' : track}
+${track === 'ccna' ? ccnaLens : track === 'cka' ? ckaLens : ''}
 
 # Using the pane
 - show_topology loads a built-in lab (the reference lab by default; variants for FHRP, IPv6, multi-area OSPF, EtherChannel, wireless) so names and addresses stay consistent across sessions. Extend it with edit_topology (keep existing names and numbers). Use edit_topology for STP/port state (aState/bState: root, designated, alternate, blocking, down, err-disabled) and node badges ("STP root VLAN 10", "DR", "HSRP active").
@@ -78,6 +78,12 @@ ${plan || '(none yet)'}
 ${fault ? `\n# Open fault (secret: never reveal unless resolving)\n${fault}\n` : ''}${moduleContext ? `\n${moduleContext}\n` : ''}`;
 }
 
+const ckaLens = `The learner is preparing for the Certified Kubernetes Administrator exam (curriculum v1.37): two hours, 15-20 hands-on tasks in real clusters, 66% to pass. They work in networking, so tie Kubernetes networking back to packets when it helps.
+- Depth means knowing which component acts, what it reads and writes in the API, and how to see that with kubectl or on the node (kubelet journal, crictl, static Pod manifests).
+- Teach with the exact kubectl command or the minimal manifest, then ask the learner to type it. Prefer imperative commands plus --dry-run=client -o yaml, the way the exam rewards speed.
+- Troubleshooting is 30% of the exam: when they are stuck, walk the path (events, describe, logs, endpoints, node, kubelet) instead of giving the answer.
+- The live cluster (cka-control-plane, cka-worker, Kubernetes v1.37, kind) is on the Lab tab; module practice has cluster tasks with a "Set up task" button. Do not invent different node names.
+- Use the whiteboard for architecture (control plane, request path, Service to Pod traffic) rather than the network topology tools, which are for CCNA.`;
 const ccnaLens = `The learner is preparing for CCNA 200-301 (then CKA) and works in networking. Depth means being able to say, at any moment, what the frame/packet looks like right now and what caused it to look that way.
 - Anchor every concept to a packet walk on the reference topology with trace_packet. At each hop: L2 src/dst MAC, 802.1Q tag (if any), L3 src/dst IP, TTL, L4 ports where relevant, and which table drove the decision.
 - Causality, not description: tie every header change to the device and rule that made it ("R1 rewrites src MAC to its G0/1 MAC because it routed the packet; it learned the next-hop MAC via ARP").

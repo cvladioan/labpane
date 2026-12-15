@@ -1,0 +1,30 @@
+{
+ "id": "c05-volumes-l11",
+ "source": "items/c05-volumes.yaml l11",
+ "checks": [
+  {
+   "node": "worker",
+   "command": "cat /var/labpane/volsub/alpha/a.txt",
+   "expect": "^A$",
+   "label": "container a wrote below the alpha sub-directory"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n volsub exec twin -c b -- cat /data/a.txt",
+   "expect": "^A$",
+   "label": "container b reads the same file"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n volsub get pod twin -o jsonpath={.spec.containers[1].volumeMounts[0].readOnly}/{.spec.containers[1].volumeMounts[0].subPath}",
+   "expect": "^true/alpha$",
+   "label": "container b mounts alpha read-only"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: twin\n  namespace: volsub\nspec:\n  containers:\n  - name: a\n    image: busybox:1.37\n    command: [\"sh\", \"-c\", \"echo A > /data/a.txt; sleep 3600\"]\n    volumeMounts:\n    - name: data\n      mountPath: /data\n      subPath: alpha\n  - name: b\n    image: busybox:1.37\n    command: [\"sleep\", \"3600\"]\n    volumeMounts:\n    - name: data\n      mountPath: /data\n      subPath: alpha\n      readOnly: true\n  volumes:\n  - name: data\n    persistentVolumeClaim:\n      claimName: shared\nEOF\n",
+   "wait_for 90 k -n volsub exec twin -c b -- cat /data/a.txt"
+  ]
+ }
+}

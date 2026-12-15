@@ -1,0 +1,206 @@
+# Prove it: held-out items for c04-gateway. Never shown in practice, exams or flashcards.
+items:
+  - id: p1
+    type: short
+    level: 3
+    shape: build
+    concept: explain
+    read: Do it fast
+    prompt: Show the documentation of the `tls` field of a Gateway listener (path `gateway.spec.listeners.tls`) with one kubectl command.
+    kind: kubectl
+    answer:
+      - kubectl explain gateway.spec.listeners.tls
+    explain: '`kubectl explain` reads the CRD schema, so it documents Gateway API fields offline, one level at a time.'
+
+  - id: p2
+    type: short
+    level: 3
+    shape: predict
+    concept: weights
+    read: Matches, filters and weights
+    prompt: |
+      ```yaml
+      backendRefs:
+      - name: reports-a
+        port: 80
+        weight: 3
+      - name: reports-b
+        port: 80
+      ```
+
+      What percentage of requests reaches `reports-b`?
+    kind: number
+    answer:
+      - '25'
+    explain: An omitted weight defaults to 1, so the split is 3 to 1 and `reports-b` gets 25 percent.
+
+  - id: p3
+    type: order
+    level: 4
+    shape: order
+    concept: referencegrant
+    read: 'Crossing namespaces: allowedRoutes and ReferenceGrant'
+    prompt: |
+      Route `invoices` in namespace `billing` must use Service `pdf-render` in namespace `tools`. Put the work in order.
+    steps:
+      - Set namespace tools and port on the backendRef of the route
+      - Write a ReferenceGrant in namespace tools that names HTTPRoute from billing and kind Service
+      - Apply both objects
+      - Read ResolvedRefs on the route status
+      - Send a test request with the route's Host header
+    explain: The reference and its permission are two objects owned by two namespaces. Status confirms the permission before any traffic test.
+
+  - id: p4
+    type: multi
+    level: 3
+    shape: build
+    concept: tls
+    read: GatewayClass and Gateway
+    prompt: |
+      You add an HTTPS listener to a Gateway to terminate TLS with a certificate Secret named `site-cert` in the same namespace. Which two settings are needed? (Choose two.)
+    options:
+      - '`protocol: HTTPS`'
+      - '`tls.certificateRefs` naming Secret `site-cert`'
+      - A ReferenceGrant in the same namespace
+      - '`backendRefs` on the listener'
+    answer: [0, 1]
+    notes:
+      - ''
+      - ''
+      - Same-namespace references need no grant.
+      - Backends belong to routes, not listeners.
+    explain: An HTTPS listener names its certificate Secret in `tls.certificateRefs` (mode Terminate is the default). A grant is needed only for a Secret in another namespace.
+
+  - id: p5
+    type: mcq
+    level: 4
+    shape: predict
+    concept: header-match
+    read: Matches, filters and weights
+    prompt: |
+      ```yaml
+      rules:
+      - matches:
+        - path: {type: PathPrefix, value: /v2}
+          headers:
+          - {name: x-region, value: eu}
+        backendRefs: [{name: eu-api, port: 80}]
+      - matches:
+        - path: {type: PathPrefix, value: /v2}
+        backendRefs: [{name: global-api, port: 80}]
+      ```
+
+      A request for `/v2/items` arrives without any `x-region` header. Where does it go?
+    options:
+      - global-api, because the first rule needs both the path and the header
+      - eu-api, because the path alone is enough for the first rule
+      - Neither, the gateway returns 404 unless every rule matches
+      - eu-api, since it is listed first
+    answer: 0
+    notes:
+      - ''
+      - Conditions inside one match are ANDed.
+      - A request needs only one rule to match.
+      - Order is only the last tie-breaker, and here the first rule does not match at all.
+    explain: Path and header in one match are ANDed. Without the header the first rule is out and the second one catches the request.
+
+  - id: p6
+    type: short
+    level: 3
+    shape: build
+    concept: path-match
+    read: Matches, filters and weights
+    prompt: Which path match `type` matches `/healthz` and nothing else, not even `/healthz/live`?
+    kind: text
+    answer:
+      - Exact
+    explain: '`Exact` matches the whole path only. `PathPrefix` would also catch `/healthz/live`.'
+
+  - id: p7
+    type: free
+    level: 4
+    shape: explain
+    concept: referencegrant
+    read: 'Crossing namespaces: allowedRoutes and ReferenceGrant'
+    prompt: |
+      An HTTPRoute is Accepted, but `status.parents[0].conditions` shows `ResolvedRefs False` with reason `RefNotPermitted`. Explain what that means, who has to act and what they create.
+    points:
+      - The route attaches fine; the problem is its reference to an object in another namespace
+      - Cross-namespace references are denied unless the target namespace allows them
+      - The owner of the target namespace creates a ReferenceGrant there
+      - The grant lists the referrer in from (group, kind, namespace) and the allowed target kind in to
+    explain: The grant must live with the referenced object and be explicit about who may reference it.
+
+  - id: p8
+    type: short
+    level: 3
+    shape: build
+    concept: inspect
+    read: Reading status conditions
+    prompt: Print only the port of the first listener of Gateway `front` in namespace `prod`, using jsonpath on the spec.
+    kind: kubectl
+    answer:
+      - kubectl get gateway front -n prod -o jsonpath={.spec.listeners[0].port}
+    explain: Listeners are a list in the spec; `[0]` selects the first one.
+
+  - id: p9
+    type: mcq
+    level: 4
+    shape: justify
+    concept: weights
+    read: Matches, filters and weights
+    prompt: |
+      A team wants 5 percent of all traffic on `/search` to reach `search-v2` for a week, changing nothing else. Which design is best?
+    options:
+      - One rule for `/search` with two backendRefs, weights 95 and 5
+      - Two routes with the same hostname and path, one per version
+      - A RequestRedirect filter to the v2 hostname for 5 percent
+      - Scale search-v2 to one Pod and search-v1 to nineteen behind the same Service
+    answer: 0
+    notes:
+      - ''
+      - Equal matches in two routes conflict; the oldest wins instead of splitting.
+      - A redirect is all-or-nothing per rule and visible to clients.
+      - It couples the ratio to Pod counts, which is exactly what weights avoid.
+    explain: Weights split traffic inside one rule by ratio, independent of how many Pods each version has.
+
+  - id: p10
+    type: free
+    level: 4
+    shape: teach
+    concept: troubleshoot-http
+    read: Reading status conditions
+    prompt: |
+      Teach a new teammate your routine when a new HTTPRoute returns 404 for its hostname. Which checks do you run, in what order, and what does each result tell you?
+    points:
+      - Check the GatewayClass and Gateway conditions Accepted and Programmed first
+      - Read the route status.parents for Accepted and its reason (parent, hostname, namespace policy)
+      - Compare the request's Host header and path with hostnames and matches
+      - Check ResolvedRefs and that the Service has ready endpoints; 404 means no route matched, 503 means no healthy backend
+    explain: Status first, then matches, then the backend. It avoids guessing.
+
+  - id: p11
+    type: short
+    level: 3
+    shape: predict
+    concept: weights
+    read: Matches, filters and weights
+    prompt: |
+      A rule has three backendRefs with weights 1, 1 and 2. What percentage of requests goes to the third one?
+    kind: number
+    answer:
+      - '50'
+    explain: 2 out of 1 + 1 + 2 is half of the traffic.
+
+  - id: p12
+    type: short
+    level: 3
+    shape: build
+    concept: response-filter
+    read: Matches, filters and weights
+    prompt: |
+      Security asks that every response served through one HTTPRoute rule carries the header `Cache-Control: no-store`, without touching the backend application. Which filter `type` do you add to the rule? Answer with the exact type name.
+    kind: text
+    answer:
+      - ResponseHeaderModifier
+    explain: 'The standard `ResponseHeaderModifier` filter edits headers on the way back to the client (`add`, `set`, `remove`), the mirror image of `RequestHeaderModifier`. Setting it on the route keeps the application untouched.'

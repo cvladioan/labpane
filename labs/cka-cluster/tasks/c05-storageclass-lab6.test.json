@@ -1,0 +1,36 @@
+{
+ "id": "c05-storageclass-lab6",
+ "source": "items/c05-storageclass.yaml lab6",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl get sc scl-silver -o jsonpath={.provisioner}",
+   "expect": "^rancher\\.io/local-path$",
+   "label": "the class exists with the right provisioner"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n scl-silverns get pvc logs -o jsonpath={.spec.storageClassName}",
+   "expect": "^scl-silver$",
+   "label": "the claim uses scl-silver"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n scl-silverns get pvc logs -o jsonpath={.status.phase}",
+   "expect": "^Bound$",
+   "label": "the claim is Bound"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n scl-silverns get pod logger -o jsonpath={.status.phase}",
+   "expect": "^Running$",
+   "label": "the Pod is Running"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "kubectl apply -f - <<'EOF2'\napiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata:\n  name: scl-silver\nprovisioner: rancher.io/local-path\nreclaimPolicy: Delete\nvolumeBindingMode: WaitForFirstConsumer\n---\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: logs\n  namespace: scl-silverns\nspec:\n  storageClassName: scl-silver\n  accessModes: [ReadWriteOnce]\n  resources:\n    requests:\n      storage: 500Mi\n---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: logger\n  namespace: scl-silverns\nspec:\n  containers:\n  - name: logger\n    image: busybox:1.37\n    command: [\"sleep\", \"3600\"]\n    volumeMounts:\n    - name: logs\n      mountPath: /logs\n  volumes:\n  - name: logs\n    persistentVolumeClaim:\n      claimName: logs\nEOF2\n",
+   "kubectl -n scl-silverns wait --for=condition=Ready pod/logger --timeout=180s"
+  ]
+ }
+}

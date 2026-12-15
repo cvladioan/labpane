@@ -1,0 +1,31 @@
+{
+ "id": "k-net-proxy-ds-selector",
+ "source": "incidents/c04-pod-network.yaml k-net-proxy-ds-selector",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n net-newsvc exec probe -- wget -qO- -T 5 http://vault",
+   "expect": "Welcome to nginx",
+   "label": "the vault Service answers from the probe Pod"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n kube-system get ds kube-proxy -o jsonpath={.status.numberReady}",
+   "expect": "^2$",
+   "label": "kube-proxy runs on both nodes"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n kube-system get ds kube-proxy -o jsonpath={.metadata.annotations.labpane-ticket}",
+   "expect": "^t-7305$",
+   "label": "the original DaemonSet was kept"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n kube-system patch ds kube-proxy -p '{\"spec\":{\"template\":{\"spec\":{\"nodeSelector\":{\"kubernetes.io/os\":\"linux\"}}}}}'",
+   "k -n kube-system rollout status ds/kube-proxy --timeout=120s",
+   "wait_for 60 kubectl -n net-newsvc exec probe -- wget -qO- -T 3 http://vault"
+  ]
+ }
+}

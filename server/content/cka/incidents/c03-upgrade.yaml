@@ -1,0 +1,219 @@
+module: c03-upgrade
+incidents:
+  - id: k-upgrade-rollout-cordoned
+    title: Portal release stuck halfway after maintenance
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The release of the `portal` Deployment (namespace `upg-roll`, 2 replicas) to `nginx:1.28-alpine` has been stuck for a long time: `kubectl rollout status` never finishes and the new Pod does not start. The old Pods still serve traffic.
+      Last week's worker maintenance was declared finished. Get the rollout to complete with both replicas on the new image. Do not delete or recreate the Deployment and do not change its Pod template.
+    setup:
+      controlplane: |
+        fresh_ns upg-roll
+        k -n upg-roll create deployment portal --image=nginx:1.27-alpine --replicas=2
+        k -n upg-roll annotate deployment portal upg/ticket=r-410
+        wait_rollout upg-roll deploy/portal
+        k cordon cka-worker
+        k -n upg-roll set image deploy/portal nginx=nginx:1.28-alpine
+    checks:
+      - node: controlplane
+        command: kubectl -n upg-roll get deploy portal -o jsonpath={.status.updatedReplicas}
+        expect: '^2$'
+        label: both replicas run the new template
+      - node: controlplane
+        command: kubectl -n upg-roll get deploy portal -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both replicas are ready
+      - node: controlplane
+        command: kubectl get node cka-worker -o jsonpath={.spec.unschedulable}
+        expect: 'true'
+        absent: true
+        label: the worker accepts Pods again
+      - node: controlplane
+        command: kubectl -n upg-roll get deploy portal -o jsonpath={.metadata.annotations.upg/ticket}
+        expect: '^r-410$'
+        label: the original Deployment is still there
+    hints:
+      - kubectl describe on the Pending Pod of the new ReplicaSet gives the scheduler's reason.
+      - One of the two reasons says a node is unschedulable. Check kubectl get nodes.
+      - A maintenance step was never undone. kubectl uncordon NODE reverses it.
+    cause: The worker was cordoned for maintenance and never uncordoned. The rollout needs a surge Pod, the only other node is the tainted control plane, so the new Pod stays Pending and the rollout cannot make progress.
+    find: |
+      kubectl -n upg-roll get pods shows one Pending Pod. kubectl describe pod on it lists "1 node(s) were unschedulable" next to the control-plane taint. kubectl get nodes shows cka-worker as Ready,SchedulingDisabled. kubectl uncordon cka-worker lets the scheduler place the Pod and the rollout finishes.
+    solution:
+      controlplane:
+        - kubectl uncordon cka-worker
+        - kubectl -n upg-roll rollout status deploy/portal --timeout=150s
+
+  - id: k-upgrade-single-replica-drain
+    title: Worker maintenance blocked by the mailer budget
+    level: hard
+    minutes: 25
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Tonight's maintenance needs `cka-worker` empty and cordoned. The drain hangs on the `mailer` Deployment in namespace `upg-mailer` (1 replica). The mail team insists on two rules: the PodDisruptionBudget `mailer-pdb` stays exactly as it is, and `mailer` must keep serving during the drain.
+      Finish the drain: `cka-worker` cordoned, no `mailer` Pod on it, and `mailer` still ready. Do not use `--disable-eviction` and do not delete the Deployment. (The mailer Pods tolerate the control plane taint on purpose.)
+    setup:
+      controlplane: |
+        fresh_ns upg-mailer
+        k cordon cka-control-plane
+        k apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: mailer
+          namespace: upg-mailer
+          annotations:
+            upg/ticket: m-77
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: mailer
+          template:
+            metadata:
+              labels:
+                app: mailer
+            spec:
+              tolerations:
+              - key: node-role.kubernetes.io/control-plane
+                operator: Exists
+                effect: NoSchedule
+              containers:
+              - name: mailer
+                image: nginx:1.27-alpine
+        YAML
+        k -n upg-mailer create pdb mailer-pdb --selector=app=mailer --min-available=1
+        wait_rollout upg-mailer deploy/mailer
+        k uncordon cka-control-plane
+    checks:
+      - node: controlplane
+        command: kubectl get node cka-worker -o jsonpath={.spec.unschedulable}
+        expect: '^true$'
+        label: cka-worker is cordoned
+      - node: controlplane
+        command: kubectl -n upg-mailer get pods -o jsonpath={.items[*].spec.nodeName}
+        expect: 'cka-worker'
+        absent: true
+        label: no mailer Pod runs on cka-worker
+      - node: controlplane
+        command: kubectl -n upg-mailer get deploy mailer -o jsonpath={.status.readyReplicas}
+        expect: '^[12]$'
+        label: mailer is still serving
+      - node: controlplane
+        command: kubectl -n upg-mailer get pdb mailer-pdb -o jsonpath={.spec.minAvailable}
+        expect: '^1$'
+        label: the budget is unchanged
+      - node: controlplane
+        command: kubectl -n upg-mailer get deploy mailer -o jsonpath={.metadata.annotations.upg/ticket}
+        expect: '^m-77$'
+        label: the original Deployment was kept
+    hints:
+      - kubectl get pdb -n upg-mailer shows how many disruptions the budget allows right now.
+      - With one replica and minAvailable 1 the budget allows none. The budget may not change, so change what it counts.
+      - Add a second replica that can run on another node (cordon the worker first so it lands there), wait until it is ready, then drain.
+    cause: One replica and minAvailable 1 leave ALLOWED DISRUPTIONS at 0, so every eviction is refused. The budget is not to be touched, so capacity must be added where the Pods may run (the control plane, which they tolerate).
+    find: |
+      The drain loops on "Cannot evict pod as it would violate the pod's disruption budget". kubectl -n upg-mailer get pdb,deploy shows 1 replica and ALLOWED DISRUPTIONS 0. Cordon the worker so a new Pod cannot land there, scale mailer to 2 and wait for the second Pod to become ready on the control plane, then rerun the drain; the budget now allows one disruption.
+    solution:
+      controlplane:
+        - kubectl cordon cka-worker
+        - kubectl -n upg-mailer scale deploy mailer --replicas=2
+        - kubectl -n upg-mailer rollout status deploy/mailer --timeout=120s
+        - kubectl drain cka-worker --ignore-daemonsets --delete-emptydir-data --timeout=150s
+
+  - id: k-upgrade-kubelet-config-kind
+    title: Worker kubelet will not stay up after the config refresh
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: worker
+    ticket: |
+      During the upgrade window a colleague refreshed the kubelet configuration on `cka-worker` by hand instead of running the kubeadm step. Since then the kubelet does not stay running and the node is going NotReady.
+      Fix it on the worker and bring the node back to Ready. Do not delete or re-join the node, and do not reinstall the kubelet.
+    setup:
+      worker: |
+        sed -i 's/^kind: KubeletConfiguration$/kind: KubeletConfigurations/' /var/lib/kubelet/config.yaml
+        systemctl restart kubelet || true
+      controlplane: |
+        k label node cka-worker labpane/ticket=t-9042 --overwrite
+    checks:
+      - node: worker
+        command: "grep -c '^kind: KubeletConfiguration$' /var/lib/kubelet/config.yaml"
+        expect: '^1$'
+        label: the kubelet config has a valid kind
+      - node: worker
+        command: systemctl is-active kubelet
+        expect: '^active$'
+        label: kubelet is running
+      - node: controlplane
+        command: kubectl get node cka-worker -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'
+        expect: '^True$'
+        label: cka-worker is Ready
+      - node: controlplane
+        command: kubectl get node -l labpane/ticket=t-9042 -o name
+        expect: '^node/cka-worker$'
+        label: the original node object was kept
+    hints:
+      - systemctl status kubelet shows it restarting. The journal says why.
+      - The log line complains about decoding the kubelet configuration file.
+      - Look at the first lines of /var/lib/kubelet/config.yaml. kubeadm upgrade node rewrites this file, but a one-line fix is enough.
+    cause: The hand-edited /var/lib/kubelet/config.yaml has a misspelled kind (KubeletConfigurations), so the kubelet cannot decode it and exits on every start.
+    find: |
+      systemctl status kubelet and journalctl -u kubelet -n 30 show the failure to load the config file with a message that no kind "KubeletConfigurations" is registered. head /var/lib/kubelet/config.yaml shows the typo. Fix the kind line, then systemctl restart kubelet and wait for the node to turn Ready.
+    solution:
+      worker:
+        - "sed -i 's/^kind: KubeletConfigurations$/kind: KubeletConfiguration/' /var/lib/kubelet/config.yaml"
+        - systemctl restart kubelet
+      controlplane:
+        - wait_for 150 bash -c '[ "$(kubectl get node cka-worker -o jsonpath={.status.conditions[?\(@.type==\"Ready\"\)].status})" = True ]'
+
+  - id: k-upgrade-kubelet-runtime-endpoint
+    title: Worker will not come back after the upgrade window
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: worker
+    ticket: |
+      The new kubelet binary was installed on `cka-worker` during the upgrade window and the service restarted, but the node has not come back: the kubelet keeps stopping and `kubectl get nodes` is about to show the node NotReady. The colleague who did the upgrade left no notes, except that they tidied up the kubelet's startup arguments.
+      Bring the node back to Ready. Do not delete or re-join the node and do not reinstall the kubelet.
+    setup:
+      worker: |
+        grep -q 'containerd/containerd.sock' /var/lib/kubelet/kubeadm-flags.env
+        sed -i 's#containerd/containerd\.sock#containerd/containerd-old.sock#' /var/lib/kubelet/kubeadm-flags.env
+        systemctl restart kubelet || true
+      controlplane: |
+        k label node cka-worker labpane/ticket=t-9117 --overwrite
+    checks:
+      - node: worker
+        command: grep -c 'containerd-old' /var/lib/kubelet/kubeadm-flags.env
+        expect: '^0$'
+        label: the kubelet no longer points at a missing runtime socket
+      - node: worker
+        command: systemctl is-active kubelet
+        expect: '^active$'
+        label: kubelet is running
+      - node: controlplane
+        command: kubectl get node cka-worker -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'
+        expect: '^True$'
+        label: cka-worker is Ready
+      - node: controlplane
+        command: kubectl get node -l labpane/ticket=t-9117 -o name
+        expect: '^node/cka-worker$'
+        label: the original node object was kept
+    hints:
+      - systemctl status kubelet and journalctl -u kubelet -n 40 show why it exits.
+      - The log complains about the container runtime connection. Compare the endpoint it dials with the sockets that exist under /run/containerd.
+      - The kubelet reads extra arguments from /var/lib/kubelet/kubeadm-flags.env. Correct the runtime endpoint there, then restart the kubelet.
+    cause: The kubelet's `--container-runtime-endpoint` in `/var/lib/kubelet/kubeadm-flags.env` names a socket that does not exist, so it cannot reach containerd and exits on every start.
+    find: |
+      journalctl -u kubelet -n 40 shows a failure to validate the CRI runtime service connection to the odd socket path. ls /run/containerd shows containerd.sock. cat /var/lib/kubelet/kubeadm-flags.env shows the wrong endpoint. Restore the correct path (unix:///run/containerd/containerd.sock), run systemctl restart kubelet and wait for the node to turn Ready.
+    solution:
+      worker:
+        - sed -i 's#containerd/containerd-old\.sock#containerd/containerd.sock#' /var/lib/kubelet/kubeadm-flags.env
+        - systemctl restart kubelet
+      controlplane:
+        - wait_for 150 bash -c '[ "$(kubectl get node cka-worker -o jsonpath={.status.conditions[?\(@.type==\"Ready\"\)].status})" = True ]'

@@ -1,0 +1,47 @@
+{
+ "id": "k-dns-kubelet-cluster-dns",
+ "source": "incidents/c04-coredns.yaml k-dns-kubelet-cluster-dns",
+ "checks": [
+  {
+   "node": "worker",
+   "command": "grep -c 10.96.0.53 /var/lib/kubelet/config.yaml",
+   "expect": "^0$",
+   "label": "the wrong clusterDNS address is gone from the kubelet config"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl get node cka-worker -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].status}'",
+   "expect": "^True$",
+   "label": "cka-worker is Ready"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n dns-inc-kubelet exec deploy/scanner -- cat /etc/resolv.conf",
+   "expect": "^nameserver 10\\.96\\.0\\.10$",
+   "label": "scanner Pods use the kube-dns nameserver"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n dns-inc-kubelet exec deploy/scanner -- nslookup kubernetes.default.svc.cluster.local",
+   "expect": "Address:\\s+10\\.96\\.0\\.1$",
+   "label": "scanner resolves the kubernetes Service"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n dns-inc-kubelet get deploy scanner -o jsonpath={.metadata.annotations.ticket}",
+   "expect": "^t-8106$",
+   "label": "the original Deployment is kept"
+  }
+ ],
+ "solution": {
+  "worker": [
+   "sed -i '/^clusterDNS:/{n;s/10\\.96\\.0\\.53/10.96.0.10/}' /var/lib/kubelet/config.yaml",
+   "systemctl restart kubelet"
+  ],
+  "controlplane": [
+   "kubectl wait --for=condition=Ready node/cka-worker --timeout=120s",
+   "kubectl -n dns-inc-kubelet rollout restart deploy/scanner",
+   "kubectl -n dns-inc-kubelet rollout status deploy/scanner --timeout=120s"
+  ]
+ }
+}

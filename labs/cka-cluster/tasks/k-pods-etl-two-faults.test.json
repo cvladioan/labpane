@@ -1,0 +1,37 @@
+{
+ "id": "k-pods-etl-two-faults",
+ "source": "incidents/c01-pods.yaml k-pods-etl-two-faults",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n pods-etl get pod etl -o jsonpath={.status.phase}",
+   "expect": "^Running$",
+   "label": "the Pod is Running"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n pods-etl logs etl -c load",
+   "expect": "^loaded-3$",
+   "label": "load counted three rows"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n pods-etl get pod etl -o jsonpath={.status.containerStatuses[0].restartCount}",
+   "expect": "^0$",
+   "label": "load runs without restarts"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n pods-etl get pod etl -o jsonpath={.spec.initContainers[0].name}",
+   "expect": "^extract$",
+   "label": "the init container keeps its name"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n pods-etl delete pod etl --force --grace-period=0",
+   "k apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: etl\n  namespace: pods-etl\nspec:\n  volumes:\n  - name: work\n    emptyDir: {}\n  initContainers:\n  - name: extract\n    image: busybox:1.37\n    command: [\"sh\", \"-c\", \"printf 'a\\\\nb\\\\nc\\\\n' > /data/out.csv\"]\n    volumeMounts:\n    - name: work\n      mountPath: /data\n  containers:\n  - name: load\n    image: busybox:1.37\n    env:\n    - name: DATA_DIR\n      value: /data\n    command: [\"sh\", \"-c\", \"test -s \\\"$DATA_DIR/out.csv\\\" && echo loaded-$(grep -c . \\\"$DATA_DIR/out.csv\\\") && sleep 3600\"]\n    volumeMounts:\n    - name: work\n      mountPath: /data\nEOF\n",
+   "k -n pods-etl wait --for=condition=Ready pod/etl --timeout=90s"
+  ]
+ }
+}

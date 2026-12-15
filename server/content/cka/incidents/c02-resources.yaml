@@ -1,0 +1,236 @@
+module: c02-resources
+incidents:
+  - id: k-res-quota-requires-requests
+    title: Notifier Deployment has no Pods at all
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The `notify` Deployment in namespace `res-inc-req` (2 replicas) was applied this morning and has no Pods, not even Pending ones. The team that owns the namespace budget
+      says the quota must stay exactly as it is. Get both replicas Ready with sensible small settings (100m CPU and 64Mi memory are plenty). Do not recreate the Deployment.
+    setup:
+      controlplane: |
+        fresh_ns res-inc-req
+        k -n res-inc-req create quota ns-budget --hard=requests.cpu=2,requests.memory=2Gi
+        k -n res-inc-req create deployment notify --image=nginx:1.27-alpine --replicas=2
+        k -n res-inc-req annotate deploy/notify ticket=t-3302
+        wait_for 30 k -n res-inc-req get rs -o name
+    checks:
+      - node: controlplane
+        command: kubectl -n res-inc-req get deploy notify -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both replicas are Ready
+      - node: controlplane
+        command: kubectl -n res-inc-req get resourcequota ns-budget -o jsonpath={.spec.hard}
+        expect: '^\{"requests\.cpu":"2","requests\.memory":"2Gi"\}$'
+        label: the quota is unchanged
+      - node: controlplane
+        command: kubectl -n res-inc-req get deploy notify -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-3302$'
+        label: the original Deployment is kept
+    hints:
+      - There are no Pods, so the answer is in the events of the ReplicaSet, not of a Pod.
+      - kubectl describe rs shows FailedCreate. Read which fields the namespace policy insists on.
+      - A quota on requests.cpu and requests.memory rejects Pods that do not declare those requests. Set them on the container.
+    cause: The namespace quota covers requests.cpu and requests.memory, and no LimitRange supplies defaults. Pods that declare no requests are rejected at admission, so the ReplicaSet can create none.
+    find: |
+      kubectl -n res-inc-req describe rs shows FailedCreate with "must specify requests.cpu,requests.memory". kubectl describe quota ns-budget shows the two constrained resources.
+      Give the container requests (kubectl set resources) and the new ReplicaSet creates its Pods.
+    solution:
+      controlplane:
+        - k -n res-inc-req set resources deploy/notify --requests=cpu=100m,memory=64Mi
+        - k -n res-inc-req rollout status deploy/notify --timeout=150s
+
+  - id: k-res-limitrange-default-oom
+    title: Report generator is stuck in its init step
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The `report` Deployment in namespace `res-inc-oom` (1 replica) never becomes Ready: its Pod sits in an Init status and keeps restarting the init step. The developers insist they have never set any
+      resource limits on it. The init step fills about 80Mi of an in-memory scratch volume, and that is normal. Make the Pod start and become Ready. Do not change the images, the commands or the volume.
+    setup:
+      controlplane: |
+        fresh_ns res-inc-oom
+        k apply -f - <<'YAML'
+        apiVersion: v1
+        kind: LimitRange
+        metadata:
+          name: team-defaults
+          namespace: res-inc-oom
+        spec:
+          limits:
+          - type: Container
+            defaultRequest: {memory: 20Mi}
+            default: {memory: 40Mi}
+        YAML
+        k apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: report
+          namespace: res-inc-oom
+          annotations:
+            ticket: t-7710
+        spec:
+          replicas: 1
+          selector:
+            matchLabels: {app: report}
+          template:
+            metadata:
+              labels: {app: report}
+            spec:
+              initContainers:
+              - name: warmup
+                image: busybox:1.37
+                command: ["sh", "-c", "dd if=/dev/zero of=/scratch/blob bs=1M count=80 || exit 1"]
+                volumeMounts:
+                - {name: scratch, mountPath: /scratch}
+              containers:
+              - name: gen
+                image: nginx:1.27-alpine
+                resources:
+                  requests: {memory: 64Mi}
+                  limits: {memory: 128Mi}
+                volumeMounts:
+                - {name: scratch, mountPath: /scratch}
+              volumes:
+              - name: scratch
+                emptyDir: {medium: Memory}
+        YAML
+    checks:
+      - node: controlplane
+        command: kubectl -n res-inc-oom get deploy report -o jsonpath={.status.readyReplicas}/{.status.updatedReplicas}
+        expect: '^1/1$'
+        label: the updated Pod is Ready
+      - node: controlplane
+        command: kubectl -n res-inc-oom get deploy report -o jsonpath={.metadata.annotations.ticket}/{.spec.template.spec.initContainers[0].image}/{.spec.template.spec.containers[0].image}
+        expect: '^t-7710/busybox:1\.37/nginx:1\.27-alpine$'
+        label: the original Deployment and images are kept
+    hints:
+      - '`kubectl describe pod` shows the init container''s last state with a reason and an exit code.'
+      - The init container has a memory limit although the Deployment gives it none. Look at the Pod's annotations and at what the namespace defines.
+      - A LimitRange gives default limits to every container that omits them, init containers included, and only to Pods created after it changes. Set explicit resources on the init container, or fix the LimitRange and recreate the Pod.
+    cause: A LimitRange in the namespace gives every container without resources a default memory limit of 40Mi, and that includes the init container. Its 80Mi of in-memory data does not fit, so the init step is OOM-killed on each attempt and the app container never starts.
+    find: |
+      kubectl -n res-inc-oom get pods shows Init:OOMKilled or Init:CrashLoopBackOff. kubectl describe pod shows the warmup init container Terminated with reason OOMKilled, exit code 137 and a 40Mi limit the Deployment never declared.
+      The annotation kubernetes.io/limit-ranger on the Pod and kubectl -n res-inc-oom describe limitrange explain it. Give the init container explicit resources with a patch (explicit values win over defaults), or raise the LimitRange default and recreate the Pod.
+    solution:
+      controlplane:
+        - k -n res-inc-oom patch deploy report --type=json -p '[{"op":"add","path":"/spec/template/spec/initContainers/0/resources","value":{"requests":{"memory":"256Mi"},"limits":{"memory":"256Mi"}}}]'
+        - k -n res-inc-oom rollout status deploy/report --timeout=150s
+
+  - id: k-res-quota-leftover-hog
+    title: Checkout has only one of two replicas
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      After today's release the `checkout` Deployment (namespace `res-inc-quota`, 2 replicas) runs only 1 Pod. The team says the cluster has plenty of room, so they suspect a platform problem.
+      Finance fixed the namespace budget and it must not be changed. A leftover load-test Deployment from last sprint is known to be abandoned and may be removed.
+      Get `checkout` to 2 Ready replicas.
+    setup:
+      controlplane: |
+        fresh_ns res-inc-quota
+        k -n res-inc-quota create quota team-budget --hard=requests.cpu=1,requests.memory=1Gi
+        k -n res-inc-quota create deployment loadtest-old --image=nginx:1.27-alpine --replicas=4
+        k -n res-inc-quota set resources deploy/loadtest-old --requests=cpu=200m,memory=100Mi
+        wait_rollout res-inc-quota deploy/loadtest-old
+        k -n res-inc-quota create deployment checkout --image=nginx:1.27-alpine --replicas=2
+        k -n res-inc-quota set resources deploy/checkout --requests=cpu=200m,memory=100Mi
+        k -n res-inc-quota annotate deploy/checkout ticket=t-9013
+        wait_for 30 k -n res-inc-quota get rs -o name
+    checks:
+      - node: controlplane
+        command: kubectl -n res-inc-quota get deploy checkout -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: checkout has 2 Ready replicas
+      - node: controlplane
+        command: kubectl -n res-inc-quota get resourcequota team-budget -o jsonpath={.spec.hard}
+        expect: '^\{"requests\.cpu":"1","requests\.memory":"1Gi"\}$'
+        label: the budget is unchanged
+      - node: controlplane
+        command: kubectl -n res-inc-quota get deploy checkout -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-9013$'
+        label: the original checkout Deployment is kept
+    hints:
+      - The Deployment has fewer Pods than it wants, and the missing Pod has no events of its own. Look one level up.
+      - '`kubectl describe rs` shows `exceeded quota`. Then compare Used and Hard with `kubectl describe quota`.'
+      - Another Deployment in the namespace holds most of the CPU budget. Free it, then give the ReplicaSet a nudge.
+    cause: The quota `team-budget` caps requests.cpu at 1. The abandoned `loadtest-old` Deployment holds 800m of it, which leaves room for only one 200m checkout Pod.
+    find: |
+      kubectl -n res-inc-quota describe rs -l app=checkout shows FailedCreate with exceeded quota: team-budget, requested requests.cpu=200m, used 1, limited 1.
+      kubectl describe quota shows requests.cpu 1 used of 1. kubectl get deploy lists loadtest-old with 4 Pods. Remove or scale it to zero, then wait for the ReplicaSet to retry (scaling checkout nudges it).
+    solution:
+      controlplane:
+        - k -n res-inc-quota delete deploy loadtest-old
+        - k -n res-inc-quota scale deploy checkout --replicas=1
+        - k -n res-inc-quota scale deploy checkout --replicas=2
+        - k -n res-inc-quota rollout status deploy/checkout --timeout=150s
+
+  - id: k-res-limitrange-ratio-and-quota
+    title: Gateway rollout creates no Pods
+    level: hard
+    minutes: 25
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The `gateway` Deployment in namespace `res-inc-lr` (3 replicas) was applied by the pipeline an hour ago and has no Pods. The pipeline says "success".
+      Platform policy in that namespace (a LimitRange and a quota) is not negotiable and must stay exactly as it is.
+      Keep a CPU limit and a memory limit on the container, set requests of `cpu=100m,memory=64Mi`, and get all 3 replicas Ready.
+    setup:
+      controlplane: |
+        fresh_ns res-inc-lr
+        k apply -f - <<'YAML'
+        apiVersion: v1
+        kind: LimitRange
+        metadata:
+          name: rules
+          namespace: res-inc-lr
+        spec:
+          limits:
+          - type: Container
+            max: {cpu: 500m}
+            maxLimitRequestRatio: {memory: "4"}
+        YAML
+        k -n res-inc-lr create quota gw-budget --hard=requests.memory=256Mi
+        k -n res-inc-lr create deployment gateway --image=nginx:1.27-alpine --replicas=3
+        k -n res-inc-lr set resources deploy/gateway --requests=cpu=100m,memory=64Mi --limits=cpu=1,memory=512Mi
+        k -n res-inc-lr annotate deploy/gateway ticket=t-4471
+        wait_for 30 k -n res-inc-lr get rs -o name
+    checks:
+      - node: controlplane
+        command: kubectl -n res-inc-lr get deploy gateway -o jsonpath={.status.readyReplicas}
+        expect: '^3$'
+        label: all 3 replicas are Ready
+      - node: controlplane
+        command: kubectl -n res-inc-lr get deploy gateway -o jsonpath={.spec.template.spec.containers[0].resources.requests.cpu}/{.spec.template.spec.containers[0].resources.requests.memory}
+        expect: '^100m/64Mi$'
+        label: requests are 100m and 64Mi
+      - node: controlplane
+        command: kubectl -n res-inc-lr get limitrange rules -o jsonpath={.spec.limits[0].max}/{.spec.limits[0].maxLimitRequestRatio}
+        expect: '^\{"cpu":"500m"\}/\{"memory":"4"\}$'
+        label: the LimitRange is unchanged
+      - node: controlplane
+        command: kubectl -n res-inc-lr get resourcequota gw-budget -o jsonpath={.spec.hard}
+        expect: '^\{"requests\.memory":"256Mi"\}$'
+        label: the quota is unchanged
+      - node: controlplane
+        command: kubectl -n res-inc-lr get deploy gateway -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-4471$'
+        label: the original Deployment is kept
+    hints:
+      - The Deployment shows no Pods and no warnings. The ReplicaSet records the refusal as an event.
+      - The refusal comes from a LimitRange and names two problems, a CPU maximum and a limit to request ratio. Read `kubectl describe limitrange` for the numbers.
+      - With requests fixed at 64Mi, the memory limit may be at most 4 times that. Do not raise the memory request, because the quota would then refuse the third Pod.
+    cause: The container asks for a 1 CPU limit (the LimitRange max is 500m) and a 512Mi memory limit against a 64Mi request (ratio 8, the LimitRange allows 4). Raising the request to satisfy the ratio would break the quota of 256Mi for 3 Pods.
+    find: |
+      kubectl -n res-inc-lr describe rs shows FailedCreate with maximum cpu usage per Container is 500m, but limit is 1 and memory max limit to request ratio per Container is 4, but provided ratio is 8.
+      kubectl describe limitrange rules and kubectl describe quota confirm the policy. The only template that fits both is limits cpu at most 500m and memory at most 256Mi (4 x 64Mi) with requests unchanged.
+    solution:
+      controlplane:
+        - k -n res-inc-lr set resources deploy/gateway --requests=cpu=100m,memory=64Mi --limits=cpu=500m,memory=256Mi
+        - k -n res-inc-lr rollout status deploy/gateway --timeout=150s

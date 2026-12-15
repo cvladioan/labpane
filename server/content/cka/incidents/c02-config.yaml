@@ -1,0 +1,389 @@
+module: c02-config
+incidents:
+  - id: k-cfg-secret-in-wrong-namespace
+    title: Queue worker will not start in production
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Deployment `worker` in namespace `cfg-inc-prod` has had no running Pod since it was rolled out this morning; its Pod
+      shows a configuration error and never starts. The developers say the queue credential Secret `queue-auth`
+      "was created last night during the staging run, so it should be there". Get the worker running
+      (1 replica). Do not delete or recreate the Deployment, and do not change its Pod template.
+    setup:
+      controlplane: |
+        fresh_ns cfg-inc-prod cfg-inc-stage
+        k -n cfg-inc-stage create secret generic queue-auth --from-literal=token=q-7f3a
+        k apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: worker
+          namespace: cfg-inc-prod
+          annotations:
+            ticket: t-7421
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: worker
+          template:
+            metadata:
+              labels:
+                app: worker
+            spec:
+              containers:
+              - name: main
+                image: busybox:1.37
+                command: ["sleep", "3600"]
+                env:
+                - name: AUTH
+                  valueFrom:
+                    secretKeyRef:
+                      name: queue-auth
+                      key: token
+        YAML
+        wait_for 60 k -n cfg-inc-prod get pods -o name
+    checks:
+      - node: controlplane
+        command: kubectl -n cfg-inc-prod get deploy worker -o jsonpath={.status.readyReplicas}
+        expect: '^1$'
+        label: the worker has a Ready Pod
+      - node: controlplane
+        command: kubectl exec deploy/worker -n cfg-inc-prod -- printenv AUTH
+        expect: '^q-7f3a$'
+        label: the worker received the queue token
+      - node: controlplane
+        command: kubectl -n cfg-inc-prod get deploy worker -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-7421$'
+        label: the original Deployment was kept
+    hints:
+      - kubectl describe pod on the worker Pod names the missing object in its events.
+      - A Pod only looks for Secrets in its own namespace. Search all namespaces with kubectl get secret -A.
+      - Create the Secret in the Pod's namespace with the same token value (read it from the other namespace if needed).
+    cause: The Secret `queue-auth` exists only in the namespace `cfg-inc-stage`. The Pod in `cfg-inc-prod` cannot see it, so its `secretKeyRef` fails with `CreateContainerConfigError`.
+    find: |
+      kubectl -n cfg-inc-prod describe pod -l app=worker shows `Error: secret "queue-auth" not found`. kubectl get secret -A | grep queue-auth shows it in cfg-inc-stage. Read the value with kubectl -n cfg-inc-stage get secret queue-auth -o jsonpath='{.data.token}' | base64 -d and create the Secret in cfg-inc-prod.
+    solution:
+      controlplane:
+        - k -n cfg-inc-prod create secret generic queue-auth --from-literal=token=q-7f3a
+        - k -n cfg-inc-prod rollout restart deploy/worker
+        - k -n cfg-inc-prod rollout status deploy/worker --timeout=120s
+
+  - id: k-cfg-envfrom-key-case
+    title: Notifier ignores the debug log level
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The team set the log level to `debug` in ConfigMap `notifier-cfg` (namespace `cfg-inc-case`), but the `notifier` application, which reads
+      the variable `NOTIFY_LOG_LEVEL`, keeps logging at its default level. The region setting from the same ConfigMap works. Make the running
+      notifier see `NOTIFY_LOG_LEVEL=debug`. Keep the Deployment `notifier` and 1 replica, and keep `NOTIFY_REGION` as it is.
+    setup:
+      controlplane: |
+        fresh_ns cfg-inc-case
+        k -n cfg-inc-case create configmap notifier-cfg --from-literal=log_level=debug --from-literal=REGION=eu
+        k apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: notifier
+          namespace: cfg-inc-case
+          annotations:
+            ticket: t-7710
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: notifier
+          template:
+            metadata:
+              labels:
+                app: notifier
+            spec:
+              containers:
+              - name: main
+                image: busybox:1.37
+                command: ["sleep", "3600"]
+                envFrom:
+                - configMapRef:
+                    name: notifier-cfg
+                  prefix: NOTIFY_
+        YAML
+        wait_rollout cfg-inc-case deploy/notifier
+    checks:
+      - node: controlplane
+        command: kubectl exec deploy/notifier -n cfg-inc-case -- printenv
+        expect: '^NOTIFY_LOG_LEVEL=debug$'
+        label: the Pod sees NOTIFY_LOG_LEVEL=debug
+      - node: controlplane
+        command: kubectl exec deploy/notifier -n cfg-inc-case -- printenv
+        expect: '^NOTIFY_REGION=eu$'
+        label: NOTIFY_REGION is still set
+      - node: controlplane
+        command: kubectl -n cfg-inc-case get deploy notifier -o jsonpath='{.metadata.annotations.ticket} {.status.readyReplicas}'
+        expect: '^t-7710 1$'
+        label: the original Deployment is Ready
+    hints:
+      - Print the environment of the running Pod and compare each variable name with the ConfigMap keys.
+      - Environment variable names are case-sensitive, and `envFrom` copies key names as they are.
+      - Fix the key (or add an explicit env entry), then make the Pod start again, because env vars are read at container start.
+    cause: The ConfigMap key is `log_level` in lowercase, so `envFrom` with the prefix produces `NOTIFY_log_level`, not the `NOTIFY_LOG_LEVEL` the application reads. Even after correcting the key, the running Pod keeps its start-up environment.
+    find: |
+      kubectl -n cfg-inc-case exec deploy/notifier -- printenv shows NOTIFY_log_level=debug. kubectl -n cfg-inc-case get cm notifier-cfg -o yaml shows the lowercase key.
+      Replace the key with kubectl -n cfg-inc-case patch cm notifier-cfg -p '{"data":{"LOG_LEVEL":"debug","log_level":null}}' and run kubectl -n cfg-inc-case rollout restart deploy/notifier.
+    solution:
+      controlplane:
+        - k -n cfg-inc-case patch configmap notifier-cfg -p '{"data":{"LOG_LEVEL":"debug","log_level":null}}'
+        - k -n cfg-inc-case rollout restart deploy/notifier
+        - k -n cfg-inc-case rollout status deploy/notifier --timeout=120s
+
+  - id: k-cfg-config-mounted-over-etc-nginx
+    title: Edge proxy crash-loops after a config rollout
+    level: medium
+    minutes: 20
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The `edge` Deployment (namespace `cfg-inc-mnt`, `nginx:1.27-alpine`, 1 replica) went into CrashLoopBackOff right after the
+      platform team moved its server block into the ConfigMap `edge-conf`. The ConfigMap content itself is correct: once running,
+      nginx must answer `edge-ok` on port 8080 inside the Pod. Get `edge` running again. Do not change the image or the ConfigMap,
+      and do not delete the Deployment.
+    setup:
+      controlplane: |
+        fresh_ns cfg-inc-mnt
+        k apply -f - <<'YAML'
+        apiVersion: v1
+        kind: ConfigMap
+        metadata:
+          name: edge-conf
+          namespace: cfg-inc-mnt
+        data:
+          default.conf: |
+            server {
+              listen 8080;
+              location / {
+                return 200 "edge-ok";
+              }
+            }
+        YAML
+        k apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: edge
+          namespace: cfg-inc-mnt
+          annotations:
+            ticket: t-9102
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: edge
+          template:
+            metadata:
+              labels:
+                app: edge
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+                volumeMounts:
+                - name: conf
+                  mountPath: /etc/nginx
+              volumes:
+              - name: conf
+                configMap:
+                  name: edge-conf
+        YAML
+        wait_for 60 k -n cfg-inc-mnt get pods -o name
+    checks:
+      - node: controlplane
+        command: kubectl -n cfg-inc-mnt get deploy edge -o jsonpath={.status.readyReplicas}
+        expect: '^1$'
+        label: edge has a Ready Pod
+      - node: controlplane
+        command: kubectl exec deploy/edge -n cfg-inc-mnt -- wget -qO- http://127.0.0.1:8080
+        expect: 'edge-ok'
+        label: nginx answers edge-ok on port 8080
+      - node: controlplane
+        command: kubectl -n cfg-inc-mnt get deploy edge -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-9102$'
+        label: the original Deployment was kept
+    hints:
+      - kubectl logs on the crashing Pod says which file nginx cannot open.
+      - Look at where the ConfigMap volume is mounted compared with where nginx keeps its main config.
+      - The ConfigMap only holds a server block; nginx includes the files of one specific sub-directory.
+    cause: The ConfigMap is mounted over the whole `/etc/nginx` directory, which hides `nginx.conf` and `mime.types` from the image. nginx cannot start without its main config.
+    find: |
+      kubectl -n cfg-inc-mnt logs deploy/edge shows `open() "/etc/nginx/nginx.conf" failed (2: No such file or directory)`. The Deployment mounts edge-conf at /etc/nginx. Mount it at /etc/nginx/conf.d instead, where only default.conf lives, e.g. patch containers[0].volumeMounts[0].mountPath.
+    solution:
+      controlplane:
+        - k -n cfg-inc-mnt patch deployment edge --type=json -p '[{"op":"replace","path":"/spec/template/spec/containers/0/volumeMounts/0/mountPath","value":"/etc/nginx/conf.d"}]'
+        - k -n cfg-inc-mnt rollout status deploy/edge --timeout=120s
+
+  - id: k-cfg-tls-secret-wrong-type
+    title: Portal Pods crash after the certificate was reissued
+    level: hard
+    minutes: 25
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The certificate for the `portal` Deployment (namespace `cfg-inc-tls`) was reissued today. The new certificate and key are in
+      `/opt/cfglab/inc-tls/server.crt` and `/opt/cfglab/inc-tls/server.key`. A script loaded them into the Secret
+      `portal-tls`, and since then the portal Pod crash-loops with "missing certs" in its log. The Deployment spec is correct and
+      must not be changed. The Secret has to be a proper TLS Secret that the Pod can use. Get the portal running (1 replica)
+      and keep the Deployment.
+    setup:
+      controlplane: |
+        fresh_ns cfg-inc-tls
+        mkdir -p /opt/cfglab/inc-tls
+        openssl req -x509 -newkey rsa:2048 -nodes -keyout /opt/cfglab/inc-tls/server.key -out /opt/cfglab/inc-tls/server.crt -subj /CN=portal.cfg.test -days 30 2>/dev/null
+        k -n cfg-inc-tls create secret generic portal-tls --from-file=crt=/opt/cfglab/inc-tls/server.crt --from-file=key=/opt/cfglab/inc-tls/server.key
+        k apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: portal
+          namespace: cfg-inc-tls
+          annotations:
+            ticket: t-9377
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: portal
+          template:
+            metadata:
+              labels:
+                app: portal
+            spec:
+              containers:
+              - name: main
+                image: busybox:1.37
+                command:
+                - sh
+                - -c
+                - 'if [ -s /certs/tls.crt ] && [ -s /certs/tls.key ]; then echo certs-loaded; sleep 3600; else echo missing certs >&2; exit 1; fi'
+                volumeMounts:
+                - name: tls
+                  mountPath: /certs
+                  readOnly: true
+              volumes:
+              - name: tls
+                secret:
+                  secretName: portal-tls
+        YAML
+        wait_for 60 k -n cfg-inc-tls get pods -o name
+    checks:
+      - node: controlplane
+        command: kubectl -n cfg-inc-tls get secret portal-tls -o jsonpath={.type}
+        expect: '^kubernetes\.io/tls$'
+        label: portal-tls is a kubernetes.io/tls Secret
+      - node: controlplane
+        command: kubectl -n cfg-inc-tls get secret portal-tls -o 'jsonpath={.data.tls\.crt}'
+        expect: '^LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0t'
+        label: tls.crt holds the certificate
+      - node: controlplane
+        command: kubectl -n cfg-inc-tls logs deploy/portal
+        expect: 'certs-loaded'
+        label: the portal logs that it loaded the certificates
+      - node: controlplane
+        command: kubectl -n cfg-inc-tls get deploy portal -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-9377$'
+        label: the original Deployment was kept
+    hints:
+      - kubectl logs shows the failure; kubectl describe secret portal-tls lists the keys it actually has.
+      - The Pod expects the file names tls.crt and tls.key, the key names of a specific Secret type.
+      - The type of a Secret cannot be edited; remove it and create it again with the dedicated subcommand.
+    cause: The script created `portal-tls` as an Opaque Secret with the keys `crt` and `key`, so the mounted files are named `crt` and `key`. The Pod needs `tls.crt` and `tls.key`, which a `kubernetes.io/tls` Secret provides. The type cannot be edited in place.
+    find: |
+      kubectl -n cfg-inc-tls describe secret portal-tls shows Type Opaque with keys crt and key. Delete it and recreate with kubectl -n cfg-inc-tls create secret tls portal-tls --cert=/opt/cfglab/inc-tls/server.crt --key=/opt/cfglab/inc-tls/server.key, then restart the Deployment so the container starts with the new files.
+    solution:
+      controlplane:
+        - k -n cfg-inc-tls delete secret portal-tls
+        - k -n cfg-inc-tls create secret tls portal-tls --cert=/opt/cfglab/inc-tls/server.crt --key=/opt/cfglab/inc-tls/server.key
+        - k -n cfg-inc-tls rollout restart deploy/portal
+        - k -n cfg-inc-tls rollout status deploy/portal --timeout=120s
+
+  - id: k-cfg-secret-mode-nonroot
+    title: Feed readers never become Ready after the hardening
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      After a security hardening pass, the 2 Pods of Deployment `reader` in namespace `cfg-inc-mode` stay `0/1` Ready. The Secret `feed-token`
+      holds the correct token and is mounted at `/etc/feed`; the Pods run as the non-root user 1000 on purpose, and that must stay.
+      Get both replicas Ready and let the Pods read `/etc/feed/token`. Keep the Deployment `reader`.
+    setup:
+      controlplane: |
+        fresh_ns cfg-inc-mode
+        k -n cfg-inc-mode create secret generic feed-token --from-literal=token=tok-5521
+        k apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: reader
+          namespace: cfg-inc-mode
+          annotations:
+            ticket: t-6602
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: reader
+          template:
+            metadata:
+              labels:
+                app: reader
+            spec:
+              securityContext:
+                runAsUser: 1000
+              containers:
+              - name: main
+                image: busybox:1.37
+                command: ["sleep", "3600"]
+                readinessProbe:
+                  exec:
+                    command: ["cat", "/etc/feed/token"]
+                  periodSeconds: 3
+                volumeMounts:
+                - name: feed
+                  mountPath: /etc/feed
+                  readOnly: true
+              volumes:
+              - name: feed
+                secret:
+                  secretName: feed-token
+                  defaultMode: 0400
+        YAML
+        wait_for 60 k -n cfg-inc-mode get pods -o name
+    checks:
+      - node: controlplane
+        command: kubectl -n cfg-inc-mode get deploy reader -o jsonpath='{.status.readyReplicas} {.metadata.annotations.ticket}'
+        expect: '^2 t-6602$'
+        label: both replicas of the original Deployment are Ready
+      - node: controlplane
+        command: kubectl exec deploy/reader -n cfg-inc-mode -- cat /etc/feed/token
+        expect: '^tok-5521$'
+        label: the Pod can read the token
+      - node: controlplane
+        command: kubectl -n cfg-inc-mode get deploy reader -o jsonpath={.spec.template.spec.securityContext.runAsUser}
+        expect: '^1000$'
+        label: the Pods still run as user 1000
+    hints:
+      - Describe a Pod that is not Ready. The readiness probe runs a command; try the same command by hand with `kubectl exec`.
+      - The command fails with a permission error. Compare the owner and mode of the files under `/etc/feed` with the user the container runs as.
+      - The files are readable by root only. Loosen the volume's file mode, or give the Pod a group with `fsGroup` and a mode that includes group read.
+    cause: 'The Secret volume uses `defaultMode: 0400`, so the files are owned by root and readable only by root. The container runs as user 1000 and cannot read the token, so its readiness probe fails.'
+    find: |
+      kubectl -n cfg-inc-mode describe pod shows the readiness probe failing. kubectl -n cfg-inc-mode exec deploy/reader -- ls -l /etc/feed/ shows a root-owned file with mode 0400,
+      and cat gives "Permission denied". Change the volume mode (decimal 292 is 0444) with
+      kubectl -n cfg-inc-mode patch deploy reader --type json -p '[{"op":"replace","path":"/spec/template/spec/volumes/0/secret/defaultMode","value":292}]'.
+    solution:
+      controlplane:
+        - k -n cfg-inc-mode patch deploy reader --type json -p '[{"op":"replace","path":"/spec/template/spec/volumes/0/secret/defaultMode","value":292}]'
+        - k -n cfg-inc-mode rollout status deploy/reader --timeout=120s

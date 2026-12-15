@@ -1,3 +1,4 @@
+import { trackInfo, getTrack } from '../tracks';
 import { useEffect, useRef, useState } from 'react';
 import type { View } from '../App';
 import { api, type CourseChapter, type CourseModule, type CourseSearchHit } from '../api';
@@ -105,7 +106,7 @@ export function CourseNav(props: {
       <div className="course-head">
         <div>
           <div className="course-title">
-            CCNA course <span className="muted small">v2.0</span>
+            {trackInfo().name} course <span className="muted small">{trackInfo().version}</span>
           </div>
           <div className="muted small">
             {totalDone}/{total} modules mastered
@@ -217,13 +218,15 @@ export function CourseNav(props: {
               🃏 Flashcards
               {cardsDue > 0 && <span className="nav-badge">{cardsDue}</span>}
             </button>
-            <button
-              className={`tool-btn ${view === 'speed' ? 'on' : ''}`}
-              onClick={() => onShow('speed')}
-              title="Subnetting and number drills against the clock"
-            >
-              ⚡ Speed drills
-            </button>
+            {getTrack() === 'ccna' && (
+              <button
+                className={`tool-btn ${view === 'speed' ? 'on' : ''}`}
+                onClick={() => onShow('speed')}
+                title="Subnetting and number drills against the clock"
+              >
+                ⚡ Speed drills
+              </button>
+            )}
             <button className={`tool-btn ${view === 'exam' ? 'on' : ''}`} onClick={() => onShow('exam')} title="Timed exam across the whole course">
               ⏱ Mock exam
             </button>

@@ -1,0 +1,45 @@
+{
+ "id": "k-mon-cron-pileup",
+ "source": "incidents/c06-monitoring.yaml k-mon-cron-pileup",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n mon-cron get cronjob reconcile -o jsonpath={.spec.suspend}",
+   "expect": "^true$",
+   "label": "reconcile no longer starts new runs"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n mon-cron get pods -l job-name -o name",
+   "expect": "pod/",
+   "absent": true,
+   "label": "no Job Pods are left behind"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n mon-cron get deploy billing -o jsonpath={.status.readyReplicas}",
+   "expect": "^2$",
+   "label": "billing has two ready replicas"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n mon-cron get cronjob digest -o jsonpath={.spec.suspend}",
+   "expect": "^false$",
+   "label": "digest is still scheduled"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n mon-cron get cronjob reconcile -o jsonpath={.metadata.annotations.ticket}",
+   "expect": "^t-8820$",
+   "label": "the reconcile CronJob still exists"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "kubectl -n mon-cron patch cronjob reconcile -p '{\"spec\":{\"suspend\":true}}'",
+   "kubectl -n mon-cron delete jobs --all --wait=false",
+   "wait_for 120 bash -c '[ -z \"$(kubectl -n mon-cron get pods -l job-name -o name)\" ]'\n",
+   "kubectl -n mon-cron rollout status deploy/billing --timeout=180s"
+  ]
+ }
+}

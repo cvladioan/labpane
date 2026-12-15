@@ -1,5 +1,5 @@
 // Practice items: hand-written in the course YAML, or produced by generators.
-export type AnswerKind = 'text' | 'ip' | 'prefix' | 'number' | 'mac' | 'ipv6' | 'list';
+export type AnswerKind = 'text' | 'ip' | 'prefix' | 'number' | 'mac' | 'ipv6' | 'list' | 'kubectl';
 
 export interface LabCheck {
   node: string;
@@ -24,7 +24,8 @@ export interface PracticeItem {
   points?: string[]; // free (Prove it): the key points a good explanation makes, ticked off when graded
   lab?: string; // lab: lab template id
   checks?: LabCheck[]; // lab: auto-checks
-  start?: string; // lab: the device whose console opens first (default: guessed from the prompt)
+  start?: string; // lab: the device whose console opens first
+  task?: string; // lab on a real cluster: the setup task the lab helper runs before the learner starts (default: guessed from the prompt)
   hints?: string[];
   tags?: string[];
   level?: number; // 1 recall, 2 apply, 3 read/build, 4 troubleshoot (default: guessed)

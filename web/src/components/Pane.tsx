@@ -1,3 +1,4 @@
+import { getTrack } from '../tracks';
 import { useEffect, useRef, useState } from 'react';
 import type { Concept, PaneState, TopoView } from '../types';
 import { TopologyView } from './TopologyView';
@@ -65,6 +66,7 @@ export function Pane(props: {
       (t.id !== 'practice' || pane.practice) &&
       (t.id !== 'incidents' || (module && (incCount?.total ?? 0) > 0) || pane.incident) &&
       (t.id !== 'read' || pane.practice?.reading) &&
+      (t.id !== 'topology' || getTrack() !== 'cka') &&
       (t.id !== 'board' || (!readHost && (pane.board || pane.activeTab === 'board'))) &&
       (t.id !== 'diagrams' || pane.diagrams.length > 0 || pane.activeTab === 'diagrams'),
   );

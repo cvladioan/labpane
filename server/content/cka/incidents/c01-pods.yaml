@@ -1,0 +1,371 @@
+module: c01-pods
+incidents:
+  - id: k-pods-service-missing-pod
+    title: One catalog Pod never receives traffic
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      In namespace `pods-catalog` three Pods (`catalog-a`, `catalog-b`, `catalog-c`) back the Service `catalog`, and all three show Running. The load tests show that only two of them ever answer, and the Service lists only two addresses. Nobody changed the Service.
+      Make all three Pods receive traffic through the Service. Do not recreate the Pods or the Service.
+    setup:
+      controlplane: |
+        fresh_ns pods-catalog
+        for n in a b c; do
+          k -n pods-catalog run catalog-$n --image=nginx:1.27-alpine --labels=app=catalog
+          k -n pods-catalog annotate pod catalog-$n ticket=t-8842-$n
+        done
+        k -n pods-catalog expose pod catalog-a --port=80 --name=catalog --selector=app=catalog
+        for n in a b c; do wait_pod pods-catalog catalog-$n; done
+        k -n pods-catalog label pod catalog-c app-
+        k -n pods-catalog label pod catalog-c aap=catalog
+    checks:
+      - node: controlplane
+        command: kubectl -n pods-catalog get endpointslices -l kubernetes.io/service-name=catalog -o jsonpath='{.items[*].endpoints[*].targetRef.name}'
+        expect: 'catalog-c'
+        label: catalog-c is behind the Service
+      - node: controlplane
+        command: kubectl -n pods-catalog get endpointslices -l kubernetes.io/service-name=catalog -o jsonpath='{.items[*].endpoints[*].addresses[*]}'
+        expect: '^\S+ \S+ \S+$'
+        label: the Service has three endpoints
+      - node: controlplane
+        command: kubectl -n pods-catalog get pod catalog-c -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-8842-c$'
+        label: the original catalog-c Pod is still there
+    hints:
+      - Compare the labels of the three Pods with `kubectl get pods --show-labels`, and the Service selector with `kubectl get svc catalog -o wide`.
+      - A Service sends traffic only to Pods whose labels match its whole selector.
+      - One Pod carries a misspelled label key. Set the correct label on it with `kubectl label`; no recreation is needed.
+    cause: Pod `catalog-c` carries the label key `aap` instead of `app`, so the Service selector `app=catalog` does not match it and it never becomes an endpoint.
+    find: |
+      kubectl -n pods-catalog get pods --show-labels shows aap=catalog on catalog-c. kubectl -n pods-catalog get svc catalog -o jsonpath='{.spec.selector}' shows app=catalog. kubectl get endpointslices -l kubernetes.io/service-name=catalog lists two addresses. Labels are editable in place: kubectl -n pods-catalog label pod catalog-c app=catalog (and aap- to tidy up).
+    solution:
+      controlplane:
+        - k -n pods-catalog label pod catalog-c app=catalog
+        - k -n pods-catalog label pod catalog-c aap-
+
+  - id: k-pods-shipper-wrong-volume
+    title: The log shipper sees an empty directory
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Pod `weblog` in namespace `pods-weblog` has two containers. `app` writes a line `tick` to `/out/app.log` every two seconds, and `shipper` is supposed to follow that file. Both containers are Running and Ready, yet the shipper's log stays empty and the file never shows up in it.
+      Make the shipper follow the file written by `app`. Keep both container names, their images and the paths `/out` (app) and `/in` (shipper).
+    setup:
+      controlplane: |
+        fresh_ns pods-weblog
+        k apply -f - <<'EOF'
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: weblog
+          namespace: pods-weblog
+        spec:
+          volumes:
+          - name: shared
+            emptyDir: {}
+          - name: scratch
+            emptyDir: {}
+          containers:
+          - name: app
+            image: busybox:1.37
+            command: ["sh", "-c", "while true; do echo tick >> /out/app.log; sleep 2; done"]
+            volumeMounts:
+            - name: shared
+              mountPath: /out
+          - name: shipper
+            image: busybox:1.37
+            command: ["sh", "-c", "touch /in/ready; tail -F /in/app.log"]
+            volumeMounts:
+            - name: scratch
+              mountPath: /in
+        EOF
+        wait_pod pods-weblog weblog
+    checks:
+      - node: controlplane
+        command: kubectl -n pods-weblog logs weblog -c shipper
+        expect: 'tick'
+        label: the shipper prints the lines written by app
+      - node: controlplane
+        command: kubectl -n pods-weblog get pod weblog -o jsonpath='{.spec.containers[*].name}'
+        expect: '^app shipper$'
+        label: both containers keep their names
+      - node: controlplane
+        command: kubectl -n pods-weblog get pod weblog -o jsonpath='{.status.containerStatuses[*].ready}'
+        expect: '^true true$'
+        label: both containers are ready
+    hints:
+      - Both containers are healthy, so look at what each one mounts. `kubectl get pod weblog -o yaml` shows the volumes and the mounts.
+      - Two emptyDir volumes exist. Mounting works by volume name, and the paths inside the containers are independent of it.
+      - The shipper mounts `scratch` where it should mount `shared`. Pod volume mounts cannot be edited in place, so recreate the Pod.
+    cause: The shipper container mounts the emptyDir volume `scratch` at `/in`, while app writes into the volume `shared`. Containers share data only when they mount the same volume, so the shipper never sees app.log.
+    find: |
+      kubectl -n pods-weblog exec weblog -c shipper -- ls /in shows only its own file, while kubectl exec weblog -c app -- cat /out/app.log shows the ticks. kubectl get pod weblog -o yaml shows different volume names under volumeMounts. Recreate the Pod with the shipper mounting `shared`.
+    solution:
+      controlplane:
+        - k -n pods-weblog delete pod weblog --force --grace-period=0
+        - |
+          k apply -f - <<'EOF'
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: weblog
+            namespace: pods-weblog
+          spec:
+            volumes:
+            - name: shared
+              emptyDir: {}
+            containers:
+            - name: app
+              image: busybox:1.37
+              command: ["sh", "-c", "while true; do echo tick >> /out/app.log; sleep 2; done"]
+              volumeMounts:
+              - name: shared
+                mountPath: /out
+            - name: shipper
+              image: busybox:1.37
+              command: ["sh", "-c", "touch /in/ready; tail -F /in/app.log"]
+              volumeMounts:
+              - name: shared
+                mountPath: /in
+          EOF
+        - k -n pods-weblog wait --for=condition=Ready pod/weblog --timeout=90s
+        - sleep 6
+
+  - id: k-pods-env-not-string
+    title: Gateway release is rejected by the API
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The release step `kubectl apply -f /root/pods-gateway.yaml` for namespace `pods-gateway` fails with a decoding error and the Pod `gateway` does not exist. The file was edited by hand yesterday.
+      Make the apply work so that Pod `gateway` is Running, and its container logs the single line `port=8080 verbose=true`. Keep the Pod name and image.
+    setup:
+      controlplane: |
+        fresh_ns pods-gateway
+        cat > /root/pods-gateway.yaml <<'EOF'
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: gateway
+          namespace: pods-gateway
+        spec:
+          containers:
+          - name: gateway
+            image: busybox:1.37
+            env:
+            - name: PORT
+              value: 8080
+            - name: VERBOSE
+              value: true
+            command: ["sh", "-c", "echo port=$PORT verbose=$VERBOSE; sleep 3600"]
+        EOF
+        k apply -f /root/pods-gateway.yaml || true
+    checks:
+      - node: controlplane
+        command: kubectl -n pods-gateway get pod gateway -o jsonpath={.status.phase}
+        expect: '^Running$'
+        label: the Pod is Running
+      - node: controlplane
+        command: kubectl -n pods-gateway logs gateway
+        expect: '^port=8080 verbose=true$'
+        label: the container logs the expected line
+      - node: controlplane
+        command: kubectl -n pods-gateway get pod gateway -o jsonpath={.spec.containers[0].image}
+        expect: '^busybox:1\.37$'
+        label: the image is unchanged
+    hints:
+      - Read the first line of the apply error; it names the field and the type it expected.
+      - Env values in a manifest must be strings. YAML reads 8080 and true as a number and a boolean.
+      - Quote both values in the file, then apply it again.
+    cause: The env values `8080` and `true` are unquoted, so YAML turns them into a number and a boolean. The API requires strings and rejects the manifest before anything is created.
+    find: |
+      kubectl apply -f /root/pods-gateway.yaml prints "cannot unmarshal number into Go struct field EnvVar.value of type string" (and a similar line for the boolean). Put quotes around both values and apply again.
+    solution:
+      controlplane:
+        - |
+          sed -i -e 's/value: 8080$/value: "8080"/' -e 's/value: true$/value: "true"/' /root/pods-gateway.yaml
+        - k apply -f /root/pods-gateway.yaml
+        - k -n pods-gateway wait --for=condition=Ready pod/gateway --timeout=90s
+
+  - id: k-pods-init-waits-for-sidecar
+    title: Report Pod waits forever for its cache
+    level: medium
+    minutes: 20
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Pod `report` in namespace `pods-report` shows `Init:0/1` for an hour. Its init container `wait-cache` polls `http://localhost:80` until a cache answers, and the cache (an nginx container named `cache` in the same Pod) is running only on paper: it never starts either.
+      The `app` container must start once the cache answers, so keep `wait-cache` as an init container that finishes successfully. Get `report` fully started: `app` running, and `wget -qO- http://localhost` inside `app` must return the nginx page.
+    setup:
+      controlplane: |
+        fresh_ns pods-report
+        k apply -f - <<'EOF'
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: report
+          namespace: pods-report
+        spec:
+          initContainers:
+          - name: wait-cache
+            image: busybox:1.37
+            command: ["sh", "-c", "until wget -q -O /dev/null http://localhost:80; do sleep 2; done"]
+          containers:
+          - name: app
+            image: busybox:1.37
+            command: ["sleep", "3600"]
+          - name: cache
+            image: nginx:1.27-alpine
+        EOF
+        sleep 8
+    checks:
+      - node: controlplane
+        command: kubectl -n pods-report get pod report -o jsonpath='{.status.containerStatuses[?(@.name=="app")].state.running.startedAt}'
+        expect: '^\d{4}-'
+        label: the app container is running
+      - node: controlplane
+        command: kubectl -n pods-report exec report -c app -- wget -qO- http://localhost
+        expect: 'Welcome to nginx'
+        label: the cache answers inside the Pod
+      - node: controlplane
+        command: kubectl -n pods-report get pod report -o jsonpath='{.status.initContainerStatuses[?(@.name=="wait-cache")].state.terminated.exitCode}'
+        expect: '^0$'
+        label: wait-cache finished successfully
+    hints:
+      - '`kubectl describe pod report` shows the init container Running and `app` and `cache` Waiting. Who has to start first?'
+      - Regular containers start only after all init containers finished, so nothing can answer on port 80 while the waiter loops.
+      - "Move the cache into `initContainers`, before `wait-cache`, and give it `restartPolicy: Always` so it keeps running as a native sidecar. Recreate the Pod."
+    cause: The cache that wait-cache is waiting for is a regular container, and regular containers start only after every init container has finished. The waiter and the cache wait for each other. The cache must be a native sidecar, an init container with restartPolicy Always listed before the waiter.
+    find: |
+      kubectl get pod report shows Init:0/1. kubectl logs report -c wait-cache prints nothing and kubectl describe shows cache in PodInitializing. The dependency is circular. Delete the Pod and recreate it with cache under initContainers with restartPolicy Always, before wait-cache.
+    solution:
+      controlplane:
+        - k -n pods-report delete pod report --force --grace-period=0
+        - |
+          k apply -f - <<'EOF'
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: report
+            namespace: pods-report
+          spec:
+            initContainers:
+            - name: cache
+              image: nginx:1.27-alpine
+              restartPolicy: Always
+            - name: wait-cache
+              image: busybox:1.37
+              command: ["sh", "-c", "until wget -q -O /dev/null http://localhost:80; do sleep 2; done"]
+            containers:
+            - name: app
+              image: busybox:1.37
+              command: ["sleep", "3600"]
+          EOF
+        - k -n pods-report wait --for=condition=Ready pod/report --timeout=120s
+
+  - id: k-pods-etl-two-faults
+    title: ETL Pod fails twice in a row
+    level: hard
+    minutes: 25
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The nightly extract Pod `etl` in namespace `pods-etl` was handed over by a colleague who left. It has never completed a run:
+      first it sticks in Init, and a previous attempt to patch things only moved the failure to a different container.
+      The `load` container should print `loaded-3` (the number of rows in the extract) and then keep running. Make the Pod
+      work, keeping the container names `extract` (init) and `load`, and the image `busybox:1.37` for both.
+    setup:
+      controlplane: |
+        fresh_ns pods-etl
+        k apply -f - <<'EOF'
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: etl
+          namespace: pods-etl
+        spec:
+          volumes:
+          - name: work
+            emptyDir: {}
+          initContainers:
+          - name: extract
+            image: busybox:1.37
+            command: ["sh", "-c", "printf 'a\\nb\\nc\\n' > /data/out.csv"]
+            volumeMounts:
+            - name: work
+              mountPath: /data
+              readOnly: true
+          containers:
+          - name: load
+            image: busybox:1.37
+            env:
+            - name: DATADIR
+              value: /data
+            command: ["sh", "-c", "test -s \"$DATA_DIR/out.csv\" && echo loaded-$(grep -c . \"$DATA_DIR/out.csv\") && sleep 3600"]
+            volumeMounts:
+            - name: work
+              mountPath: /data
+        EOF
+        sleep 12
+    checks:
+      - node: controlplane
+        command: kubectl -n pods-etl get pod etl -o jsonpath={.status.phase}
+        expect: '^Running$'
+        label: the Pod is Running
+      - node: controlplane
+        command: kubectl -n pods-etl logs etl -c load
+        expect: '^loaded-3$'
+        label: load counted three rows
+      - node: controlplane
+        command: kubectl -n pods-etl get pod etl -o jsonpath={.status.containerStatuses[0].restartCount}
+        expect: '^0$'
+        label: load runs without restarts
+      - node: controlplane
+        command: kubectl -n pods-etl get pod etl -o jsonpath={.spec.initContainers[0].name}
+        expect: '^extract$'
+        label: the init container keeps its name
+    hints:
+      - Read the logs of the init container first, then, once it passes, the logs of `load`.
+      - 'The init container writes to a volume that was mounted read-only. The second failure is a name that does not match: compare the env variable with the one the script reads.'
+      - Fix both problems in one manifest. `kubectl get pod etl -o yaml` gives you the base, and `kubectl replace --force -f` recreates the Pod.
+    cause: 'Two independent faults. The `extract` init container mounts the volume with `readOnly: true`, so it cannot write the file. After that is fixed, `load` fails because its env variable is spelled `DATADIR` while the script reads `$DATA_DIR`, so the path resolves to `/out.csv`.'
+    find: |
+      kubectl get pod etl shows Init:Error or Init:CrashLoopBackOff. kubectl logs etl -c extract says "Read-only file system". Fix that and recreate the Pod: now load goes into CrashLoopBackOff because `test -s "/out.csv"` fails. kubectl describe pod etl shows the env as DATADIR, while the command reads DATA_DIR. Rename the variable and recreate the Pod once more.
+    solution:
+      controlplane:
+        - k -n pods-etl delete pod etl --force --grace-period=0
+        - |
+          k apply -f - <<'EOF'
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: etl
+            namespace: pods-etl
+          spec:
+            volumes:
+            - name: work
+              emptyDir: {}
+            initContainers:
+            - name: extract
+              image: busybox:1.37
+              command: ["sh", "-c", "printf 'a\\nb\\nc\\n' > /data/out.csv"]
+              volumeMounts:
+              - name: work
+                mountPath: /data
+            containers:
+            - name: load
+              image: busybox:1.37
+              env:
+              - name: DATA_DIR
+                value: /data
+              command: ["sh", "-c", "test -s \"$DATA_DIR/out.csv\" && echo loaded-$(grep -c . \"$DATA_DIR/out.csv\") && sleep 3600"]
+              volumeMounts:
+              - name: work
+                mountPath: /data
+          EOF
+        - k -n pods-etl wait --for=condition=Ready pod/etl --timeout=90s

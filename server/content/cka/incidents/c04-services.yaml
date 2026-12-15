@@ -1,0 +1,469 @@
+module: c04-services
+incidents:
+  - id: k-svc-stale-release-label
+    title: Orders API refuses connections after the release
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Since last night's release, the Pods in namespace `svcinc-orders` get "connection refused" when they call `http://orders`. The two `orders` Pods look healthy: Running and 1/1 Ready. The Pod `client` is there for testing.
+      Make `http://orders` answer again. Do not delete the Deployment.
+    setup:
+      controlplane: |
+        fresh_ns svcinc-orders
+        k apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: orders
+          namespace: svcinc-orders
+          annotations:
+            ticket: t-4410
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: orders
+          template:
+            metadata:
+              labels:
+                app: orders
+                release: r2
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: orders
+          namespace: svcinc-orders
+        spec:
+          selector:
+            app: orders
+            release: r1
+          ports:
+          - port: 80
+        YAML
+        k -n svcinc-orders run client --image=busybox:1.37 --command -- sleep 3600
+        wait_rollout svcinc-orders deploy/orders
+        wait_pod svcinc-orders client
+    checks:
+      - node: controlplane
+        command: kubectl -n svcinc-orders exec client -- wget -qO- -T 3 http://orders
+        expect: 'Welcome to nginx'
+        label: http://orders serves the nginx page
+      - node: controlplane
+        command: kubectl -n svcinc-orders get endpointslices -l kubernetes.io/service-name=orders -o jsonpath={.items[*].endpoints[*].addresses[0]}
+        expect: '^10\.244\.\d+\.\d+ 10\.244\.\d+\.\d+$'
+        label: both Pods are endpoints of the Service
+      - node: controlplane
+        command: kubectl -n svcinc-orders get deploy orders -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-4410$'
+        label: the original Deployment is still there
+    hints:
+      - The Pods are Ready, so look at what the Service selects.
+      - Compare `kubectl -n svcinc-orders describe svc orders` with `kubectl -n svcinc-orders get pods --show-labels`.
+      - The Service still asks for the label `release=r1` while the Pods carry a newer value.
+    cause: The release bumped the Pod label `release` to `r2`, but the Service selector still required `release=r1`, so no Pod matched and the endpoint list was empty.
+    find: |
+      `kubectl -n svcinc-orders describe svc orders` shows `Endpoints: <none>` and the selector `app=orders,release=r1`. `kubectl -n svcinc-orders get pods --show-labels` shows `release=r2`. Correct the selector with `kubectl set selector` (or drop the release key) and retest from `client`.
+    solution:
+      controlplane:
+        - k -n svcinc-orders set selector service orders app=orders,release=r2
+        - wait_for 60 k -n svcinc-orders exec client -- wget -qO- -T 3 http://orders
+
+  - id: k-svc-named-port-typo
+    title: Media service has endpoints but nothing answers
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The Service `media` in namespace `svcinc-media` was reconfigured this week to use "named ports". Since then the other teams cannot fetch anything from `http://media`: the page does not load. The Deployment `media` is healthy and shows all replicas Ready.
+      Restore `http://media`. The Pod `client` can be used for tests.
+    setup:
+      controlplane: |
+        fresh_ns svcinc-media
+        k apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: media
+          namespace: svcinc-media
+          annotations:
+            ticket: t-7202
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: media
+          template:
+            metadata:
+              labels:
+                app: media
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+                ports:
+                - name: http
+                  containerPort: 80
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: media
+          namespace: svcinc-media
+        spec:
+          selector:
+            app: media
+          ports:
+          - port: 80
+            targetPort: http-web
+        YAML
+        k -n svcinc-media run client --image=busybox:1.37 --command -- sleep 3600
+        wait_rollout svcinc-media deploy/media
+        wait_pod svcinc-media client
+    checks:
+      - node: controlplane
+        command: kubectl -n svcinc-media exec client -- wget -qO- -T 3 http://media
+        expect: 'Welcome to nginx'
+        label: http://media serves the nginx page
+      - node: controlplane
+        command: kubectl -n svcinc-media get endpointslices -l kubernetes.io/service-name=media -o jsonpath={.items[*].endpoints[*].addresses[0]}
+        expect: '^10\.244\.\d+\.\d+ 10\.244\.\d+\.\d+$'
+        label: both Pods are endpoints of the Service
+      - node: controlplane
+        command: kubectl -n svcinc-media get deploy media -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-7202$'
+        label: the original Deployment is still there
+    hints:
+      - Does the Service have endpoints? Read `describe svc` and the EndpointSlices.
+      - The Service's `targetPort` is a name. Where must that name exist?
+      - Read the container `ports` in the Deployment and compare the name letter by letter.
+    cause: The Service forwards to the named port `http-web`, but the container port is named `http`. No Pod has a port with that name, so the Service got no endpoints at all.
+    find: |
+      `kubectl -n svcinc-media describe svc media` shows `TargetPort: http-web/TCP` and no endpoints; `kubectl -n svcinc-media get deploy media -o jsonpath='{.spec.template.spec.containers[0].ports}'` shows the name `http`. Set the Service `targetPort` to `http` (or rename the container port) and retest.
+    solution:
+      controlplane:
+        - k -n svcinc-media patch svc media --type=json -p '[{"op":"replace","path":"/spec/ports/0/targetPort","value":"http"}]'
+        - wait_for 60 k -n svcinc-media exec client -- wget -qO- -T 3 http://media
+
+  - id: k-svc-catalog-externalname
+    title: Catalog calls fail with a bad address
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Applications in namespace `svcinc-catalog` can no longer resolve or reach `http://catalog`. The error from the client Pod is "bad address". The Deployment `catalog` runs fine and its Pods are Ready; nobody touched it. Someone did "tidy up" the Service last Friday.
+      Get `http://catalog` working again. Leave the Deployment as it is.
+    setup:
+      controlplane: |
+        fresh_ns svcinc-catalog
+        k -n svcinc-catalog create deployment catalog --image=nginx:1.27-alpine --replicas=2
+        k -n svcinc-catalog annotate deploy catalog ticket=t-3305
+        k -n svcinc-catalog create service externalname catalog --external-name=catalog-old.decommissioned.example
+        k -n svcinc-catalog run client --image=busybox:1.37 --command -- sleep 3600
+        wait_rollout svcinc-catalog deploy/catalog
+        wait_pod svcinc-catalog client
+    checks:
+      - node: controlplane
+        command: kubectl -n svcinc-catalog exec client -- wget -qO- -T 3 http://catalog
+        expect: 'Welcome to nginx'
+        label: http://catalog serves the nginx page
+      - node: controlplane
+        command: kubectl -n svcinc-catalog get svc catalog -o jsonpath={.spec.type}
+        expect: '^ExternalName$'
+        absent: true
+        label: catalog is no longer an ExternalName Service
+      - node: controlplane
+        command: kubectl -n svcinc-catalog get deploy catalog -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-3305$'
+        label: the original Deployment is still there
+    hints:
+      - '`kubectl -n svcinc-catalog get svc` shows the TYPE and what is in EXTERNAL-IP.'
+      - An ExternalName Service never sends traffic to Pods.
+      - You need a Service that selects the Deployment's Pods; the old Service has to be replaced.
+    cause: The Service `catalog` had been changed into an ExternalName Service pointing at a decommissioned host. DNS returns a CNAME to a name that does not exist, and no Pod is involved.
+    find: |
+      `kubectl -n svcinc-catalog get svc catalog` shows TYPE `ExternalName` with EXTERNAL-IP `catalog-old.decommissioned.example` and CLUSTER-IP `<none>`. Delete the Service and recreate it with `kubectl expose deployment catalog --port=80` so it selects the Pods again.
+    solution:
+      controlplane:
+        - k -n svcinc-catalog delete svc catalog
+        - k -n svcinc-catalog expose deployment catalog --port=80
+        - wait_for 60 k -n svcinc-catalog exec client -- wget -qO- -T 3 http://catalog
+
+  - id: k-svc-local-policy-node
+    title: Cache works from one node but not from another
+    level: hard
+    minutes: 25
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      In namespace `svcinc-cache`, the `cache` Service answers fine for the Pod `client-w`, but the monitoring Pod `client-cp` gets timeouts when it calls `http://cache`. DNS resolves in both Pods and the Deployment `cache` has its single replica Ready. Nothing is wrong with either client.
+      Make `http://cache` work from both Pods. Do not delete the Deployment or the client Pods.
+    setup:
+      controlplane: |
+        fresh_ns svcinc-cache
+        k apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: cache
+          namespace: svcinc-cache
+          annotations:
+            ticket: t-5188
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: cache
+          template:
+            metadata:
+              labels:
+                app: cache
+            spec:
+              nodeSelector:
+                kubernetes.io/hostname: cka-worker
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: cache
+          namespace: svcinc-cache
+        spec:
+          selector:
+            app: cache
+          internalTrafficPolicy: Local
+          ports:
+          - port: 80
+        ---
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: client-cp
+          namespace: svcinc-cache
+        spec:
+          nodeSelector:
+            kubernetes.io/hostname: cka-control-plane
+          tolerations:
+          - key: node-role.kubernetes.io/control-plane
+            operator: Exists
+            effect: NoSchedule
+          containers:
+          - name: busybox
+            image: busybox:1.37
+            command: ["sleep", "3600"]
+        ---
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: client-w
+          namespace: svcinc-cache
+        spec:
+          nodeSelector:
+            kubernetes.io/hostname: cka-worker
+          containers:
+          - name: busybox
+            image: busybox:1.37
+            command: ["sleep", "3600"]
+        YAML
+        wait_rollout svcinc-cache deploy/cache
+        wait_pod svcinc-cache client-cp
+        wait_pod svcinc-cache client-w
+    checks:
+      - node: controlplane
+        command: kubectl -n svcinc-cache exec client-cp -- wget -qO- -T 3 http://cache
+        expect: 'Welcome to nginx'
+        label: the control-plane client reaches the cache
+      - node: controlplane
+        command: kubectl -n svcinc-cache exec client-w -- wget -qO- -T 3 http://cache
+        expect: 'Welcome to nginx'
+        label: the worker client still reaches the cache
+      - node: controlplane
+        command: kubectl -n svcinc-cache get deploy cache -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-5188$'
+        label: the original Deployment is still there
+    hints:
+      - Since only some clients fail, compare where the clients and the cache Pod run (`kubectl get pods -o wide`).
+      - Read the whole Service spec with `kubectl -n svcinc-cache get svc cache -o yaml` and look for a field about traffic.
+      - '`internalTrafficPolicy: Local` limits in-cluster traffic to endpoints on the caller''s own node.'
+    cause: 'The Service has `internalTrafficPolicy: Local`. The only endpoint is on the worker, so a client on the control plane has no local endpoint and its traffic is dropped.'
+    find: |
+      `kubectl -n svcinc-cache get pods -o wide` shows the cache on `cka-worker`, `client-cp` on the control plane and `client-w` on the worker. `kubectl -n svcinc-cache get svc cache -o jsonpath='{.spec.internalTrafficPolicy}'` prints `Local`. Set it back to `Cluster` (or run a replica on every node).
+    solution:
+      controlplane:
+        - k -n svcinc-cache patch svc cache -p '{"spec":{"internalTrafficPolicy":"Cluster"}}'
+        - wait_for 60 k -n svcinc-cache exec client-cp -- wget -qO- -T 3 http://cache
+
+  - id: k-svc-orphan-slice
+    title: Ledger database name stopped working after the move
+    level: hard
+    minutes: 30
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The ledger database was moved and namespace `svcinc-billing` now reaches it through the selector-less Service `ledger-db` (port 5432), which is backed by hand-written endpoints. Since the move, `http://ledger-db:5432` from the Pod `client` fails.
+      In this exercise the Pod `ledger-pg` (nginx) stands in for the database. Make `http://ledger-db:5432` return its page. The Service has to stay selector-less, because the database will move off-cluster again soon.
+    setup:
+      controlplane: |
+        fresh_ns svcinc-billing
+        k -n svcinc-billing run ledger-pg --image=nginx:1.27-alpine
+        k -n svcinc-billing run client --image=busybox:1.37 --command -- sleep 3600
+        wait_pod svcinc-billing ledger-pg
+        wait_pod svcinc-billing client
+        IP=$(k -n svcinc-billing get pod ledger-pg -o jsonpath={.status.podIP})
+        k apply -f - <<YAML
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: ledger-db
+          namespace: svcinc-billing
+        spec:
+          ports:
+          - port: 5432
+            protocol: TCP
+        ---
+        apiVersion: discovery.k8s.io/v1
+        kind: EndpointSlice
+        metadata:
+          name: ledger-db-1
+          namespace: svcinc-billing
+          labels:
+            kubernetes.io/service-name: ledgerdb
+        addressType: IPv4
+        ports:
+        - protocol: TCP
+          port: 80
+        endpoints:
+        - addresses:
+          - $IP
+        YAML
+    checks:
+      - node: controlplane
+        command: kubectl -n svcinc-billing exec client -- wget -qO- -T 3 http://ledger-db:5432
+        expect: 'Welcome to nginx'
+        label: the stand-in database answers through the Service
+      - node: controlplane
+        command: kubectl -n svcinc-billing get endpointslices -l kubernetes.io/service-name=ledger-db -o jsonpath={.items[*].endpoints[*].addresses[0]}
+        expect: '^10\.244\.\d+\.\d+$'
+        label: a slice labelled for ledger-db holds the address
+      - node: controlplane
+        command: kubectl -n svcinc-billing get svc ledger-db -o jsonpath=selector={.spec.selector}
+        expect: '^selector=$'
+        label: the Service is still selector-less
+    hints:
+      - The Service has no selector, so the only endpoints are the ones in the hand-written slice. Does `kubectl -n svcinc-billing get endpointslices -l kubernetes.io/service-name=ledger-db` show it?
+      - Read the labels of the slice carefully; the name of the Service is the value of one of them.
+      - The value of `kubernetes.io/service-name` must equal the Service name character for character. Compare it with `kubectl -n svcinc-billing get svc`.
+    cause: The hand-written EndpointSlice carries the label `kubernetes.io/service-name=ledgerdb` instead of `ledger-db`, so it is not linked to the Service and the Service has no endpoints.
+    find: |
+      `kubectl -n svcinc-billing describe svc ledger-db` shows no endpoints. `kubectl -n svcinc-billing get endpointslices --show-labels` shows the slice `ledger-db-1` with the wrong label value. Fix the label with `kubectl label endpointslice ledger-db-1 kubernetes.io/service-name=ledger-db --overwrite`, then retest from `client`.
+    solution:
+      controlplane:
+        - k -n svcinc-billing label endpointslice ledger-db-1 kubernetes.io/service-name=ledger-db --overwrite
+        - wait_for 60 k -n svcinc-billing exec client -- wget -qO- -T 3 http://ledger-db:5432
+
+  - id: k-svc-selector-too-broad
+    title: Portal sometimes shows the wrong website
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Users of the portal in namespace `svcinc-portal` report that about half of the page loads from `http://portal` show a plain "It works!" page instead of the portal. The Deployments `portal` and `docs` are both healthy, and nobody changed them. Last week the Service `portal` was rewritten by someone who wanted to "make it more generic".
+      Make `http://portal` always reach the portal Pods only. Do not delete either Deployment.
+    setup:
+      controlplane: |
+        fresh_ns svcinc-portal
+        k apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: portal
+          namespace: svcinc-portal
+          annotations:
+            ticket: t-6120
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: portal
+          template:
+            metadata:
+              labels:
+                app: portal
+                tier: web
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: docs
+          namespace: svcinc-portal
+          annotations:
+            ticket: t-6121
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: docs
+          template:
+            metadata:
+              labels:
+                app: docs
+                tier: web
+            spec:
+              containers:
+              - name: httpd
+                image: httpd:2.4-alpine
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: portal
+          namespace: svcinc-portal
+        spec:
+          selector:
+            tier: web
+          ports:
+          - port: 80
+        YAML
+        k -n svcinc-portal run client --image=busybox:1.37 --command -- sleep 3600
+        wait_rollout svcinc-portal deploy/portal
+        wait_rollout svcinc-portal deploy/docs
+        wait_pod svcinc-portal client
+    checks:
+      - node: controlplane
+        command: kubectl -n svcinc-portal get endpointslices -l kubernetes.io/service-name=portal -o jsonpath={.items[*].endpoints[*].targetRef.name}
+        expect: '^portal-[a-z0-9]+-[a-z0-9]+ portal-[a-z0-9]+-[a-z0-9]+$'
+        label: only the two portal Pods are endpoints
+      - node: controlplane
+        command: kubectl -n svcinc-portal exec client -- wget -qO- -T 3 http://portal
+        expect: 'Welcome to nginx'
+        label: http://portal serves the nginx page
+      - node: controlplane
+        command: kubectl -n svcinc-portal get deploy portal docs -o jsonpath={.items[*].metadata.annotations.ticket}
+        expect: '^t-6121 t-6120$|^t-6120 t-6121$'
+        label: both original Deployments are still there
+    hints:
+      - Look at which Pods are behind the Service, not only whether it has endpoints. `kubectl -n svcinc-portal get endpointslices` and `get pods -o wide` help.
+      - Compare the Service selector with the labels of both Deployments' Pods (`get pods --show-labels`).
+      - The selector `tier=web` matches Pods of both Deployments. A selector must contain a label that only the intended Pods carry.
+    cause: The Service selector was reduced to `tier=web`, a label shared by the portal Pods and the docs Pods, so the Service load-balances across both applications.
+    find: |
+      `kubectl -n svcinc-portal describe svc portal` lists four endpoints, and `kubectl -n svcinc-portal get pods --show-labels` shows that `docs` Pods also carry `tier=web`. Set the selector to `app=portal` (add `tier=web` as well if you like) with `kubectl set selector`, then repeat the request from `client`.
+    solution:
+      controlplane:
+        - k -n svcinc-portal set selector service portal app=portal,tier=web
+        - wait_for 60 k -n svcinc-portal exec client -- wget -qO- -T 3 http://portal

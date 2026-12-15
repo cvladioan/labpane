@@ -1,0 +1,30 @@
+{
+ "id": "c04-services-lab8",
+ "source": "items/c04-services.yaml lab8",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n svc-l8 get svc legacy -o jsonpath=selector={.spec.selector}",
+   "expect": "^selector=$",
+   "label": "Service legacy has no selector"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n svc-l8 get endpointslices -l kubernetes.io/service-name=legacy -o jsonpath={.items[*].endpoints[*].addresses[0]}",
+   "expect": "^10\\.244\\.\\d+\\.\\d+$",
+   "label": "a slice for legacy holds one Pod address"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n svc-l8 exec client -- wget -qO- -T 3 http://legacy",
+   "expect": "Welcome to nginx",
+   "label": "the Service reaches the legacy Pod"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "IP=$(k -n svc-l8 get pod legacy -o jsonpath={.status.podIP})\nk apply -f - <<EOF\napiVersion: v1\nkind: Service\nmetadata:\n  name: legacy\n  namespace: svc-l8\nspec:\n  ports:\n  - port: 80\n    protocol: TCP\n---\napiVersion: discovery.k8s.io/v1\nkind: EndpointSlice\nmetadata:\n  name: legacy-1\n  namespace: svc-l8\n  labels:\n    kubernetes.io/service-name: legacy\naddressType: IPv4\nports:\n- protocol: TCP\n  port: 80\nendpoints:\n- addresses:\n  - $IP\nEOF\n",
+   "wait_for 60 k -n svc-l8 exec client -- wget -qO- -T 3 http://legacy"
+  ]
+ }
+}

@@ -1,0 +1,185 @@
+module: c07-exam-skills
+incidents:
+  - id: k-exam-wrong-namespace-deploy
+    title: The ledger service is missing from production
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      A teammate working fast through a runbook says the `ledger` Deployment (httpd:2.4-alpine, 2 replicas) and its ConfigMap `ledger-cfg` (key `region`, value `eu`) were deployed to `exam-prod` last night. The release checklist is signed off, yet `kubectl -n exam-prod get deploy` shows only `prod-keep` and the on-call dashboard is red.
+      Get `ledger` and `ledger-cfg` running in `exam-prod`. Do not leave duplicates behind in other namespaces, and do not touch anything else that lives there.
+    setup:
+      controlplane: |
+        fresh_ns exam-prod exam-staging
+        k -n exam-staging create deployment ledger --image=httpd:2.4-alpine --replicas=2
+        k -n exam-staging create configmap ledger-cfg --from-literal=region=eu
+        k -n exam-staging create deployment staging-keep --image=httpd:2.4-alpine
+        k -n exam-prod create deployment prod-keep --image=httpd:2.4-alpine
+        k -n exam-staging rollout status deploy/ledger --timeout=90s
+    checks:
+      - node: controlplane
+        command: kubectl -n exam-prod get deploy ledger -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: ledger has 2 ready replicas in exam-prod
+      - node: controlplane
+        command: kubectl -n exam-prod get deploy ledger -o jsonpath={.spec.template.spec.containers[0].image}
+        expect: '^httpd:2\.4-alpine$'
+        label: ledger keeps the httpd:2.4-alpine image
+      - node: controlplane
+        command: kubectl -n exam-prod get configmap ledger-cfg -o jsonpath={.data.region}
+        expect: '^eu$'
+        label: ledger-cfg exists in exam-prod with region=eu
+      - node: controlplane
+        command: kubectl -n exam-staging get deploy,configmap -o name
+        expect: 'ledger'
+        absent: true
+        label: no ledger objects remain in exam-staging
+      - node: controlplane
+        command: kubectl -n exam-staging get deploy staging-keep -o name
+        expect: 'staging-keep'
+        label: the unrelated staging-keep Deployment still exists
+      - node: controlplane
+        command: kubectl -n exam-prod get deploy prod-keep -o name
+        expect: 'prod-keep'
+        label: the unrelated prod-keep Deployment still exists
+    hints:
+      - Look at where the objects really are, for example with `kubectl get deploy,configmap -A | grep ledger`.
+      - Objects cannot be moved between namespaces; they have to be created again where they belong.
+      - Recreate with `-n exam-prod`, then delete only the two stray objects in `exam-staging` by name.
+    cause: The earlier session had a context whose default namespace was `exam-staging`, and the create commands carried no `-n`, so the Deployment and the ConfigMap landed in the wrong namespace.
+    find: |
+      `kubectl get deploy,configmap -A | grep ledger` shows both objects in `exam-staging`. A namespace cannot be changed on a live object, so create them in `exam-prod` (`kubectl -n exam-prod create deployment ledger --image=httpd:2.4-alpine --replicas=2` and the ConfigMap with `--from-literal=region=eu`), wait for the rollout, then delete the two from `exam-staging` by name. Leave `staging-keep` alone.
+    solution:
+      controlplane:
+        - k -n exam-prod create deployment ledger --image=httpd:2.4-alpine --replicas=2
+        - k -n exam-prod create configmap ledger-cfg --from-literal=region=eu
+        - k -n exam-prod rollout status deploy/ledger --timeout=120s
+        - k -n exam-staging delete deployment ledger
+        - k -n exam-staging delete configmap ledger-cfg
+
+  - id: k-exam-stale-context-namespace
+    title: The on-call script shows no Pods
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The on-call helper runs `KUBECONFIG=/root/ops.conf kubectl get pods -o name` to list the `pager` Pods and prints nothing since this morning. The Pods are fine: the Deployment `pager` in namespace `exam-ops` has two Running replicas, and you can see them with `-n exam-ops`.
+      The script must keep working without any `-n` flag and without hard-coding anything. Fix `/root/ops.conf` only; do not touch `/etc/kubernetes/admin.conf`.
+    setup:
+      controlplane: |
+        fresh_ns exam-ops exam-ops-old
+        k -n exam-ops create deployment pager --image=httpd:2.4-alpine --replicas=2
+        k -n exam-ops rollout status deploy/pager --timeout=90s
+        cp /etc/kubernetes/admin.conf /root/ops.conf
+        kubectl --kubeconfig /root/ops.conf config set-context ops-legacy --cluster=cka --user=kubernetes-admin --namespace=exam-ops-old
+        kubectl --kubeconfig /root/ops.conf config set-context ops --cluster=cka --user=kubernetes-admin --namespace=exam-ops
+        kubectl --kubeconfig /root/ops.conf config use-context ops-legacy
+    checks:
+      - node: controlplane
+        command: kubectl --kubeconfig /root/ops.conf get pods -o name
+        expect: '^pod/pager-'
+        label: the script's kubeconfig lists the pager Pods
+      - node: controlplane
+        command: kubectl --kubeconfig /root/ops.conf config view --minify -o jsonpath={..namespace}
+        expect: '^exam-ops$'
+        label: the active context in ops.conf uses namespace exam-ops
+      - node: controlplane
+        command: grep -c exam-ops /etc/kubernetes/admin.conf
+        expect: '^0$'
+        label: admin.conf was not modified
+      - node: controlplane
+        command: kubectl -n exam-ops get deploy pager -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: the pager Deployment is untouched and ready
+    hints:
+      - Compare `kubectl --kubeconfig /root/ops.conf config get-contexts` with where the Pods live.
+      - The file already contains a context with the right namespace; the question is which one is current.
+      - Either `config use-context ops` or `config set-context --current --namespace=exam-ops` on that file fixes it.
+    cause: The copied kubeconfig's current-context was `ops-legacy`, whose default namespace is a different, empty one (`exam-ops-old`), so a command without `-n` looked at the wrong namespace.
+    find: |
+      `kubectl --kubeconfig /root/ops.conf config get-contexts` shows the `*` on `ops-legacy` with NAMESPACE `exam-ops-old`, while a second context `ops` has `exam-ops`. Switch with `kubectl --kubeconfig /root/ops.conf config use-context ops`, then `get pods -o name` lists the Pods.
+    solution:
+      controlplane:
+        - kubectl --kubeconfig /root/ops.conf config use-context ops
+
+  - id: k-exam-applied-unverified-manifest
+    title: Customers get connection refused after a "finished" task
+    level: hard
+    minutes: 25
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Last night a contractor applied `/root/exam-app/app.yaml` (a Deployment and a Service, both named `ledger-web`, in namespace `exam-app`) and closed the task because `kubectl apply` printed "created" twice without ever testing the Service. Today `http://ledger-web` answers nothing useful from other Pods: a request from the helper Pod `exam-client` in the same namespace is refused.
+      Make `wget -qO- http://ledger-web` work from `exam-client`. Keep the same Deployment and Service objects (the Deployment carries the annotation `ticket=t-7710`), edit the file, and apply it again. Do not delete anything.
+    setup:
+      controlplane: |
+        fresh_ns exam-app
+        mkdir -p /root/exam-app
+        cat > /root/exam-app/app.yaml <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: ledger-web
+          namespace: exam-app
+          annotations:
+            ticket: t-7710
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: ledger-web
+          template:
+            metadata:
+              labels:
+                app: ledger-web
+            spec:
+              containers:
+              - name: httpd
+                image: httpd:2.4-alpine
+                ports:
+                - containerPort: 80
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: ledger-web
+          namespace: exam-app
+        spec:
+          selector:
+            app: ledger-web
+          ports:
+          - port: 80
+            targetPort: 8080
+        YAML
+        k apply -f /root/exam-app/app.yaml
+        wait_rollout exam-app deploy/ledger-web
+        k -n exam-app run exam-client --image=busybox:1.37 -- sleep 3600
+        wait_pod exam-app exam-client
+    checks:
+      - node: controlplane
+        command: kubectl -n exam-app exec exam-client -- wget -qO- -T 3 http://ledger-web
+        expect: 'It works'
+        label: the Service answers from exam-client
+      - node: controlplane
+        command: kubectl -n exam-app get deploy ledger-web -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-7710$'
+        label: the original Deployment object is still there
+      - node: controlplane
+        command: kubectl -n exam-app get deploy ledger-web -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both replicas are ready
+    hints:
+      - Created is not the same as working. The Pods look healthy, so test the path from the client Pod and read the Service.
+      - Look at `kubectl -n exam-app get endpointslices -l kubernetes.io/service-name=ledger-web` and compare the Service's targetPort with the port the container listens on.
+      - The Service forwards to a port nothing listens on. Correct the port in `/root/exam-app/app.yaml` and apply the file again.
+    cause: The Service's targetPort is 8080 while httpd listens on 80, so the Pods are healthy but every connection through the Service is refused. Nobody tested the result after apply.
+    find: |
+      `kubectl -n exam-app get pods` shows both Pods Running and Ready, yet `wget http://ledger-web` from `exam-client` is refused. `kubectl -n exam-app describe svc ledger-web` shows TargetPort 8080, and the EndpointSlice lists port 8080, while httpd serves port 80. Fix the line in the file (`sed -i`), run `kubectl apply -f /root/exam-app/app.yaml`, then test again with `kubectl -n exam-app exec exam-client -- wget -qO- http://ledger-web`.
+    solution:
+      controlplane:
+        - |
+          sed -i 's/targetPort: 8080/targetPort: 80/' /root/exam-app/app.yaml
+        - k apply -f /root/exam-app/app.yaml
+        - wait_for 60 kubectl -n exam-app exec exam-client -- wget -qO- -T 3 http://ledger-web

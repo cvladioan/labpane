@@ -1,0 +1,136 @@
+module: c03-ha
+incidents:
+  - id: k-ha-ci-kubeconfig-san
+    title: The CI job fails with a certificate error after the DNS cleanup
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The deployment pipeline reads `/root/ha-ci.kubeconfig` on this node. After last week's DNS cleanup somebody edited its server line to a local alias address, and since then every job fails with a TLS certificate error. The cluster itself is healthy and the admin kubeconfig works.
+      Make `kubectl --kubeconfig /root/ha-ci.kubeconfig get nodes` work again, with certificate verification still switched on. Keep using the same credentials in that file; do not replace it with a copy of another kubeconfig.
+    setup:
+      controlplane: |
+        cp /etc/kubernetes/admin.conf /root/ha-ci.kubeconfig
+        sed -i 's#server: https://.*#server: https://127.0.0.2:6443#' /root/ha-ci.kubeconfig
+        chmod 600 /root/ha-ci.kubeconfig
+    checks:
+      - node: controlplane
+        command: kubectl --kubeconfig /root/ha-ci.kubeconfig get nodes -o name
+        expect: '^node/cka-control-plane$'
+        label: the CI kubeconfig can list nodes
+      - node: controlplane
+        command: grep -c -e 'insecure-skip-tls-verify' /root/ha-ci.kubeconfig
+        expect: '^0$'
+        label: certificate verification is still on
+      - node: controlplane
+        command: grep -c -e 'client-certificate-data' /root/ha-ci.kubeconfig
+        expect: '^1$'
+        label: the credentials in the file are still there
+    hints:
+      - Run the failing command and read the error. It lists the names the API server certificate is valid for.
+      - The address in the server line is not one of those names. Compare it with the server line in /etc/kubernetes/admin.conf.
+      - Point the server line at a name or address the certificate covers. Do not turn verification off.
+    cause: The CI kubeconfig dials `https://127.0.0.2:6443`, an address that is not among the API server certificate's SANs. The TLS handshake succeeds but verification fails, so every client call is rejected.
+    find: |
+      kubectl --kubeconfig /root/ha-ci.kubeconfig get nodes prints "x509: certificate is valid for ..., not 127.0.0.2". The names in that message are the SANs. grep server /etc/kubernetes/admin.conf shows the endpoint the certificate was made for. Put that value in the server line of the CI file (kubectl config set-cluster with --kubeconfig works too).
+    solution:
+      controlplane:
+        - |
+          S=$(awk '/server:/{print $2}' /etc/kubernetes/admin.conf)
+          sed -i "s#server: https://127.0.0.2:6443#server: $S#" /root/ha-ci.kubeconfig
+        - kubectl --kubeconfig /root/ha-ci.kubeconfig get nodes
+
+  - id: k-ha-cm-kubeconfig-endpoint
+    title: New Deployments never get any Pods
+    level: medium
+    minutes: 20
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Since the last maintenance, a new Deployment is accepted but nothing follows: the Deployment `orders` in namespace `ha-orders` (2 replicas) has no ReplicaSet and no Pods. The API server answers normally and the scheduler looks fine. Existing workloads are unaffected.
+      Get both replicas of `orders` running. Do not recreate the Deployment.
+    setup:
+      controlplane: |
+        fresh_ns ha-orders
+        sed -i 's#\(server: https://[^ ]*:\)[0-9]*#\16444#' /etc/kubernetes/controller-manager.conf
+        mv /etc/kubernetes/manifests/kube-controller-manager.yaml /root/ha-cm-hold.yaml
+        wait_for 90 bash -c '[ -z "$(crictl ps --name kube-controller-manager -q)" ]'
+        mv /root/ha-cm-hold.yaml /etc/kubernetes/manifests/kube-controller-manager.yaml
+        k -n ha-orders create deployment orders --image=nginx:1.27-alpine --replicas=2
+        k -n ha-orders annotate deployment orders ticket=t-9101
+    checks:
+      - node: controlplane
+        command: kubectl -n ha-orders get deploy orders -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both replicas of orders are ready
+      - node: controlplane
+        command: grep -c -e ':6444' /etc/kubernetes/controller-manager.conf
+        expect: '^0$'
+        label: the wrong port is gone from the controller-manager kubeconfig
+      - node: controlplane
+        command: kubectl -n ha-orders get deploy orders -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-9101$'
+        label: the original Deployment is still there
+    hints:
+      - Something must create the ReplicaSet. Which control plane component does that, and what does its log say?
+      - crictl ps shows the controller-manager container; crictl logs prints connection errors about the API server address.
+      - The component reads /etc/kubernetes/controller-manager.conf only at start, so after fixing the server URL the container must be restarted.
+    cause: The `server:` URL in `/etc/kubernetes/controller-manager.conf` (which points at this node's own API server) carries port 6444 instead of 6443. The controller-manager cannot reach the API server and never becomes leader, so no controller acts and the Deployment gets no ReplicaSet.
+    find: |
+      kubectl -n ha-orders get deploy,rs shows no ReplicaSet. kubectl -n kube-system get lease kube-controller-manager shows a stale holder. On the node, crictl ps --name kube-controller-manager and crictl logs ID print "connection refused" for port 6444. grep server /etc/kubernetes/controller-manager.conf shows the port. Correct it, then make the kubelet restart the static Pod, for example by moving the manifest out of /etc/kubernetes/manifests and back.
+    solution:
+      controlplane:
+        - |-
+          sed -i 's#\(server: https://[^ ]*:\)6444#\16443#' /etc/kubernetes/controller-manager.conf
+        - mv /etc/kubernetes/manifests/kube-controller-manager.yaml /root/ha-cm-fix.yaml
+        - for i in $(seq 1 45); do [ -z "$(crictl ps --name kube-controller-manager -q)" ] && break; sleep 2; done
+        - mv /root/ha-cm-fix.yaml /etc/kubernetes/manifests/kube-controller-manager.yaml
+        - k -n ha-orders rollout status deploy/orders --timeout=180s
+
+  - id: k-ha-worker-kubelet-endpoint
+    title: Worker dropped out of the cluster after the kubelet config tidy-up
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: worker
+    ticket: |
+      After a tidy-up of node configuration files, `cka-worker` is going NotReady and stays that way. Its Pods are still running locally, but the node no longer reports in. The control plane node is healthy and other clients reach the API server fine.
+      Bring `cka-worker` back to Ready. Do not delete or re-join the node and do not reinstall the kubelet.
+    setup:
+      worker: |
+        sed -i -E 's#(server: https://)[^:/]+:#\1cka-control-plan:#' /etc/kubernetes/kubelet.conf
+        grep -q 'cka-control-plan:' /etc/kubernetes/kubelet.conf
+        systemctl restart kubelet
+      controlplane: |
+        k label node cka-worker labpane/ticket=t-6630 --overwrite
+    checks:
+      - node: worker
+        command: grep -c 'cka-control-plan:' /etc/kubernetes/kubelet.conf
+        expect: '^0$'
+        label: the kubelet kubeconfig no longer names the unknown host
+      - node: worker
+        command: systemctl is-active kubelet
+        expect: '^active$'
+        label: kubelet is running
+      - node: controlplane
+        command: kubectl get node cka-worker -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'
+        expect: '^True$'
+        label: cka-worker is Ready
+      - node: controlplane
+        command: kubectl get node -l labpane/ticket=t-6630 -o name
+        expect: '^node/cka-worker$'
+        label: the original node object was kept
+    hints:
+      - The kubelet is running, so read its log with journalctl -u kubelet -n 30. Look at the address it fails to reach.
+      - The log says a host name cannot be resolved. Compare that name with the server line of /etc/kubernetes/kubelet.conf on the control plane node.
+      - Correct the server line in /etc/kubernetes/kubelet.conf on the worker and restart the kubelet.
+    cause: The `server:` line of the worker's `/etc/kubernetes/kubelet.conf` names a host that does not exist (`cka-control-plan`, one letter short). The kubelet cannot reach any API server, so it stops updating its Node status and the node turns NotReady.
+    find: |
+      kubectl get nodes shows NotReady. On the worker, journalctl -u kubelet shows "no such host" for the API server name. grep server /etc/kubernetes/kubelet.conf shows the misspelled name; the control plane's kubelet.conf has the right one. Fix the line, run systemctl restart kubelet and wait for the node to report Ready.
+    solution:
+      worker:
+        - sed -i 's#cka-control-plan:#cka-control-plane:#' /etc/kubernetes/kubelet.conf
+        - systemctl restart kubelet
+      controlplane:
+        - wait_for 150 bash -c '[ "$(kubectl get node cka-worker -o jsonpath={.status.conditions[?\(@.type==\"Ready\"\)].status})" = True ]'

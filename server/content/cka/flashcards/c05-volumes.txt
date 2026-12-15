@@ -1,0 +1,52 @@
+# Volumes, PVs and PVCs
+What happens to container files when the kubelet restarts the container? :: They are lost, the new container starts from the image; use a volume to keep them
+How long does an emptyDir live? :: As long as the Pod stays on the node; it survives container restarts, not Pod deletion
+Make an emptyDir tmpfs-backed with a 64Mi cap :: `emptyDir: {medium: Memory, sizeLimit: 64Mi}`
+Memory-backed emptyDir and memory limits? :: Its bytes count against the container memory limit, so overuse means OOMKilled
+What happens when an emptyDir exceeds sizeLimit? :: The kubelet evicts the Pod
+What is hostPath? :: A file or directory of the node's own filesystem mounted into the Pod; data stays on that node
+hostPath type that creates a missing directory :: `DirectoryOrCreate` (mode 0755, owner root)
+hostPath type that needs the directory to exist :: `Directory`; otherwise the Pod stays in ContainerCreating with a FailedMount event
+hostPath type with no checks :: The empty string, the default
+hostPath type values besides directories? :: `File`, `FileOrCreate`, `Socket`, `CharDevice`, `BlockDevice`
+Are configMap and secret volumes writable by the container? :: No, always read-only
+Secret volume files readable only by the owner :: `secret: {secretName: x, defaultMode: 0400}` (stored as 256)
+ConfigMap volume source field name vs Secret? :: `configMap.name` vs `secret.secretName`
+What does a volume mount do to existing files at the mountPath? :: Hides them; use another path or `subPath` on a file
+Merge a ConfigMap and a Secret into one directory :: A `projected` volume with `sources: [configMap, secret]`
+Which fields tie a mount to its volume? :: `volumeMounts[].name` must equal `volumes[].name`
+Is a PV namespaced? :: No, cluster-scoped; a PVC is namespaced
+What does a Pod reference to use a PV? :: A PVC, with `persistentVolumeClaim.claimName`, in the Pod's own namespace
+Name four key PV spec fields :: capacity.storage, accessModes, persistentVolumeReclaimPolicy, storageClassName (plus volumeMode, nodeAffinity, claimRef)
+Default reclaim policy of a hand-made PV :: Retain
+Default reclaim policy of a dynamically provisioned PV :: The StorageClass reclaimPolicy, Delete unless set otherwise
+Retain vs Delete :: Retain keeps the PV and data (PV goes Released); Delete removes the PV and its storage
+Is Recycle usable? :: No, deprecated and removed from practice; use Retain or Delete
+PV phases :: Available, Bound, Released, Failed
+PVC phases :: Pending, Bound, Lost
+What does Released mean? :: The claim is gone but the PV still holds the old claimRef, so it is not offered to new claims
+Reuse a Released PV :: `kubectl patch pv NAME --type=json -p='[{"op":"remove","path":"/spec/claimRef"}]'`
+Change a PV to Retain :: `kubectl patch pv NAME -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'`
+What does a PVC need to match to bind? :: Same storageClassName, all requested accessModes offered, capacity at least the request, same volumeMode, selector/volumeName satisfied
+PVC omits storageClassName with a default class set :: The default class is filled in, so a classless hand-made PV is not used
+Bind a claim to a classless PV :: Set `storageClassName: ""` on the PVC
+Claim asks 1Gi and binds a 5Gi PV, what does it show? :: 5Gi, the claim takes the whole PV
+Can two claims share one PV? :: No, binding is one-to-one; share by mounting one claim from several Pods
+Pre-bind a claim to a specific PV :: `spec.volumeName: pv-name` on the PVC, or `spec.claimRef` on the PV
+Which PVC fields can be changed later? :: Almost none: `resources.requests` may grow when the class allows expansion, and `volumeAttributesClassName` can change
+ReadWriteOnce (RWO) :: Read-write from one node; several Pods on that node may share it
+ReadOnlyMany (ROX) / ReadWriteMany (RWX) :: Read-only / read-write from many nodes
+ReadWriteOncePod (RWOP) :: Read-write by exactly one Pod in the whole cluster
+Do access modes enforce permissions? :: No, they describe attachment; the plugin and mount options decide what works
+Why must a local PV have nodeAffinity? :: The disk lives on one node; the scheduler must put the Pod there
+`volumeMode: Block` in a container :: Use `volumeDevices` with `devicePath` instead of `volumeMounts`
+Mount only one directory of a volume :: `volumeMounts[].subPath: dir`
+Make a mount read-only for one container :: `readOnly: true` on the volumeMount
+Delete a PVC used by a running Pod :: It shows Terminating until no Pod uses it (finalizer `kubernetes.io/pvc-protection`)
+PVC Pending, first command? :: `kubectl describe pvc NAME -n NS`, read the Events
+Pod Pending with unbound claim events :: Check `kubectl get pvc`, then class, modes, size and volumeMode against `kubectl get pv`
+PVC status Lost :: The bound PV no longer exists
+Pod says "Read-only file system" on a writable claim :: Look for `readOnly: true` on the mount or the claim source
+Deployment on hostPath loses data after a reschedule :: The Pod landed on another node with a different directory
+List PVs with claim and policy :: `kubectl get pv -o custom-columns=NAME:.metadata.name,CLAIM:.spec.claimRef.name,POLICY:.spec.persistentVolumeReclaimPolicy`
+Which docs page for PV and PVC YAML? :: Search kubernetes.io/docs for "Persistent Volumes"

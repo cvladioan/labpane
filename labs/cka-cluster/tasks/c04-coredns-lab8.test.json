@@ -1,0 +1,31 @@
+{
+ "id": "c04-coredns-lab8",
+ "source": "items/c04-coredns.yaml lab8",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n dns-rewrite exec probe -- nslookup old-api.example.internal",
+   "expect": "Address:\\s+10\\.96\\.120\\.31$",
+   "label": "the old name resolves to the api ClusterIP"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n dns-rewrite exec probe -- nslookup api.dns-rewrite.svc.cluster.local",
+   "expect": "Address:\\s+10\\.96\\.120\\.31$",
+   "label": "the Service name still resolves"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n kube-system get cm coredns -o jsonpath={.data.Corefile}",
+   "expect": "^\\s*rewrite\\s+",
+   "label": "the Corefile uses the rewrite plugin"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "kubectl apply -f - <<'EOF'\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: coredns\n  namespace: kube-system\ndata:\n  Corefile: |\n    .:53 {\n        errors\n        health {\n           lameduck 5s\n        }\n        ready\n        rewrite name old-api.example.internal api.dns-rewrite.svc.cluster.local\n        kubernetes cluster.local in-addr.arpa ip6.arpa {\n           pods insecure\n           fallthrough in-addr.arpa ip6.arpa\n           ttl 30\n        }\n        prometheus :9153\n        forward . /etc/resolv.conf {\n           max_concurrent 1000\n        }\n        cache 30\n        loop\n        reload\n        loadbalance\n    }\nEOF",
+   "kubectl -n kube-system rollout restart deploy coredns\nkubectl -n kube-system rollout status deploy coredns --timeout=120s",
+   "wait_for 90 kubectl -n dns-rewrite exec probe -- nslookup old-api.example.internal"
+  ]
+ }
+}

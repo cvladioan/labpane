@@ -1,0 +1,57 @@
+# Cluster architecture and the API flow
+Which component is the only one that talks to etcd? :: kube-apiserver
+Job of kube-scheduler :: Binds each Pod that has no node to a suitable node (filter, then score)
+Job of kube-controller-manager :: Runs the control loops (Deployment, ReplicaSet, Node, Job, EndpointSlice ...) that move observed state towards desired state
+Job of cloud-controller-manager :: Cloud-specific loops: node lifecycle, routes, LoadBalancer Services. Absent on kind and bare metal.
+Job of the kubelet :: Runs the Pods bound to its node through the runtime, runs probes, reports Pod and node status
+Job of kube-proxy :: Programs Service virtual IP rules (iptables, IPVS or nftables) from Services and EndpointSlices
+Is the kubelet a Pod in a kubeadm cluster? :: No, it is a systemd service on the host: `systemctl status kubelet`
+API server port in kubeadm :: 6443
+etcd client port and peer port :: 2379 and 2380
+Prefix of all objects in etcd :: `/registry`
+Order of the request path inside the API server :: Authentication, authorization, mutating admission, schema validation, validating admission, write to etcd
+kubeadm authorization modes :: `Node,RBAC`
+Level-triggered controller means :: It acts on the current difference between desired and observed state, not on single events
+How do controllers learn about changes? :: A watch: a long-lived HTTP stream from the API server, resumable by resourceVersion
+Which Pods does the scheduler look at? :: Pods whose `spec.nodeName` is empty
+Why can the scheduler not run active-active? :: Two active schedulers could place the same Pod twice, so a Lease (leader election) allows one
+Where are the leader-election Leases? :: `kubectl get lease -n kube-system`
+Where are node heartbeats? :: Leases in namespace `kube-node-lease`, one per node
+Static Pod manifest directory in kubeadm :: `/etc/kubernetes/manifests`
+Which field sets that directory? :: `staticPodPath` in `/var/lib/kubelet/config.yaml`
+Mirror Pod name of a static Pod :: Pod name plus node name, e.g. `kube-scheduler-cka-control-plane`
+Delete a static Pod for real :: Move its file out of the manifest directory, `kubectl delete` only removes the mirror
+Four control plane manifests :: etcd.yaml, kube-apiserver.yaml, kube-controller-manager.yaml, kube-scheduler.yaml
+Cluster CA and etcd CA locations :: `/etc/kubernetes/pki/ca.crt` and `/etc/kubernetes/pki/etcd/ca.crt`
+Cluster-admin kubeconfig on the control plane :: `/etc/kubernetes/admin.conf`
+Other kubeadm kubeconfigs :: kubelet.conf, scheduler.conf, controller-manager.conf (and super-admin.conf)
+etcd data directory in kubeadm :: `/var/lib/etcd`
+Where is the Service ClusterIP range set? :: `--service-cluster-ip-range` in `/etc/kubernetes/manifests/kube-apiserver.yaml`
+Kubelet extra flags file :: `/var/lib/kubelet/kubeadm-flags.env`, with the drop-in `/etc/systemd/system/kubelet.service.d/10-kubeadm.conf`
+Where is the cluster-wide kubeadm configuration? :: ConfigMap `kubeadm-config` in namespace `kube-system`
+Labels on control plane Pods :: `component=<name>` and `tier=control-plane`
+List Pods of kube-system with their nodes :: `kubectl get pods -n kube-system -o wide`
+List the scheduler Pod by label :: `kubectl get pods -n kube-system -l component=kube-scheduler`
+Sort events by time :: `kubectl get events -n shop --sort-by=.metadata.creationTimestamp`
+Pending, no events, Node `<none>` :: kube-scheduler is not running (or crash looping)
+Pending with FailedScheduling event :: The scheduler ran and found no fitting node: taints, resources, selectors, cordon
+Deployment exists but no ReplicaSet :: kube-controller-manager is down
+Names fail but Pod IPs work :: CoreDNS: check `kubectl -n kube-system get deploy coredns`
+Scale CoreDNS to 2 :: `kubectl scale deploy coredns --replicas=2 -n kube-system`
+Node shows Ready,SchedulingDisabled :: Cordoned: `spec.unschedulable` is true. Fix with `kubectl uncordon NODE`
+kubectl refuses connection on 6443 :: API server down: `crictl ps -a`, `crictl logs ID`, `journalctl -u kubelet`
+List containers when the API server is down :: `crictl ps -a`
+Where do CNI configs and binaries live? :: `/etc/cni/net.d` and `/opt/cni/bin`
+Which event From values appear in a Pod's life? :: `default-scheduler` for Scheduled, `kubelet` for Pulling, Pulled, Created and Started
+Owner chain of a Pod from a Deployment :: Pod, owned by ReplicaSet, owned by Deployment
+Generate YAML for a static Pod :: `kubectl run web --image=nginx:1.27-alpine --dry-run=client -o yaml`
+Restart the kubelet :: `systemctl restart kubelet`
+Why is LoadBalancer pending on kind? :: No cloud-controller-manager (and no cloud load balancer) exists to fulfil it
+Stopping the scheduler: what happens to running Pods? :: Nothing; only new Pods stay Pending
+Events of one Pod, sorted by time, no extra flags :: `kubectl events -n shop --for pod/web`
+Show only warning events :: `kubectl events -n shop --types=Warning`
+`kubectl get nodes` shows `Ready,SchedulingDisabled`: what happened? :: The node was cordoned (`spec.unschedulable: true`); fix with `kubectl uncordon NODE`
+`crictl ps -a` shows `kube-apiserver  Exited  ATTEMPT 6`: what does it mean? :: A crash loop: the kubelet restarted it six times; read `crictl logs ID`
+`kubectl get deploy -n kube-system` shows `coredns 0/0`: what do Pods see? :: Name lookups time out while Pod IPs still work
+Pod Pending with no events at all: which component is suspect? :: The scheduler (or the Pod was never created by the controller-manager)
+Event `FailedScheduling ... untolerated taint`: who wrote it? :: `default-scheduler`; it ran but found no node that fits

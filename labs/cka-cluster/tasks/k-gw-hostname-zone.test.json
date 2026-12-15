@@ -1,0 +1,42 @@
+{
+ "id": "k-gw-hostname-zone",
+ "source": "incidents/c04-gateway.yaml k-gw-hostname-zone",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n gw-inc5-team get httproute booking -o jsonpath='{.status.parents[*].conditions[?(@.type==\"Accepted\")].status}'",
+   "expect": "^True$",
+   "label": "route booking is Accepted by shared"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n gw-inc5-team get httproute booking -o jsonpath='{.status.parents[*].conditions[?(@.type==\"ResolvedRefs\")].status}'",
+   "expect": "^True$",
+   "label": "the backend resolves"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n gw-inc5-infra get gateway shared -o jsonpath={.metadata.annotations.ticket}",
+   "expect": "^t-5505$",
+   "label": "the original Gateway is still in place"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n gw-inc5-team get httproute booking -o jsonpath={.metadata.annotations.ticket}",
+   "expect": "^t-5506$",
+   "label": "the original route was edited, not recreated"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n gw-inc5-team exec client -- wget -qO- -T 3 --header \"Host: booking.apps.inc5.test\" http://traefik.traefik.svc/",
+   "expect": "^booking uri=/",
+   "label": "booking.apps.inc5.test answers"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "kubectl -n gw-inc5-team patch httproute booking --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/hostnames\",\"value\":[\"booking.apps.inc5.test\"]}]'",
+   "wait_for 60 kubectl -n gw-inc5-team exec client -- wget -qO- -T 3 --header 'Host: booking.apps.inc5.test' http://traefik.traefik.svc/"
+  ]
+ }
+}

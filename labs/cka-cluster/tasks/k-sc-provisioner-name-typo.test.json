@@ -1,0 +1,48 @@
+{
+ "id": "k-sc-provisioner-name-typo",
+ "source": "incidents/c05-storageclass.yaml k-sc-provisioner-name-typo",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl get sc sc-ledger-fast -o jsonpath={.provisioner}",
+   "expect": "^rancher\\.io/local-path$",
+   "label": "the class names the real provisioner"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n sc-ledger get pvc ledger-data -o jsonpath={.spec.storageClassName}",
+   "expect": "^sc-ledger-fast$",
+   "label": "the claim still uses sc-ledger-fast"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n sc-ledger get pvc ledger-data -o jsonpath={.status.phase}",
+   "expect": "^Bound$",
+   "label": "the claim is Bound"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n sc-ledger get deploy ledger -o jsonpath={.status.readyReplicas}",
+   "expect": "^1$",
+   "label": "the Deployment has a ready Pod"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n sc-ledger get deploy ledger -o jsonpath={.metadata.annotations.labpane/ticket}",
+   "expect": "^t-9120$",
+   "label": "the original Deployment is still there"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "kubectl -n sc-ledger scale deploy/ledger --replicas=0",
+   "kubectl -n sc-ledger wait --for=delete pod -l app=ledger --timeout=90s || true",
+   "kubectl -n sc-ledger delete pvc ledger-data",
+   "kubectl delete sc sc-ledger-fast",
+   "kubectl apply -f - <<'EOF2'\napiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata:\n  name: sc-ledger-fast\nprovisioner: rancher.io/local-path\nvolumeBindingMode: WaitForFirstConsumer\nEOF2\n",
+   "kubectl apply -n sc-ledger -f - <<'EOF2'\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: ledger-data\nspec:\n  storageClassName: sc-ledger-fast\n  accessModes: [ReadWriteOnce]\n  resources:\n    requests:\n      storage: 1Gi\nEOF2\n",
+   "kubectl -n sc-ledger scale deploy/ledger --replicas=1",
+   "kubectl -n sc-ledger rollout status deploy/ledger --timeout=180s"
+  ]
+ }
+}

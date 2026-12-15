@@ -1,3 +1,4 @@
+import { trackInfo } from '../tracks';
 import { useEffect, useState } from 'react';
 import { api, type ExamSummary, type GoalsData } from '../api';
 
@@ -44,7 +45,7 @@ export function StudyRecord({ onBack }: { onBack: () => void }) {
           Print or save as PDF
         </button>
       </div>
-      <h2>CCNA 200-301 v2.0 study record</h2>
+      <h2>{trackInfo().exam} study record</h2>
       <p className="muted">
         Labpane · as of {date(r.generatedAt)}
         {g && ` · ${g.streak}-day streak (best ${g.best})`}

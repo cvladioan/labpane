@@ -1,0 +1,521 @@
+module: c05-storageclass
+incidents:
+  - id: k-sc-class-name-typo
+    title: Inventory API has no running Pod
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The inventory service (Deployment `inventory`, namespace `sc-inv`) has had no running Pod since it was moved to a persistent volume this morning.
+      Its claim `inventory-data` was supposed to use the cluster's regular default class and provide 1Gi.
+      Get the Deployment running with that claim. The Deployment must not be deleted and the claim must keep its name.
+    setup:
+      controlplane: |
+        for s in $(kubectl get sc -o name); do [ "$s" = storageclass.storage.k8s.io/standard ] || kubectl annotate "$s" storageclass.kubernetes.io/is-default-class- >/dev/null || true; done
+        kubectl annotate sc standard storageclass.kubernetes.io/is-default-class=true --overwrite >/dev/null
+        fresh_ns sc-inv
+        kubectl apply -n sc-inv -f - <<'EOF2'
+        apiVersion: v1
+        kind: PersistentVolumeClaim
+        metadata:
+          name: inventory-data
+        spec:
+          storageClassName: standrad
+          accessModes: [ReadWriteOnce]
+          resources:
+            requests:
+              storage: 1Gi
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: inventory
+          annotations:
+            labpane/ticket: t-8841
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: inventory
+          template:
+            metadata:
+              labels:
+                app: inventory
+            spec:
+              containers:
+              - name: inventory
+                image: busybox:1.37
+                command: ["sleep", "3600"]
+                volumeMounts:
+                - name: data
+                  mountPath: /data
+              volumes:
+              - name: data
+                persistentVolumeClaim:
+                  claimName: inventory-data
+        EOF2
+    checks:
+      - node: controlplane
+        command: kubectl -n sc-inv get deploy inventory -o jsonpath={.status.readyReplicas}
+        expect: '^1$'
+        label: the Deployment has a ready Pod
+      - node: controlplane
+        command: kubectl -n sc-inv get pvc inventory-data -o jsonpath={.spec.storageClassName}
+        expect: '^standard$'
+        label: the claim uses standard
+      - node: controlplane
+        command: kubectl -n sc-inv get pvc inventory-data -o jsonpath={.status.phase}
+        expect: '^Bound$'
+        label: the claim is Bound
+      - node: controlplane
+        command: kubectl -n sc-inv get deploy inventory -o jsonpath={.metadata.annotations.labpane/ticket}
+        expect: '^t-8841$'
+        label: the original Deployment is still there
+    hints:
+      - Describe the claim and read its events.
+      - The claim names a StorageClass; compare that name with what `kubectl get sc` shows.
+      - The class of a claim cannot be edited. Free the claim by scaling the Deployment down, then recreate it.
+    cause: 'The claim was created with `storageClassName: standrad`, a typo for `standard`. No such class exists, so the claim and the Pod stay Pending, and the class name of a claim cannot be changed afterwards.'
+    find: |
+      kubectl -n sc-inv describe pvc inventory-data shows the event `storageclass.storage.k8s.io "standrad" not found`. kubectl get sc lists only `standard`.
+      Scale the Deployment to 0, delete the claim, recreate it with `storageClassName: standard` (or none) and scale back to 1.
+    solution:
+      controlplane:
+        - kubectl -n sc-inv scale deploy/inventory --replicas=0
+        - kubectl -n sc-inv wait --for=delete pod -l app=inventory --timeout=90s || true
+        - kubectl -n sc-inv delete pvc inventory-data
+        - |
+          kubectl apply -n sc-inv -f - <<'EOF2'
+          apiVersion: v1
+          kind: PersistentVolumeClaim
+          metadata:
+            name: inventory-data
+          spec:
+            storageClassName: standard
+            accessModes: [ReadWriteOnce]
+            resources:
+              requests:
+                storage: 1Gi
+          EOF2
+        - kubectl -n sc-inv scale deploy/inventory --replicas=1
+        - kubectl -n sc-inv rollout status deploy/inventory --timeout=180s
+
+  - id: k-sc-stray-default
+    title: New claims without a class hang in Pending
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Since yesterday, new PVCs that do not name a StorageClass hang in Pending, although the `standard` class is healthy. In namespace `sc-docs`, the Pod `reader` is stuck behind its claim `notes` (1Gi) for this reason.
+      Fix the cluster so that classless claims work again and get `reader` running with a claim named `notes`.
+      Another team still references the class `sc-archive` by name, so that class must not be deleted.
+    setup:
+      controlplane: |
+        for s in $(kubectl get sc -o name); do [ "$s" = storageclass.storage.k8s.io/standard ] || kubectl annotate "$s" storageclass.kubernetes.io/is-default-class- >/dev/null || true; done
+        kubectl annotate sc standard storageclass.kubernetes.io/is-default-class=true --overwrite >/dev/null
+        kubectl delete sc sc-archive --ignore-not-found
+        fresh_ns sc-docs
+        kubectl apply -f - <<'EOF2'
+        apiVersion: storage.k8s.io/v1
+        kind: StorageClass
+        metadata:
+          name: sc-archive
+          annotations:
+            storageclass.kubernetes.io/is-default-class: "true"
+        provisioner: kubernetes.io/no-provisioner
+        volumeBindingMode: WaitForFirstConsumer
+        EOF2
+        sleep 4
+        kubectl apply -n sc-docs -f - <<'EOF2'
+        apiVersion: v1
+        kind: PersistentVolumeClaim
+        metadata:
+          name: notes
+        spec:
+          accessModes: [ReadWriteOnce]
+          resources:
+            requests:
+              storage: 1Gi
+        ---
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: reader
+        spec:
+          containers:
+          - name: reader
+            image: busybox:1.37
+            command: ["sleep", "3600"]
+            volumeMounts:
+            - name: notes
+              mountPath: /notes
+          volumes:
+          - name: notes
+            persistentVolumeClaim:
+              claimName: notes
+        EOF2
+    checks:
+      - node: controlplane
+        command: kubectl get sc -o jsonpath='{.items[?(@.metadata.annotations.storageclass\.kubernetes\.io/is-default-class=="true")].metadata.name}'
+        expect: '^standard$'
+        label: standard is the only default class
+      - node: controlplane
+        command: kubectl get sc sc-archive -o name
+        expect: 'sc-archive'
+        label: sc-archive still exists
+      - node: controlplane
+        command: kubectl -n sc-docs get pvc notes -o jsonpath={.spec.storageClassName}
+        expect: '^standard$'
+        label: the claim notes uses standard
+      - node: controlplane
+        command: kubectl -n sc-docs get pod reader -o jsonpath={.status.phase}
+        expect: '^Running$'
+        label: reader is Running
+    hints:
+      - kubectl get sc and describe pvc notes tell you which class the claim received.
+      - A claim without a class gets the newest class flagged as default.
+      - Un-flag the extra default, then recreate the claim and the Pod, because a claim's class cannot be changed.
+    cause: A second class, `sc-archive`, carries the default annotation and is newer than `standard`, so classless claims are stamped with it. It uses `kubernetes.io/no-provisioner`, so nothing ever creates a volume for them.
+    find: |
+      kubectl get sc shows two classes marked (default). kubectl -n sc-docs get pvc notes shows STORAGECLASS sc-archive.
+      Remove the flag with kubectl annotate sc sc-archive storageclass.kubernetes.io/is-default-class-, then delete the Pod and claim and create them again so that they get standard.
+    solution:
+      controlplane:
+        - kubectl annotate sc sc-archive storageclass.kubernetes.io/is-default-class-
+        - kubectl -n sc-docs delete pod reader --wait=true
+        - kubectl -n sc-docs delete pvc notes
+        - sleep 4
+        - |
+          kubectl apply -n sc-docs -f - <<'EOF2'
+          apiVersion: v1
+          kind: PersistentVolumeClaim
+          metadata:
+            name: notes
+          spec:
+            accessModes: [ReadWriteOnce]
+            resources:
+              requests:
+                storage: 1Gi
+          ---
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: reader
+          spec:
+            containers:
+            - name: reader
+              image: busybox:1.37
+              command: ["sleep", "3600"]
+              volumeMounts:
+              - name: notes
+                mountPath: /notes
+            volumes:
+            - name: notes
+              persistentVolumeClaim:
+                claimName: notes
+          EOF2
+        - kubectl -n sc-docs wait --for=condition=Ready pod/reader --timeout=180s
+
+  - id: k-sc-provisioner-name-typo
+    title: Ledger volume never gets created
+    level: medium
+    minutes: 20
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The ledger service (Deployment `ledger`, namespace `sc-ledger`) has no running Pod. Its claim `ledger-data` uses the StorageClass `sc-ledger-fast`, which the platform team created last night, and has been waiting ever since.
+      The provisioner Pod of the cluster is up and other teams get volumes from it. Make `ledger` run on the claim `ledger-data` and the class `sc-ledger-fast` (same names). Do not delete the Deployment.
+    setup:
+      controlplane: |
+        for s in $(kubectl get sc -o name); do [ "$s" = storageclass.storage.k8s.io/standard ] || kubectl annotate "$s" storageclass.kubernetes.io/is-default-class- >/dev/null || true; done
+        kubectl annotate sc standard storageclass.kubernetes.io/is-default-class=true --overwrite >/dev/null
+        kubectl delete sc sc-ledger-fast --ignore-not-found
+        fresh_ns sc-ledger
+        kubectl apply -f - <<'EOF2'
+        apiVersion: storage.k8s.io/v1
+        kind: StorageClass
+        metadata:
+          name: sc-ledger-fast
+        provisioner: rancher.io/local-pat
+        volumeBindingMode: WaitForFirstConsumer
+        EOF2
+        kubectl apply -n sc-ledger -f - <<'EOF2'
+        apiVersion: v1
+        kind: PersistentVolumeClaim
+        metadata:
+          name: ledger-data
+        spec:
+          storageClassName: sc-ledger-fast
+          accessModes: [ReadWriteOnce]
+          resources:
+            requests:
+              storage: 1Gi
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: ledger
+          annotations:
+            labpane/ticket: t-9120
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: ledger
+          template:
+            metadata:
+              labels:
+                app: ledger
+            spec:
+              containers:
+              - name: ledger
+                image: busybox:1.37
+                command: ["sleep", "3600"]
+                volumeMounts:
+                - name: data
+                  mountPath: /ledger
+              volumes:
+              - name: data
+                persistentVolumeClaim:
+                  claimName: ledger-data
+        EOF2
+    checks:
+      - node: controlplane
+        command: kubectl get sc sc-ledger-fast -o jsonpath={.provisioner}
+        expect: '^rancher\.io/local-path$'
+        label: the class names the real provisioner
+      - node: controlplane
+        command: kubectl -n sc-ledger get pvc ledger-data -o jsonpath={.spec.storageClassName}
+        expect: '^sc-ledger-fast$'
+        label: the claim still uses sc-ledger-fast
+      - node: controlplane
+        command: kubectl -n sc-ledger get pvc ledger-data -o jsonpath={.status.phase}
+        expect: '^Bound$'
+        label: the claim is Bound
+      - node: controlplane
+        command: kubectl -n sc-ledger get deploy ledger -o jsonpath={.status.readyReplicas}
+        expect: '^1$'
+        label: the Deployment has a ready Pod
+      - node: controlplane
+        command: kubectl -n sc-ledger get deploy ledger -o jsonpath={.metadata.annotations.labpane/ticket}
+        expect: '^t-9120$'
+        label: the original Deployment is still there
+    hints:
+      - describe pvc ledger-data names the provisioner it waits for. Compare it with the provisioner that is really running.
+      - The provisioner field of a class cannot be edited.
+      - Delete the class and create it again, then recreate the claim, because the claim remembers the old name. Scale the Deployment down while you do it.
+    cause: The class `sc-ledger-fast` was created with the provisioner `rancher.io/local-pat`, a typo for `rancher.io/local-path`. No controller answers to that name, so nothing creates the volume. The claim was also marked with the wrong name by the controller, so it has to be recreated after the class is fixed.
+    find: |
+      kubectl -n sc-ledger describe pvc ledger-data shows `Waiting for a volume to be created either by the external provisioner 'rancher.io/local-pat'`. kubectl -n local-path-storage get pods shows the real provisioner running.
+      Scale the Deployment to 0, delete the claim and the class, create the class again with `rancher.io/local-path`, recreate the claim and scale back to 1.
+    solution:
+      controlplane:
+        - kubectl -n sc-ledger scale deploy/ledger --replicas=0
+        - kubectl -n sc-ledger wait --for=delete pod -l app=ledger --timeout=90s || true
+        - kubectl -n sc-ledger delete pvc ledger-data
+        - kubectl delete sc sc-ledger-fast
+        - |
+          kubectl apply -f - <<'EOF2'
+          apiVersion: storage.k8s.io/v1
+          kind: StorageClass
+          metadata:
+            name: sc-ledger-fast
+          provisioner: rancher.io/local-path
+          volumeBindingMode: WaitForFirstConsumer
+          EOF2
+        - |
+          kubectl apply -n sc-ledger -f - <<'EOF2'
+          apiVersion: v1
+          kind: PersistentVolumeClaim
+          metadata:
+            name: ledger-data
+          spec:
+            storageClassName: sc-ledger-fast
+            accessModes: [ReadWriteOnce]
+            resources:
+              requests:
+                storage: 1Gi
+          EOF2
+        - kubectl -n sc-ledger scale deploy/ledger --replicas=1
+        - kubectl -n sc-ledger rollout status deploy/ledger --timeout=180s
+
+  - id: k-sc-expand-wrong-class
+    title: Resize of the data lake claim is still refused
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The data team tried to grow their claim `lake` in namespace `sc-gp` and got "the storageclass that provisions the pvc must support resize". They say they already enabled expansion on "the gp class".
+      Do not resize anything yet and do not delete or recreate the claim, the Pod `lake-user` or any StorageClass. Change what is needed so that a resize of `lake` would be accepted by the API server.
+    setup:
+      controlplane: |
+        for s in $(kubectl get sc -o name); do [ "$s" = storageclass.storage.k8s.io/standard ] || kubectl annotate "$s" storageclass.kubernetes.io/is-default-class- >/dev/null || true; done
+        kubectl annotate sc standard storageclass.kubernetes.io/is-default-class=true --overwrite >/dev/null
+        kubectl delete sc sc-gp-std sc-gp-grow --ignore-not-found
+        fresh_ns sc-gp
+        kubectl apply -f - <<'EOF2'
+        apiVersion: storage.k8s.io/v1
+        kind: StorageClass
+        metadata:
+          name: sc-gp-std
+        provisioner: rancher.io/local-path
+        volumeBindingMode: WaitForFirstConsumer
+        ---
+        apiVersion: storage.k8s.io/v1
+        kind: StorageClass
+        metadata:
+          name: sc-gp-grow
+        provisioner: rancher.io/local-path
+        volumeBindingMode: WaitForFirstConsumer
+        allowVolumeExpansion: true
+        EOF2
+        kubectl apply -n sc-gp -f - <<'EOF2'
+        apiVersion: v1
+        kind: PersistentVolumeClaim
+        metadata:
+          name: lake
+          annotations:
+            labpane/ticket: t-7310
+        spec:
+          storageClassName: sc-gp-std
+          accessModes: [ReadWriteOnce]
+          resources:
+            requests:
+              storage: 1Gi
+        ---
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: lake-user
+        spec:
+          containers:
+          - name: lake
+            image: busybox:1.37
+            command: ["sleep", "3600"]
+            volumeMounts:
+            - name: lake
+              mountPath: /lake
+          volumes:
+          - name: lake
+            persistentVolumeClaim:
+              claimName: lake
+        EOF2
+        kubectl -n sc-gp wait --for=condition=Ready pod/lake-user --timeout=120s
+    checks:
+      - node: controlplane
+        command: kubectl get sc sc-gp-std -o jsonpath={.allowVolumeExpansion}
+        expect: '^true$'
+        label: the class used by the claim allows expansion
+      - node: controlplane
+        command: kubectl -n sc-gp get pvc lake -o jsonpath={.metadata.annotations.labpane/ticket}
+        expect: '^t-7310$'
+        label: the original claim is still there
+      - node: controlplane
+        command: kubectl -n sc-gp get pvc lake -o jsonpath={.spec.resources.requests.storage}
+        expect: '^1Gi$'
+        label: the claim was not resized
+      - node: controlplane
+        command: kubectl -n sc-gp get pod lake-user -o jsonpath={.status.phase}
+        expect: '^Running$'
+        label: the Pod is still running
+    hints:
+      - Which class does the claim really use? kubectl get pvc lake -n sc-gp shows it.
+      - There are two similar classes. Compare their ALLOWVOLUMEEXPANSION columns.
+      - Patch allowVolumeExpansion on the class named by the claim; the field can be changed in place.
+    cause: Expansion was enabled on `sc-gp-grow`, but the claim `lake` was created from `sc-gp-std`, which still has allowVolumeExpansion unset. The API server checks the class of the claim, not a similarly named one.
+    find: |
+      kubectl -n sc-gp get pvc lake shows STORAGECLASS sc-gp-std. kubectl get sc shows ALLOWVOLUMEEXPANSION false for it and true for sc-gp-grow.
+      Fix it with kubectl patch sc sc-gp-std -p '{"allowVolumeExpansion":true}'. The class of a claim cannot be changed, so patching the right class is the only in-place fix.
+    solution:
+      controlplane:
+        - kubectl patch sc sc-gp-std -p '{"allowVolumeExpansion":true}'
+
+  - id: k-sc-nodename-wffc
+    title: Queue worker Pod never starts and its claim stays Pending
+    level: hard
+    minutes: 25
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The queue worker (Deployment `queue`, namespace `sc-queue`) has been unavailable since a colleague "pinned it to the worker to be safe". Its Pod never becomes ready and the claim `queue-data` shows Pending, although the StorageClass `standard` works for everyone else.
+      Make `queue` run with its claim bound. The Deployment and the claim must stay (do not delete or recreate them).
+    setup:
+      controlplane: |
+        for s in $(kubectl get sc -o name); do [ "$s" = storageclass.storage.k8s.io/standard ] || kubectl annotate "$s" storageclass.kubernetes.io/is-default-class- >/dev/null || true; done
+        kubectl annotate sc standard storageclass.kubernetes.io/is-default-class=true --overwrite >/dev/null
+        fresh_ns sc-queue
+        kubectl apply -n sc-queue -f - <<'EOF2'
+        apiVersion: v1
+        kind: PersistentVolumeClaim
+        metadata:
+          name: queue-data
+          annotations:
+            labpane/ticket: t-5502
+        spec:
+          storageClassName: standard
+          accessModes: [ReadWriteOnce]
+          resources:
+            requests:
+              storage: 1Gi
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: queue
+          annotations:
+            labpane/ticket: t-5503
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: queue
+          template:
+            metadata:
+              labels:
+                app: queue
+            spec:
+              nodeName: cka-worker
+              containers:
+              - name: queue
+                image: busybox:1.37
+                command: ["sleep", "3600"]
+                volumeMounts:
+                - name: data
+                  mountPath: /queue
+              volumes:
+              - name: data
+                persistentVolumeClaim:
+                  claimName: queue-data
+        EOF2
+    checks:
+      - node: controlplane
+        command: kubectl -n sc-queue get pvc queue-data -o jsonpath={.status.phase}
+        expect: '^Bound$'
+        label: the claim is Bound
+      - node: controlplane
+        command: kubectl -n sc-queue get deploy queue -o jsonpath={.status.readyReplicas}
+        expect: '^1$'
+        label: the Deployment has a ready Pod
+      - node: controlplane
+        command: kubectl -n sc-queue get deploy queue -o jsonpath={.metadata.annotations.labpane/ticket}
+        expect: '^t-5503$'
+        label: the original Deployment is still there
+      - node: controlplane
+        command: kubectl -n sc-queue get pvc queue-data -o jsonpath={.metadata.annotations.labpane/ticket}
+        expect: '^t-5502$'
+        label: the original claim is still there
+    hints:
+      - describe pvc queue-data says it waits for a first consumer. Why does the Pod not count as one?
+      - Look at the Pod template of the Deployment for a field that places the Pod without the scheduler.
+      - Remove nodeName from the template (a JSON patch with op remove works) and let the Deployment roll out.
+    cause: 'The Pod template sets `nodeName: cka-worker`, which bypasses the scheduler. The class `standard` uses WaitForFirstConsumer, which waits for the scheduler to choose a node and record it on the claim, so the volume is never provisioned and the Pod cannot start.'
+    find: |
+      kubectl -n sc-queue describe pvc queue-data shows `waiting for first consumer to be created before binding`; kubectl -n sc-queue get pod -o wide shows the Pod placed on the worker without ever being scheduled (no Scheduled event from default-scheduler).
+      kubectl -n sc-queue get deploy queue -o yaml shows `nodeName` in the template. Remove it with a JSON patch and wait for the rollout.
+    solution:
+      controlplane:
+        - kubectl -n sc-queue patch deploy queue --type=json -p '[{"op":"remove","path":"/spec/template/spec/nodeName"}]'
+        - kubectl -n sc-queue rollout status deploy/queue --timeout=240s

@@ -1,5 +1,5 @@
 import Fastify from 'fastify';
-import { IncidentError, checkIncident, giveUp, incidentSummary, listIncidents, nextHint, startIncident } from './practice/incidents.js';
+import { IncidentError, checkIncident, giveUp, incidentSummary, listIncidents, nextHint, startIncident, startClusterIncident, isClusterIncident } from './practice/incidents.js';
 import { devFiles, devHttp, devSave, devSsh, incidentDefs, simDefs, simWalk, wlcApply, wlcView } from './sim/labs.js';
 import websocket from '@fastify/websocket';
 import fastifyStatic from '@fastify/static';
@@ -20,7 +20,7 @@ import { startExam, getExam, saveAnswers, submitExam, listExams, readiness } fro
 import { ProveError, hasProveit, proveStatus, proveBadges, startRun, getRun, saveRun, submitRun, selfGradeRun, startTeachback, cancelTeachback, type ProveAnswers } from './practice/proveit.js';
 import { studyQueue, gradeCard, previewIntervals, stats as flashStats, type FlashGrade } from './practice/flashcards.js';
 import { moduleStats, allItems } from './practice/engine.js';
-import { PracticeError, gradePractice, practiceNext, practiceAnswer, checkLabItem, refreshStats, showPracticeTopology, topologyFor, moduleLabTasks, pickItem, chooseLevel } from './practice/service.js';
+import { PracticeError, gradePractice, practiceNext, practiceAnswer, checkLabItem, prepareLabTask, refreshStats, showPracticeTopology, topologyFor, moduleLabTasks, pickItem, chooseLevel } from './practice/service.js';
 import { labsAvailable, listLabs, getLab, deployLab, destroyLab, openShell } from './labs.js';
 import { drillsFor, drillById, drillMode, drillView, checkDrill, recordDrill, DEFAULT_TARGET, type Mode } from './practice/buildit.js';
 
@@ -194,7 +194,7 @@ const broadcast = (sessionId: string) => (ev: ServerEvent) => {
 
 import { EFFORTS, MODELS, saveStudyProfile, saveTutorSettings, studyProfile, tutorSettings, type StudyProfile, type TutorSettings } from './settings.js';
 
-const TRACKS = ['ccna'];
+const TRACKS = ['ccna', 'cka'];
 
 app.get('/api/health', async () => ({ ok: true }));
 
@@ -211,7 +211,7 @@ app.put<{ Body: Partial<TutorSettings> }>('/api/settings/tutor', async (req, rep
   }
 });
 
-app.get('/api/profile', async () => studyProfile());
+app.get<{ Querystring: { track?: string } }>('/api/profile', async (req) => studyProfile(req.query.track ?? 'ccna'));
 app.get<{ Querystring: { track?: string } }>('/api/record', async (req) => studyRecord(req.query.track ?? 'ccna'));
 app.get<{ Querystring: { track?: string } }>('/api/goals', async (req) => goals(req.query.track ?? 'ccna'));
 app.put<{ Body: any }>('/api/goals/settings', async (req, reply) => {
@@ -227,9 +227,9 @@ app.get('/api/goals/calendar.ics', async (req, reply) => {
   reply.header('content-type', 'text/calendar; charset=utf-8').header('content-disposition', 'attachment; filename="labpane-study.ics"');
   return studyCalendar(base);
 });
-app.put<{ Body: Partial<StudyProfile> }>('/api/profile', async (req, reply) => {
+app.put<{ Body: Partial<StudyProfile>; Querystring: { track?: string } }>('/api/profile', async (req, reply) => {
   try {
-    return saveStudyProfile({ examDate: req.body?.examDate, experience: req.body?.experience });
+    return saveStudyProfile({ examDate: req.body?.examDate, experience: req.body?.experience }, req.query.track ?? 'ccna');
   } catch (e: any) {
     return reply.code(400).send({ error: e.message });
   }
@@ -449,6 +449,7 @@ app.post<{ Params: { id: string } }>('/api/sessions/:id/practice/pick', practice
 }));
 app.post<{ Params: { id: string } }>('/api/sessions/:id/practice/show-topology', practiceRoute((id) => showPracticeTopology(id)));
 app.post<{ Params: { id: string } }>('/api/sessions/:id/practice/check-lab', practiceRoute((id, body) => checkLabItem(id, body.itemId)));
+app.post<{ Params: { id: string } }>('/api/sessions/:id/practice/setup-task', practiceRoute((id, body) => prepareLabTask(id, body.itemId)));
 app.post<{ Params: { id: string } }>('/api/sessions/:id/practice/refresh', practiceRoute((id) => {
   const pane = refreshStats(id);
   store.savePane(id, pane);
@@ -532,6 +533,12 @@ app.post<{ Params: { id: string; action: string }; Body: { incident?: string } }
   try {
     if (action === 'start') {
       if (typeof req.body?.incident !== 'string') return reply.code(400).send({ error: 'incident is required' });
+      if (isClusterIncident(req.body.incident)) {
+        const inc = await startClusterIncident(req.body.incident);
+        const info = await getLab(inc.lab);
+        pane.incident = inc;
+        pane.lab = { id: inc.lab, title: info?.meta.title ?? inc.lab, node: incidentStart(inc.id) ?? 'controlplane', deployedAt: Date.now() };
+      } else {
       const inc = startIncident(req.body.incident);
       const info = await getLab(inc.lab);
       const d = simDefs().get(inc.lab)!;
@@ -539,6 +546,7 @@ app.post<{ Params: { id: string; action: string }; Body: { incident?: string } }
       pane.incident = inc;
       pane.lab = { id: inc.lab, title: info?.meta.title ?? d.title, node: start, deployedAt: Date.now() };
       if (d.topology) pane.topology = d.topology;
+      }
       pane.trace = undefined;
       pane.activeTab = 'lab';
     } else {
@@ -724,7 +732,7 @@ app.get('/api/labs', async () => {
   }
 });
 
-app.post<{ Params: { id: string }; Body: { lab: string; reset?: boolean } }>('/api/sessions/:id/lab/deploy', async (req, reply) => {
+app.post<{ Params: { id: string }; Body: { lab: string; reset?: boolean; rebuild?: boolean } }>('/api/sessions/:id/lab/deploy', async (req, reply) => {
   const { id } = req.params;
   if (!store.getSession(id)) return reply.code(404).send({ error: 'Not found' });
   const info = await getLab(req.body.lab).catch(() => undefined);
@@ -733,8 +741,8 @@ app.post<{ Params: { id: string }; Body: { lab: string; reset?: boolean } }>('/a
   const states = Object.values(info.nodes);
   const isUp = states.length > 0 && states.every((s) => s === 'running');
   let res: { ok: boolean; nodes?: Record<string, string>; error?: string; output?: string } = { ok: true, nodes: info.nodes };
-  if (!isUp || req.body.reset) {
-    res = await deployLab(info.id);
+  if (!isUp || req.body.reset || req.body.rebuild) {
+    res = await deployLab(info.id, !!req.body.rebuild || (!!req.body.reset && info.meta.engine === 'kind'));
     if (!res.ok) return reply.code(500).send({ error: res.error ?? 'Deploy failed', output: res.output });
   }
   const pane = store.getPane(id);

@@ -1,0 +1,138 @@
+module: c01-architecture
+incidents:
+  - id: k-arch-scheduler-bad-flag
+    title: Nothing new gets scheduled after the maintenance window
+    level: medium
+    minutes: 20
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Since last night's maintenance, every new Pod in the cluster stays Pending. The Deployment `ledger` in namespace `arch-ledger` (2 replicas) was applied an hour ago and none of its Pods has a node. Running workloads are fine.
+      `kubectl describe pod` shows no events at all. Get both replicas of `ledger` running. Do not recreate the Deployment.
+    setup:
+      controlplane: |
+        fresh_ns arch-ledger
+        cp /etc/kubernetes/manifests/kube-scheduler.yaml /root/arch-scheduler.yaml.orig
+        sed -i 's#--kubeconfig=/etc/kubernetes/scheduler.conf#--kubeconfig=/etc/kubernetes/scheduler.conff#' /etc/kubernetes/manifests/kube-scheduler.yaml
+        wait_for 90 bash -c '[ -z "$(crictl ps --name kube-scheduler -q)" ]'
+        k -n arch-ledger create deployment ledger --image=nginx:1.27-alpine --replicas=2
+        k -n arch-ledger annotate deployment ledger ticket=t-7312
+    checks:
+      - node: controlplane
+        command: kubectl -n arch-ledger get deploy ledger -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both replicas of ledger are ready
+      - node: controlplane
+        command: grep -c -e 'scheduler.conff' /etc/kubernetes/manifests/kube-scheduler.yaml
+        expect: '^0$'
+        label: the wrong kubeconfig path is gone from the scheduler manifest
+      - node: controlplane
+        command: kubectl -n arch-ledger get deploy ledger -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-7312$'
+        label: the original Deployment is still there
+    hints:
+      - The Pods have no node and no events, so nobody tried to schedule them. Look at the scheduler in kube-system.
+      - The scheduler runs as a static Pod. If kubectl shows it crash looping or missing, use crictl ps -a and crictl logs on the control plane node.
+      - The log names a file that cannot be loaded. Compare the --kubeconfig flag in /etc/kubernetes/manifests/kube-scheduler.yaml with the files in /etc/kubernetes.
+    cause: The --kubeconfig flag in the kube-scheduler static Pod manifest points at a file that does not exist (scheduler.conff). The scheduler cannot authenticate to the API server and exits, so unscheduled Pods get no events.
+    find: |
+      kubectl -n arch-ledger describe pod shows Node none and no events. kubectl -n kube-system get pods -l component=kube-scheduler shows CrashLoopBackOff or no Pod. On the node, crictl ps -a --name kube-scheduler and crictl logs ID print a "no such file" error for /etc/kubernetes/scheduler.conff. ls /etc/kubernetes/*.conf shows the real name. Correct the flag in the manifest; the kubelet recreates the container and the Pods are placed.
+    solution:
+      controlplane:
+        - sed -i 's#scheduler.conff#scheduler.conf#' /etc/kubernetes/manifests/kube-scheduler.yaml
+        - k -n arch-ledger rollout status deploy/ledger --timeout=180s
+
+  - id: k-arch-worker-kubelet-down
+    title: The worker dropped out of the cluster after a reboot
+    level: medium
+    minutes: 20
+    lab: cka-cluster
+    start: worker
+    ticket: |
+      After a planned reboot, monitoring says the node `cka-worker` stops reporting and the Pods of the Deployment `edge-cache` in namespace `arch-edge` (2 replicas, pinned to that node) never become ready. The container runtime on the node is fine. You are logged in on the worker.
+      Bring the node back to Ready and get both replicas of `edge-cache` running. Do not recreate the Deployment.
+    setup:
+      worker: |
+        cp /var/lib/kubelet/config.yaml /root/kubelet-config.yaml.orig
+        sed -i 's#^\( *clientCAFile:\).*#\1 /etc/kubernetes/pki/ca-bundle.crt#' /var/lib/kubelet/config.yaml
+        systemctl restart kubelet || true
+      controlplane: |
+        fresh_ns arch-edge
+        k -n arch-edge create deployment edge-cache --image=nginx:1.27-alpine --replicas=2
+        k -n arch-edge patch deployment edge-cache -p '{"spec":{"template":{"spec":{"nodeSelector":{"kubernetes.io/hostname":"cka-worker"}}}}}'
+        k -n arch-edge annotate deployment edge-cache ticket=t-7655
+    checks:
+      - node: controlplane
+        command: kubectl get node cka-worker -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'
+        expect: '^True$'
+        label: cka-worker is Ready
+      - node: controlplane
+        command: kubectl -n arch-edge get deploy edge-cache -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both replicas of edge-cache are ready
+      - node: controlplane
+        command: kubectl -n arch-edge get deploy edge-cache -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-7655$'
+        label: the original Deployment is still there
+      - node: worker
+        command: systemctl is-active kubelet
+        expect: '^active$'
+        label: the kubelet service is running
+    hints:
+      - A node that stops reporting usually means its kubelet is down. Check the service on the worker.
+      - systemctl status kubelet shows it restarting. journalctl -u kubelet -n 30 --no-pager gives the reason on its last lines.
+      - The log names a file the kubelet cannot open. Compare the path of authentication.x509.clientCAFile in /var/lib/kubelet/config.yaml with the files under /etc/kubernetes/pki, fix it and restart the kubelet.
+    cause: The clientCAFile path in the kubelet configuration points at a file that does not exist. The kubelet exits at start and keeps restarting, so the node stops sending heartbeats and its Pods never start.
+    find: |
+      kubectl get nodes shows cka-worker NotReady (after about 40 seconds). On the worker, systemctl status kubelet shows activating or auto-restart, and journalctl -u kubelet -n 30 prints "unable to load client CA file" with the path. ls /etc/kubernetes/pki shows ca.crt. Fix the path in /var/lib/kubelet/config.yaml and run systemctl restart kubelet; the node turns Ready and the Pods start.
+    solution:
+      worker:
+        - cp /root/kubelet-config.yaml.orig /var/lib/kubelet/config.yaml
+        - systemctl restart kubelet
+      controlplane:
+        - k wait --for=condition=Ready node/cka-worker --timeout=150s
+        - k -n arch-edge rollout status deploy/edge-cache --timeout=150s
+
+  - id: k-arch-apiserver-etcd-port
+    title: Every kubectl command times out
+    level: hard
+    minutes: 30
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      A change to the control plane was rolled out an hour ago. Since then every `kubectl` command on this node fails or times out with a server error, although the machine itself is healthy and the workloads keep serving traffic.
+      Restore the API. The Deployment `billing-api` in namespace `arch-api` must still exist afterwards, with its 2 replicas ready.
+    setup:
+      controlplane: |
+        fresh_ns arch-api
+        k -n arch-api create deployment billing-api --image=nginx:1.27-alpine --replicas=2
+        wait_rollout arch-api deploy/billing-api
+        k -n arch-api annotate deployment billing-api ticket=t-7710
+        cp /etc/kubernetes/manifests/kube-apiserver.yaml /root/arch-apiserver.yaml.orig
+        sed -i 's#--etcd-servers=https://127.0.0.1:2379#--etcd-servers=https://127.0.0.1:2397#' /etc/kubernetes/manifests/kube-apiserver.yaml
+        wait_for 90 bash -c '! kubectl --request-timeout=5s get --raw=/readyz >/dev/null 2>&1'
+    checks:
+      - node: controlplane
+        command: kubectl get nodes -o jsonpath={.items[*].metadata.name}
+        expect: 'cka-control-plane'
+        label: the API server answers requests again
+      - node: controlplane
+        command: kubectl -n arch-api get deploy billing-api -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-7710$'
+        label: the original Deployment is still there
+      - node: controlplane
+        command: kubectl -n arch-api get deploy billing-api -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both replicas of billing-api are ready
+    hints:
+      - kubectl cannot help while the API server is down. Go to the node and use crictl ps -a to see the kube-apiserver container.
+      - crictl logs on the API server container (or the newest exited one) names a storage or etcd connection error with an address.
+      - Compare the --etcd-servers flag in /etc/kubernetes/manifests/kube-apiserver.yaml with the port etcd listens on for clients (see its manifest, --listen-client-urls).
+    cause: The --etcd-servers flag of the kube-apiserver static Pod manifest names port 2397 but etcd listens for clients on 2379. The API server cannot reach its storage, so it never becomes ready.
+    find: |
+      kubectl fails, so use crictl ps -a --name kube-apiserver and crictl logs ID. The log shows failed connections to 127.0.0.1:2397. grep listen-client-urls /etc/kubernetes/manifests/etcd.yaml shows port 2379. Correct the flag in kube-apiserver.yaml; the kubelet recreates the container within a minute and kubectl works again.
+    solution:
+      controlplane:
+        - sed -i 's#127.0.0.1:2397#127.0.0.1:2379#' /etc/kubernetes/manifests/kube-apiserver.yaml
+        - timeout 180 bash -c 'until kubectl --request-timeout=5s get --raw=/readyz >/dev/null 2>&1; do sleep 3; done'
+        - k -n arch-api rollout status deploy/billing-api --timeout=120s

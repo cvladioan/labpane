@@ -1,0 +1,39 @@
+{
+ "id": "c03-extensions-lab9",
+ "source": "items/c03-extensions.yaml lab9",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n c03-lab9 get pod reader -o jsonpath={.status.phase}",
+   "expect": "^Running$",
+   "label": "Pod reader is Running"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n c03-lab9 get pvc data -o jsonpath={.status.phase}",
+   "expect": "^Bound$",
+   "label": "PVC data is Bound"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n c03-lab9 get pvc data -o jsonpath={.spec.storageClassName}",
+   "expect": "^c03-lab9-sc$",
+   "absent": true,
+   "label": "the PVC no longer uses the broken class"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n c03-lab9 get pod reader -o jsonpath={.spec.containers[0].volumeMounts[*].mountPath}",
+   "expect": "^/data$",
+   "label": "the volume is still mounted at /data"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n c03-lab9 delete pod reader --wait=true",
+   "k -n c03-lab9 delete pvc data --wait=true",
+   "k apply -f - <<'YAML'\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: data\n  namespace: c03-lab9\nspec:\n  accessModes: [ReadWriteOnce]\n  storageClassName: standard\n  resources:\n    requests:\n      storage: 1Gi\n---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: reader\n  namespace: c03-lab9\nspec:\n  containers:\n  - name: reader\n    image: busybox:1.37\n    command: [\"sleep\", \"3600\"]\n    volumeMounts:\n    - name: data\n      mountPath: /data\n  volumes:\n  - name: data\n    persistentVolumeClaim:\n      claimName: data\nYAML\n",
+   "wait_pod c03-lab9 reader"
+  ]
+ }
+}

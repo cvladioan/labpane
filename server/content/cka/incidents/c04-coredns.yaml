@@ -1,0 +1,688 @@
+module: c04-coredns
+incidents:
+- id: k-dns-zone-typo
+  title: Portal cannot find any Service by name
+  level: easy
+  minutes: 10
+  lab: cka-cluster
+  start: controlplane
+  ticket: |-
+    Since yesterday's DNS "tidy-up", the `portal` Pod in namespace `dns-inc-domain` gets "bad address" for `http://web.dns-inc-domain.svc.cluster.local`. The `web` Pods are Running and the Service exists.
+    Make Service names resolve again for the whole cluster. Do not recreate the `portal` Pod.
+  setup:
+    controlplane: |-
+      fresh_ns dns-inc-domain
+      k -n dns-inc-domain create deployment web --image=nginx:1.27-alpine
+      k apply -f - <<'EOF'
+      apiVersion: v1
+      kind: Service
+      metadata:
+        name: web
+        namespace: dns-inc-domain
+      spec:
+        clusterIP: 10.96.121.10
+        selector:
+          app: web
+        ports:
+        - port: 80
+      EOF
+      k -n dns-inc-domain run portal --image=busybox:1.37 -- sleep 3600
+      k -n dns-inc-domain annotate pod portal ticket=t-8101
+      wait_rollout dns-inc-domain deploy/web
+      wait_pod dns-inc-domain portal
+      kubectl apply -f - <<'EOF'
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: coredns
+        namespace: kube-system
+      data:
+        Corefile: |
+          .:53 {
+              errors
+              health {
+                 lameduck 5s
+              }
+              ready
+              kubernetes cluster.locl in-addr.arpa ip6.arpa {
+                 pods insecure
+                 fallthrough in-addr.arpa ip6.arpa
+                 ttl 30
+              }
+              prometheus :9153
+              forward . /etc/resolv.conf {
+                 max_concurrent 1000
+              }
+              cache 30
+              loop
+              reload
+              loadbalance
+          }
+      EOF
+      kubectl -n kube-system rollout restart deploy coredns
+      kubectl -n kube-system rollout status deploy coredns --timeout=120s
+  checks:
+  - node: controlplane
+    command: kubectl -n dns-inc-domain exec portal -- nslookup web.dns-inc-domain.svc.cluster.local
+    expect: Address:\s+10\.96\.121\.10$
+    label: the Service name resolves from portal
+  - node: controlplane
+    command: kubectl -n kube-system get cm coredns -o jsonpath={.data.Corefile}
+    expect: ^\s*kubernetes cluster\.local\b
+    label: the kubernetes plugin serves cluster.local
+  - node: controlplane
+    command: kubectl -n dns-inc-domain get pod portal -o jsonpath={.metadata.annotations.ticket}
+    expect: ^t-8101$
+    label: the original portal Pod is still there
+  hints:
+  - Is it the client Pod or the server? Query the kube-dns IP from portal and compare a Service name with an external name.
+  - Only cluster names fail, so look at the plugin that answers them in the Corefile.
+  - The zone after the kubernetes keyword must equal the cluster domain exactly.
+  cause: The Corefile's kubernetes plugin was changed to zone `cluster.locl`, so it no longer claimed `svc.cluster.local`. Those queries fell through to the upstream resolver, which answers NXDOMAIN.
+  find: kubectl exec portal -- cat /etc/resolv.conf shows the normal cluster nameserver and search list. nslookup of the full Service name returns NXDOMAIN while an external name works. kubectl -n kube-system get cm coredns -o yaml shows `kubernetes cluster.locl`. Correct it to cluster.local, then kubectl -n kube-system rollout restart deploy coredns and wait.
+  solution:
+    controlplane:
+    - |-
+      kubectl apply -f - <<'EOF'
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: coredns
+        namespace: kube-system
+      data:
+        Corefile: |
+          .:53 {
+              errors
+              health {
+                 lameduck 5s
+              }
+              ready
+              kubernetes cluster.local in-addr.arpa ip6.arpa {
+                 pods insecure
+                 fallthrough in-addr.arpa ip6.arpa
+                 ttl 30
+              }
+              prometheus :9153
+              forward . /etc/resolv.conf {
+                 max_concurrent 1000
+              }
+              cache 30
+              loop
+              reload
+              loadbalance
+          }
+      EOF
+    - |-
+      kubectl -n kube-system rollout restart deploy coredns
+      kubectl -n kube-system rollout status deploy coredns --timeout=120s
+    - wait_for 90 kubectl -n dns-inc-domain exec portal -- nslookup web.dns-inc-domain.svc.cluster.local
+- id: k-dns-stub-stale-ip
+  title: Partner names under corp.example time out after the DNS migration
+  level: medium
+  minutes: 15
+  lab: cka-cluster
+  start: controlplane
+  ticket: |-
+    After the company resolver was redeployed as Service `corp-dns` in namespace `dns-inc-stub`, every lookup of a name under `corp.example` from Pod `probe` hangs and fails, although the resolver Pods are healthy. Cluster names are fine.
+    Make `db.corp.example` resolve again (it must answer `10.20.30.40`) while keeping the stub zone in place. Do not touch the corp-dns Deployment.
+  setup:
+    controlplane: |-
+      fresh_ns dns-inc-stub
+      IMG=$(k -n kube-system get deploy coredns -o jsonpath='{.spec.template.spec.containers[0].image}')
+      k apply -f - <<EOF
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: corp-dns-conf
+        namespace: dns-inc-stub
+      data:
+        Corefile: |
+          corp.example:1053 {
+              errors
+              hosts {
+                  10.20.30.40 db.corp.example
+                  fallthrough
+              }
+          }
+      ---
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: corp-dns
+        namespace: dns-inc-stub
+      spec:
+        replicas: 1
+        selector:
+          matchLabels:
+            app: corp-dns
+        template:
+          metadata:
+            labels:
+              app: corp-dns
+          spec:
+            containers:
+            - name: dns
+              image: $IMG
+              imagePullPolicy: IfNotPresent
+              args: ["-conf", "/etc/coredns/Corefile"]
+              volumeMounts:
+              - name: conf
+                mountPath: /etc/coredns
+            volumes:
+            - name: conf
+              configMap:
+                name: corp-dns-conf
+      ---
+      apiVersion: v1
+      kind: Service
+      metadata:
+        name: corp-dns
+        namespace: dns-inc-stub
+      spec:
+        selector:
+          app: corp-dns
+        ports:
+        - name: dns-udp
+          port: 53
+          protocol: UDP
+          targetPort: 1053
+        - name: dns-tcp
+          port: 53
+          protocol: TCP
+          targetPort: 1053
+      EOF
+      k -n dns-inc-stub run probe --image=busybox:1.37 -- sleep 3600
+      wait_rollout dns-inc-stub deploy/corp-dns
+      wait_pod dns-inc-stub probe
+      kubectl apply -f - <<'EOF'
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: coredns
+        namespace: kube-system
+      data:
+        Corefile: |
+          .:53 {
+              errors
+              health {
+                 lameduck 5s
+              }
+              ready
+              kubernetes cluster.local in-addr.arpa ip6.arpa {
+                 pods insecure
+                 fallthrough in-addr.arpa ip6.arpa
+                 ttl 30
+              }
+              prometheus :9153
+              forward . /etc/resolv.conf {
+                 max_concurrent 1000
+              }
+              cache 30
+              loop
+              reload
+              loadbalance
+          }
+          corp.example:53 {
+              errors
+              cache 30
+              forward . 10.96.99.99
+          }
+      EOF
+      kubectl -n kube-system rollout restart deploy coredns
+      kubectl -n kube-system rollout status deploy coredns --timeout=120s
+  checks:
+  - node: controlplane
+    command: kubectl -n dns-inc-stub exec probe -- nslookup db.corp.example
+    expect: Address:\s+10\.20\.30\.40$
+    label: db.corp.example resolves
+  - node: controlplane
+    command: kubectl -n kube-system get cm coredns -o jsonpath={.data.Corefile}
+    expect: ^\s*corp\.example(:53)?\s*\{
+    label: the corp.example stub zone is still configured
+  - node: controlplane
+    command: kubectl -n kube-system get cm coredns -o jsonpath={.data.Corefile}
+    expect: 10\.96\.99\.99
+    label: the old forwarder address is gone
+    absent: true
+  hints:
+  - Query the forwarder named in the Corefile directly from the Pod and see whether anything answers.
+  - Compare the address after forward in the corp.example block with the ClusterIP of Service corp-dns.
+  - Put the Service's current ClusterIP into the forward line and restart CoreDNS.
+  cause: The stub block forwarded to 10.96.99.99, the ClusterIP of the resolver Service before it was recreated. The new Service got a different ClusterIP, so queries for corp.example went nowhere and timed out.
+  find: kubectl -n kube-system get cm coredns -o yaml shows `forward . 10.96.99.99` in the corp.example block. kubectl -n dns-inc-stub get svc corp-dns shows the real ClusterIP. Edit the block to use it, restart the coredns Deployment and test with kubectl exec probe -- nslookup db.corp.example.
+  solution:
+    controlplane:
+    - |-
+      IP=$(kubectl -n dns-inc-stub get svc corp-dns -o jsonpath='{.spec.clusterIP}')
+      kubectl apply -f - <<EOF
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: coredns
+        namespace: kube-system
+      data:
+        Corefile: |
+          .:53 {
+              errors
+              health {
+                 lameduck 5s
+              }
+              ready
+              kubernetes cluster.local in-addr.arpa ip6.arpa {
+                 pods insecure
+                 fallthrough in-addr.arpa ip6.arpa
+                 ttl 30
+              }
+              prometheus :9153
+              forward . /etc/resolv.conf {
+                 max_concurrent 1000
+              }
+              cache 30
+              loop
+              reload
+              loadbalance
+          }
+          corp.example:53 {
+              errors
+              cache 30
+              forward . $IP
+          }
+      EOF
+    - |-
+      kubectl -n kube-system rollout restart deploy coredns
+      kubectl -n kube-system rollout status deploy coredns --timeout=120s
+    - wait_for 90 kubectl -n dns-inc-stub exec probe -- nslookup db.corp.example
+- id: k-dns-policy-none-foreign-ns
+  title: Reports workers cannot reach the metrics API by name
+  level: easy
+  minutes: 10
+  lab: cka-cluster
+  start: controlplane
+  ticket: |-
+    The `reports` Deployment in namespace `dns-inc-policy` calls `metrics-api.dns-inc-policy.svc.cluster.local`, but its Pods fail with "bad address". The `metrics-api` Service and its Pods are fine, and other Deployments in the cluster resolve it without trouble.
+    Make the `reports` Pods resolve cluster names again. Keep the Deployment (do not delete it) and wait for the rollout to finish.
+  setup:
+    controlplane: |-
+      fresh_ns dns-inc-policy
+      k -n dns-inc-policy create deployment metrics-api --image=httpd:2.4-alpine
+      k apply -f - <<'EOF'
+      apiVersion: v1
+      kind: Service
+      metadata:
+        name: metrics-api
+        namespace: dns-inc-policy
+      spec:
+        clusterIP: 10.96.121.30
+        selector:
+          app: metrics-api
+        ports:
+        - port: 80
+      ---
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: reports
+        namespace: dns-inc-policy
+        annotations:
+          ticket: t-8103
+      spec:
+        replicas: 1
+        selector:
+          matchLabels:
+            app: reports
+        template:
+          metadata:
+            labels:
+              app: reports
+          spec:
+            dnsPolicy: None
+            dnsConfig:
+              nameservers:
+              - 192.0.2.53
+              searches:
+              - corp.internal
+            containers:
+            - name: reports
+              image: busybox:1.37
+              command: ["sleep", "3600"]
+      EOF
+      wait_rollout dns-inc-policy deploy/metrics-api
+      wait_rollout dns-inc-policy deploy/reports
+  checks:
+  - node: controlplane
+    command: kubectl -n dns-inc-policy get deploy reports -o jsonpath={.metadata.annotations.ticket}
+    expect: ^t-8103$
+    label: the original Deployment is kept
+  - node: controlplane
+    command: kubectl -n dns-inc-policy rollout status deploy/reports --timeout=90s
+    expect: successfully rolled out
+    label: the rollout has finished
+  - node: controlplane
+    command: kubectl -n dns-inc-policy exec deploy/reports -- nslookup metrics-api.dns-inc-policy.svc.cluster.local
+    expect: Address:\s+10\.96\.121\.30$
+    label: reports resolves metrics-api
+  hints:
+  - Look at the resolver file inside a reports Pod and compare its nameserver with the kube-dns ClusterIP.
+  - kubectl get deploy reports -o yaml shows how the Pod template configures DNS.
+  - dnsPolicy None with a custom nameserver replaced the cluster DNS; change the template.
+  cause: The Pod template used dnsPolicy None with dnsConfig nameservers 192.0.2.53, an address that does not answer and knows nothing about cluster.local. The Pods never asked CoreDNS.
+  find: 'kubectl exec deploy/reports -- cat /etc/resolv.conf shows nameserver 192.0.2.53 and no cluster search list. kubectl get deploy reports -o yaml shows dnsPolicy: None. Patch the template back to ClusterFirst and drop the dnsConfig (or list 10.96.0.10), then wait for the rollout.'
+  solution:
+    controlplane:
+    - kubectl -n dns-inc-policy patch deploy reports --type=merge -p '{"spec":{"template":{"spec":{"dnsPolicy":"ClusterFirst","dnsConfig":null}}}}'
+    - kubectl -n dns-inc-policy rollout status deploy/reports --timeout=120s
+- id: k-dns-corefile-parse-error
+  title: CoreDNS rollout is stuck with a crashing Pod
+  level: hard
+  minutes: 25
+  lab: cka-cluster
+  start: controlplane
+  ticket: |-
+    Late last night someone added a `hosts` entry for `intranet.example.internal` (address `192.0.2.70`) to the CoreDNS configuration and restarted CoreDNS. Since then `kubectl -n kube-system rollout status deploy/coredns` hangs, one CoreDNS Pod is in CrashLoopBackOff and lookups are flaky.
+    Bring CoreDNS back to two ready replicas and keep the new `hosts` entry working: `intranet.example.internal` must resolve to `192.0.2.70` from Pod `probe` in namespace `dns-inc-parse`, and cluster names must resolve too.
+  setup:
+    controlplane: |-
+      fresh_ns dns-inc-parse
+      k -n dns-inc-parse run probe --image=busybox:1.37 -- sleep 3600
+      wait_pod dns-inc-parse probe
+      kubectl apply -f - <<'EOF'
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: coredns
+        namespace: kube-system
+      data:
+        Corefile: |
+          .:53 {
+              errors
+              health {
+                 lameduck 5s
+              }
+              ready
+              hosts {
+                 192.0.2.70 intranet.example.internal
+                 fallthrough
+              }
+              kubernetes cluster.local in-addr.arpa ip6.arpa {
+                 pods insecure
+                 fallthrough in-addr.arpa ip6.arpa
+                 ttl 30
+              }
+              prometheus :9153
+              forwardd . /etc/resolv.conf {
+                 max_concurrent 1000
+              }
+              cache 30
+              loop
+              reload
+              loadbalance
+          }
+      EOF
+      kubectl -n kube-system rollout restart deploy coredns
+      sleep 15
+  checks:
+  - node: controlplane
+    command: kubectl -n kube-system rollout status deploy/coredns --timeout=90s
+    expect: successfully rolled out
+    label: the coredns rollout has completed
+  - node: controlplane
+    command: kubectl -n kube-system get deploy coredns -o jsonpath={.status.readyReplicas}
+    expect: ^2$
+    label: two CoreDNS replicas are ready
+  - node: controlplane
+    command: kubectl -n dns-inc-parse exec probe -- nslookup intranet.example.internal
+    expect: Address:\s+192\.0\.2\.70$
+    label: the hosts entry resolves
+  - node: controlplane
+    command: kubectl -n dns-inc-parse exec probe -- nslookup kubernetes.default.svc.cluster.local
+    expect: Address:\s+10\.96\.0\.1$
+    label: cluster names resolve
+  hints:
+  - Find the crashing CoreDNS Pod and read its logs.
+  - The log names a line number and an unknown directive in the Corefile.
+  - Fix the misspelled plugin name in ConfigMap coredns, keep the hosts block, and restart the Deployment.
+  cause: The edit mistyped the forward plugin as `forwardd`. CoreDNS refuses to start on an unknown directive, so every new Pod crashes, the rolling update never finishes, and only the old Pod keeps answering.
+  find: 'kubectl -n kube-system get pods -l k8s-app=kube-dns shows CrashLoopBackOff. kubectl -n kube-system logs on that Pod prints `Error during parsing: Unknown directive ''forwardd''`. Correct the ConfigMap (kubectl -n kube-system get cm coredns -o yaml, fix, apply), then rollout restart deploy coredns and watch rollout status.'
+  solution:
+    controlplane:
+    - |-
+      kubectl apply -f - <<'EOF'
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: coredns
+        namespace: kube-system
+      data:
+        Corefile: |
+          .:53 {
+              errors
+              health {
+                 lameduck 5s
+              }
+              ready
+              hosts {
+                 192.0.2.70 intranet.example.internal
+                 fallthrough
+              }
+              kubernetes cluster.local in-addr.arpa ip6.arpa {
+                 pods insecure
+                 fallthrough in-addr.arpa ip6.arpa
+                 ttl 30
+              }
+              prometheus :9153
+              forward . /etc/resolv.conf {
+                 max_concurrent 1000
+              }
+              cache 30
+              loop
+              reload
+              loadbalance
+          }
+      EOF
+    - |-
+      kubectl -n kube-system rollout restart deploy coredns
+      kubectl -n kube-system rollout status deploy coredns --timeout=120s
+    - wait_for 90 kubectl -n dns-inc-parse exec probe -- nslookup intranet.example.internal
+- id: k-dns-netpol-egress
+  title: Billing worker cannot reach the api after the lockdown
+  level: medium
+  minutes: 20
+  lab: cka-cluster
+  start: controlplane
+  ticket: |-
+    After the security team applied a "tight egress" NetworkPolicy to namespace `dns-inc-pol`, Deployment `client` (it polls `http://api` every few seconds) only logs `fail`. The `api` Pods are healthy and the policy does allow traffic to them.
+    Get `client` talking to `api` again. The policy `lockdown` has to stay, and the namespace must not become open: `client` must still be unable to reach the `vault` Service.
+  setup:
+    controlplane: |-
+      fresh_ns dns-inc-pol
+      k -n dns-inc-pol create deployment api --image=httpd:2.4-alpine
+      k -n dns-inc-pol expose deployment api --port=80
+      k -n dns-inc-pol create deployment vault --image=httpd:2.4-alpine
+      k -n dns-inc-pol expose deployment vault --port=80
+      k -n dns-inc-pol apply -f - <<'EOF'
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: client
+      spec:
+        replicas: 1
+        selector:
+          matchLabels:
+            app: client
+        template:
+          metadata:
+            labels:
+              app: client
+          spec:
+            containers:
+            - name: poller
+              image: busybox:1.37
+              command:
+              - sh
+              - -c
+              - 'while true; do if wget -q -T 3 -O /dev/null http://api; then echo ok; else echo fail; fi; sleep 3; done'
+      EOF
+      wait_rollout dns-inc-pol deploy/api
+      wait_rollout dns-inc-pol deploy/vault
+      wait_rollout dns-inc-pol deploy/client
+      k -n dns-inc-pol apply -f - <<'EOF'
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata:
+        name: lockdown
+        annotations:
+          ticket: t-8107
+      spec:
+        podSelector: {}
+        policyTypes:
+        - Egress
+        egress:
+        - to:
+          - podSelector:
+              matchLabels:
+                app: api
+          ports:
+          - protocol: TCP
+            port: 80
+      EOF
+      sleep 5
+  checks:
+  - node: controlplane
+    command: kubectl -n dns-inc-pol get networkpolicy lockdown -o jsonpath={.metadata.annotations.ticket}
+    expect: ^t-8107$
+    label: the original lockdown policy is kept
+  - node: controlplane
+    command: kubectl -n dns-inc-pol exec deploy/client -- wget -qO- -T 3 http://api
+    expect: It works
+    label: client reaches api by name
+  - node: controlplane
+    command: kubectl -n dns-inc-pol exec deploy/client -- wget -qO- -T 3 http://vault
+    expect: It works
+    absent: true
+    label: client still cannot reach vault
+  - node: controlplane
+    command: kubectl -n dns-inc-pol get networkpolicy -o jsonpath='{.items[*].spec.egress[*].to[*].ipBlock.cidr}'
+    expect: 0\.0\.0\.0/0
+    absent: true
+    label: no allow-all CIDR was added
+  hints:
+  - Run nslookup api from the client Pod and compare it with a lookup from a Pod in another namespace.
+  - A policy that selects Pods for Egress drops everything it does not list, including the lookups to CoreDNS.
+  - Allow UDP and TCP port 53 to the Pods labelled k8s-app=kube-dns in kube-system, using a namespaceSelector and a podSelector in the same `to` entry.
+  cause: The `lockdown` policy selects every Pod for Egress and lists only the api Pods on port 80. DNS queries to CoreDNS in kube-system (port 53) are dropped, so `api` never resolves even though the connection itself would be allowed.
+  find: kubectl -n dns-inc-pol exec deploy/client -- nslookup api times out, while the same lookup from a Pod in another namespace answers. kubectl -n dns-inc-pol get networkpolicy lockdown -o yaml shows no rule for port 53. Add an egress rule (in lockdown or in a second policy) to the kube-dns Pods in kube-system on UDP and TCP 53, then check that vault is still unreachable.
+  solution:
+    controlplane:
+    - |
+      k -n dns-inc-pol apply -f - <<'EOF'
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata:
+        name: lockdown
+        annotations:
+          ticket: t-8107
+      spec:
+        podSelector: {}
+        policyTypes:
+        - Egress
+        egress:
+        - to:
+          - podSelector:
+              matchLabels:
+                app: api
+          ports:
+          - protocol: TCP
+            port: 80
+        - to:
+          - namespaceSelector:
+              matchLabels:
+                kubernetes.io/metadata.name: kube-system
+            podSelector:
+              matchLabels:
+                k8s-app: kube-dns
+          ports:
+          - protocol: UDP
+            port: 53
+          - protocol: TCP
+            port: 53
+      EOF
+    - wait_for 60 kubectl -n dns-inc-pol exec deploy/client -- wget -qO- -T 3 http://api
+- id: k-dns-kubelet-cluster-dns
+  title: Scanner Pods on the worker cannot resolve anything in the cluster
+  level: hard
+  minutes: 30
+  lab: cka-cluster
+  start: controlplane
+  ticket: |-
+    After the worker node was rebuilt, the Pods of Deployment `scanner` (namespace `dns-inc-kubelet`, pinned to `cka-worker`) cannot resolve in-cluster names such as `kubernetes.default.svc.cluster.local`. Workloads on the control plane resolve them fine, and CoreDNS looks healthy.
+    Fix the cause so that `scanner` Pods resolve cluster names. Do not delete or re-join the node, and keep the Deployment.
+  setup:
+    worker: |-
+      sed -i '/^clusterDNS:/{n;s/10\.96\.0\.10/10.96.0.53/}' /var/lib/kubelet/config.yaml
+      grep -q '10.96.0.53' /var/lib/kubelet/config.yaml
+      systemctl restart kubelet
+      sleep 5
+    controlplane: |-
+      k wait --for=condition=Ready node/cka-worker --timeout=90s
+      fresh_ns dns-inc-kubelet
+      k apply -f - <<'EOF'
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: scanner
+        namespace: dns-inc-kubelet
+        annotations:
+          ticket: t-8106
+      spec:
+        replicas: 1
+        selector:
+          matchLabels:
+            app: scanner
+        template:
+          metadata:
+            labels:
+              app: scanner
+          spec:
+            nodeSelector:
+              kubernetes.io/hostname: cka-worker
+            containers:
+            - name: scanner
+              image: busybox:1.37
+              command: ["sleep", "3600"]
+      EOF
+      wait_rollout dns-inc-kubelet deploy/scanner
+  checks:
+  - node: worker
+    command: grep -c 10.96.0.53 /var/lib/kubelet/config.yaml
+    expect: ^0$
+    label: the wrong clusterDNS address is gone from the kubelet config
+  - node: controlplane
+    command: kubectl get node cka-worker -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'
+    expect: ^True$
+    label: cka-worker is Ready
+  - node: controlplane
+    command: kubectl -n dns-inc-kubelet exec deploy/scanner -- cat /etc/resolv.conf
+    expect: ^nameserver 10\.96\.0\.10$
+    label: scanner Pods use the kube-dns nameserver
+  - node: controlplane
+    command: kubectl -n dns-inc-kubelet exec deploy/scanner -- nslookup kubernetes.default.svc.cluster.local
+    expect: Address:\s+10\.96\.0\.1$
+    label: scanner resolves the kubernetes Service
+  - node: controlplane
+    command: kubectl -n dns-inc-kubelet get deploy scanner -o jsonpath={.metadata.annotations.ticket}
+    expect: ^t-8106$
+    label: the original Deployment is kept
+  hints:
+  - Compare /etc/resolv.conf in a scanner Pod with the kube-dns Service IP.
+  - The nameserver in a Pod comes from the kubelet of the node that runs it.
+  - Fix clusterDNS in the worker's kubelet config, restart the kubelet, then recreate the Pods.
+  cause: The worker's /var/lib/kubelet/config.yaml listed clusterDNS 10.96.0.53 instead of the kube-dns ClusterIP 10.96.0.10, so every Pod started there got a resolv.conf pointing at an address nobody serves.
+  find: kubectl exec deploy/scanner -n dns-inc-kubelet -- cat /etc/resolv.conf shows nameserver 10.96.0.53, while kubectl -n kube-system get svc kube-dns shows 10.96.0.10. On the worker, grep -A1 clusterDNS /var/lib/kubelet/config.yaml confirms it. Correct the address, systemctl restart kubelet, wait for Ready, then kubectl rollout restart deploy/scanner because running Pods keep their old file.
+  solution:
+    worker:
+    - sed -i '/^clusterDNS:/{n;s/10\.96\.0\.53/10.96.0.10/}' /var/lib/kubelet/config.yaml
+    - systemctl restart kubelet
+    controlplane:
+    - kubectl wait --for=condition=Ready node/cka-worker --timeout=120s
+    - kubectl -n dns-inc-kubelet rollout restart deploy/scanner
+    - kubectl -n dns-inc-kubelet rollout status deploy/scanner --timeout=120s

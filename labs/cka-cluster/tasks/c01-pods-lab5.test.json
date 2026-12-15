@@ -1,0 +1,30 @@
+{
+ "id": "c01-pods-lab5",
+ "source": "items/c01-pods.yaml lab5",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n pods-init get pod site -o jsonpath={.spec.initContainers[0].name}",
+   "expect": "^prepare$",
+   "label": "the init container is called prepare"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n pods-init exec site -c web -- cat /usr/share/nginx/html/index.html",
+   "expect": "^provisioned$",
+   "label": "web serves the file the init container wrote"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n pods-init get pod site -o jsonpath={.status.phase}",
+   "expect": "^Running$",
+   "label": "the Pod is Running"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: site\n  namespace: pods-init\nspec:\n  volumes:\n  - name: www\n    emptyDir: {}\n  initContainers:\n  - name: prepare\n    image: busybox:1.37\n    command: [\"sh\", \"-c\", \"echo provisioned > /www/index.html\"]\n    volumeMounts:\n    - {name: www, mountPath: /www}\n  containers:\n  - name: web\n    image: nginx:1.27-alpine\n    volumeMounts:\n    - {name: www, mountPath: /usr/share/nginx/html}\nEOF\n",
+   "k -n pods-init wait --for=condition=Ready pod/site --timeout=90s"
+  ]
+ }
+}

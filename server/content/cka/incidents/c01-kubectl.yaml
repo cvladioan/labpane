@@ -1,0 +1,461 @@
+module: c01-kubectl
+incidents:
+  - id: k-kctl-stale-namespace
+    title: Invoice job deployed into the retired namespace
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The finance team deploys with the kubeconfig `/root/kctl-finops.kubeconfig` (context `finops`). Since the namespace `kctl-inc-legacy` was retired, everything should land in `kctl-inc-bill`, yet this morning's `kubectl apply -f /root/kctl-invoice.yaml` created the CronJob `invoice-run` in `kctl-inc-legacy` again. Nobody changed the manifest.
+      Get `invoice-run` into `kctl-inc-bill`, leave nothing of it in `kctl-inc-legacy`, and make sure the next apply with the finops kubeconfig lands in the right place without extra flags.
+    setup:
+      controlplane: |
+        fresh_ns kctl-inc-bill kctl-inc-legacy
+        CF=/root/kctl-finops.kubeconfig
+        cp /etc/kubernetes/admin.conf $CF
+        CL=$(kubectl --kubeconfig $CF config view -o jsonpath='{.clusters[0].name}')
+        US=$(kubectl --kubeconfig $CF config view -o jsonpath='{.users[0].name}')
+        kubectl --kubeconfig $CF config set-context finops --cluster=$CL --user=$US --namespace=kctl-inc-legacy
+        kubectl --kubeconfig $CF config use-context finops
+        cat > /root/kctl-invoice.yaml <<'EOF'
+        apiVersion: batch/v1
+        kind: CronJob
+        metadata:
+          name: invoice-run
+        spec:
+          schedule: "15 4 * * *"
+          jobTemplate:
+            spec:
+              template:
+                spec:
+                  restartPolicy: OnFailure
+                  containers:
+                  - name: invoice
+                    image: busybox:1.37
+                    command: ["echo", "invoice"]
+        EOF
+        kubectl --kubeconfig $CF apply -f /root/kctl-invoice.yaml
+    checks:
+      - node: controlplane
+        command: kubectl --kubeconfig /root/kctl-finops.kubeconfig config view --minify -o jsonpath='{.contexts[0].context.namespace}'
+        expect: '^kctl-inc-bill$'
+        label: the finops context defaults to kctl-inc-bill
+      - node: controlplane
+        command: kubectl -n kctl-inc-bill get cronjob invoice-run -o jsonpath='{.spec.schedule}'
+        expect: '^15 4 \* \* \*$'
+        label: invoice-run exists in kctl-inc-bill with its schedule
+      - node: controlplane
+        command: kubectl -n kctl-inc-legacy get cronjob -o name
+        expect: 'invoice-run'
+        absent: true
+        label: invoice-run is gone from kctl-inc-legacy
+    hints:
+      - Where does a kubectl command without -n put an object?
+      - kubectl config view --minify shows the namespace of the active context in the finops kubeconfig.
+      - The context has a stale default namespace. Fix it with set-context, apply again, then delete the stray CronJob.
+    cause: The finops context in the kubeconfig still had the retired namespace kctl-inc-legacy as its default, and the manifest has no metadata.namespace, so every apply landed there.
+    find: |
+      kubectl --kubeconfig /root/kctl-finops.kubeconfig config view --minify shows namespace kctl-inc-legacy. Fix: kubectl --kubeconfig /root/kctl-finops.kubeconfig config set-context finops --namespace=kctl-inc-bill, then apply the file again with that kubeconfig and delete the CronJob in kctl-inc-legacy (kubectl -n kctl-inc-legacy delete cronjob invoice-run).
+    solution:
+      controlplane:
+        - kubectl --kubeconfig /root/kctl-finops.kubeconfig config set-context finops --namespace=kctl-inc-bill
+        - kubectl --kubeconfig /root/kctl-finops.kubeconfig apply -f /root/kctl-invoice.yaml
+        - kubectl -n kctl-inc-legacy delete cronjob invoice-run
+
+  - id: k-kctl-removed-apiversions
+    title: Release script fails on two of three manifests
+    level: medium
+    minutes: 20
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The release script runs `kubectl apply -f /root/kctl-release/` for namespace `kctl-inc-rel` and has failed since the manifests were copied over from an old cluster. The directory holds three files: a Deployment `api`, a HorizontalPodAutoscaler `api-hpa` and an Ingress `api-ing`.
+      Make the script succeed so that all three objects exist in `kctl-inc-rel`. Keep the settings in the files (replicas, scaling limits, host, path); only repair what is broken.
+    setup:
+      controlplane: |
+        fresh_ns kctl-inc-rel
+        mkdir -p /root/kctl-release
+        cat > /root/kctl-release/api-deploy.yaml <<'EOF'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: api
+          namespace: kctl-inc-rel
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: api
+          template:
+            metadata:
+              labels:
+                app: api
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+        EOF
+        cat > /root/kctl-release/api-hpa.yaml <<'EOF'
+        apiVersion: autoscaling/v2beta2
+        kind: HorizontalPodAutoscaler
+        metadata:
+          name: api-hpa
+          namespace: kctl-inc-rel
+        spec:
+          scaleTargetRef:
+            apiVersion: apps/v1
+            kind: Deployment
+            name: api
+          minReplicas: 2
+          maxReplicas: 4
+          metrics:
+          - type: Resource
+            resource:
+              name: cpu
+              target:
+                type: Utilization
+                averageUtilization: 70
+        EOF
+        cat > /root/kctl-release/api-ing.yaml <<'EOF'
+        apiVersion: extensions/v1beta1
+        kind: Ingress
+        metadata:
+          name: api-ing
+          namespace: kctl-inc-rel
+        spec:
+          rules:
+          - host: api.example.test
+            http:
+              paths:
+              - path: /v1
+                backend:
+                  serviceName: api
+                  servicePort: 80
+        EOF
+    checks:
+      - node: controlplane
+        command: kubectl -n kctl-inc-rel get deploy api -o jsonpath='{.spec.replicas} {.status.readyReplicas}'
+        expect: '^2 2$'
+        label: Deployment api has 2 ready replicas
+      - node: controlplane
+        command: kubectl -n kctl-inc-rel get hpa api-hpa -o jsonpath='{.spec.minReplicas} {.spec.maxReplicas}'
+        expect: '^2 4$'
+        label: api-hpa exists with its limits 2 and 4
+      - node: controlplane
+        command: kubectl -n kctl-inc-rel get ingress api-ing -o jsonpath='{.spec.rules[0].host} {.spec.rules[0].http.paths[0].path} {.spec.rules[0].http.paths[0].backend.service.name}'
+        expect: '^api\.example\.test /v1 api$'
+        label: api-ing routes api.example.test/v1 to the api Service
+    hints:
+      - Read the error text for each file; they are not all the same kind of problem.
+      - The messages say that no matches were found for a kind in a version. kubectl api-resources shows which APIVERSION this cluster serves for each kind.
+      - Two files only need a new apiVersion. The Ingress also changed shape in networking.k8s.io/v1; kubectl explain ingress.spec.rules.http.paths.backend shows the new fields, and pathType is required.
+    cause: The manifests use API versions that were removed from Kubernetes (autoscaling/v2beta2 and extensions/v1beta1). The HPA schema is unchanged in autoscaling/v2, but the v1 Ingress needs pathType and a nested backend.service with name and port.number.
+    find: |
+      kubectl apply -f /root/kctl-release/ prints "no matches for kind ... in version ..." for the HPA and the Ingress. kubectl api-resources | grep -iE 'horizontalpodautoscalers|ingresses' shows autoscaling/v2 and networking.k8s.io/v1. Change the HPA apiVersion; rewrite the Ingress with apiVersion networking.k8s.io/v1, pathType Prefix and backend.service.name/port.number. Apply the directory again and wait for the Deployment.
+    solution:
+      controlplane:
+        - "sed -i 's#^apiVersion:.*#apiVersion: autoscaling/v2#' /root/kctl-release/api-hpa.yaml"
+        - |
+          cat > /root/kctl-release/api-ing.yaml <<'EOF'
+          apiVersion: networking.k8s.io/v1
+          kind: Ingress
+          metadata:
+            name: api-ing
+            namespace: kctl-inc-rel
+          spec:
+            rules:
+            - host: api.example.test
+              http:
+                paths:
+                - path: /v1
+                  pathType: Prefix
+                  backend:
+                    service:
+                      name: api
+                      port:
+                        number: 80
+          EOF
+        - kubectl apply -f /root/kctl-release/
+        - kubectl -n kctl-inc-rel rollout status deploy/api --timeout=120s
+
+  - id: k-kctl-report-empty-counts
+    title: Nightly restart report has no numbers
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The nightly script `/root/kctl-restarts.sh` should write one line per Pod of namespace `kctl-inc-rep` to `/opt/answers/kctl-restarts.txt`, in the form `POD RESTARTS` (for example `web 3`). Since it was handed over, the file contains the Pod names but the restart column is always empty, even though one Pod is clearly restarting.
+      Repair the script, run it, and leave the corrected script in place. The report must show the real counts.
+    setup:
+      controlplane: |
+        fresh_ns kctl-inc-rep
+        k -n kctl-inc-rep run steady --image=nginx:1.27-alpine
+        k -n kctl-inc-rep run flaky --image=busybox:1.37 -- sh -c 'sleep 3; exit 1'
+        wait_pod kctl-inc-rep steady
+        cat > /root/kctl-restarts.sh <<'EOF'
+        #!/bin/bash
+        # nightly report: Pod name and restart count of the first container
+        kubectl --kubeconfig /etc/kubernetes/admin.conf -n kctl-inc-rep get pods -o jsonpath='{range .items[*]}{.metadata.name} {.status.containerStatus[0].restartCount}{"\n"}{end}' > /opt/answers/kctl-restarts.txt
+        EOF
+        chmod +x /root/kctl-restarts.sh
+        wait_for 50 bash -c '[ "$(kubectl --kubeconfig /etc/kubernetes/admin.conf -n kctl-inc-rep get pod flaky -o jsonpath={.status.containerStatuses[0].restartCount})" -ge 1 ]'
+        /root/kctl-restarts.sh
+    checks:
+      - node: controlplane
+        command: cat /opt/answers/kctl-restarts.txt
+        expect: '^steady 0$'
+        label: steady is reported with 0 restarts
+      - node: controlplane
+        command: cat /opt/answers/kctl-restarts.txt
+        expect: '^flaky [1-9][0-9]*$'
+        label: flaky is reported with its real restart count
+      - node: controlplane
+        command: grep -c kubectl /root/kctl-restarts.sh
+        expect: '^[1-9]'
+        label: the script still queries the cluster
+      - node: controlplane
+        command: grep -c containerStatuses /root/kctl-restarts.sh
+        expect: '^1$'
+        label: the script reads the real field name
+      - node: controlplane
+        command: grep -c -F 'containerStatus[' /root/kctl-restarts.sh
+        expect: '^0$'
+        label: the misspelled field name is gone
+    hints:
+      - Look at the file first. Which part of each line is missing?
+      - kubectl get -o jsonpath prints nothing for a path that does not exist, instead of an error.
+      - Compare the path in the script with kubectl explain pod.status or with kubectl get pod flaky -o yaml.
+    cause: The jsonpath uses .status.containerStatus, but the field is .status.containerStatuses. kubectl prints nothing for a missing path, so the numbers silently disappear.
+    find: |
+      Run the kubectl line by hand and then kubectl get pod flaky -o yaml; the restart count sits under status.containerStatuses[0].restartCount. Fix the path with sed -i 's/containerStatus\[/containerStatuses[/' /root/kctl-restarts.sh and run the script again.
+    solution:
+      controlplane:
+        - sed -i 's/containerStatus\[0\]/containerStatuses[0]/' /root/kctl-restarts.sh
+        - /root/kctl-restarts.sh
+
+  - id: k-kctl-ci-kubeconfig
+    title: CI cannot talk to the cluster any more
+    level: medium
+    minutes: 20
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The CI system uses the kubeconfig `/root/kctl-ci.kubeconfig`, which somebody hand-edited last week. Now every command that needs the cluster, for example `kubectl --kubeconfig /root/kctl-ci.kubeconfig get nodes`, fails with a configuration error.
+      Repair the file in place so that the context `ci-deploy` (default namespace `kctl-ci`) is the active one and works against the cluster. Do not replace the file with a copy of the admin kubeconfig and do not rename the context.
+    setup:
+      controlplane: |
+        fresh_ns kctl-ci
+        CF=/root/kctl-ci.kubeconfig
+        cp /etc/kubernetes/admin.conf $CF
+        CL=$(kubectl --kubeconfig $CF config view -o jsonpath='{.clusters[0].name}')
+        OLD=$(kubectl --kubeconfig $CF config current-context)
+        kubectl --kubeconfig $CF config set-context ci-deploy --cluster=$CL --user=ci-robot --namespace=kctl-ci
+        kubectl --kubeconfig $CF config use-context ci-deploy
+        kubectl --kubeconfig $CF config delete-context $OLD
+    checks:
+      - node: controlplane
+        command: kubectl --kubeconfig /root/kctl-ci.kubeconfig config current-context
+        expect: '^ci-deploy$'
+        label: ci-deploy is the active context
+      - node: controlplane
+        command: kubectl --kubeconfig /root/kctl-ci.kubeconfig get namespace kube-system -o name
+        expect: '^namespace/kube-system$'
+        label: the kubeconfig works against the cluster
+      - node: controlplane
+        command: kubectl --kubeconfig /root/kctl-ci.kubeconfig config view --minify -o jsonpath='{.contexts[0].context.namespace}'
+        expect: '^kctl-ci$'
+        label: the active context still defaults to kctl-ci
+      - node: controlplane
+        command: kubectl --kubeconfig /root/kctl-ci.kubeconfig config get-contexts -o name
+        expect: 'kubernetes-admin@'
+        absent: true
+        label: the admin context was not copied back into the file
+    hints:
+      - kubectl config view with --kubeconfig shows the contexts, clusters and users the file actually contains.
+      - The error names an entry that does not exist. Which list is it missing from, and what does the context ci-deploy point to?
+      - A context must name a cluster and a user that exist in the lists. Fix it with kubectl config set-context ci-deploy --user=NAME using the user that is defined in the file.
+    cause: The context ci-deploy refers to the user ci-robot, which is not in the users list of the file. Every request therefore has no credentials and kubectl stops with a configuration error.
+    find: |
+      kubectl --kubeconfig /root/kctl-ci.kubeconfig config view shows the context with user ci-robot but only one user entry with another name. Use set-context ci-deploy --user=REAL_NAME to point the context at it; the cluster and namespace stay as they are.
+    solution:
+      controlplane:
+        - kubectl --kubeconfig /root/kctl-ci.kubeconfig config set-context ci-deploy --user=$(kubectl --kubeconfig /root/kctl-ci.kubeconfig config view -o jsonpath='{.users[0].name}')
+
+  - id: k-kctl-stuck-terminating
+    title: Cleanup waits forever for an export Job
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      In namespace `kctl-inc-term`, the Job `nightly-export` was deleted by the cleanup an hour ago and still shows up in `kubectl get jobs`, so the cleanup times out every night. A colleague already tried `kubectl delete job nightly-export --force --grace-period=0` and the Job is still listed.
+      Get rid of `nightly-export` without deleting the namespace. The Job `nightly-report` next to it must keep running.
+    setup:
+      controlplane: |
+        fresh_ns kctl-inc-term
+        cat <<'EOF' | k -n kctl-inc-term apply -f -
+        apiVersion: batch/v1
+        kind: Job
+        metadata:
+          name: nightly-report
+        spec:
+          template:
+            spec:
+              restartPolicy: Never
+              containers:
+              - name: report
+                image: busybox:1.37
+                command: ["sleep", "3600"]
+        ---
+        apiVersion: batch/v1
+        kind: Job
+        metadata:
+          name: nightly-export
+          finalizers:
+          - kctl.example.com/archive
+        spec:
+          template:
+            spec:
+              restartPolicy: Never
+              containers:
+              - name: export
+                image: busybox:1.37
+                command: ["sleep", "3600"]
+        EOF
+        wait_for 60 bash -c '[ "$(kubectl -n kctl-inc-term get job nightly-report -o jsonpath={.status.active})" = 1 ]'
+        k -n kctl-inc-term delete job nightly-export --wait=false
+    checks:
+      - node: controlplane
+        command: kubectl -n kctl-inc-term get jobs -o name
+        expect: 'nightly-export'
+        absent: true
+        label: nightly-export is gone
+      - node: controlplane
+        command: kubectl -n kctl-inc-term get job nightly-report -o jsonpath='{.status.active}'
+        expect: '^1$'
+        label: nightly-report is still running
+      - node: controlplane
+        command: kubectl get namespace kctl-inc-term -o jsonpath='{.status.phase}'
+        expect: '^Active$'
+        label: the namespace was not deleted
+    hints:
+      - Look at the whole object, not only the columns of kubectl get.
+      - The YAML has a deletionTimestamp and something under metadata that is still waiting for somebody.
+      - Clear metadata.finalizers with a merge patch whose value is null.
+    cause: A finalizer (kctl.example.com/archive) on the Job belongs to a controller that no longer exists, so the API server never completes the deletion. Force deletion does not bypass finalizers.
+    find: |
+      kubectl -n kctl-inc-term get job nightly-export -o yaml shows deletionTimestamp and finalizers. Remove them with kubectl -n kctl-inc-term patch job nightly-export --type=merge -p '{"metadata":{"finalizers":null}}'; the pending deletion then completes.
+    solution:
+      controlplane:
+        - kubectl -n kctl-inc-term patch job nightly-export --type=merge -p '{"metadata":{"finalizers":null}}'
+        - kubectl -n kctl-inc-term wait --for=delete job/nightly-export --timeout=60s
+
+  - id: k-kctl-selector-immutable
+    title: Release of inventory fails and the Service lost its Pods
+    level: hard
+    minutes: 25
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The release pipeline applies `/root/kctl-inventory.yaml` (a Deployment `inventory` and its Service `inventory`) in namespace `kctl-inc-inv`. Since the new labeling scheme went in, the pipeline fails on the Deployment and, at the same time, the Service has stopped sending traffic to any Pod.
+      The file is correct and must stay as it is. Get the cluster to match it: 3 ready replicas of `inventory` on `nginx:1.28-alpine`, and the Service `inventory` selecting them.
+    setup:
+      controlplane: |
+        fresh_ns kctl-inc-inv
+        cat <<'EOF' | k apply -f -
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: inventory
+          namespace: kctl-inc-inv
+        spec:
+          replicas: 3
+          selector:
+            matchLabels:
+              app: inventory
+          template:
+            metadata:
+              labels:
+                app: inventory
+            spec:
+              containers:
+              - name: web
+                image: nginx:1.27-alpine
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: inventory
+          namespace: kctl-inc-inv
+        spec:
+          selector:
+            app: inventory
+          ports:
+          - port: 80
+            targetPort: 80
+        EOF
+        wait_rollout kctl-inc-inv deploy/inventory
+        cat > /root/kctl-inventory.yaml <<'EOF'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: inventory
+          namespace: kctl-inc-inv
+        spec:
+          replicas: 3
+          selector:
+            matchLabels:
+              app.kubernetes.io/name: inventory
+          template:
+            metadata:
+              labels:
+                app.kubernetes.io/name: inventory
+            spec:
+              containers:
+              - name: web
+                image: nginx:1.28-alpine
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: inventory
+          namespace: kctl-inc-inv
+        spec:
+          selector:
+            app.kubernetes.io/name: inventory
+          ports:
+          - port: 80
+            targetPort: 80
+        EOF
+        k apply -f /root/kctl-inventory.yaml || true
+    checks:
+      - node: controlplane
+        command: kubectl -n kctl-inc-inv get deploy inventory -o jsonpath='{.spec.template.spec.containers[0].image} {.status.readyReplicas}'
+        expect: '^nginx:1\.28-alpine 3$'
+        label: inventory runs 3 ready replicas of nginx:1.28-alpine
+      - node: controlplane
+        command: kubectl -n kctl-inc-inv get deploy inventory -o jsonpath='{.spec.selector.matchLabels}'
+        expect: 'app.kubernetes.io/name'
+        label: the Deployment uses the new selector
+      - node: controlplane
+        command: kubectl -n kctl-inc-inv get endpointslices -l kubernetes.io/service-name=inventory -o jsonpath='{.items[*].endpoints[*].addresses[*]}'
+        expect: '^\d+\.\d+\.\d+\.\d+ \d+\.\d+\.\d+\.\d+ \d+\.\d+\.\d+\.\d+$'
+        label: the Service has 3 endpoints
+      - node: controlplane
+        command: "grep -c 'app.kubernetes.io/name: inventory' /root/kctl-inventory.yaml"
+        expect: '^3$'
+        label: the release file was kept as it is
+    hints:
+      - Run the apply yourself and read the error for the Deployment. It names a field that cannot be changed on an existing object.
+      - spec.selector of a Deployment is immutable. The Service already follows the new file, which is why it has no endpoints.
+      - Remove the old Deployment (the Pods go with it) and apply the file again, or use kubectl replace --force -f on the file.
+    cause: The new manifest changes the Deployment's spec.selector, which the API rejects as immutable on an existing object, so the old Deployment keeps running with the old labels. The Service, whose selector can change, already uses the new label and matches no Pod.
+    find: |
+      kubectl apply -f /root/kctl-inventory.yaml prints "field is immutable" for spec.selector of the Deployment, while the Service is configured. kubectl -n kctl-inc-inv get endpointslices -l kubernetes.io/service-name=inventory shows no endpoints. Delete the Deployment (kubectl -n kctl-inc-inv delete deploy inventory) and apply the file again, or run kubectl replace --force -f /root/kctl-inventory.yaml.
+    solution:
+      controlplane:
+        - kubectl -n kctl-inc-inv delete deploy inventory
+        - kubectl apply -f /root/kctl-inventory.yaml
+        - kubectl -n kctl-inc-inv rollout status deploy/inventory --timeout=120s

@@ -1,0 +1,42 @@
+{
+ "id": "c02-scheduling-lab8",
+ "source": "items/c02-scheduling.yaml lab8",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n sched-spread get deploy fleet -o jsonpath={.spec.template.spec.topologySpreadConstraints[*].whenUnsatisfiable}",
+   "expect": "^DoNotSchedule$",
+   "label": "a DoNotSchedule spread constraint exists"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n sched-spread get deploy fleet -o jsonpath={.spec.template.spec.topologySpreadConstraints[*].maxSkew}",
+   "expect": "^1$",
+   "label": "maxSkew is 1"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n sched-spread get deploy fleet -o jsonpath={.status.readyReplicas}",
+   "expect": "^4$",
+   "label": "all four replicas are Ready"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n sched-spread get pods -l app=fleet --field-selector spec.nodeName=cka-control-plane -o name",
+   "expect": "^pod/",
+   "label": "Pods run on the control plane"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n sched-spread get pods -l app=fleet --field-selector spec.nodeName=cka-worker -o name",
+   "expect": "^pod/",
+   "label": "Pods run on the worker"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n sched-spread apply -f - <<'YAML'\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: fleet\nspec:\n  replicas: 4\n  selector:\n    matchLabels:\n      app: fleet\n  template:\n    metadata:\n      labels:\n        app: fleet\n    spec:\n      tolerations:\n      - key: node-role.kubernetes.io/control-plane\n        operator: Exists\n        effect: NoSchedule\n      topologySpreadConstraints:\n      - maxSkew: 1\n        topologyKey: kubernetes.io/hostname\n        whenUnsatisfiable: DoNotSchedule\n        labelSelector:\n          matchLabels:\n            app: fleet\n      containers:\n      - name: nginx\n        image: nginx:1.27-alpine\nYAML\n",
+   "k -n sched-spread rollout status deploy/fleet --timeout=120s"
+  ]
+ }
+}

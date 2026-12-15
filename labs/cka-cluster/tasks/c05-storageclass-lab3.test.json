@@ -1,0 +1,30 @@
+{
+ "id": "c05-storageclass-lab3",
+ "source": "items/c05-storageclass.yaml lab3",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n scl-dyn get pvc data -o jsonpath={.status.phase}",
+   "expect": "^Bound$",
+   "label": "the claim is Bound"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n scl-dyn get pvc data -o jsonpath={.spec.storageClassName}",
+   "expect": "^standard$",
+   "label": "the default class was applied"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n scl-dyn exec writer -- cat /data/status",
+   "expect": "^provisioned$",
+   "label": "the Pod wrote to the provisioned volume"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "kubectl apply -n scl-dyn -f - <<'EOF2'\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: data\nspec:\n  accessModes: [ReadWriteOnce]\n  resources:\n    requests:\n      storage: 1Gi\n---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: writer\nspec:\n  containers:\n  - name: writer\n    image: busybox:1.37\n    command: [\"sh\", \"-c\", \"echo provisioned > /data/status; sleep 3600\"]\n    volumeMounts:\n    - name: data\n      mountPath: /data\n  volumes:\n  - name: data\n    persistentVolumeClaim:\n      claimName: data\nEOF2\n",
+   "kubectl -n scl-dyn wait --for=condition=Ready pod/writer --timeout=180s"
+  ]
+ }
+}

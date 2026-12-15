@@ -1,0 +1,30 @@
+{
+ "id": "c03-extensions-lab12",
+ "source": "items/c03-extensions.yaml lab12",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl get sc c03-lab12-sc -o jsonpath={.provisioner}-{.volumeBindingMode}",
+   "expect": "^rancher\\.io/local-path-WaitForFirstConsumer$",
+   "label": "the StorageClass uses the default provisioner and WaitForFirstConsumer"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n c03-lab12 get pvc notes -o jsonpath={.status.phase}-{.spec.storageClassName}",
+   "expect": "^Bound-c03-lab12-sc$",
+   "label": "the PVC is Bound with the new class"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n c03-lab12 exec notes-writer -- cat /data/hello",
+   "expect": "^saved$",
+   "label": "the Pod wrote to the dynamically provisioned volume"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k apply -f - <<'YAML'\napiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata:\n  name: c03-lab12-sc\nprovisioner: rancher.io/local-path\nreclaimPolicy: Delete\nvolumeBindingMode: WaitForFirstConsumer\n---\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: notes\n  namespace: c03-lab12\nspec:\n  storageClassName: c03-lab12-sc\n  accessModes: [ReadWriteOnce]\n  resources:\n    requests:\n      storage: 1Gi\n---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: notes-writer\n  namespace: c03-lab12\nspec:\n  containers:\n  - name: w\n    image: busybox:1.37\n    command: [sh, -c, \"echo saved > /data/hello; sleep 3600\"]\n    volumeMounts:\n    - name: d\n      mountPath: /data\n  volumes:\n  - name: d\n    persistentVolumeClaim:\n      claimName: notes\nYAML\n",
+   "k -n c03-lab12 wait --for=condition=Ready pod/notes-writer --timeout=120s"
+  ]
+ }
+}

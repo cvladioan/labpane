@@ -1,0 +1,244 @@
+# Prove it: held-out items for c06-network. Never shown in practice, exams or flashcards.
+items:
+  - id: p1
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: netpol-namespace
+    read: NetworkPolicy, the silent culprit
+    prompt: |
+      Requests to Service `metrics` in namespace `prod` time out from Pods in namespace `intern`, while Pods in namespace `staging` succeed. The only policy in `prod`:
+      ```
+      $ kubectl describe netpol metrics-in -n prod
+      Spec:
+        PodSelector:     app=metrics
+        Allowing ingress traffic:
+          To Port: 9090/TCP
+          From:
+            NamespaceSelector: env=pre-prod
+        Not affecting egress traffic
+        Policy Types: Ingress
+
+      $ kubectl get ns --show-labels | grep -E 'intern|staging'
+      intern    Active   31d   env=dev,kubernetes.io/metadata.name=intern
+      staging   Active   31d   env=pre-prod,kubernetes.io/metadata.name=staging
+      ```
+      What explains the difference?
+    options:
+      - The policy wants env=pre-prod, intern has env=dev
+      - The policy lacks an Egress section, so it blocks intern too
+      - Namespaces with fewer labels are always blocked first
+      - The Service has no endpoints for the intern namespace
+    answer: 0
+    notes:
+      - ''
+      - The policy only has Ingress type; egress of the client is a different matter.
+      - Selectors compare specific labels; the number of labels is irrelevant.
+      - Endpoints are shared by all clients; a per-namespace difference points to a policy.
+    explain: Namespace selectors match namespace labels. `staging` has the label the policy wants, `intern` does not.
+
+  - id: p2
+    type: short
+    kind: kubectl
+    level: 3
+    shape: fix
+    concept: netpol-labels
+    read: NetworkPolicy, the silent culprit
+    prompt: To admit namespace `intern` under that policy, without touching the policy itself, give it the label `env=pre-prod`. Write the command.
+    answer:
+      - kubectl label namespace intern env=pre-prod --overwrite
+      - kubectl label ns intern env=pre-prod --overwrite
+    explain: The namespace already has `env=dev`, so `--overwrite` is needed. (Think about whether this is the access you want to grant before doing it.)
+
+  - id: p3
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: coredns
+    read: DNS from the Pod's point of view
+    prompt: |
+      All lookups time out. The CoreDNS Pods are `1/1 Running`, but:
+      ```
+      $ kubectl describe svc kube-dns -n kube-system | grep -E 'Selector|Endpoints'
+      Selector:          k8s-app=kube-dns-v2
+      Endpoints:         <none>
+
+      $ kubectl get pods -n kube-system -l k8s-app --show-labels | grep coredns
+      coredns-7b5cd9b98-4jkx8   1/1   Running   ...   k8s-app=kube-dns,pod-template-hash=7b5cd9b98
+      coredns-7b5cd9b98-m2pq6   1/1   Running   ...   k8s-app=kube-dns,pod-template-hash=7b5cd9b98
+      ```
+      What is the right repair?
+    options:
+      - Restore the Service selector to k8s-app=kube-dns now
+      - Restart the CoreDNS Deployment to refresh its Pods
+      - Add an egress policy that allows port 53
+      - Increase the CoreDNS replica count to four
+    answer: 0
+    notes:
+      - ''
+      - The Pods are healthy; restarting them will not change the Service selector.
+      - No policy is mentioned, and the endpoints are empty for another reason.
+      - More replicas would still not be selected.
+    explain: "The DNS Service is a Service like any other: a selector that matches nothing leaves no endpoints."
+
+  - id: p4
+    type: order
+    level: 3
+    shape: order
+    concept: readiness
+    read: Pod Ready, then endpoints
+    prompt: Pods of Deployment `wiki` are `0/1 Running` and the Service answers nothing. Order the repair.
+    steps:
+      - kubectl get pods shows READY 0/1 with status Running
+      - kubectl describe pod shows Readiness probe failed with a status code
+      - Compare the probe path and port with what the container serves
+      - Patch the readinessProbe in the Deployment template
+      - Wait for the rollout and for READY 1/1
+      - Check the EndpointSlice and fetch the Service from a test Pod
+    explain: Confirm the layer first, read the evidence, repair the template so it survives rollouts, then verify top-down.
+
+  - id: p5
+    type: multi
+    level: 4
+    shape: diagnose
+    concept: cni
+    read: kube-proxy and the CNI
+    prompt: |
+      Pods on the same node reach each other, but a Pod on `cka-worker` cannot reach a Pod IP on `cka-control-plane` (timeouts, no refusals). Names resolve, the Service has endpoints on both nodes. Which two things are worth checking? (Choose two.)
+    options:
+      - The CNI DaemonSet Pod on each node, and its logs
+      - The podCIDR of each node, via `kubectl get nodes`
+      - The readiness probe of the target Pod, since probes gate all traffic
+      - The CoreDNS Corefile, in case a zone is wrong
+    answer: [0, 1]
+    notes:
+      - ''
+      - ''
+      - The target Pod answers locally, and a failing probe would remove it from endpoints, not drop packets across nodes.
+      - Resolution already works.
+    explain: Cross-node Pod traffic is the CNI's job. Missing or overlapping Pod CIDRs and a failing CNI Pod are the first suspects.
+
+  - id: p6
+    type: short
+    kind: kubectl
+    level: 3
+    shape: build
+    concept: resolv-conf
+    read: DNS from the Pod's point of view
+    prompt: Print the resolver file of the Pod `worker-1` in namespace `jobs` (container default) with one kubectl command.
+    answer:
+      - kubectl exec -n jobs worker-1 -- cat /etc/resolv.conf
+      - kubectl exec worker-1 -n jobs -- cat /etc/resolv.conf
+    explain: The nameserver and search lines show whether the Pod is wired to CoreDNS.
+
+  - id: p7
+    type: free
+    level: 4
+    shape: explain
+    concept: failure-symptoms
+    read: Walk the path, do not guess
+    prompt: |
+      Explain why a request through a Service with no endpoints usually fails fast with "connection refused", while a request blocked by a NetworkPolicy hangs until it times out. What does each tell you about where to look?
+    points:
+      - With no endpoints, kube-proxy rejects the connection at once, so the client sees a refusal and no Pod is involved
+      - A policy drops packets silently, so the client waits until its own timeout
+      - A refusal sends you to endpoints, selector, readiness and targetPort
+      - A timeout sends you to policies, kube-proxy and the CNI
+    explain: The kind of failure picks the layer, which saves checking everything in turn.
+
+  - id: p8
+    type: free
+    level: 4
+    shape: teach
+    concept: debug-pod
+    read: Test from inside with a debug Pod
+    prompt: |
+      A teammate keeps testing Services with curl from their laptop shell and says "it works for me". Teach them how to test a Service from inside the cluster, and in which order to test the name, the ClusterIP and the Pod IP.
+    points:
+      - Use a Pod in the client's namespace (kubectl run --rm -it or exec into an existing one) so DNS, policies and routing match the real client
+      - Use wget with a short timeout so a drop does not hang
+      - Test the Service name, then the ClusterIP, then one Pod IP from `get pods -o wide`
+      - A failure between steps tells which layer is wrong, DNS, Service and kube-proxy, or the Pod itself
+    explain: Where you test from decides what you prove. The three-step sequence separates DNS, the Service path and the backend.
+
+  - id: p9
+    type: mcq
+    level: 3
+    shape: predict
+    concept: selector-labels
+    read: Pod Ready, then endpoints
+    prompt: |
+      The Service `api` selects `app=api,ver=1`. A release changes the Deployment template labels to `app=api,ver=2` and the rollout completes. What happens to the Service?
+    options:
+      - Its endpoint list becomes empty, as no Pod has ver=1
+      - It keeps routing to the old Pods, which still exist after the rollout
+      - It adds ver=2 to its own selector automatically after the rollout
+      - It routes to all Pods with app=api, ignoring the ver pair
+    answer: 0
+    notes:
+      - ''
+      - The old ReplicaSet is scaled down to zero Pods after a finished rollout.
+      - Selectors are never rewritten by the cluster.
+      - Every key in the selector must match.
+    explain: A selector with two pairs requires both. After the rollout the Pods carry ver=2, so nothing matches.
+
+  - id: p10
+    type: short
+    kind: number
+    level: 3
+    shape: predict
+    concept: readiness
+    read: Pod Ready, then endpoints
+    prompt: |
+      Service `queue` selects 4 Pods. One Pod is `0/1 Running`, the other three are `1/1`. How many of these Pods receive traffic through the Service?
+    answer: ['3']
+    explain: Only Ready Pods take traffic. The fourth Pod stays out until its readiness probe passes.
+
+  - id: p11
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: selector-labels
+    read: Pod Ready, then endpoints
+    prompt: |
+      Service `search` in namespace `apps` selects `app=search`, and has no endpoints. You find:
+      ```
+      $ kubectl get pods -A -l app=search
+      NAMESPACE   NAME                      READY   STATUS    RESTARTS   AGE
+      backend     search-6c5f8d7b9d-hx9mt   1/1     Running   0          2h
+      backend     search-6c5f8d7b9d-zv2wr   1/1     Running   0          2h
+      ```
+      Which statement is right?
+    options:
+      - A Service selects only Pods of its own namespace
+      - The label is correct, so the Service only needs a restart of kube-proxy
+      - "The Service needs `namespace: backend` added to its selector"
+      - An ExternalName Service would route to the Pods across namespaces
+    answer: 0
+    notes:
+      - ''
+      - Nothing needs a restart; the namespaces differ.
+      - A selector has no namespace field.
+      - ExternalName only returns a DNS alias; it is not a selector.
+    explain: Endpoint selection is namespace-local. Create the Service in the namespace of the Pods (or move the workload).
+
+  - id: p12
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: layers
+    read: Test from inside with a debug Pod
+    prompt: |
+      From a test Pod in `shop`, `nslookup cart` returns the correct ClusterIP, the EndpointSlice lists two Ready addresses, but `wget -T 3 http://10.244.2.31:8080` (one of those Pod IPs) times out. A Pod in another namespace reaches it. What is the most likely cause?
+    options:
+      - A policy on the test Pod or on the target
+      - CoreDNS returned a stale cached record
+      - The Service type should be NodePort here
+      - The kube-dns Service is missing in kube-system
+    answer: 0
+    notes:
+      - ''
+      - The name resolved properly and the test used a Pod IP, so DNS plays no part.
+      - The type of the Service is irrelevant when the Pod IP is tested directly.
+      - DNS worked, so kube-dns is present.
+    explain: "Direct Pod IP access bypasses DNS and the Service, and works from elsewhere. The difference lies in the source side: a policy on the client or the target."

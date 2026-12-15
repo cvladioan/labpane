@@ -1,0 +1,265 @@
+# Prove it: held-out items for c02-autoscaling. Never shown in practice, exams or flashcards.
+items:
+  - id: p1
+    type: short
+    level: 3
+    shape: predict
+    concept: hpa-formula
+    read: The requests rule and the scaling formula
+    prompt: |
+      An HPA has `maxReplicas: 7` and two utilization metrics. 5 Pods currently average 60% CPU against a 50% target, and 100% memory
+      against a 70% target. How many replicas does the HPA ask for?
+    kind: number
+    answer:
+      - '7'
+    explain: CPU alone gives ceil(5 * 60 / 50) = 6, memory alone gives ceil(5 * 100 / 70) = 8. The highest proposal wins, 8, and the result is clamped to `maxReplicas` 7.
+
+  - id: p2
+    type: short
+    level: 3
+    shape: predict
+    concept: hpa-formula
+    read: The requests rule and the scaling formula
+    prompt: |
+      An HPA targets 80% CPU with `minReplicas: 5`. The Deployment has 12 Pods averaging 20% and the scale-down stabilization window has
+      long passed. How many replicas will the Deployment have after the next evaluation?
+    kind: number
+    answer:
+      - '5'
+    explain: ceil(12 * 20 / 80) = 3, which is below the floor, so the result is clamped up to `minReplicas` 5.
+
+  - id: p3
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: missing-requests
+    read: The requests rule and the scaling formula
+    prompt: |
+      The Deployment `mailer` has CPU and memory requests only for CPU. Its HPA was written with both metrics, and now shows this.
+
+      ```
+      $ kubectl -n comms get hpa mailer
+      NAME     REFERENCE         TARGETS                               MINPODS   MAXPODS   REPLICAS   AGE
+      mailer   Deployment/mailer cpu: 12%/70%, memory: <unknown>/80%   2         6         2          9m
+      ```
+
+      What is the most likely cause?
+    options:
+      - The container has no memory request, so a memory utilization cannot be computed
+      - The CPU metric is blocking the memory metric until it reaches 70%
+      - metrics-server does not serve memory for Deployments
+      - '`maxReplicas` is lower than the memory metric needs'
+    answer: 0
+    notes:
+      - ''
+      - Metrics are evaluated independently; one cannot block the other.
+      - metrics-server serves both CPU and memory for every container.
+      - The bounds apply to the result and do not stop a metric from being read.
+    explain: Each utilization metric needs its own request. CPU works (12%), memory has no request and shows `<unknown>`.
+
+  - id: p4
+    type: short
+    level: 3
+    shape: fix
+    concept: missing-requests
+    read: The requests rule and the scaling formula
+    prompt: |
+      Add a memory request of `128Mi` to StatefulSet `ledger-db` in namespace `data` with one imperative command.
+    kind: kubectl
+    answer:
+      - kubectl set resources statefulset ledger-db --requests=memory=128Mi -n data
+      - kubectl set resources statefulset/ledger-db --requests=memory=128Mi -n data
+      - kubectl set resources sts ledger-db --requests=memory=128Mi -n data
+    explain: '`kubectl set resources` works on Deployments, StatefulSets, ReplicaSets and more, and changes the Pod template.'
+
+  - id: p5
+    type: order
+    level: 3
+    shape: order
+    concept: troubleshoot-hpa
+    read: How metrics-server feeds the HPA
+    prompt: Order a sensible way to investigate an HPA that shows `<unknown>`.
+    steps:
+      - Read the TARGETS column with `kubectl get hpa`
+      - Run `kubectl describe hpa` and read the events and conditions
+      - Check whether `kubectl top pods` works
+      - Check the APIService `v1beta1.metrics.k8s.io` for `AVAILABLE True`
+      - Read the log of the metrics-server Deployment
+    explain: Start at the HPA and its own explanation. Only if that points to missing data do you walk down the pipeline.
+
+  - id: p6
+    type: mcq
+    level: 4
+    shape: predict
+    concept: resize-rules
+    read: VPA, in-place resize and the Cluster Autoscaler
+    prompt: |
+      Pod `scratch` was created with no `resources` at all (QoS class BestEffort). You send this to its `resize` subresource.
+
+      ```
+      kubectl patch pod scratch --subresource resize -p '{"spec":{"containers":[{"name":"app","resources":{"requests":{"cpu":"100m"}}}]}}'
+      ```
+
+      What is the outcome?
+    options:
+      - It is rejected, because the QoS class would change
+      - It is accepted and the Pod becomes Burstable
+      - It is accepted, but the container restarts
+      - It is accepted only if a limit is added at the same time
+    answer: 0
+    notes:
+      - ''
+      - The QoS class is fixed at creation and a resize cannot change it.
+      - The restart policy has no bearing; the request does not reach that point.
+      - Adding both would also change the class; BestEffort Pods cannot gain resources.
+    explain: A BestEffort Pod stays BestEffort. Resources cannot be added to a container that had none; recreate the Pod instead.
+
+  - id: p7
+    type: free
+    level: 4
+    shape: explain
+    concept: metrics-pipeline
+    read: How metrics-server feeds the HPA
+    prompt: |
+      Walk through what happens between a container using more CPU and the Deployment getting more replicas. Mention every component on
+      the way and the arithmetic the HPA does.
+    points:
+      - The kubelet measures container usage and metrics-server scrapes the kubelets (about every 15 seconds), keeping the latest sample
+      - The Metrics API (`metrics.k8s.io`) is served through an APIService that the API server proxies to metrics-server
+      - The HPA controller (about every 15 seconds) reads the Pod metrics and divides usage by the requests to get a utilization
+      - It computes ceil(current replicas * current metric / target), ignores differences within the tolerance, clamps to min and max, and writes replicas through the scale subresource
+    explain: Kubelet, metrics-server, aggregated API, HPA controller, scale subresource. The requests are the denominator of the utilization.
+
+  - id: p8
+    type: short
+    level: 4
+    shape: predict
+    concept: behavior-policy
+    read: 'Behavior: pace and stabilization'
+    prompt: |
+      Deployment `fan` has 10 Pods. Load spikes and the HPA wants 40. Its scale-up behavior is below. How many Pods exist after the
+      first 30 second period?
+
+      ```yaml
+      behavior:
+        scaleUp:
+          selectPolicy: Min
+          policies:
+          - type: Pods
+            value: 2
+            periodSeconds: 30
+          - type: Percent
+            value: 50
+            periodSeconds: 30
+      ```
+    kind: number
+    answer:
+      - '12'
+    explain: '`Min` picks the policy that allows the smaller change. 2 Pods is less than 50% of 10, which is 5, so the result is 12.'
+
+  - id: p9
+    type: multi
+    level: 3
+    shape: recall
+    concept: resize-rules
+    read: VPA, in-place resize and the Cluster Autoscaler
+    prompt: Which two statements about in-place Pod resize are true? (Choose two.)
+    options:
+      - Only CPU and memory can be resized
+      - Requests and limits cannot be removed once set
+      - A Pod's QoS class can be changed by resizing
+      - Editing the Pod template of a Deployment resizes the running Pods live
+    answer: [0, 1]
+    notes:
+      - ''
+      - ''
+      - The QoS class is decided at creation and stays.
+      - A template edit triggers a normal rolling update with new Pods.
+    explain: Resize works on running Pods through the `resize` subresource and is limited to CPU and memory values that stay in the same QoS class.
+
+  - id: p10
+    type: free
+    level: 4
+    shape: teach
+    concept: three-autoscalers
+    read: Three ways to autoscale
+    prompt: |
+      A manager asks why the cluster has an HPA but "no autoscaling for nodes", and wonders whether the VPA would replace the HPA. Explain
+      the three autoscalers and how they relate.
+    points:
+      - The HPA changes the number of Pods based on metrics; the VPA changes the CPU and memory requests of Pods; the Cluster Autoscaler changes the number of nodes
+      - The Cluster Autoscaler reacts to unschedulable (Pending) Pods and needs a provider integration, which this cluster does not have
+      - The VPA is an add-on that does not replace the HPA; they answer different questions and clash when both act on the same CPU or memory metric
+      - They stack. More load makes the HPA add Pods, then Pending Pods lead to new nodes, while the VPA improves the right-sizing of each Pod over time
+    explain: Pods count, Pod size, node count. Each layer reacts to the one above it.
+
+  - id: p11
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: container-resource
+    read: The requests rule and the scaling formula
+    prompt: |
+      Deployment `portal` has the containers `app` (CPU request 200m, no memory request) and `mesh` (no requests at all). Its HPA has these
+      metrics.
+
+      ```yaml
+      metrics:
+      - type: ContainerResource
+        containerResource:
+          name: cpu
+          container: app
+          target:
+            type: Utilization
+            averageUtilization: 60
+      - type: Resource
+        resource:
+          name: memory
+          target:
+            type: AverageValue
+            averageValue: 400Mi
+      ```
+
+      Which statement is correct?
+    options:
+      - Both metrics can be computed, because only `app` counts for CPU and an `averageValue` needs no request
+      - Neither can be computed, because the `mesh` container has no requests
+      - Only the CPU metric works; memory needs a memory request on `app`
+      - Only the memory metric works; a `ContainerResource` metric needs requests on every container
+    answer: 0
+    notes:
+      - ''
+      - That would be true for a plain `Resource` utilization metric, which sums every container.
+      - '`averageValue` compares absolute usage and does not divide by requests.'
+      - '`ContainerResource` looks at the one named container only.'
+    explain: '`ContainerResource` ignores the other containers, and an `AverageValue` target needs no requests, so both metrics work.'
+
+  - id: p12
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: scale-to-zero
+    read: Manual scaling versus the HPA
+    prompt: |
+      An HPA that worked yesterday now looks like this and nothing scales.
+
+      ```
+      Conditions:
+        Type            Status  Reason            Message
+        AbleToScale     True    SucceededGetScale the HPA controller was able to get the target's current scale
+        ScalingActive   False   ScalingDisabled   scaling is disabled since the replica count of the target is zero
+      ```
+
+      What happened and what is the remedy?
+    options:
+      - The target was scaled to 0; scale it above 0 again
+      - metrics-server is down, so restart it and wait for samples
+      - The HPA reached `maxReplicas`, so raise the maximum by a few
+      - The CPU requests were removed, so add them back to the template
+    answer: 0
+    notes:
+      - ''
+      - A metrics outage gives `FailedGetResourceMetric`, not `ScalingDisabled`.
+      - Reaching the maximum is shown as `ScalingLimited`, with the target still active.
+      - Missing requests give `FailedGetResourceMetric ... missing request`.
+    explain: A target at 0 replicas turns autoscaling off. The HPA never wakes the workload from 0 by itself.

@@ -1,0 +1,37 @@
+{
+ "id": "c04-gateway-lab9",
+ "source": "items/c04-gateway.yaml lab9",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n gw-gate-infra get gateway edge -o jsonpath={.spec.listeners[0].allowedRoutes.namespaces.from}",
+   "expect": "^Selector$",
+   "label": "the listener uses a namespace selector"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n gw-gate-infra get gateway edge -o jsonpath={.spec.listeners[0].allowedRoutes.namespaces.selector.matchLabels.gateway-access}",
+   "expect": "^granted$",
+   "label": "the selector matches gateway-access=granted"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl get namespace gw-gate-team -o jsonpath={.metadata.labels.gateway-access}",
+   "expect": "^granted$",
+   "label": "gw-gate-team carries the label"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n gw-gate-team get httproute blog -o jsonpath='{.status.parents[*].conditions[?(@.type==\"Accepted\")].status}'",
+   "expect": "^True$",
+   "label": "route blog is Accepted"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n gw-gate-infra apply -f - <<'EOF'\napiVersion: gateway.networking.k8s.io/v1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n  gatewayClassName: traefik\n  listeners:\n  - name: web\n    protocol: HTTP\n    port: 8000\n    allowedRoutes:\n      namespaces:\n        from: Selector\n        selector:\n          matchLabels:\n            gateway-access: granted\nEOF\n",
+   "kubectl label namespace gw-gate-team gateway-access=granted --overwrite",
+   "kubectl -n gw-gate-team wait --for=jsonpath='{.status.parents[0].conditions[?(@.type==\"Accepted\")].status}'=True httproute/blog --timeout=60s"
+  ]
+ }
+}

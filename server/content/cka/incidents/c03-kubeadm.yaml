@@ -1,0 +1,156 @@
+module: c03-kubeadm
+incidents:
+  - id: k-kubeadm-kubelet-clientca-path
+    title: Worker kubelet keeps dying after a hardening pass
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: worker
+    ticket: |
+      After a hardening pass on `cka-worker` the node went NotReady and has stayed that way. Containerd is running, the machine has plenty of resources, and nobody touched the network.
+      Bring the node back to Ready without reinstalling the kubelet and without resetting or rejoining the node. Do not change the CA files themselves.
+    setup:
+      worker: |
+        sed -i 's#^\( *clientCAFile:\).*#\1 /etc/kubernetes/pki/ca-bundle.crt#' /var/lib/kubelet/config.yaml
+        grep -q 'ca-bundle.crt' /var/lib/kubelet/config.yaml
+        systemctl restart kubelet || true
+    checks:
+      - node: worker
+        command: systemctl is-active kubelet
+        expect: '^active$'
+        label: the kubelet is running
+      - node: controlplane
+        command: kubectl get node cka-worker -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'
+        expect: '^True$'
+        label: cka-worker is Ready
+      - node: worker
+        command: grep -c ca-bundle /var/lib/kubelet/config.yaml
+        expect: '^0$'
+        label: the kubelet no longer references the missing bundle file
+      - node: worker
+        command: ls /etc/kubernetes/pki
+        expect: '^ca\.crt$'
+        label: the CA directory was left alone
+    hints:
+      - Look at the kubelet service state and log on the worker before anything else.
+      - journalctl -u kubelet names a file it cannot load while starting.
+      - The file is referenced under authentication.x509 in /var/lib/kubelet/config.yaml. Point it at the real cluster CA and restart the kubelet.
+    cause: The `authentication.x509.clientCAFile` entry in /var/lib/kubelet/config.yaml points to a file that does not exist. The kubelet exits at startup because it cannot load its client CA, so the node stops reporting.
+    find: |
+      systemctl status kubelet shows a restart loop and journalctl -u kubelet --no-pager -n 20 contains an error about loading the client CA file with a path.
+      grep clientCAFile /var/lib/kubelet/config.yaml shows the path and ls confirms it is missing, while /etc/kubernetes/pki/ca.crt exists. Restore the path to /etc/kubernetes/pki/ca.crt and run systemctl restart kubelet.
+    solution:
+      worker:
+        - sed -i 's#^\( *clientCAFile:\).*#\1 /etc/kubernetes/pki/ca.crt#' /var/lib/kubelet/config.yaml
+        - systemctl restart kubelet
+      controlplane:
+        - kubectl wait --for=condition=Ready node/cka-worker --timeout=150s
+
+  - id: k-kubeadm-static-hostpath-missing
+    title: Spool collector sits in ContainerCreating on the worker
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      A static Pod `c03-spool` (manifest `c03-spool.yaml` on `cka-worker`) shows up as `c03-spool-cka-worker` in namespace `default` but never leaves `ContainerCreating`.
+      The node is Ready and other Pods start fine. Make the Pod Running. The manifest must stay in place and keep mounting the host path `/var/lib/c03-spool` into the container.
+    setup:
+      worker: |
+        rm -rf /var/lib/c03-spool
+        cat > /etc/kubernetes/manifests/c03-spool.yaml <<'EOF'
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: c03-spool
+          namespace: default
+        spec:
+          containers:
+          - name: spooler
+            image: busybox:1.37
+            command: ["sleep", "3600"]
+            volumeMounts:
+            - name: spool
+              mountPath: /spool
+          volumes:
+          - name: spool
+            hostPath:
+              path: /var/lib/c03-spool
+              type: Directory
+        EOF
+    checks:
+      - node: controlplane
+        command: kubectl -n default get pod c03-spool-cka-worker -o jsonpath={.status.phase}
+        expect: '^Running$'
+        label: the mirror Pod c03-spool-cka-worker is Running
+      - node: controlplane
+        command: kubectl -n default get pod c03-spool-cka-worker -o jsonpath={.spec.volumes[0].hostPath.path}
+        expect: '^/var/lib/c03-spool$'
+        label: it still mounts /var/lib/c03-spool
+      - node: worker
+        command: ls /etc/kubernetes/manifests
+        expect: 'c03-spool\.yaml'
+        label: the manifest was kept in place
+    hints:
+      - kubectl describe pod shows events for the mirror Pod; read the volume-related one.
+      - A hostPath volume can demand that the path already exists as a certain type.
+      - Either create the directory on the worker, or relax the `type` in the manifest. Creating the directory keeps the manifest untouched.
+    cause: 'The manifest uses a hostPath volume of `type: Directory`, which requires the directory to exist already. `/var/lib/c03-spool` is missing on the worker, so the kubelet cannot set up the volume and the container never starts.'
+    find: |
+      kubectl -n default describe pod c03-spool-cka-worker lists a FailedMount event saying the hostPath type check failed because the path is not a directory.
+      On the worker, ls /var/lib/c03-spool fails. Run mkdir -p /var/lib/c03-spool; the kubelet retries the mount with a backoff, so give it a short while.
+    solution:
+      worker:
+        - mkdir -p /var/lib/c03-spool
+      controlplane:
+        - |
+          timeout 240 bash -c 'until [ "$(kubectl -n default get pod c03-spool-cka-worker -o jsonpath={.status.phase})" = Running ]; do sleep 3; done'
+
+  - id: k-kubeadm-scheduler-kubeconfig-port
+    title: Ledger replicas stay Pending although the scheduler Pod is up
+    level: medium
+    minutes: 20
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The `ledger` Deployment in namespace `c03-ledger` (2 replicas) was created an hour ago and both Pods are `Pending` with no events at all. `kubectl -n kube-system get pods` shows the `kube-scheduler` Pod on the control plane as present and no one touched its manifest.
+      Get both replicas running. Do not recreate the Deployment and do not change the scheduler manifest's flags.
+    setup:
+      controlplane: |
+        fresh_ns c03-ledger
+        sed -i 's#\(server: https://[^ ]*\):6443#\1:6444#' /etc/kubernetes/scheduler.conf
+        mv /etc/kubernetes/manifests/kube-scheduler.yaml /root/kube-scheduler.yaml.held
+        wait_for 45 bash -c '[ -z "$(crictl ps --name kube-scheduler -q)" ]'
+        mv /root/kube-scheduler.yaml.held /etc/kubernetes/manifests/kube-scheduler.yaml
+        kubectl -n c03-ledger create deployment ledger --image=nginx:1.27-alpine --replicas=2
+        kubectl -n c03-ledger annotate deployment ledger labpane/ticket=t-7402
+    checks:
+      - node: controlplane
+        command: kubectl -n c03-ledger get deploy ledger -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both ledger replicas are ready
+      - node: controlplane
+        command: grep -c ':6444' /etc/kubernetes/scheduler.conf
+        expect: '^0$'
+        label: the scheduler kubeconfig no longer uses port 6444
+      - node: controlplane
+        command: kubectl -n c03-ledger get deploy ledger -o jsonpath={.metadata.annotations.labpane/ticket}
+        expect: '^t-7402$'
+        label: the original Deployment was kept
+    hints:
+      - The scheduler Pod being present does not mean it works. Read its logs with `crictl logs` on the control plane node.
+      - The log lines say what address the scheduler tries to reach. Which file gives it that address?
+      - The kubeconfig is read when the process starts, so fixing the file is not enough; the scheduler must be restarted.
+    cause: The scheduler's kubeconfig `/etc/kubernetes/scheduler.conf` points at port 6444 instead of 6443, so the scheduler cannot reach the API server and never binds the Pods. Its manifest is fine.
+    find: |
+      `crictl ps -a --name kube-scheduler` and `crictl logs ID` show connection errors to port 6444. `grep server /etc/kubernetes/scheduler.conf` confirms it. Fix the port to 6443, then restart the static Pod by moving `kube-scheduler.yaml` out of `/etc/kubernetes/manifests`, waiting until the container is gone, and moving it back. The Pending Pods are scheduled right away.
+    solution:
+      controlplane:
+        - |
+          sed -i 's#\(server: https://[^ ]*\):6444#\1:6443#' /etc/kubernetes/scheduler.conf
+        - mv /etc/kubernetes/manifests/kube-scheduler.yaml /root/kube-scheduler.yaml.held
+        - |
+          timeout 90 bash -c 'until [ -z "$(crictl ps --name kube-scheduler -q)" ]; do sleep 2; done'
+        - mv /root/kube-scheduler.yaml.held /etc/kubernetes/manifests/kube-scheduler.yaml
+        - |
+          timeout 240 bash -c 'until [ "$(kubectl -n c03-ledger get deploy ledger -o jsonpath={.status.readyReplicas})" = 2 ]; do sleep 2; done'

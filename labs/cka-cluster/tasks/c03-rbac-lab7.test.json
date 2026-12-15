@@ -1,0 +1,52 @@
+{
+ "id": "c03-rbac-lab7",
+ "source": "items/c03-rbac.yaml lab7",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl --kubeconfig /opt/answers/rbac-l7/sana.kubeconfig get pods -n rbac-l7 -o jsonpath={.items[*].metadata.name}",
+   "expect": "^probe$",
+   "label": "the new kubeconfig can list pods in rbac-l7"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl --kubeconfig /opt/answers/rbac-l7/sana.kubeconfig auth can-i delete pods -n rbac-l7",
+   "expect": "^no$",
+   "label": "the user cannot delete pods"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl get csr rbac-l7-sana -o jsonpath={.spec.signerName}/{.status.conditions[*].type}",
+   "expect": "^kubernetes\\.io/kube-apiserver-client/Approved$",
+   "label": "the CSR uses the client signer and is approved"
+  },
+  {
+   "node": "controlplane",
+   "command": "openssl x509 -in /opt/answers/rbac-l7/sana.crt -noout -subject",
+   "expect": "CN ?= ?rbac-l7-sana",
+   "label": "sana.crt carries the right common name"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl --kubeconfig /opt/answers/rbac-l7/sana.kubeconfig auth can-i list pods -n kube-system",
+   "expect": "^no$",
+   "label": "the user has no access outside rbac-l7"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "mkdir -p /opt/answers/rbac-l7 && openssl genrsa -out /opt/answers/rbac-l7/sana.key 2048",
+   "openssl req -new -key /opt/answers/rbac-l7/sana.key -out /opt/answers/rbac-l7/sana.csr -subj \"/CN=rbac-l7-sana\"",
+   "cat <<EOF | kubectl apply -f -\napiVersion: certificates.k8s.io/v1\nkind: CertificateSigningRequest\nmetadata:\n  name: rbac-l7-sana\nspec:\n  request: $(base64 -w0 /opt/answers/rbac-l7/sana.csr)\n  signerName: kubernetes.io/kube-apiserver-client\n  usages: [\"client auth\"]\n  expirationSeconds: 86400\nEOF\n",
+   "kubectl certificate approve rbac-l7-sana",
+   "until [ -n \"$(kubectl get csr rbac-l7-sana -o jsonpath='{.status.certificate}')\" ]; do sleep 2; done",
+   "kubectl get csr rbac-l7-sana -o jsonpath='{.status.certificate}' | base64 -d > /opt/answers/rbac-l7/sana.crt",
+   "kubectl config set-credentials sana --client-certificate=/opt/answers/rbac-l7/sana.crt --client-key=/opt/answers/rbac-l7/sana.key --embed-certs=true --kubeconfig=/opt/answers/rbac-l7/sana.kubeconfig",
+   "kubectl config set-cluster cka --server=\"$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')\" --certificate-authority=/etc/kubernetes/pki/ca.crt --embed-certs=true --kubeconfig=/opt/answers/rbac-l7/sana.kubeconfig",
+   "kubectl config set-context sana@cka --cluster=cka --user=sana --kubeconfig=/opt/answers/rbac-l7/sana.kubeconfig",
+   "kubectl config use-context sana@cka --kubeconfig=/opt/answers/rbac-l7/sana.kubeconfig",
+   "kubectl -n rbac-l7 create role pod-watcher --verb=get,list,watch --resource=pods",
+   "kubectl -n rbac-l7 create rolebinding sana-watches --role=pod-watcher --user=rbac-l7-sana"
+  ]
+ }
+}

@@ -1,0 +1,31 @@
+{
+ "id": "k-autoscale-scaleup-disabled",
+ "source": "incidents/c02-autoscaling.yaml k-autoscale-scaleup-disabled",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n as-feed get hpa feed -o jsonpath={.spec.behavior.scaleUp.selectPolicy}",
+   "expect": "Disabled",
+   "absent": true,
+   "label": "scale-up is no longer disabled"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n as-feed get deploy feed -o jsonpath={.status.readyReplicas}",
+   "expect": "^[4-6]$",
+   "label": "at least 4 Pods are Ready"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n as-feed get hpa feed -o jsonpath='{.metadata.annotations.ticket} {.spec.metrics[0].resource.target.averageUtilization}'",
+   "expect": "^t-3402 50$",
+   "label": "the original HPA is kept with its 50% target"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "kubectl -n as-feed patch hpa feed --type merge -p '{\"spec\":{\"behavior\":{\"scaleUp\":{\"selectPolicy\":\"Max\"}}}}'",
+   "wait_for 240 bash -c 'n=$(kubectl -n as-feed get deploy feed -o jsonpath={.status.readyReplicas}); [ \"${n:-0}\" -ge 4 ]'"
+  ]
+ }
+}

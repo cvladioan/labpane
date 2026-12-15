@@ -1,0 +1,223 @@
+# Prove it: held-out items for c03-helm-kustomize. Never shown in practice, exams or flashcards.
+items:
+  - id: p1
+    type: short
+    level: 3
+    shape: build
+    concept: atomic-install
+    read: Install, upgrade and uninstall
+    prompt: |
+      Install the local chart `/opt/charts/webapp` as release `gate` in namespace `edge`, creating the namespace, with `replicaCount=2`.
+      The install must wait up to 60 seconds for the Pods and undo itself if they do not become ready. One helm command.
+    kind: kubectl
+    answer:
+      - helm install gate /opt/charts/webapp -n edge --create-namespace --set replicaCount=2 --atomic --timeout 60s
+      - helm install gate /opt/charts/webapp --namespace edge --create-namespace --set replicaCount=2 --atomic --wait --timeout 60s
+      - helm upgrade --install gate /opt/charts/webapp -n edge --create-namespace --set replicaCount=2 --atomic --timeout 60s
+    explain: '`--atomic` implies waiting and removes (install) or rolls back (upgrade) the release when the wait fails; `--timeout` sets the limit.'
+
+  - id: p2
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: wait-not-set
+    read: Install, upgrade and uninstall
+    prompt: |
+      ```text
+      $ helm upgrade pay /opt/charts/webapp -n fin --set image.tag=1.28-alpin
+      Release "pay" has been upgraded. Happy Helming!
+      $ kubectl -n fin get pods
+      NAME                   READY   STATUS             RESTARTS   AGE
+      pay-6f7b8c9d54-xk2lq   1/1     Running            0          3d
+      pay-7d4c5b6f88-m9t4r   0/1     ImagePullBackOff   0          40s
+      ```
+
+      What should the engineer do first to understand and recover?
+    options:
+      - Read `helm history pay -n fin`, then roll back to the last good revision
+      - Run `helm uninstall pay -n fin` and install the chart again
+      - Delete the failing Pod so Helm recreates it with the right tag
+      - Run `helm repo update` to fetch a fixed chart
+    answer: 0
+    notes:
+      - ''
+      - Uninstalling removes the working Pod and the history, which is more destructive than needed.
+      - Pods are owned by the ReplicaSet and will fail the same way again; the bad value lives in the release.
+      - The chart is local and fine; the tag has a typo.
+    explain: The upgrade wrote a bad tag (`1.28-alpin`). History shows the revisions, and `helm rollback pay N -n fin` returns to the last good one while the old Pod still serves traffic.
+
+  - id: p3
+    type: short
+    level: 4
+    shape: predict
+    concept: atomic-revision
+    read: Install, upgrade and uninstall
+    prompt: |
+      Release `gate` is at revision 1 and healthy. You run `helm upgrade gate ./chart -n edge --set image.tag=9.9-missing --atomic --timeout 30s`.
+      The new Pod never becomes ready. After helm returns, what is the highest revision number in `helm history gate -n edge`?
+    kind: number
+    answer:
+      - '3'
+    explain: 'Revision 2 is the failed upgrade; `--atomic` then rolls back, which is recorded as revision 3 (`Rollback to 1`).'
+
+  - id: p4
+    type: short
+    level: 3
+    shape: predict
+    concept: images-transformer
+    read: Transformers, patches and generators
+    prompt: |
+      ```yaml
+      images:
+      - name: nginx
+        newName: registry.local/web
+      ```
+
+      The base container image is `nginx:1.27-alpine`. What image string is rendered? Answer with the full string.
+    kind: text
+    answer:
+      - registry.local/web:1.27-alpine
+    explain: With only `newName` set, the tag is kept. Add `newTag` to change it as well.
+
+  - id: p5
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: apply-k-needs-directory
+    read: Kustomize bases, overlays and apply -k
+    prompt: |
+      ```text
+      $ kubectl apply -k overlays/prod/kustomization.yaml
+      error: must build at directory: not a valid directory ...
+      ```
+
+      What is the correct command?
+    options:
+      - kubectl apply -k overlays/prod
+      - kubectl apply -k overlays/prod/kustomization.yaml --force
+      - kubectl apply -f overlays/prod
+      - kubectl kustomize overlays/prod | kubectl delete -f -
+    answer: 0
+    notes:
+      - ''
+      - '`--force` does not change what `-k` accepts; it still needs a directory.'
+      - '`-f` on a directory applies raw files and never runs the build.'
+      - That would delete the objects instead of applying them.
+    explain: '`-k` takes the directory that holds `kustomization.yaml`, never the file itself.'
+
+  - id: p6
+    type: order
+    level: 3
+    shape: order
+    concept: base-overlay-conversion
+    read: Kustomize bases, overlays and apply -k
+    prompt: Order the steps that turn a folder of plain manifests into a base plus a `staging` overlay.
+    steps:
+      - Move the manifests into a `base/` directory
+      - Create `base/kustomization.yaml` listing the manifests under `resources`
+      - Create `overlays/staging/kustomization.yaml` that lists `../../base`
+      - Add the namespace, prefix and image changes for staging to the overlay
+      - Run `kubectl kustomize overlays/staging`, check the output, then `kubectl apply -k overlays/staging`
+    explain: Make the base buildable first, then add the overlay, then render before applying so mistakes show up as text.
+
+  - id: p7
+    type: multi
+    level: 3
+    shape: compare
+    concept: offline-commands
+    read: Charts, releases and revisions
+    prompt: Which two helm commands work for a local chart even when the cluster is unreachable? (Choose two.)
+    options:
+      - helm template web /opt/charts/webapp
+      - helm show values /opt/charts/webapp
+      - helm history web -n shop --max 5
+      - helm rollback web 1 -n shop --wait
+    answer: [0, 1]
+    notes:
+      - ''
+      - ''
+      - History is read from the release Secrets in the cluster.
+      - A rollback writes to the cluster.
+    explain: '`template` and `show` only read the chart. Anything about a release (history, status, get, rollback) needs the cluster, where the revision Secrets live.'
+
+  - id: p8
+    type: short
+    level: 3
+    shape: build
+    concept: chart-lint
+    read: Charts, releases and revisions
+    prompt: Before packaging the chart directory `/opt/charts/webapp`, you want Helm to check it for template and metadata mistakes. One helm command.
+    kind: kubectl
+    answer:
+      - helm lint /opt/charts/webapp
+    explain: '`helm lint DIR` reports errors and warnings in `Chart.yaml`, values and templates; run it before `helm package DIR`.'
+
+  - id: p9
+    type: free
+    level: 4
+    shape: explain
+    concept: generator-hash
+    read: Transformers, patches and generators
+    prompt: |
+      After three edits of the source file and three `kubectl apply -k .` runs, `kubectl get cm -n shop` lists `settings-4b8k2m9d7t`, `settings-5hfc6g2d8m`,
+      `settings-7kt9d2b6c4` and `settings-9c2m5tbf8h`. A teammate asks whether something is broken. Explain what they see and how to tidy up.
+    points:
+      - Every change to the content gives a new hashed name, so each apply created a new ConfigMap
+      - Only the newest one is referenced by the Deployment; kustomize rewrote the reference, which also triggered the rolling updates
+      - Apply never deletes the older ones, so they remain until removed
+      - Delete the unreferenced ConfigMaps (or prune with a label selector); nothing is broken
+
+  - id: p10
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: load-restriction
+    read: Kustomize bases, overlays and apply -k
+    prompt: |
+      ```text
+      $ kubectl kustomize overlays/qa
+      error: accumulating resources: ... security; file '/work/shared/limits.yaml' is not in or below '/work/overlays/qa'
+      ```
+
+      `overlays/qa/kustomization.yaml` lists `../../shared/limits.yaml` under `resources`. What is the intended fix?
+    options:
+      - Give `shared/` its own kustomization.yaml and list `../../shared`
+      - Copy the file name into `namePrefix` so it is picked up by name
+      - Use `bases:` instead of `resources:` for the single file
+      - Add the file to `.gitignore` so the build can skip the check
+    answer: 0
+    notes:
+      - ''
+      - '`namePrefix` renames objects and does not load files.'
+      - '`bases:` is deprecated and takes directories, not single files.'
+      - Git has nothing to do with the build.
+    explain: Single files must live inside the kustomization's own directory tree, but whole directories can be referenced from anywhere. Make `shared/` a kustomization.
+
+  - id: p11
+    type: free
+    level: 4
+    shape: teach
+    concept: compare-revisions
+    read: Inspect, history and rollback
+    prompt: |
+      Release `portal` in namespace `site` is at revision 6 and users report a regression that started after revision 5. Teach a junior colleague how to find
+      out what changed between revisions 4 and 6 before deciding on a rollback, and what a rollback will do to the history.
+    points:
+      - '`helm history portal -n site` lists the revisions with status and description'
+      - '`helm get values` and `helm get manifest` with `--revision 4` and `--revision 6` can be compared with a diff'
+      - '`helm rollback portal 4 -n site` is the fix if the old state is wanted'
+      - The rollback creates revision 7; nothing is erased and the old numbers stay in history
+
+  - id: p12
+    type: short
+    level: 4
+    shape: predict
+    concept: history-max
+    read: Charts, releases and revisions
+    prompt: |
+      Release `bulk` has been upgraded until its current revision is 12 and nobody changed `--history-max`. How many revision Secrets for `bulk`
+      exist in its namespace?
+    kind: number
+    answer:
+      - '10'
+    explain: 'The default history limit is 10, so only revisions 3 to 12 remain. Rolling back to revision 1 is no longer possible.'

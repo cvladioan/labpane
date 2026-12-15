@@ -1,0 +1,237 @@
+# Prove it: held-out items for c04-ingress. Never shown in practice, exams or flashcards.
+items:
+  - id: p1
+    type: mcq
+    level: 4
+    shape: predict
+    concept: rule-matching
+    read: 'Rules: host, path and pathType'
+    prompt: |
+      ```
+      $ k -n ops describe ingress portal
+      Rules:
+        Host               Path  Backends
+        ----               ----  --------
+        console.example.net
+                           /     console:80 (10.244.1.20:80)
+                           /logs logs:80 (10.244.2.9:80)
+        *.example.net      /     wildcard:80 (10.244.1.31:80)
+      ```
+      (Both paths of the first host use `Prefix`.) Which request is answered by the Service `wildcard`?
+    options:
+      - Host `status.example.net`, path `/logs`
+      - Host `console.example.net`, path `/logs/today`
+      - Host `console.example.net`, path `/`
+      - Host `a.b.example.net`, path `/`
+    answer: 0
+    notes:
+      - ''
+      - The exact host rule `console.example.net` wins for its own host, so this goes to `logs`.
+      - That is the first host rule's `/` path, so it goes to `console`.
+      - A wildcard matches one extra label only, so `a.b.example.net` matches no rule.
+    explain: The wildcard rule serves hosts with exactly one extra label that have no more specific rule of their own.
+
+  - id: p2
+    type: short
+    level: 3
+    shape: predict
+    concept: path-types
+    read: 'Rules: host, path and pathType'
+    prompt: |
+      An Ingress has path `/img` with `pathType: Prefix` for host `cdn.example.net`. Which of these request paths is NOT
+      matched: `/img`, `/img/logo.png`, `/images/logo.png`? Give the path.
+    kind: text
+    answer:
+      - /images/logo.png
+    explain: '`/images` is a different path element from `/img`; Prefix compares whole elements.'
+
+  - id: p3
+    type: multi
+    level: 4
+    shape: diagnose
+    concept: debug-flow
+    read: Exam traps
+    prompt: |
+      Requests for `crm.example.net` return the controller's 404. `kubectl get ingress crm` shows CLASS `traefik`, and the
+      rule has host `crm.example.net` with Prefix `/`. Which two things should you check next? (Choose two.)
+    options:
+      - 'That the request sends Host crm.example.net'
+      - 'That the backend Service and port exist'
+      - 'That the node has enough memory'
+      - 'That the Secret type is kubernetes.io/tls'
+    answer: [0, 1]
+    notes:
+      - ''
+      - ''
+      - 'Memory pressure would not give a clean 404.'
+      - 'There is no tls block in the story, so no certificate is involved.'
+    explain: A wrong Host header or an unresolved backend are the cheapest remaining explanations once class and rule look right.
+
+  - id: p4
+    type: mcq
+    level: 4
+    shape: predict
+    concept: tls-sni
+    read: TLS on an Ingress
+    prompt: |
+      ```yaml
+      spec:
+        ingressClassName: traefik
+        tls:
+        - hosts: [pay.example.net]
+          secretName: pay-cert
+        - hosts: [docs.example.net]
+          secretName: docs-cert
+        rules:
+        - host: pay.example.net
+          http: {paths: [{path: /, pathType: Prefix, backend: {service: {name: pay, port: {number: 80}}}}]}
+        - host: docs.example.net
+          http: {paths: [{path: /, pathType: Prefix, backend: {service: {name: docs, port: {number: 80}}}}]}
+      ```
+
+      Both Secrets exist in the namespace and are valid. Which certificate does a client get when it connects with the host name `docs.example.net`?
+    options:
+      - The one in `docs-cert`
+      - The one in `pay-cert`, because it is listed first
+      - The controller's default certificate, because only one `tls` entry is allowed
+      - Both, one after the other
+    answer: 0
+    notes:
+      - ''
+      - Order does not matter; the entry whose `hosts` match the requested name is used.
+      - '`spec.tls` is a list, so several entries are allowed.'
+      - A connection gets exactly one certificate.
+    explain: Each `tls` entry pairs hosts with a Secret, so the entry matching the requested name decides the certificate.
+
+  - id: p5
+    type: order
+    level: 3
+    shape: order
+    concept: tls-secret
+    read: TLS on an Ingress
+    prompt: Order the steps to add HTTPS to an existing HTTP-only Ingress `portal` in namespace `hr`.
+    steps:
+      - 'Make sure the certificate and key files cover the host name'
+      - 'kubectl create secret tls portal-tls -n hr --cert=... --key=...'
+      - 'Add spec.tls with the host and secretName portal-tls to the Ingress'
+      - 'kubectl get ingress portal -n hr and confirm PORTS shows 80, 443'
+    explain: The Secret must exist in the Ingress namespace before the Ingress refers to it.
+
+  - id: p6
+    type: short
+    level: 4
+    shape: predict
+    concept: longest-match
+    read: 'Rules: host, path and pathType'
+    prompt: |
+      One host has three paths, all for the same Ingress:
+
+      ```yaml
+      - path: /api
+        pathType: Prefix
+        backend: {service: {name: alpha, port: {number: 80}}}
+      - path: /api/v1
+        pathType: Exact
+        backend: {service: {name: beta, port: {number: 80}}}
+      - path: /
+        pathType: Prefix
+        backend: {service: {name: gamma, port: {number: 80}}}
+      ```
+
+      Which Service receives `GET /api/v1/` (with the trailing slash)? Answer with the Service name.
+    kind: text
+    answer:
+      - alpha
+    explain: '`Exact` `/api/v1` does not match `/api/v1/`, so the longest matching Prefix, `/api`, wins over `/`.'
+
+  - id: p7
+    type: free
+    level: 4
+    shape: explain
+    concept: path-rewrite
+    read: Annotations, ingress-nginx and the Gateway API
+    prompt: |
+      An Ingress sends `/shop/...` to Service `shop`, but the application only serves paths below `/` and answers every request from the Ingress with an application error page. Explain why this happens and how you would solve it with Traefik.
+    points:
+      - A plain Ingress passes the path unchanged, so the backend receives `/shop/...` and not `/...`.
+      - Prefix stripping is controller-specific, not part of the Ingress API.
+      - With Traefik, create a Middleware with `stripPrefix` in the Ingress namespace.
+      - Reference it with the annotation `traefik.ingress.kubernetes.io/router.middlewares` in the form `namespace-name@kubernetescrd`.
+    explain: The Ingress API cannot rewrite paths, so the controller's own mechanism is needed.
+
+  - id: p8
+    type: mcq
+    level: 3
+    shape: compare
+    concept: ingress-vs-gateway
+    read: Annotations, ingress-nginx and the Gateway API
+    prompt: A team wants weighted traffic splitting and header matching without vendor annotations. Which API fits?
+    options:
+      - 'Gateway API HTTPRoute'
+      - 'Ingress with pathType ImplementationSpecific'
+      - 'A Service of type ExternalName'
+      - 'An IngressClass with parameters'
+    answer: 0
+    notes:
+      - ''
+      - 'ImplementationSpecific hands the decision to the controller, which is the opposite of standard.'
+      - 'ExternalName is a DNS alias.'
+      - 'Class parameters configure the controller, not routing.'
+    explain: HTTPRoute offers header matches and weighted backendRefs as standard fields.
+
+  - id: p9
+    type: short
+    level: 4
+    shape: build
+    concept: middleware-reference
+    read: Annotations, ingress-nginx and the Gateway API
+    prompt: |
+      The Traefik Middleware `cut-v2` lives in namespace `retail`, where the Ingress `shop` also lives. Write the value of the annotation `traefik.ingress.kubernetes.io/router.middlewares` that attaches it to `shop`.
+    kind: text
+    answer:
+      - retail-cut-v2@kubernetescrd
+    explain: The reference is the namespace, a dash, the Middleware name and the suffix `@kubernetescrd`.
+
+  - id: p10
+    type: free
+    level: 4
+    shape: teach
+    concept: debug-flow
+    read: Building and testing an Ingress fast
+    prompt: |
+      A junior admin reports "Ingress broken" because a test returns 404. Teach them a short checklist to find out whether the
+      problem is the class, the rule or the backend.
+    points:
+      - Check `kubectl get ingressclass` and that the Ingress names an existing class.
+      - Read `kubectl describe ingress` to compare host, path and pathType with the request, and send the right Host header.
+      - Look at the backend in describe; if it shows no Pod IPs, check the Service selector and Pod readiness.
+      - A 404 usually means no rule matched, while a 503 means a rule matched but there is no ready backend.
+    explain: Class, rule, backend, in that order; each check isolates one layer.
+
+  - id: p11
+    type: short
+    level: 4
+    shape: build
+    concept: default-backend
+    read: Building and testing an Ingress fast
+    prompt: |
+      In namespace `ops`, create Ingress `mix` with class `traefik` that sends host `ops.example.net` (all paths, Prefix) to `ops:80` and
+      everything else to the default backend `holding:80`. One imperative command.
+    kind: kubectl
+    answer:
+      - kubectl create ingress mix -n ops --class=traefik --rule="ops.example.net/*=ops:80" --default-backend=holding:80
+    explain: A single `create ingress` can carry both `--rule` and `--default-backend`.
+
+  - id: p12
+    type: order
+    level: 3
+    shape: order
+    concept: nodeport-testing
+    read: Building and testing an Ingress fast
+    prompt: 'The task gives no in-cluster name. Order the steps for testing host `shop.example.net` of an existing Ingress from the control-plane shell.'
+    steps:
+      - 'kubectl get svc -n traefik and read the node port of the controller'
+      - 'kubectl get nodes -o wide and note a node IP'
+      - 'curl -H "Host: shop.example.net" http://NODE_IP:NODE_PORT/'
+      - 'kubectl describe ingress and compare the rule with what the request returned'
+    explain: Find the entry point of the controller first, send the request with the right Host header, then compare the answer with the rule.

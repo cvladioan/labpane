@@ -1,0 +1,52 @@
+# ConfigMaps and Secrets
+What is a ConfigMap for? :: Non-confidential settings as key/value pairs or small files, kept outside the image
+What is a Secret for? :: Sensitive values (passwords, tokens, keys), stored base64-encoded under `data`
+Can a Pod use a ConfigMap from another namespace? :: No, references only resolve inside the Pod's own namespace
+Size limit of a ConfigMap or Secret? :: About 1 MiB of data
+Create ConfigMap `app` with LOG=debug in ns web :: `kubectl create cm app --from-literal=LOG=debug -n web`
+Create ConfigMap from file `/srv/a.conf` under key `main.conf` :: `kubectl create cm app --from-file=main.conf=/srv/a.conf`
+`--from-file` vs `--from-env-file`? :: `--from-file` stores the file as one key named after it; `--from-env-file` turns each KEY=VALUE line into a key
+`--from-file` pointed at a directory does what? :: One key per file in the directory, named after each file
+Preview a ConfigMap manifest without creating it :: `kubectl create cm app --from-literal=A=1 --dry-run=client -o yaml`
+Create generic Secret `db` with password=pw :: `kubectl create secret generic db --from-literal=password=pw`
+Create a TLS Secret from two files :: `kubectl create secret tls NAME --cert=tls.crt --key=tls.key`
+Keys inside a `kubernetes.io/tls` Secret :: `tls.crt` and `tls.key`
+Create a registry credential Secret :: `kubectl create secret docker-registry NAME --docker-server=S --docker-username=U --docker-password=P`
+Type and key of a docker-registry Secret :: Type `kubernetes.io/dockerconfigjson`, key `.dockerconfigjson`
+How does a Pod use a registry Secret? :: `imagePullSecrets: [{name: NAME}]` in the Pod spec, or on its ServiceAccount
+Decode a Secret value :: `kubectl get secret NAME -o jsonpath='{.data.KEY}' | base64 -d`
+Is base64 encryption? :: No, it is a reversible encoding; protect Secrets with RBAC and encryption at rest
+Where is encryption at rest for Secrets configured? :: An `EncryptionConfiguration` file passed to kube-apiserver with `--encryption-provider-config`
+Why `echo -n` when encoding by hand? :: Plain `echo` adds a newline that gets encoded into the value
+`data` vs `stringData` in a Secret :: `data` is base64; `stringData` is plain text, write-only, merged into `data` on save (and wins on conflict)
+What does `kubectl describe secret` print for values? :: Only byte sizes, never the values
+Output columns of `kubectl get secret` :: NAME, TYPE, DATA, AGE
+Env var from one ConfigMap key :: `env[].valueFrom.configMapKeyRef: {name, key}`
+Env var from one Secret key :: `env[].valueFrom.secretKeyRef: {name, key}`
+Import every key as env vars :: `envFrom: [{configMapRef: {name: X}}]` or `secretRef`
+Add a prefix to imported env vars :: `prefix: P_` next to `configMapRef` or `secretRef` in the `envFrom` entry
+Who wins: `env` or `envFrom`? :: `env` wins; among several `envFrom` sources the last one wins
+Print an env var inside a Pod :: `kubectl exec POD -- printenv NAME`
+Volume source for a ConfigMap / Secret :: `configMap: {name: X}` / `secret: {secretName: X}`
+Mount only some keys under new names :: `items: [{key: K, path: P}]` in the volume source
+Set file permissions of mounted keys :: `defaultMode: 0400` on the volume (or `mode` per item), written in octal
+Default mode of ConfigMap and Secret files :: 0644
+Mount one key as a file without hiding the directory :: `volumeMounts` with `subPath: file` and a `mountPath` ending in the file name
+What does mounting a volume on a directory do to the image's files there? :: Hides them
+Does a running Pod see an edited ConfigMap in an env var? :: No, env vars are fixed when the container starts
+Does a running Pod see an edited ConfigMap in a volume? :: Yes, eventually (kubelet refresh delay); the app must re-read the file
+Does a `subPath` mount ever update? :: No, not until the Pod is recreated
+Does editing a ConfigMap roll a Deployment? :: No, the Pod template is unchanged
+Make Pods pick up changed env values :: `kubectl rollout restart deploy/NAME`
+What does `immutable: true` do? :: Locks data against edits; cannot be turned off; delete and recreate (or use a new name) to change
+Clean way to ship config changes safely :: Create `cfg-v2`, point the Deployment template at it, let the rollout run
+Status when an env reference is missing :: `CreateContainerConfigError`; events say `configmap "x" not found` or `couldn't find key K in ConfigMap ns/x`
+Status when a volume source is missing :: `ContainerCreating` with a `FailedMount` event
+Let a Pod start without the object or key :: `optional: true` on the reference
+Does the Pod need recreating after you create the missing object? :: No, the kubelet retries by itself
+Can you change the type of an existing Secret? :: No, delete it and create it again
+Expand a variable in `command` / `args` :: `$(NAME)`, not `$NAME`, unless you run a shell with `sh -c`
+Secret volumes are stored where on the node? :: In memory (tmpfs), not on disk
+Wire every key of ConfigMap `cfg` into Deployment `api` with prefix `APP_` :: `kubectl set env deploy/api --from=configmap/cfg --prefix=APP_`
+Pod uses ServiceAccount `builder`; where do you put the registry Secret once? :: `imagePullSecrets` on the ServiceAccount; new Pods inherit it
+Is `log_level` the same env var as `LOG_LEVEL`? :: No, keys and variable names are case-sensitive

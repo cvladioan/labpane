@@ -1,0 +1,53 @@
+{
+ "id": "c03-upgrade-e2",
+ "source": "items/c03-upgrade.yaml e2",
+ "checks": [
+  {
+   "node": "worker",
+   "command": "kubelet --version",
+   "expect": "^Kubernetes v1\\.37\\.4$",
+   "label": "the kubelet binary on the worker is v1.37.4"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl get node cka-worker -o jsonpath={.status.nodeInfo.kubeletVersion}",
+   "expect": "^v1\\.37\\.4$",
+   "label": "cka-worker reports v1.37.4"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl get node cka-worker -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].status}'",
+   "expect": "^True$",
+   "label": "cka-worker is Ready"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl get node cka-worker -o jsonpath={.spec.unschedulable}",
+   "expect": "true",
+   "absent": true,
+   "label": "cka-worker is schedulable again"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n upg-wk get deploy wkload -o jsonpath={.status.readyReplicas}",
+   "expect": "^3$",
+   "label": "wkload has 3 ready replicas"
+  }
+ ],
+ "solution": {
+  "worker": [
+   "install -m 0755 /opt/upgrade/v1.37.4/kubeadm \"$(command -v kubeadm)\"",
+   "kubeadm upgrade node",
+   "install -m 0755 /opt/upgrade/v1.37.4/kubelet \"$(command -v kubelet)\"",
+   "systemctl daemon-reload",
+   "systemctl restart kubelet"
+  ],
+  "controlplane": [
+   "kubectl drain cka-worker --ignore-daemonsets --delete-emptydir-data --timeout=150s",
+   "wait_for 240 bash -c '[ \"$(kubectl get node cka-worker -o jsonpath={.status.nodeInfo.kubeletVersion})\" = v1.37.4 ]'",
+   "wait_for 120 bash -c '[ \"$(kubectl get node cka-worker -o jsonpath={.status.conditions[?\\(@.type==\\\"Ready\\\"\\)].status})\" = True ]'",
+   "kubectl uncordon cka-worker",
+   "kubectl -n upg-wk rollout status deploy/wkload --timeout=150s"
+  ]
+ }
+}

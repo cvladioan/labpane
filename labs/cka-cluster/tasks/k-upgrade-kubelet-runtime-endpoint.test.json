@@ -1,0 +1,39 @@
+{
+ "id": "k-upgrade-kubelet-runtime-endpoint",
+ "source": "incidents/c03-upgrade.yaml k-upgrade-kubelet-runtime-endpoint",
+ "checks": [
+  {
+   "node": "worker",
+   "command": "grep -c 'containerd-old' /var/lib/kubelet/kubeadm-flags.env",
+   "expect": "^0$",
+   "label": "the kubelet no longer points at a missing runtime socket"
+  },
+  {
+   "node": "worker",
+   "command": "systemctl is-active kubelet",
+   "expect": "^active$",
+   "label": "kubelet is running"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl get node cka-worker -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].status}'",
+   "expect": "^True$",
+   "label": "cka-worker is Ready"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl get node -l labpane/ticket=t-9117 -o name",
+   "expect": "^node/cka-worker$",
+   "label": "the original node object was kept"
+  }
+ ],
+ "solution": {
+  "worker": [
+   "sed -i 's#containerd/containerd-old\\.sock#containerd/containerd.sock#' /var/lib/kubelet/kubeadm-flags.env",
+   "systemctl restart kubelet"
+  ],
+  "controlplane": [
+   "wait_for 150 bash -c '[ \"$(kubectl get node cka-worker -o jsonpath={.status.conditions[?\\(@.type==\\\"Ready\\\"\\)].status})\" = True ]'"
+  ]
+ }
+}

@@ -1,0 +1,167 @@
+module: c03-infra
+incidents:
+  - id: k-infra-kubelet-runtime-endpoint
+    title: Worker NotReady after a runtime migration rehearsal
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: worker
+    ticket: |
+      During a rehearsal for a move to Docker Engine, someone changed the container runtime settings of the kubelet on `cka-worker`, then left. The node has been NotReady since.
+      The runtime that is installed and running on the node is containerd, and it is healthy. The `ledger2` Deployment in namespace `infra-ke` (2 replicas, pinned to this worker) must run again.
+      Bring the worker back to Ready. Do not reinstall or restart containerd, do not delete the node and keep the Deployment as it is.
+    setup:
+      worker: |
+        f=/var/lib/kubelet/kubeadm-flags.env
+        if grep -q -- '--container-runtime-endpoint=' $f; then
+          sed -i 's#--container-runtime-endpoint=[^ "]*#--container-runtime-endpoint=unix:///var/run/cri-dockerd.sock#' $f
+        else
+          sed -i 's#^KUBELET_KUBEADM_ARGS="#&--container-runtime-endpoint=unix:///var/run/cri-dockerd.sock #' $f
+        fi
+        grep -q cri-dockerd $f
+        systemctl restart kubelet || true
+      controlplane: |
+        fresh_ns infra-ke
+        k -n infra-ke create deployment ledger2 --image=nginx:1.27-alpine --replicas=2
+        k -n infra-ke patch deployment ledger2 -p '{"spec":{"template":{"spec":{"nodeSelector":{"kubernetes.io/hostname":"cka-worker"}}}}}'
+        k -n infra-ke annotate deployment ledger2 ticket=t-9301
+    checks:
+      - node: worker
+        command: grep -c cri-dockerd /var/lib/kubelet/kubeadm-flags.env
+        expect: '^0$'
+        label: the kubelet no longer points at the cri-dockerd socket
+      - node: worker
+        command: systemctl is-active kubelet
+        expect: '^active$'
+        label: the kubelet is running
+      - node: controlplane
+        command: kubectl get node cka-worker -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'
+        expect: '^True$'
+        label: cka-worker is Ready
+      - node: controlplane
+        command: kubectl -n infra-ke get deploy ledger2 -o jsonpath={.status.readyReplicas}/{.metadata.annotations.ticket}
+        expect: '^2/t-9301$'
+        label: both ledger2 replicas are ready and the Deployment is the original
+    hints:
+      - On the worker, check which of kubelet and containerd is unhealthy before touching anything.
+      - journalctl -u kubelet names the socket the kubelet fails to reach.
+      - The kubelet reads its runtime endpoint from the flags kubeadm wrote in /var/lib/kubelet/kubeadm-flags.env. Correct it and restart the kubelet.
+    cause: /var/lib/kubelet/kubeadm-flags.env passes `--container-runtime-endpoint` pointing at the cri-dockerd socket, which does not exist on this containerd node. The kubelet cannot reach a runtime, so the node is NotReady while containerd itself is fine.
+    find: |
+      On the worker systemctl is-active containerd prints active, while journalctl -u kubelet --no-pager -n 20 shows the kubelet failing to dial /var/run/cri-dockerd.sock.
+      grep container-runtime-endpoint /var/lib/kubelet/kubeadm-flags.env shows that path. Set it to unix:///run/containerd/containerd.sock (compare with crictl.yaml or the node annotation),
+      run systemctl restart kubelet and wait for the node to turn Ready.
+    solution:
+      worker:
+        - sed -i 's#--container-runtime-endpoint=[^ "]*#--container-runtime-endpoint=unix:///run/containerd/containerd.sock#' /var/lib/kubelet/kubeadm-flags.env
+        - systemctl restart kubelet
+      controlplane:
+        - kubectl wait --for=condition=Ready node/cka-worker --timeout=180s
+        - kubectl -n infra-ke rollout status deploy/ledger2 --timeout=180s
+
+  - id: k-infra-kubelet-cgroup-driver
+    title: New Pods on the worker never start after a kubelet config cleanup
+    level: medium
+    minutes: 20
+    lab: cka-cluster
+    start: worker
+    ticket: |
+      After a cleanup of the kubelet configuration on `cka-worker`, new Pods scheduled there stay in ContainerCreating or fail with a runtime error about cgroup paths, while the node still looks Ready.
+      The Deployment `gauge` in namespace `infra-kc` (2 replicas, pinned to that worker) has no running Pods. Containerd is configured correctly and must not be changed.
+      Fix the kubelet side so Pods start again. Keep the Deployment as it is and do not delete the node.
+    setup:
+      worker: |
+        sed -i 's/^cgroupDriver: systemd/cgroupDriver: cgroupfs/' /var/lib/kubelet/config.yaml
+        grep -q '^cgroupDriver: cgroupfs' /var/lib/kubelet/config.yaml
+        systemctl restart kubelet || true
+      controlplane: |
+        fresh_ns infra-kc
+        k -n infra-kc create deployment gauge --image=nginx:1.27-alpine --replicas=2
+        k -n infra-kc patch deployment gauge -p '{"spec":{"template":{"spec":{"nodeSelector":{"kubernetes.io/hostname":"cka-worker"}}}}}'
+        k -n infra-kc annotate deployment gauge ticket=t-9302
+    checks:
+      - node: worker
+        command: grep cgroupDriver /var/lib/kubelet/config.yaml
+        expect: '^cgroupDriver: systemd$'
+        label: the kubelet uses the systemd cgroup driver
+      - node: worker
+        command: grep -c 'SystemdCgroup = true' /etc/containerd/config.toml
+        expect: '^[1-9][0-9]*$'
+        label: containerd was left on the systemd driver
+      - node: worker
+        command: systemctl is-active kubelet
+        expect: '^active$'
+        label: the kubelet is running
+      - node: controlplane
+        command: kubectl -n infra-kc get deploy gauge -o jsonpath={.status.readyReplicas}/{.metadata.annotations.ticket}
+        expect: '^2/t-9302$'
+        label: both gauge replicas are ready and the Deployment is the original
+    hints:
+      - Describe one of the stuck Pods and read the event text, then look at the kubelet log on the worker.
+      - The kubelet and containerd must agree on the cgroup driver. Which one is already correct?
+      - The kubelet setting is cgroupDriver in /var/lib/kubelet/config.yaml; the kubelet must be restarted after a change.
+    cause: The kubelet configuration was changed to cgroupDriver cgroupfs while containerd uses the systemd driver. The kubelet then hands the runtime cgroup paths in a format it rejects, so new containers cannot be created.
+    find: |
+      kubectl -n infra-kc describe pod shows a sandbox or container creation error that mentions the cgroup path. On the worker grep cgroupDriver /var/lib/kubelet/config.yaml prints cgroupfs,
+      while grep SystemdCgroup /etc/containerd/config.toml prints true. Set cgroupDriver back to systemd, run systemctl restart kubelet and wait for the Deployment.
+    solution:
+      worker:
+        - "sed -i 's/^cgroupDriver: cgroupfs/cgroupDriver: systemd/' /var/lib/kubelet/config.yaml"
+        - systemctl restart kubelet
+      controlplane:
+        - kubectl -n infra-kc rollout status deploy/gauge --timeout=180s
+
+  - id: k-infra-containerd-bad-toml
+    title: Worker NotReady after a containerd tweak
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      `cka-worker` went NotReady shortly after someone raised the image download concurrency in the container runtime's settings. The `ledger` Deployment in namespace `infra-toml` (2 replicas, pinned to that worker) is not serving.
+      Bring the worker back to Ready and get both `ledger` replicas running. Keep the Deployment as it is, do not delete the node, and do not reinstall anything.
+    setup:
+      worker: |
+        echo 'max_concurrent_downloads = [3' >> /etc/containerd/config.toml
+        systemctl restart containerd || true
+      controlplane: |
+        fresh_ns infra-toml
+        k -n infra-toml create deployment ledger --image=nginx:1.27-alpine --replicas=2
+        k -n infra-toml patch deployment ledger -p '{"spec":{"template":{"spec":{"nodeSelector":{"kubernetes.io/hostname":"cka-worker"}}}}}'
+        k -n infra-toml annotate deployment ledger ticket=t-9255
+    checks:
+      - node: worker
+        command: grep -c 'max_concurrent_downloads = \[3' /etc/containerd/config.toml
+        expect: '^0$'
+        label: the invalid line is gone from config.toml
+      - node: worker
+        command: systemctl is-active containerd
+        expect: '^active$'
+        label: containerd is running
+      - node: controlplane
+        command: kubectl get node cka-worker -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'
+        expect: '^True$'
+        label: cka-worker is Ready
+      - node: controlplane
+        command: kubectl -n infra-toml get deploy ledger -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both ledger replicas are ready
+      - node: controlplane
+        command: kubectl -n infra-toml get deploy ledger -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-9255$'
+        label: the original Deployment is still there
+    hints:
+      - Start on the worker with the state of the containerd service, not with the Deployment.
+      - journalctl -u containerd shows why the daemon exits; it names a line in a file.
+      - The line was appended at the end of /etc/containerd/config.toml with a value that is not valid TOML. Remove or correct it, then restart containerd.
+    cause: A line with a broken value (an unterminated array) was appended to /etc/containerd/config.toml. containerd could not parse its configuration and failed to start, so the kubelet had no runtime and the node went NotReady.
+    find: |
+      On the worker systemctl status containerd shows failed or auto-restart; journalctl -u containerd --no-pager -n 20 shows "failed to load TOML" with a line number. tail /etc/containerd/config.toml shows the stray max_concurrent_downloads line. Delete it (or give it a valid value such as 3), run systemctl restart containerd, check systemctl is-active containerd and crictl ps, then wait for kubectl get nodes to show Ready and for the Deployment to roll out.
+    solution:
+      worker:
+        - sed -i '/max_concurrent_downloads = \[3/d' /etc/containerd/config.toml
+        - systemctl restart containerd
+        - systemctl is-active containerd
+      controlplane:
+        - kubectl wait --for=condition=Ready node/cka-worker --timeout=180s
+        - kubectl -n infra-toml rollout status deploy/ledger --timeout=180s

@@ -1,0 +1,33 @@
+{
+ "id": "c03-kubeadm-lab10",
+ "source": "items/c03-kubeadm.yaml lab10",
+ "checks": [
+  {
+   "node": "worker",
+   "command": "cat /var/c03-stamp/c03-stamp.txt",
+   "expect": "^stamped$",
+   "label": "the container wrote the file into the host directory"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n c03-stamp get pod c03-stamp-cka-worker -o jsonpath={.status.phase}",
+   "expect": "^Running$",
+   "label": "the static Pod is Running"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n c03-stamp get pod c03-stamp-cka-worker -o jsonpath={.spec.volumes[0].hostPath.path}",
+   "expect": "^/var/c03-stamp$",
+   "label": "the Pod mounts the hostPath volume"
+  }
+ ],
+ "solution": {
+  "worker": [
+   "cat > /etc/kubernetes/manifests/c03-stamp.yaml <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: c03-stamp\n  namespace: c03-stamp\nspec:\n  containers:\n  - name: stamp\n    image: busybox:1.37\n    command: [\"sh\", \"-c\", \"echo stamped > /out/c03-stamp.txt; sleep 3600\"]\n    volumeMounts:\n    - name: out\n      mountPath: /out\n  volumes:\n  - name: out\n    hostPath:\n      path: /var/c03-stamp\n      type: DirectoryOrCreate\nEOF\n",
+   "timeout 120 bash -c 'until test -f /var/c03-stamp/c03-stamp.txt; do sleep 2; done'"
+  ],
+  "controlplane": [
+   "timeout 120 bash -c 'until [ \"$(kubectl -n c03-stamp get pod c03-stamp-cka-worker -o jsonpath={.status.phase})\" = Running ]; do sleep 2; done'\n"
+  ]
+ }
+}

@@ -1,0 +1,31 @@
+{
+ "id": "k-gw-listener-port-80",
+ "source": "incidents/c04-gateway.yaml k-gw-listener-port-80",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n gw-inc1 get gateway public -o jsonpath='{.status.conditions[?(@.type==\"Programmed\")].status}'",
+   "expect": "^True$",
+   "label": "Gateway public is Programmed"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n gw-inc1 exec client -- wget -qO- -T 3 --header \"Host: shop.inc1.test\" http://traefik.traefik.svc/",
+   "expect": "^shop uri=/",
+   "label": "shop.inc1.test answers"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n gw-inc1 get gateway public -o jsonpath={.metadata.annotations.ticket}",
+   "expect": "^t-1201$",
+   "label": "the original Gateway is still there"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "kubectl -n gw-inc1 patch gateway public --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/listeners/0/port\",\"value\":8000}]'",
+   "kubectl -n gw-inc1 wait --for=condition=Programmed gateway/public --timeout=60s",
+   "wait_for 60 kubectl -n gw-inc1 exec client -- wget -qO- -T 3 --header 'Host: shop.inc1.test' http://traefik.traefik.svc/"
+  ]
+ }
+}

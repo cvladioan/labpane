@@ -1,0 +1,231 @@
+# Prove it: held-out items for c06-monitoring. Never shown in practice, exams or flashcards.
+items:
+  - id: p1
+    type: mcq
+    level: 3
+    shape: diagnose
+    concept: metrics-debug
+    read: When top fails, and what top is not
+    prompt: |
+      After a node image upgrade, `kubectl top node` fails and the metrics-server logs say:
+      ```
+      E0902 09:11:40 scraper.go:149] "Failed to scrape node" err="Get \"https://10.0.4.17:10250/metrics/resource\": dial tcp 10.0.4.17:10250: i/o timeout" node="n2"
+      ```
+      Only `n2` is mentioned, other nodes scrape fine. Which cause fits best?
+    options:
+      - Port 10250 on n2 is unreachable (firewall or kubelet down)
+      - The APIService has the wrong group
+      - Pods on n2 have no CPU requests
+      - The Deployment of metrics-server has too few replicas
+    answer: 0
+    notes:
+      - ''
+      - A wrong group would break the whole API, not one node.
+      - Requests do not affect scraping.
+      - One replica is the normal setup, and other nodes are scraped fine.
+    explain: An i/o timeout to one node's kubelet port points at the network path or the kubelet on that node.
+
+  - id: p2
+    type: short
+    level: 3
+    shape: build
+    concept: top-sum
+    read: When top fails, and what top is not
+    prompt: |
+      In namespace `lab`, show the usage of every Pod together with a final line that adds all Pods up. One command.
+    kind: kubectl
+    answer:
+      - kubectl top pod -n lab --sum
+      - kubectl top pods -n lab --sum
+    explain: '`--sum` appends a total line for the CPU and memory columns.'
+
+  - id: p3
+    type: short
+    level: 4
+    shape: predict
+    concept: allocated-resources
+    read: Capacity, allocatable and the Allocated resources block
+    prompt: |
+      A single worker is the only schedulable node:
+      ```
+      Allocatable:
+        cpu:     6
+        memory:  12Gi
+      Allocated resources:
+        cpu      4100m (68%)
+        memory   9Gi   (75%)
+      ```
+      A Deployment of Pods requesting `cpu: 400m` and `memory: 1Gi` each is scaled up. How many of these Pods can start?
+    kind: number
+    answer:
+      - '3'
+    explain: CPU would allow four Pods (1900m free), but memory has 3Gi free, which fits three. The scarcest resource decides.
+
+  - id: p4
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: event-lifetime
+    read: 'Events: the cluster''s short-term diary'
+    prompt: |
+      A batch Pod went into `BackOff` at midnight and a colleague fixed it at 00:10. At 03:00 you run `kubectl events -n batch --for pod/loader-0` to learn what happened and the list is empty. What explains it best?
+    options:
+      - Events expire after about an hour, so the midnight entries are gone
+      - The events were moved to the kube-system namespace once the Pod recovered
+      - metrics-server deletes every event it has already scraped from the node
+      - The events subcommand hides Warning events unless a flag is given
+    answer: 0
+    notes:
+      - ''
+      - Events stay in the namespace of the object they describe.
+      - metrics-server handles CPU and memory samples and never touches events.
+      - The subcommand shows every type unless `--types` filters it.
+    explain: Events are short-lived, kept for roughly an hour. For older history you need logs or a monitoring system, which is why you read events soon after a fault.
+
+  - id: p5
+    type: order
+    level: 3
+    shape: order
+    concept: metrics-pipeline
+    read: Where the numbers come from
+    prompt: Put the path of a CPU number in order, from the container to your terminal.
+    steps:
+      - The kubelet measures the container's CPU time
+      - metrics-server scrapes the kubelet and keeps the latest sample in memory
+      - The APIService v1beta1.metrics.k8s.io routes requests to metrics-server
+      - The API server receives the request from kubectl top
+      - kubectl top prints the usage columns
+    explain: Data flows upward from the container, but the request flows through the API server, which forwards it to metrics-server through the APIService.
+
+  - id: p6
+    type: multi
+    level: 3
+    shape: explain
+    concept: events-read
+    read: 'Events: the cluster''s short-term diary'
+    prompt: Which two statements about Kubernetes events are correct? (Choose two.)
+    options:
+      - They expire after about an hour by default
+      - They have a type of Normal or Warning
+      - They are stored forever in etcd for auditing
+      - They are produced only by the kubelet
+    answer: [0, 1]
+    notes:
+      - ''
+      - ''
+      - Events are short-lived; audit logs are a different mechanism.
+      - The scheduler, controllers and others record events too.
+    explain: Events are a short-term diary written by many components, each with a type and a reason.
+
+  - id: p7
+    type: mcq
+    level: 4
+    shape: predict
+    concept: metrics-pipeline
+    read: Where the numbers come from
+    prompt: |
+      An admin changes the metrics-server container arguments:
+      ```yaml
+      args:
+      - --cert-dir=/tmp
+      - --kubelet-preferred-address-types=InternalIP
+      - --metric-resolution=60s
+      ```
+      Before, the line said `--metric-resolution=15s`. What is the most likely visible effect?
+    options:
+      - Values refresh more slowly; new Pods wait longer
+      - '`kubectl top` now shows an hour of history'
+      - The HPA stops reading CPU and memory entirely
+      - Nodes are scraped by the API server instead
+    answer: 0
+    notes:
+      - ''
+      - The pipeline still keeps only the latest sample, whatever the resolution.
+      - It still reads the same Metrics API, only with older data.
+      - Scraping stays the job of metrics-server.
+    explain: The resolution is the scrape interval. A longer interval means older samples and a longer wait for new Pods.
+
+  - id: p8
+    type: mcq
+    level: 4
+    shape: justify
+    concept: requests-vs-usage
+    read: Requests, limits and actual usage
+    prompt: |
+      Two Deployments on a node with 2 CPU allocatable:
+      ```
+      Deployment   replicas   cpu request   observed usage per Pod
+      exporter     4          400m          20m
+      indexer      1          100m          450m
+      ```
+      You may change one setting for tomorrow's peak. Which change fits the data best?
+    options:
+      - Right-size both requests towards observed usage
+      - Raise the exporter CPU limit to 2
+      - Delete the indexer's limits only
+      - Add a second indexer replica and change nothing else
+    answer: 0
+    notes:
+      - ''
+      - The exporter does not use CPU; raising its limit changes nothing.
+      - Removing limits lets a Pod with a poor request take more from neighbours.
+      - More replicas multiply a request that is already too small for its real usage.
+    explain: 'Right-size both: the exporter reserves 1600m for 80m of use, the indexer reserves 100m for 450m of use.'
+
+  - id: p9
+    type: short
+    level: 3
+    shape: build
+    concept: events-filter
+    read: 'Events: the cluster''s short-term diary'
+    prompt: Using `kubectl get events`, show only the events with the reason `Evicted` in the namespace `edge`. One command.
+    kind: kubectl
+    answer:
+      - kubectl get events -n edge --field-selector reason=Evicted
+      - kubectl get events --namespace edge --field-selector=reason=Evicted
+    explain: '`--field-selector reason=Evicted` filters on the event''s reason field.'
+
+  - id: p10
+    type: short
+    level: 4
+    shape: predict
+    concept: capacity-allocatable
+    read: Capacity, allocatable and the Allocated resources block
+    prompt: |
+      ```
+      Capacity:
+        memory:  8192000Ki
+      Allocatable:
+        memory:  7500000Ki
+      ```
+      The kubelet's hard eviction threshold for memory is 100Mi (102400Ki) and system-reserved memory is 300000Ki. How many Ki are held back through kube-reserved?
+    kind: number
+    answer:
+      - '289600'
+    explain: Capacity minus allocatable is 692000Ki. Subtract the eviction threshold (102400Ki) and system-reserved (300000Ki) to get 289600Ki for kube-reserved.
+
+  - id: p11
+    type: free
+    level: 4
+    shape: explain
+    concept: restart-triage
+    read: 'Events: the cluster''s short-term diary'
+    prompt: A Pod restarts every few minutes. Explain which sources you read, in which order, and what each one tells you.
+    points:
+      - describe pod shows the Last State, the reason (OOMKilled, Error) with the exit code, and recent events
+      - logs --previous shows the output of the crashed container, not of the new one
+      - top pod --containers shows live usage but not history, so it cannot explain a kill that already happened
+      - Events expire after about an hour, so read them early
+
+  - id: p12
+    type: free
+    level: 4
+    shape: teach
+    concept: requests-limits-usage
+    read: Requests, limits and actual usage
+    prompt: Teach a colleague the three numbers that describe a container (request, limit, usage), and what happens when a container crosses its CPU limit versus its memory limit.
+    points:
+      - The request is reserved by the scheduler and decides placement, the limit is enforced at run time, usage is what top shows
+      - Above its CPU limit a container is throttled and keeps running
+      - Above its memory limit a container is killed (OOMKilled, exit code 137) and restarted
+      - Usage can be far below the request and still block scheduling

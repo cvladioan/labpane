@@ -1,0 +1,212 @@
+# Prove it: held-out items for c05-volumes. Never shown in practice, exams or flashcards.
+items:
+  - id: p1
+    type: short
+    level: 3
+    shape: diagnose
+    concept: class-mismatch
+    read: How a claim binds
+    prompt: |
+      Claim `media` in namespace `gallery` asks for `storageClassName: tier1` and stays Pending. The only free PV is `media-store` (50Gi, RWO) with class `tier2`. The PVC spec cannot be edited. Give the single command that removes the claim so it can be recreated with the right class.
+    kind: kubectl
+    answer:
+      - kubectl delete pvc media -n gallery
+    explain: A claim's class is immutable, so the fix is delete and recreate with `tier2`.
+
+  - id: p2
+    type: mcq
+    level: 4
+    shape: predict
+    concept: reclaim-delete
+    read: Access modes and reclaim policies
+    prompt: |
+      PV `scratch-9` is dynamically provisioned with policy Delete and bound to claim `jobs`. An admin runs `kubectl patch pv scratch-9 -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'` and later `kubectl delete pvc jobs`. What is the state afterwards?
+    options:
+      - The PV is Released and its data is still on the volume
+      - The PV and data are deleted, the patch is ignored
+      - The PV is Available and bound to the next claim
+      - The PV is Failed
+    answer: 0
+    notes:
+      - ''
+      - The policy of an existing PV can be changed and is read at reclaim time.
+      - A retained PV needs its claimRef cleared first.
+      - Failed is the outcome of a broken reclaim, not of Retain.
+    explain: The reclaim policy is evaluated when the claim goes. After the patch it is Retain, so the PV stays Released.
+
+  - id: p3
+    type: short
+    level: 3
+    shape: build
+    concept: static-provisioning
+    read: PersistentVolumes and PersistentVolumeClaims
+    prompt: |
+      Which `storageClassName` value on both a hand-made PV and its PVC makes sure the default StorageClass is NOT applied to the claim, without inventing a class name? Answer with the value as written in YAML (two characters).
+    kind: text
+    answer:
+      - '""'
+    explain: An explicit empty string means "no class". Omitting the field on the claim would pull in the default.
+
+  - id: p4
+    type: order
+    level: 3
+    shape: order
+    concept: hostpath-pod
+    read: "Ephemeral volumes: emptyDir, hostPath, configMap, secret"
+    prompt: Put the steps in order for a Pod that stores data in a node directory which may not exist yet.
+    steps:
+      - Choose the node path and the type `DirectoryOrCreate`
+      - Declare the hostPath volume under `spec.volumes`
+      - Mount it with a matching name in the container
+      - Apply the Pod and wait for Running
+      - Look for the written file on the node that runs the Pod
+    explain: The mount refers to the declared volume by name; the file is on the node's own disk, so look on the node that ran the Pod.
+
+  - id: p5
+    type: multi
+    level: 4
+    shape: diagnose
+    concept: pending-reasons
+    read: Using a claim and reading problems
+    prompt: |
+      A claim for 10Gi, ReadWriteMany, class `shared-nfs` stays Pending. Which two PV facts explain it? (Choose two.)
+    options:
+      - The PV lists only ReadWriteOnce
+      - The PV capacity is 8Gi
+      - The PV capacity is 20Gi
+      - The PV reclaim policy is Retain
+    answer: [0, 1]
+    notes:
+      - ''
+      - ''
+      - A larger PV still matches.
+      - Reclaim policy is not a binding criterion.
+    explain: Capacity must be at least the request and every requested mode must be offered. Policy plays no role in binding.
+
+  - id: p6
+    type: short
+    level: 4
+    shape: diagnose
+    concept: released-reuse
+    read: Access modes and reclaim policies
+    prompt: |
+      PV `vault-1` is Released. Which JSON patch path do you remove so a new claim can bind, given the output below?
+
+      ```
+      $ kubectl get pv vault-1 -o jsonpath='{.spec.claimRef}'
+      {"apiVersion":"v1","kind":"PersistentVolumeClaim","name":"vault","namespace":"sec","uid":"5f3c-9a"}
+      ```
+
+      Answer with the path.
+    kind: text
+    answer:
+      - /spec/claimRef
+    explain: Removing `/spec/claimRef` returns the PV to Available.
+
+  - id: p7
+    type: free
+    level: 4
+    shape: explain
+    concept: pv-lifecycle
+    read: Access modes and reclaim policies
+    prompt: Explain the life cycle of a statically provisioned PV with policy Retain, from creation until a second team reuses it.
+    points:
+      - The PV is Available until a matching claim (class, modes, size, volumeMode, selector) binds it; then it is Bound with claimRef set
+      - Deleting the claim leaves the PV Released with the data kept
+      - A Released PV is not offered to new claims until spec.claimRef is removed (patch), then it is Available
+      - Data should be backed up or wiped before another team binds it
+
+  - id: p8
+    type: mcq
+    level: 4
+    shape: predict
+    concept: mount-over-dir
+    read: Exam traps
+    prompt: |
+      A Deployment mounts Secret volume `tls` at `/usr/share/nginx/html` of an nginx image that has `index.html` there. What do clients see?
+    options:
+      - A 403 or 404, the mount hides index.html
+      - index.html plus the Secret keys
+      - The Pod fails admission
+      - The default page, since Secret volumes are read-only
+    answer: 0
+    notes:
+      - ''
+      - A volume replaces the directory instead of merging with it.
+      - Nothing in admission rejects mounting over an existing path.
+      - Read-only does not stop it hiding the image files.
+    explain: The mount covers the image directory, so nginx finds only the Secret files. Mount elsewhere or use `subPath`.
+
+  - id: p9
+    type: short
+    level: 3
+    shape: build
+    concept: subpath
+    read: Using a claim and reading problems
+    prompt: |
+      A Deployment's Pods share one claim volume `data` mounted at `/var/spool/app`, and every Pod must write to its own folder named after the Pod. The container sets the env var `POD_NAME` from `metadata.name`. Which value goes into `subPathExpr` on the mount? Answer with the value.
+    kind: text
+    answer:
+      - $(POD_NAME)
+    explain: '`subPathExpr` expands `$(VAR)` references from the container environment, so each Pod gets a folder named after itself.'
+
+  - id: p10
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: rwop
+    read: Access modes and reclaim policies
+    prompt: |
+      A StatefulSet with 3 replicas shares one claim with access mode ReadWriteOncePod. `kubectl get pods` shows `app-0 Running, app-1 Pending, app-2 Pending`. What change helps if the app can share the volume safely?
+    options:
+      - Use RWO on the PV and claim
+      - Switch the claim to ReadOnlyMany, which lets many nodes mount it
+      - Set `subPath` on the mounts so each Pod has its own folder
+      - Set the reclaim policy of the PV to Delete
+    answer: 0
+    notes:
+      - ''
+      - ReadOnlyMany would stop writes and the PV would have to list it too.
+      - subPath changes the mounted folder, not who may mount.
+      - Reclaim policy has no effect on mounting.
+    explain: RWOP allows exactly one Pod. RWO is node-scoped, so several Pods on one node can share it (the application must cope).
+
+  - id: p11
+    type: free
+    level: 4
+    shape: teach
+    concept: pv-pvc-split
+    read: How a claim binds
+    prompt: A teammate's claim is Pending and they ask how Kubernetes decides which PV a claim gets. Teach them the rules and the first commands to run.
+    points:
+      - A claim binds to an Available PV with the same storageClassName, offering all requested access modes, capacity at least the request and equal volumeMode
+      - selector labels or volumeName narrow the choice; the smallest fit wins and the claim takes the whole PV
+      - An omitted class gets the default class, an empty string means no class
+      - kubectl describe pvc and kubectl get pv show the cause; claim fields are immutable so delete and recreate
+
+  - id: p12
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: rwo-multi-attach
+    read: Access modes and reclaim policies
+    prompt: |
+      Deployment `batch` has two replicas that mount the same ReadWriteOnce claim `queue`. One Pod runs on node `w1`; the other stays in ContainerCreating on node `w2` with:
+
+      ```
+      Warning  FailedAttachVolume  Multi-Attach error for volume "pvc-4e1f" Volume is already used by pod(s) batch-6d9c-x2k4m
+      ```
+
+      What is the cleanest fix if both Pods must keep sharing the data?
+    options:
+      - Use an RWX-capable class, or co-locate the Pods
+      - Raise the requested storage of the claim
+      - Change the reclaim policy of the PV to Retain
+      - Add a second claim with the same name in `w2`
+    answer: 0
+    notes:
+      - ''
+      - Size has nothing to do with how many nodes can attach.
+      - The reclaim policy matters only after the claim is deleted.
+      - Claim names are unique per namespace, and a claim is not tied to a node.
+    explain: RWO means one node at a time. Pods on one node may share the claim; Pods on several nodes need a volume that supports ReadWriteMany.

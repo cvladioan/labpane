@@ -1,0 +1,51 @@
+# Cluster upgrades and node maintenance
+Which node do you upgrade first in a kubeadm cluster? :: The first control plane node, then other control planes, then workers
+Kubelet skew against the API server :: Up to three minors older, never newer
+kubectl skew against the API server :: One minor older or newer
+Can you skip a minor version with kubeadm? :: No. Upgrade one minor at a time, each with its own repo and kubeadm package
+Where is the minor version set for apt? :: In `/etc/apt/sources.list.d/kubernetes.list`, the `pkgs.k8s.io` path (for example `.../v1.37/deb/`)
+Why hold kubeadm, kubelet and kubectl? :: So a routine upgrade cannot move them unplanned; `apt-mark unhold` before, `apt-mark hold` after
+Unhold kubeadm :: `apt-mark unhold kubeadm`
+List held packages :: `apt-mark showhold`
+List installable kubeadm versions :: `apt-cache madison kubeadm`
+Install an exact kubeadm version :: `apt-get install -y kubeadm='1.37.4-1.1'`
+Confirm the installed kubeadm version :: `kubeadm version -o short`
+Show the versions you can upgrade to :: `kubeadm upgrade plan` (read-only, run on the first control plane)
+Upgrade the first control plane to v1.37.4 :: `kubeadm upgrade apply v1.37.4` (add `-y` to skip the question)
+Upgrade any other node (worker or extra control plane) :: `kubeadm upgrade node`
+What does `kubeadm upgrade apply` rewrite? :: The static Pod manifests, cluster config and add-ons (kube-proxy, CoreDNS), and it renews kubeadm certificates
+What finishes a kubelet upgrade? :: `systemctl daemon-reload && systemctl restart kubelet`
+Node still shows the old VERSION after installing kubelet :: The kubelet was not restarted: restart it, VERSION is what the running kubelet reports
+What is the VERSION column in `kubectl get nodes`? :: The kubelet version, not the API server version
+Where to see the API server version :: `kubectl version` (the Server Version line)
+Cordon node01 :: `kubectl cordon node01`
+Uncordon node01 :: `kubectl uncordon node01`
+What does cordon do? :: Sets the node unschedulable (SchedulingDisabled); running Pods stay
+What does drain do? :: Cordons the node and evicts its Pods so controllers recreate them elsewhere
+Drain with the usual flags :: `kubectl drain node01 --ignore-daemonsets --delete-emptydir-data`
+Drain refuses: "cannot delete DaemonSet-managed Pods" :: Add `--ignore-daemonsets`
+Drain refuses: "cannot delete Pods with local storage" :: Add `--delete-emptydir-data`
+Drain refuses: "Pods that declare no controller" :: Add `--force` (the bare Pods are deleted for good)
+Drain only some Pods :: `kubectl drain node01 --ignore-daemonsets --pod-selector=app=batch`
+Stop a drain from waiting forever :: `--timeout=120s`
+Which Pods does drain never remove? :: Static (mirror) Pods, and DaemonSet Pods when `--ignore-daemonsets` is set
+Taint a cordoned node carries :: `node.kubernetes.io/unschedulable:NoSchedule`
+Evicted Pods stay Pending after a drain in a two-node lab :: The other node is the tainted control plane; uncordon the worker
+Forgot to uncordon: what do you see? :: `Ready,SchedulingDisabled` in `kubectl get nodes`
+What is a PodDisruptionBudget? :: A limit on voluntary disruptions (like drains) for the Pods its selector matches
+PDB fields :: Exactly one of `minAvailable` or `maxUnavailable`, as a number or percentage, plus `selector`
+Create a PDB imperatively :: `kubectl create pdb web-pdb --selector=app=web --min-available=2 -n shop`
+Which column shows if a Pod may be evicted now? :: `ALLOWED DISRUPTIONS` (0 blocks eviction)
+Drain loops on "violate the pod's disruption budget" :: Run `kubectl get pdb -A`, then add replicas or relax the budget
+Bypass PDBs in a drain :: `--disable-eviction` (deletes instead of evicting; last resort)
+PDB `minAvailable: 4` with 6 healthy Pods allows :: 2 disruptions
+Percent in a PDB, how is it rounded? :: Rounded up to a whole Pod count
+Which Pods can a PDB block? :: Voluntary disruptions through the eviction API, not crashes or node failures
+Which subcommand runs on workers, `apply` or `node`? :: `kubeadm upgrade node`; apply is for the first control plane only
+Order of a worker upgrade :: Drain, kubeadm package, `kubeadm upgrade node`, kubelet package, restart kubelet, uncordon
+Find where Pods run on a node :: `kubectl get pods -A --field-selector spec.nodeName=node01`
+Leave etcd alone during the first control plane upgrade :: `kubeadm upgrade apply v1.37.4 --etcd-upgrade=false`
+Preview manifest changes of an upgrade without applying :: `kubeadm upgrade diff v1.37.4` (or `apply --dry-run`)
+What to do before any upgrade :: Take an etcd snapshot, then `kubeadm upgrade plan`
+Check certificate dates after an upgrade :: `kubeadm certs check-expiration`
+kube-proxy skew rule :: Same minor as the kubelet on its node, never newer than the API server

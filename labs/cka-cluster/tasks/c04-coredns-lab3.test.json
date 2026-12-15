@@ -1,0 +1,31 @@
+{
+ "id": "c04-coredns-lab3",
+ "source": "items/c04-coredns.yaml lab3",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n dns-conf exec fetcher -- cat /etc/resolv.conf",
+   "expect": "^search .*\\bcorp\\.internal\\b",
+   "label": "corp.internal is in the search list"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n dns-conf exec fetcher -- cat /etc/resolv.conf",
+   "expect": "^options .*\\bndots:2\\b",
+   "label": "ndots is 2"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n dns-conf exec fetcher -- cat /etc/resolv.conf",
+   "expect": "^nameserver 10\\.96\\.0\\.10$",
+   "label": "the Pod still uses the cluster DNS server"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "kubectl -n dns-conf delete pod fetcher --wait=true",
+   "kubectl apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: fetcher\n  namespace: dns-conf\nspec:\n  dnsPolicy: ClusterFirst\n  dnsConfig:\n    searches:\n    - corp.internal\n    options:\n    - name: ndots\n      value: \"2\"\n  containers:\n  - name: fetcher\n    image: busybox:1.37\n    command: [\"sleep\", \"3600\"]\nEOF",
+   "kubectl -n dns-conf wait pod/fetcher --for=condition=Ready --timeout=90s"
+  ]
+ }
+}

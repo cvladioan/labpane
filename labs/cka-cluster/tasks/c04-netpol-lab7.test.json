@@ -1,0 +1,38 @@
+{
+ "id": "c04-netpol-lab7",
+ "source": "items/c04-netpol.yaml lab7",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-vault exec ci -- wget -qO- -T 2 http://vault",
+   "expect": "Welcome to nginx",
+   "label": "ci reaches vault"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-vault exec intruder -- wget -qO- -T 2 http://vault",
+   "expect": "Welcome to nginx",
+   "absent": true,
+   "label": "intruder is blocked"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-vault get netpol vault-in -o jsonpath={.spec.ingress[*].from[*].ipBlock.cidr}",
+   "expect": "^10\\.244\\.0\\.0/16$",
+   "label": "the rule uses the Pod CIDR as ipBlock"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-vault get netpol vault-in -o jsonpath={.spec.ingress[*].from[*].ipBlock.except[*]}",
+   "expect": "^\\d+\\.\\d+\\.\\d+\\.\\d+/32$",
+   "label": "one /32 address is excluded"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "IP=$(k -n np-vault get pod intruder -o jsonpath='{.status.podIP}')\nk apply -f - <<EOF\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: vault-in\n  namespace: np-vault\nspec:\n  podSelector:\n    matchLabels:\n      app: vault\n  policyTypes: [Ingress]\n  ingress:\n  - from:\n    - ipBlock:\n        cidr: 10.244.0.0/16\n        except:\n        - ${IP}/32\nEOF\n",
+   "wait_for 30 kubectl -n np-vault exec ci -- wget -qO- -T 2 http://vault",
+   "wait_for 30 bash -c '! kubectl -n np-vault exec intruder -- wget -qO- -T 2 http://vault'"
+  ]
+ }
+}

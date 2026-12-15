@@ -1,0 +1,33 @@
+{
+ "id": "k-vol-claim-volumemode",
+ "source": "incidents/c05-volumes.yaml k-vol-claim-volumemode",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl get pv volinc2-pv -o jsonpath={.status.phase}/{.spec.claimRef.name}/{.metadata.annotations.ticket}",
+   "expect": "^Bound/ledger-data/t-4410$",
+   "label": "the original PV is Bound to the claim ledger-data"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n volinc2 get pod ledger-app -o jsonpath={.status.phase}",
+   "expect": "^Running$",
+   "label": "ledger-app is Running"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n volinc2 exec ledger-app -- cat /var/ledger/orders.db",
+   "expect": "^orders-2026$",
+   "label": "the old data is readable"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n volinc2 delete pvc ledger-data --wait=false",
+   "k -n volinc2 delete pod ledger-app --wait=true",
+   "k -n volinc2 wait --for=delete pvc/ledger-data --timeout=60s",
+   "k apply -f - <<'EOF'\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: ledger-data\n  namespace: volinc2\nspec:\n  accessModes: [\"ReadWriteOnce\"]\n  storageClassName: volinc2\n  resources:\n    requests:\n      storage: 1Gi\n---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: ledger-app\n  namespace: volinc2\nspec:\n  containers:\n  - name: main\n    image: busybox:1.37\n    command: [\"sleep\", \"3600\"]\n    volumeMounts:\n    - name: data\n      mountPath: /var/ledger\n  volumes:\n  - name: data\n    persistentVolumeClaim:\n      claimName: ledger-data\nEOF\n",
+   "wait_for 90 k -n volinc2 exec ledger-app -- cat /var/ledger/orders.db"
+  ]
+ }
+}

@@ -1,0 +1,53 @@
+# Troubleshooting cluster components
+Directory of the control-plane static Pod manifests :: `/etc/kubernetes/manifests` (the kubelet's `staticPodPath`)
+Name of the scheduler Pod on node `cka-control-plane` :: `kube-scheduler-cka-control-plane` (Pod name + node name)
+New Pods Pending, `Node: <none>`, no events :: kube-scheduler is down or not running
+Deployment exists but `kubectl get rs` is empty :: kube-controller-manager is down
+`FailedScheduling` event on a Pending Pod :: The scheduler is alive; read the reason (taints, resources, affinity)
+Every kubectl call: connection refused :: kube-apiserver is down, or listens on another port
+API process up but requests time out, `/readyz` shows `etcd` failing :: etcd is down or unreachable
+Already running Pods when the API server dies :: They keep running; only changes are impossible
+Does deleting a mirror Pod stop a static Pod? :: No, the kubelet recreates it from the file
+Where is the truth of a static Pod? :: In the manifest file on the node, not in the API object
+Print the previous container's log of a Pod :: `kubectl logs POD -n kube-system --previous`
+Print the last 20 lines of a Pod's log :: `kubectl logs POD -n kube-system --tail=20`
+Show events and pull errors of the scheduler Pod :: `kubectl describe pod kube-scheduler-cka-control-plane -n kube-system`
+List the control-plane Pods by label :: `kubectl get pods -n kube-system -l tier=control-plane`
+Verbose API server readiness :: `kubectl get --raw='/readyz?verbose'`
+Events of kube-system sorted by time :: `kubectl get events -n kube-system --sort-by=.lastTimestamp`
+List all containers including exited ones :: `crictl ps -a`
+Only IDs of the kube-apiserver containers :: `crictl ps -a --name kube-apiserver -q`
+Only exited containers :: `crictl ps -a --state Exited`
+Last 20 log lines of a container :: `crictl logs --tail 20 <container-id>`
+List pod sandboxes by name :: `crictl pods --name etcd`
+Details, mounts and exit code of a container :: `crictl inspect <container-id>`
+Images available on the node :: `crictl images`
+Which column shows a crash loop in `crictl ps -a`? :: `ATTEMPT` rises, `STATE` is Exited
+No row for a component in `crictl ps -a` :: The kubelet never created it: invalid manifest, missing file or image pull failure
+Where does the kubelet report a rejected manifest? :: `journalctl -u kubelet --no-pager | tail -40`
+Container log files on a node :: `/var/log/pods/<ns>_<pod>_<uid>/<container>/<n>.log`; symlinks in `/var/log/containers`
+Meaning of `0.log`, `1.log` in the log directory :: Restart count of the container, newest is highest
+Do I restart the kubelet after fixing a manifest? :: No, it watches the directory and recreates the Pod
+Where do I keep a backup of a manifest? :: Outside the manifests directory, for example `/root`
+Why not leave `kube-apiserver.yaml.bak` in the directory? :: The kubelet reads every non-hidden file as a Pod definition
+`ImagePullBackOff` on a control-plane Pod after an edit :: Typo in the image name or tag
+`unknown flag` or `invalid argument` in the log :: A flag is mis-spelt or has a bad value
+`no such file or directory` in the log :: Wrong path in a flag, or the host path is not mounted into the container
+Container Running, ATTEMPT rising, probe `connection refused` :: The process listens on another port than its probes use
+API server default secure port :: 6443
+etcd client port and peer port :: 2379 (clients), 2380 (peers)
+`--etcd-servers` of the API server must use :: `https://127.0.0.1:2379`
+Flag that points the scheduler to its credentials :: `--kubeconfig=/etc/kubernetes/scheduler.conf`
+Flag path vs `hostPath.path` in the manifest :: Flag is the path in the container, hostPath is the path on the node; keep them consistent
+A manifest flag needing a file outside `/etc/kubernetes/pki` :: Add a `hostPath` volume and a `volumeMounts` entry
+`volumeMounts[0].name: Not found` from the kubelet :: The mount names a volume that is missing, mis-spelt or mis-indented
+Static Pod on a worker misbehaves :: Work on that worker: manifest, `crictl`, `/var/log/pods`
+Fix order when kubectl is refused :: `crictl ps -a`, `crictl logs`, edit the manifest, poll `kubectl get nodes`
+Which fault first when etcd and API server are both down? :: etcd, because the API server depends on it
+Wait command after fixing the API server :: `until kubectl get nodes; do sleep 3; done`
+Leader lease objects of scheduler and controller-manager :: `kubectl -n kube-system get lease`
+Check etcd health from the control plane node :: `etcdctl --endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/server.crt --key=/etc/kubernetes/pki/etcd/server.key endpoint health`
+List expiry of all kubeadm certificates :: `kubeadm certs check-expiration`
+Read the validity dates of one certificate file :: `openssl x509 -in <file> -noout -dates`
+API server runs but requests time out; which flag do you check first? :: `--etcd-servers` (must be `https://127.0.0.1:2379`)
+Valid static Pod manifest on a worker is ignored without any error :: Check `staticPodPath` in `/var/lib/kubelet/config.yaml`, then `systemctl restart kubelet`

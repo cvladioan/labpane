@@ -1,0 +1,249 @@
+# Prove it: held-out items for c05-storageclass. Never shown in practice, exams or flashcards.
+items:
+  - id: p1
+    type: short
+    level: 3
+    shape: predict
+    concept: two-defaults
+    read: The default class
+    prompt: |
+      ```
+      NAME               PROVISIONER             RECLAIMPOLICY   VOLUMEBINDINGMODE      ALLOWVOLUMEEXPANSION   AGE
+      bulk (default)     example.com/hdd         Retain          WaitForFirstConsumer   false                  1d
+      fast (default)     example.com/ssd         Delete          Immediate              true                   10d
+      scratch (default)  rancher.io/local-path   Delete          WaitForFirstConsumer   false                  6h
+      ```
+
+      A claim without `storageClassName` is created now. Which class name does it get?
+    kind: text
+    answer:
+      - scratch
+    explain: With several defaults the most recently created one wins, and `scratch` is the youngest at 6 hours.
+
+  - id: p2
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: wffc-nodename
+    read: WaitForFirstConsumer and binding modes
+    prompt: |
+      A Pod and its claim have been stuck for ten minutes.
+
+      ```yaml
+      apiVersion: v1
+      kind: Pod
+      metadata:
+        name: batch-1
+      spec:
+        nodeName: cka-worker
+        containers:
+        - name: job
+          image: busybox:1.37
+          command: ["sleep", "3600"]
+          volumeMounts:
+          - name: out
+            mountPath: /out
+        volumes:
+        - name: out
+          persistentVolumeClaim:
+            claimName: batch-out
+      ```
+
+      ```
+      $ k get pvc batch-out
+      NAME        STATUS    VOLUME   CAPACITY   ACCESS MODES   STORAGECLASS   VOLUMEATTRIBUTESCLASS   AGE
+      batch-out   Pending                                      standard       <unset>                 10m
+      ```
+
+      What is the cause?
+    options:
+      - nodeName skips the scheduler
+      - The worker node has run out of disk space
+      - The class standard has no provisioner
+      - The claim is too small for the container
+    answer: 0
+    notes:
+      - ''
+      - A full disk would not leave the claim waiting without events from the provisioner.
+      - The class works for every Pod that goes through the scheduler.
+      - Size has no influence on when binding starts.
+    explain: A WaitForFirstConsumer claim waits for the scheduler's node choice. Pods with `nodeName` never get one. Remove the field and recreate the Pod.
+
+  - id: p3
+    type: short
+    level: 3
+    shape: build
+    concept: pending-triage
+    read: Exam traps
+    prompt: In namespace `ops`, list the events sorted by their last timestamp, with one `kubectl get events` command.
+    kind: kubectl
+    answer:
+      - kubectl get events -n ops --sort-by=.lastTimestamp
+      - kubectl get events -n ops --sort-by='.lastTimestamp'
+      - kubectl get events -n ops --sort-by={.lastTimestamp}
+    explain: Sorted events put the newest reason last, which is where a fresh provisioning error appears.
+
+  - id: p4
+    type: order
+    level: 3
+    shape: order
+    concept: recreate-class
+    read: Exam traps
+    prompt: Class `fast` uses Immediate binding and must become WaitForFirstConsumer. Put the steps in order.
+    steps:
+      - Save the class with kubectl get sc fast -o yaml into a file
+      - Change volumeBindingMode to WaitForFirstConsumer in the file
+      - Delete the class fast
+      - Apply the edited file
+      - Check with k get sc that the new mode is shown
+    explain: The binding mode is immutable, so the class is deleted and created again. The saved YAML also carries `uid`, `resourceVersion`, `creationTimestamp` and the `last-applied` annotation, which you strip before applying. Existing PVs and claims are untouched.
+
+  - id: p5
+    type: multi
+    level: 3
+    shape: diagnose
+    concept: pending-reasons
+    read: Exam traps
+    prompt: Which two situations leave a claim Pending for good, even though a Pod uses it? (Choose two.)
+    options:
+      - The claim names a class that does not exist
+      - The provisioner of the class is not running
+      - The class has reclaimPolicy Retain
+      - The class has allowVolumeExpansion false
+    answer: [0, 1]
+    notes:
+      - ''
+      - ''
+      - Retain only matters when the claim is deleted.
+      - Expansion is only checked when a bound claim is grown.
+    explain: Provisioning needs an existing class and a live provisioner whose name matches. The other two fields concern later phases.
+
+  - id: p6
+    type: short
+    level: 3
+    shape: predict
+    concept: sts-claims
+    read: StatefulSets and claim templates
+    prompt: |
+      A StatefulSet has 3 replicas and two entries in `volumeClaimTemplates` (`data` and `wal`), both of the default class. How many PVCs does it create?
+    kind: number
+    answer:
+      - '6'
+    explain: 'Each replica gets one claim per template: 3 times 2 is 6. They are named like `data-db-0` and `wal-db-0`.'
+
+  - id: p7
+    type: mcq
+    level: 4
+    shape: justify
+    concept: sc-design
+    read: Anatomy of a StorageClass
+    prompt: A database runs on node-local disks. Its volumes must survive an accidental `kubectl delete pvc`. Which class settings fit best?
+    options:
+      - WaitForFirstConsumer with reclaimPolicy Retain
+      - Immediate with reclaimPolicy Retain
+      - WaitForFirstConsumer with reclaimPolicy Delete
+      - Immediate with reclaimPolicy Delete
+    answer: 0
+    notes:
+      - ''
+      - Immediate may create the volume on a node where the Pod will never run.
+      - Delete destroys the data together with the claim.
+      - It combines the wrong placement with the wrong clean-up.
+    explain: Local disks need the node chosen by the scheduler first (WaitForFirstConsumer), and Retain keeps the PV and its data after a deleted claim.
+
+  - id: p8
+    type: free
+    level: 4
+    shape: explain
+    concept: provision-flow
+    read: WaitForFirstConsumer and binding modes
+    prompt: |
+      You apply a PVC and then a Pod that uses it, on a cluster whose default class has `volumeBindingMode: WaitForFirstConsumer`.
+      Walk through what happens until the Pod runs, and name the component that acts at each step.
+    points:
+      - The claim stays Pending with a WaitForFirstConsumer event, because the class delays binding until a Pod uses it
+      - The scheduler places the Pod, taking the Pod's constraints and the volume's into account, and records the chosen node on the claim
+      - The provisioner named by the class creates the storage and the PV on that node
+      - The PV controller binds the PV to the claim, the claim becomes Bound and the kubelet mounts the volume so the container starts
+    explain: Binding is deferred so that placement is decided once, by the scheduler, with the volume's needs included.
+
+  - id: p9
+    type: short
+    level: 3
+    shape: fix
+    concept: default-annotation
+    read: The default class
+    prompt: |
+      The class `bulk` already carries `storageclass.kubernetes.io/is-default-class: "false"` and should become the default. Use one `kubectl annotate` command.
+    kind: kubectl
+    answer:
+      - kubectl annotate sc bulk storageclass.kubernetes.io/is-default-class=true --overwrite
+      - kubectl annotate storageclass bulk storageclass.kubernetes.io/is-default-class=true --overwrite
+    explain: '`annotate` refuses to replace an existing key unless you add `--overwrite`.'
+
+  - id: p10
+    type: multi
+    level: 3
+    shape: recall
+    concept: default-annotation
+    read: The default class
+    prompt: Which two statements about the default class are true? (Choose two.)
+    options:
+      - The annotation value must be exactly the string true
+      - '`kubectl get sc` prints (default) after its name'
+      - It is a spec field called `isDefault`
+      - It also sets the class on all existing claims
+    answer: [0, 1]
+    notes:
+      - ''
+      - ''
+      - There is no such spec field; the default is an annotation.
+      - Only claims created later are affected.
+    explain: The default is an annotation with the value `"true"`, shown in the listing. It applies to new claims only.
+
+  - id: p11
+    type: free
+    level: 4
+    shape: teach
+    concept: reclaim-policy
+    read: Anatomy of a StorageClass
+    prompt: |
+      A teammate says: "I changed the class from Delete to Retain, so the old volumes are now safe." Explain why that is wrong and what they have to do.
+    points:
+      - reclaimPolicy cannot be edited on an existing class, so the class would have to be deleted and created again with Retain
+      - Each PV gets its own copy of the policy when it is created, so recreating the class affects only PVs created afterwards
+      - Existing PVs must be patched individually, spec.persistentVolumeReclaimPolicy set to Retain, before their claims are deleted
+      - Retain leaves the PV Released with its data; it is not reused automatically
+    explain: The policy lives on the PV. The class is only the template for new ones.
+
+  - id: p12
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: wffc-pending
+    read: WaitForFirstConsumer and binding modes
+    prompt: |
+      ```
+      $ k get pvc,pod -n lab
+      NAME                         STATUS    VOLUME   CAPACITY   ACCESS MODES   STORAGECLASS
+      persistentvolumeclaim/disk   Pending                                      standard
+      NAME           READY   STATUS    RESTARTS   AGE
+      pod/viewer     0/1     Pending   0          3m
+
+      $ k describe pod viewer -n lab | tail -2
+        Warning  FailedScheduling  default-scheduler  0/2 nodes are available: 2 node(s) didn't match Pod's node affinity/selector.
+      ```
+
+      Where do you fix this?
+    options:
+      - In the Pod's nodeSelector, not in storage
+      - In the StorageClass, by setting Immediate binding
+      - In the claim, by raising its size
+      - In the provisioner Deployment, by restarting it
+    answer: 0
+    notes:
+      - ''
+      - That would only hide the scheduling problem and can strand the volume.
+      - Size is unrelated to the scheduler message.
+      - The provisioner has not even been asked yet.
+    explain: The claim waits for a node choice, and the scheduler cannot make one because the Pod's selector matches no node. Fix the selector and the claim follows.

@@ -1,0 +1,31 @@
+{
+ "id": "c01-pods-lab7",
+ "source": "items/c01-pods.yaml lab7",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n pods-side get pod shipper -o jsonpath={.spec.initContainers[0].restartPolicy}",
+   "expect": "^Always$",
+   "label": "tailer is declared as a native sidecar"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n pods-side logs shipper -c tailer",
+   "expect": "tick",
+   "label": "tailer prints the lines the app writes"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n pods-side get pod shipper -o jsonpath={.status.phase}",
+   "expect": "^Running$",
+   "label": "the Pod is Running"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: shipper\n  namespace: pods-side\nspec:\n  volumes:\n  - name: logs\n    emptyDir: {}\n  initContainers:\n  - name: tailer\n    image: busybox:1.37\n    restartPolicy: Always\n    command: [\"sh\", \"-c\", \"touch /logs/app.log; tail -F /logs/app.log\"]\n    volumeMounts:\n    - {name: logs, mountPath: /logs}\n  containers:\n  - name: app\n    image: busybox:1.37\n    command: [\"sh\", \"-c\", \"while true; do echo tick >> /logs/app.log; sleep 1; done\"]\n    volumeMounts:\n    - {name: logs, mountPath: /logs}\nEOF\n",
+   "k -n pods-side wait --for=condition=Ready pod/shipper --timeout=90s",
+   "for i in $(seq 30); do kubectl -n pods-side logs shipper -c tailer | grep -q tick && break; sleep 2; done"
+  ]
+ }
+}

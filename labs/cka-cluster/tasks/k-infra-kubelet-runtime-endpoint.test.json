@@ -1,0 +1,40 @@
+{
+ "id": "k-infra-kubelet-runtime-endpoint",
+ "source": "incidents/c03-infra.yaml k-infra-kubelet-runtime-endpoint",
+ "checks": [
+  {
+   "node": "worker",
+   "command": "grep -c cri-dockerd /var/lib/kubelet/kubeadm-flags.env",
+   "expect": "^0$",
+   "label": "the kubelet no longer points at the cri-dockerd socket"
+  },
+  {
+   "node": "worker",
+   "command": "systemctl is-active kubelet",
+   "expect": "^active$",
+   "label": "the kubelet is running"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl get node cka-worker -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].status}'",
+   "expect": "^True$",
+   "label": "cka-worker is Ready"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n infra-ke get deploy ledger2 -o jsonpath={.status.readyReplicas}/{.metadata.annotations.ticket}",
+   "expect": "^2/t-9301$",
+   "label": "both ledger2 replicas are ready and the Deployment is the original"
+  }
+ ],
+ "solution": {
+  "worker": [
+   "sed -i 's#--container-runtime-endpoint=[^ \"]*#--container-runtime-endpoint=unix:///run/containerd/containerd.sock#' /var/lib/kubelet/kubeadm-flags.env",
+   "systemctl restart kubelet"
+  ],
+  "controlplane": [
+   "kubectl wait --for=condition=Ready node/cka-worker --timeout=180s",
+   "kubectl -n infra-ke rollout status deploy/ledger2 --timeout=180s"
+  ]
+ }
+}

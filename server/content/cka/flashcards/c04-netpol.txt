@@ -1,0 +1,52 @@
+# Network Policies
+Who enforces a NetworkPolicy? :: The CNI plugin (or its policy agent). Without support the object is stored and ignored.
+apiVersion and kind of a policy :: `networking.k8s.io/v1`, `NetworkPolicy`
+Is there `kubectl create networkpolicy`? :: No. Write YAML (copy the docs sample) and `kubectl apply -f`.
+Pod with no policy selecting it :: Open in both directions: it accepts and sends everything.
+What makes a Pod isolated? :: A policy that selects it and lists that direction in `policyTypes`.
+Can a policy deny traffic explicitly? :: No. Policies only allow, and the allowed set is the union of all selecting policies.
+Does rule order matter? :: No. There is no order and no priority.
+`spec.podSelector: {}` :: Selects every Pod in the policy's own namespace.
+Default `policyTypes` when omitted :: `Ingress` always; `Egress` only if the policy has an `egress` section.
+Policy with `egress:` rules and no `policyTypes` :: Isolates egress and also ingress, because Ingress is always inferred.
+Restrict only egress, leave ingress open :: Write `policyTypes: [Egress]` explicitly.
+Default deny ingress for a namespace :: `podSelector: {}` with `policyTypes: [Ingress]` and no rules.
+Default deny both directions :: `podSelector: {}` with `policyTypes: [Ingress, Egress]` and no rules.
+Allow everything in :: `ingress: [{}]` (one empty rule)
+`ingress: []` or no `ingress` key (Ingress isolated) :: Nothing is allowed in.
+Where do sources go for ingress? :: Under `ingress[].from`; ports under `ingress[].ports`.
+Where do destinations go for egress? :: Under `egress[].to`; ports under `egress[].ports`.
+Three peer kinds :: `podSelector`, `namespaceSelector`, `ipBlock`
+`podSelector` alone in from/to :: Pods in the policy's own namespace only.
+`namespaceSelector` alone :: All Pods of the matching namespaces.
+Both selectors in ONE item :: AND: matching Pods inside matching namespaces.
+Two items in the list :: OR: either peer matches.
+The one-dash rule :: A dash starts a new alternative. Keys under one dash must all match.
+Automatic namespace label :: `kubernetes.io/metadata.name=<namespace name>`
+Label a namespace :: `kubectl label ns data team=data`
+Change an existing label :: `kubectl label ns data team=new --overwrite`
+Show namespace labels :: `kubectl get ns --show-labels`
+Show Pod labels in a namespace :: `kubectl get pods -n shop --show-labels`
+`ipBlock` fields :: `cidr` and optional `except` (ranges inside the cidr)
+Where to use `ipBlock` :: For addresses outside the Pod network; use selectors for in-cluster Pods, whose IPs change.
+Can `ipBlock` share an item with a selector? :: No. It stands alone in its item.
+`ipBlock` 0.0.0.0/0 except 10.0.0.0/8 :: Allows the internet but blocks the Pod network (10.244.x.x) too.
+Protocol default in a port rule :: `TCP`. Values are `TCP`, `UDP`, `SCTP` in capitals.
+Port range :: `port: 8081` with `endPort: 8089` (numeric port, endPort >= port)
+Which port goes in a policy? :: The Pod's container port, not the Service port.
+Reply traffic of an allowed connection :: Allowed automatically; no rule needed for the way back.
+Both ends isolated :: Needs an egress allow at the source and an ingress allow at the destination.
+Why egress deny breaks names :: DNS lookups to CoreDNS are dropped; allow them explicitly.
+DNS egress rule :: To `namespaceSelector kubernetes.io/metadata.name=kube-system` AND `podSelector k8s-app=kube-dns`, ports 53 UDP and 53 TCP.
+CoreDNS Pod label :: `k8s-app=kube-dns` in namespace `kube-system`
+List policies :: `kubectl get netpol -n shop` (columns NAME, POD-SELECTOR, AGE)
+POD-SELECTOR shows `<none>` :: The `podSelector` is empty: all Pods of the namespace.
+Read a policy in plain words :: `kubectl describe netpol NAME -n shop`
+Test HTTP from a Pod with a timeout :: `kubectl exec client -n shop -- wget -qO- -T 2 http://web`
+Test a TCP port :: `kubectl exec client -n shop -- nc -z -w 2 web 80`
+Dropped by policy looks like :: A timeout. A refusal means the packet arrived and nothing listens.
+`wget: bad address 'web'` :: The DNS lookup failed; check the DNS egress rule.
+Policy seems to do nothing, first checks :: Namespace of the policy, Pod labels vs `podSelector`, namespace labels, `policyTypes`, another policy allowing it.
+Is NetworkPolicy cluster-wide? :: No, it is namespaced and protects only Pods in its own namespace.
+Match two label values with one selector :: `matchExpressions: [{key: env, operator: In, values: [prod, stage]}]`
+Docs page to search on the exam :: "Network Policies" (concepts, services-networking).

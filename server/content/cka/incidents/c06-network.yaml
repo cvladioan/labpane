@@ -1,0 +1,340 @@
+module: c06-network
+incidents:
+  - id: k-net-probe-path-no-endpoints
+    title: Intranet portal unreachable after the health check change
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Staff cannot open the intranet portal (`http://intranet` in namespace `net-inc1`). The platform team added a readiness check to the Deployment `intranet` yesterday
+      and says "the Pods are up". Restore access. Keep the Deployment and its Service; do not delete either. A busybox Pod `client` is in the namespace for tests.
+    setup:
+      controlplane: |
+        fresh_ns net-inc1
+        k -n net-inc1 apply -f - <<'EOF2'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: intranet
+          annotations:
+            ticket: t-6101
+        spec:
+          replicas: 2
+          selector:
+            matchLabels: {app: intranet}
+          template:
+            metadata:
+              labels: {app: intranet}
+            spec:
+              containers:
+              - name: httpd
+                image: httpd:2.4-alpine
+                ports:
+                - containerPort: 80
+                readinessProbe:
+                  httpGet:
+                    path: /healthz
+                    port: 80
+                  periodSeconds: 3
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: intranet
+        spec:
+          selector:
+            app: intranet
+          ports:
+          - port: 80
+            targetPort: 80
+        EOF2
+        k -n net-inc1 wait pod -l app=intranet --for=jsonpath='{.status.phase}'=Running --timeout=60s
+        k -n net-inc1 run client --image=busybox:1.37 --command -- sleep 7200
+        wait_pod net-inc1 client
+    checks:
+      - node: controlplane
+        command: kubectl -n net-inc1 exec client -- wget -qO- -T 3 http://intranet
+        expect: 'It works'
+        label: the portal answers through the Service
+      - node: controlplane
+        command: kubectl -n net-inc1 get pods -l app=intranet -o jsonpath={.items[*].status.containerStatuses[0].ready}
+        expect: '^true true$'
+        label: both Pods are Ready
+      - node: controlplane
+        command: kubectl -n net-inc1 get deploy intranet -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-6101$'
+        label: the original Deployment was kept
+    hints:
+      - Look at the READY column of the Pods first, then at the Service endpoints.
+      - '`kubectl describe pod` shows why the Pods are not Ready, with an HTTP status code.'
+      - Compare the path of the readiness probe with what httpd actually serves.
+    cause: The new readiness probe requests `/healthz`, which httpd does not serve (404). The Pods stay Running but never Ready, so the Service has no endpoints.
+    find: |
+      `kubectl -n net-inc1 get pods` shows `0/1 Running`; `kubectl -n net-inc1 describe pod` ends with `Readiness probe failed: HTTP probe failed with statuscode: 404`; `kubectl -n net-inc1 get endpointslices` lists no endpoints. Patch the probe path to `/` (or remove the probe) in the Deployment template and wait for the rollout.
+    solution:
+      controlplane:
+        - k -n net-inc1 patch deploy intranet --type=json -p '[{"op":"replace","path":"/spec/template/spec/containers/0/readinessProbe/httpGet/path","value":"/"}]'
+        - k -n net-inc1 rollout status deploy/intranet --timeout=90s
+        - wait_for 60 kubectl -n net-inc1 exec client -- wget -qO- -T 3 http://intranet
+
+  - id: k-net-coredns-zero
+    title: Every service call fails with bad address
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Right after a maintenance window, applications in namespace `net-inc2` report "bad address" when they call `http://ledger`. Other teams report the same in their namespaces.
+      The `ledger` Pod and Service look fine. Restore name resolution for the cluster. The Pod `client` in `net-inc2` can be used for tests.
+    setup:
+      controlplane: |
+        fresh_ns net-inc2
+        k -n net-inc2 create deployment ledger --image=nginx:1.27-alpine
+        k -n net-inc2 expose deployment ledger --port=80
+        wait_rollout net-inc2 deploy/ledger
+        k -n net-inc2 run client --image=busybox:1.37 --command -- sleep 7200
+        wait_pod net-inc2 client
+        k -n kube-system scale deploy coredns --replicas=0
+        wait_for 60 bash -c 'test -z "$(kubectl -n kube-system get pods -l k8s-app=kube-dns -o name)"'
+    checks:
+      - node: controlplane
+        command: kubectl -n net-inc2 exec client -- wget -qO- -T 3 http://ledger
+        expect: 'Welcome to nginx'
+        label: the Service name resolves and answers
+      - node: controlplane
+        command: kubectl -n kube-system get deploy coredns -o jsonpath={.status.readyReplicas}
+        expect: '^[1-9]'
+        label: CoreDNS has Ready replicas
+    hints:
+      - '`nslookup ledger` fails; ask who answers DNS queries.'
+      - 'Check `kubectl get pods -n kube-system -l k8s-app=kube-dns`.'
+      - Look at the replica count of the `coredns` Deployment.
+    cause: The `coredns` Deployment in `kube-system` was scaled to zero replicas, so the `kube-dns` Service had no endpoints and no lookup was answered.
+    find: |
+      `kubectl exec client -- nslookup ledger` times out. `kubectl -n kube-system get pods -l k8s-app=kube-dns` returns nothing and `kubectl -n kube-system get deploy coredns` shows 0/0. Scale it back with `kubectl -n kube-system scale deploy coredns --replicas=2` and wait for the rollout.
+    solution:
+      controlplane:
+        - k -n kube-system scale deploy coredns --replicas=2
+        - k -n kube-system rollout status deploy/coredns --timeout=90s
+        - wait_for 60 kubectl -n net-inc2 exec client -- wget -qO- -T 3 http://ledger
+
+  - id: k-net-policy-label-drift
+    title: Reporter job blocked from the ledger after a relabel
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      In namespace `net-inc3`, the Pod `reporter` used to read `http://ledger` without trouble. Since yesterday's tidy-up of labels its requests hang and time out.
+      The ledger Pods are Running and Ready, and the Service has endpoints. The NetworkPolicy that protects the ledger must keep admitting only the reporter, nobody else.
+      Restore the access. A second Pod `stranger` exists for testing that other clients stay blocked.
+    setup:
+      controlplane: |
+        fresh_ns net-inc3
+        k -n net-inc3 create deployment ledger --image=nginx:1.27-alpine
+        k -n net-inc3 expose deployment ledger --port=80
+        wait_rollout net-inc3 deploy/ledger
+        k -n net-inc3 apply -f - <<'EOF2'
+        apiVersion: networking.k8s.io/v1
+        kind: NetworkPolicy
+        metadata:
+          name: ledger-ingress
+        spec:
+          podSelector:
+            matchLabels:
+              app: ledger
+          policyTypes:
+          - Ingress
+          ingress:
+          - from:
+            - podSelector:
+                matchLabels:
+                  role: reporter
+            ports:
+            - protocol: TCP
+              port: 80
+        EOF2
+        k -n net-inc3 run reporter --image=busybox:1.37 --labels=role=reporters --command -- sleep 7200
+        k -n net-inc3 run stranger --image=busybox:1.37 --labels=role=other --command -- sleep 7200
+        wait_pod net-inc3 reporter
+        wait_pod net-inc3 stranger
+    checks:
+      - node: controlplane
+        command: kubectl -n net-inc3 exec reporter -- wget -qO- -T 3 http://ledger
+        expect: 'Welcome to nginx'
+        label: the reporter reaches the ledger
+      - node: controlplane
+        command: kubectl -n net-inc3 exec stranger -- wget -qO- -T 3 http://ledger
+        expect: 'Welcome to nginx'
+        absent: true
+        label: other Pods are still blocked
+      - node: controlplane
+        command: kubectl -n net-inc3 get netpol ledger-ingress -o jsonpath={.spec.podSelector.matchLabels.app}
+        expect: '^ledger$'
+        label: the policy still protects the ledger
+    hints:
+      - Connection timeouts with healthy Pods and endpoints point at a NetworkPolicy, not at the Service.
+      - Read the policy's `from` selector and compare it letter by letter with the labels of the client Pod (`--show-labels`).
+      - The label value on `reporter` has an extra letter. Either correct the label on the Pod or the value in the policy.
+    cause: The policy admits Pods labeled `role=reporter`, but the tidy-up left the client labeled `role=reporters`, so it is no longer selected and the policy drops its traffic.
+    find: |
+      `kubectl -n net-inc3 get netpol` and `describe netpol ledger-ingress` show the allowed label; `kubectl -n net-inc3 get pods --show-labels` shows `role=reporters` on the client. Relabel the Pod with `kubectl label pod reporter role=reporter --overwrite`, or fix the policy value, and test again from the Pod.
+    solution:
+      controlplane:
+        - k -n net-inc3 label pod reporter role=reporter --overwrite
+        - wait_for 60 kubectl -n net-inc3 exec reporter -- wget -qO- -T 3 http://ledger
+
+  - id: k-net-policy-or-instead-of-and
+    title: Batch job reaches the ledger database
+    level: hard
+    minutes: 25
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Security found that the `batch` Pod in namespace `net-inc4-apps` can open connections to the ledger database `http://ledgerdb.net-inc4-db`, although only the `api` Pod (label `role=api`) in `net-inc4-apps`
+      should be allowed. The policy `ledgerdb-in` in `net-inc4-db` was written to do exactly that. Correct the policy so that `api` still works, `batch` is blocked, and nothing else changes.
+      Do not recreate the Pods.
+    setup:
+      controlplane: |
+        fresh_ns net-inc4-db net-inc4-apps
+        k -n net-inc4-db run ledgerdb --image=nginx:1.27-alpine --port=80 -l app=ledgerdb
+        k -n net-inc4-db expose pod ledgerdb --port=80
+        k -n net-inc4-db annotate pod ledgerdb ticket=t-6104
+        k -n net-inc4-apps run api --image=busybox:1.37 -l role=api -- sleep 7200
+        k -n net-inc4-apps run batch --image=busybox:1.37 -l role=batch -- sleep 7200
+        wait_pod net-inc4-db ledgerdb
+        wait_pod net-inc4-apps api
+        wait_pod net-inc4-apps batch
+        k apply -f - <<'EOF2'
+        apiVersion: networking.k8s.io/v1
+        kind: NetworkPolicy
+        metadata:
+          name: ledgerdb-in
+          namespace: net-inc4-db
+        spec:
+          podSelector:
+            matchLabels:
+              app: ledgerdb
+          policyTypes: [Ingress]
+          ingress:
+          - from:
+            - namespaceSelector:
+                matchLabels:
+                  kubernetes.io/metadata.name: net-inc4-apps
+            - podSelector:
+                matchLabels:
+                  role: api
+            ports:
+            - protocol: TCP
+              port: 80
+        EOF2
+        sleep 3
+    checks:
+      - node: controlplane
+        command: kubectl -n net-inc4-apps exec api -- wget -qO- -T 3 http://ledgerdb.net-inc4-db
+        expect: 'Welcome to nginx'
+        label: api still reaches the database
+      - node: controlplane
+        command: kubectl -n net-inc4-apps exec batch -- wget -qO- -T 3 http://ledgerdb.net-inc4-db
+        expect: 'Welcome to nginx'
+        absent: true
+        label: batch is blocked
+      - node: controlplane
+        command: kubectl -n net-inc4-db get pod ledgerdb -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-6104$'
+        label: the database Pod was not recreated
+    hints:
+      - '`kubectl describe netpol ledgerdb-in -n net-inc4-db` lists two separate entries under From.'
+      - Separate list items are ORed; the namespace entry alone admits every Pod of net-inc4-apps.
+      - Put the namespaceSelector and the podSelector into the same `from` item.
+    cause: The `from` list has two items (a namespaceSelector and a podSelector). They are ORed, so every Pod of `net-inc4-apps` is admitted, `batch` included. One item with both selectors means AND.
+    find: |
+      `kubectl -n net-inc4-db describe netpol ledgerdb-in` shows two peers under "From". `kubectl -n net-inc4-db get netpol ledgerdb-in -o yaml` shows two dashes. Rewrite the rule as a single item containing `namespaceSelector` and `podSelector` and apply it.
+    solution:
+      controlplane:
+        - |
+          k apply -f - <<'EOF2'
+          apiVersion: networking.k8s.io/v1
+          kind: NetworkPolicy
+          metadata:
+            name: ledgerdb-in
+            namespace: net-inc4-db
+          spec:
+            podSelector:
+              matchLabels:
+                app: ledgerdb
+            policyTypes: [Ingress]
+            ingress:
+            - from:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: net-inc4-apps
+                podSelector:
+                  matchLabels:
+                    role: api
+              ports:
+              - protocol: TCP
+                port: 80
+          EOF2
+        - wait_for 60 kubectl -n net-inc4-apps exec api -- wget -qO- -T 3 http://ledgerdb.net-inc4-db
+        - sleep 3
+
+  - id: k-net-dnspolicy-default
+    title: Reporter Pods cannot find the CMS
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The Deployment `reporter` in namespace `net-inc5` calls `http://cms` and fails with "bad address". Other Pods in the same namespace resolve `cms` without trouble, and CoreDNS is healthy.
+      Make the `reporter` Pods able to call `http://cms`. Keep the Deployment (it carries the change ticket in its annotations).
+    setup:
+      controlplane: |
+        fresh_ns net-inc5
+        k -n net-inc5 create deployment cms --image=nginx:1.27-alpine
+        k -n net-inc5 expose deployment cms --port=80
+        wait_rollout net-inc5 deploy/cms
+        k -n net-inc5 apply -f - <<'EOF2'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: reporter
+          annotations:
+            ticket: t-6105
+        spec:
+          replicas: 1
+          selector:
+            matchLabels: {app: reporter}
+          template:
+            metadata:
+              labels: {app: reporter}
+            spec:
+              dnsPolicy: Default
+              containers:
+              - name: busybox
+                image: busybox:1.37
+                command: ["sleep", "7200"]
+        EOF2
+        wait_rollout net-inc5 deploy/reporter
+    checks:
+      - node: controlplane
+        command: kubectl -n net-inc5 exec deploy/reporter -- wget -qO- -T 3 http://cms
+        expect: 'Welcome to nginx'
+        label: reporter reaches cms by name
+      - node: controlplane
+        command: kubectl -n net-inc5 get deploy reporter -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-6105$'
+        label: the original Deployment was kept
+    hints:
+      - Look at `cat /etc/resolv.conf` inside a reporter Pod and compare it with a healthy Pod.
+      - The nameserver is not the kube-dns Service IP, and the cluster search domains are missing.
+      - Check `spec.template.spec.dnsPolicy` of the Deployment.
+    cause: "The Pod template sets `dnsPolicy: Default`, which copies the node's resolver configuration. That resolver knows nothing about cluster names, so `cms` is not found."
+    find: |
+      `kubectl -n net-inc5 exec deploy/reporter -- cat /etc/resolv.conf` shows the node's nameserver and no `svc.cluster.local` search domains. `kubectl -n net-inc5 get deploy reporter -o jsonpath='{.spec.template.spec.dnsPolicy}'` prints `Default`. Set it to `ClusterFirst` and wait for the rollout.
+    solution:
+      controlplane:
+        - k -n net-inc5 patch deploy reporter -p '{"spec":{"template":{"spec":{"dnsPolicy":"ClusterFirst"}}}}'
+        - k -n net-inc5 rollout status deploy/reporter --timeout=90s
+        - wait_for 60 kubectl -n net-inc5 exec deploy/reporter -- wget -qO- -T 3 http://cms

@@ -1,0 +1,36 @@
+{
+ "id": "k-mon-uncapped-spinner",
+ "source": "incidents/c06-monitoring.yaml k-mon-uncapped-spinner",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n mon-spin get deploy pdf-cache -o jsonpath={.spec.template.spec.containers[0].resources.limits.cpu}",
+   "expect": "^100m$",
+   "label": "pdf-cache was left alone"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n mon-spin get deploy invoice-sync -o jsonpath={.spec.template.spec.containers[0].resources.limits.cpu}",
+   "expect": "^([1-9][0-9]?|1[0-9]{2}|200)m$",
+   "label": "invoice-sync has a CPU limit of 200m or less"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n mon-spin get deploy invoice-sync -o jsonpath={.status.readyReplicas}",
+   "expect": "^1$",
+   "label": "invoice-sync is running with one ready replica"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n mon-spin get deploy invoice-sync -o jsonpath={.metadata.annotations.ticket}",
+   "expect": "^t-7314$",
+   "label": "the original Deployment was kept"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "wait_for 120 bash -c 'kubectl top pod -n mon-spin --no-headers | grep -E \"^invoice-sync-[a-z0-9-]+ +[1-9][0-9]{2,3}m\" >/dev/null'\n",
+   "pod=$(kubectl top pod -n mon-spin --no-headers --sort-by=cpu | awk 'NR==1{print $1}')\nrs=$(kubectl -n mon-spin get pod \"$pod\" -o jsonpath='{.metadata.ownerReferences[0].name}')\ndep=${rs%-*}\nkubectl -n mon-spin set resources deploy \"$dep\" --limits=cpu=200m\nkubectl -n mon-spin rollout status deploy/\"$dep\" --timeout=120s\n"
+  ]
+ }
+}

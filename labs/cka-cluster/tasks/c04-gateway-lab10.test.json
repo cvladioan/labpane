@@ -1,0 +1,46 @@
+{
+ "id": "c04-gateway-lab10",
+ "source": "items/c04-gateway.yaml lab10",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n gw-mig get httproute shop -o jsonpath='{.status.parents[*].conditions[?(@.type==\"Accepted\")].status}'",
+   "expect": "^True$",
+   "label": "HTTPRoute shop is Accepted"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n gw-mig get httproute shop -o jsonpath='{.spec.hostnames[*]} {.spec.parentRefs[0].name}'",
+   "expect": "^shop\\.mig\\.test edge$",
+   "label": "the route has the host and attaches to edge"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n gw-mig get ingress -o jsonpath={.items[*].metadata.name}",
+   "expect": "shop",
+   "absent": true,
+   "label": "the Ingress is gone"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n gw-mig exec client -- wget -qO- -T 3 --header \"Host: shop.mig.test\" http://traefik.traefik.svc/catalog/x",
+   "expect": "^catalog uri=/catalog/x",
+   "label": "/catalog reaches catalog through the route"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n gw-mig exec client -- wget -qO- -T 3 --header \"Host: shop.mig.test\" http://traefik.traefik.svc/checkout/x",
+   "expect": "^checkout uri=/checkout/x",
+   "label": "/checkout reaches checkout through the route"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n gw-mig apply -f - <<'EOF'\napiVersion: gateway.networking.k8s.io/v1\nkind: HTTPRoute\nmetadata:\n  name: shop\nspec:\n  parentRefs:\n  - name: edge\n  hostnames: [shop.mig.test]\n  rules:\n  - matches:\n    - path:\n        type: PathPrefix\n        value: /catalog\n    backendRefs:\n    - name: catalog\n      port: 80\n  - matches:\n    - path:\n        type: PathPrefix\n        value: /checkout\n    backendRefs:\n    - name: checkout\n      port: 80\nEOF\n",
+   "kubectl -n gw-mig wait --for=jsonpath='{.status.parents[0].conditions[?(@.type==\"Accepted\")].status}'=True httproute/shop --timeout=60s",
+   "kubectl -n gw-mig delete ingress shop",
+   "wait_for 60 kubectl -n gw-mig exec client -- wget -qO- -T 3 --header 'Host: shop.mig.test' http://traefik.traefik.svc/catalog/x",
+   "wait_for 60 kubectl -n gw-mig exec client -- wget -qO- -T 3 --header 'Host: shop.mig.test' http://traefik.traefik.svc/checkout/x"
+  ]
+ }
+}

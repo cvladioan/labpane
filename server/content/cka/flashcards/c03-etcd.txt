@@ -1,0 +1,44 @@
+# etcd backup and restore
+What does etcd store in a Kubernetes cluster? :: All API objects (Nodes, Deployments, Secrets, RBAC ...), nothing else
+Which ports does etcd use? :: 2379 for clients, 2380 for peers
+Where is the etcd static Pod defined on a kubeadm control plane? :: `/etc/kubernetes/manifests/etcd.yaml`
+Default etcd data directory on a kubeadm node :: `/var/lib/etcd`
+Which flag in the etcd manifest becomes `--cacert`? :: `--trusted-ca-file`
+Which flag in the etcd manifest becomes `--cert`? :: `--cert-file`
+Which flag in the etcd manifest becomes `--key`? :: `--key-file`
+Which flag in the etcd manifest becomes `--endpoints`? :: One of the URLs in `--listen-client-urls`
+Grep the five facts you need from the etcd manifest :: `grep -E 'listen-client|cert-file|key-file|trusted-ca|data-dir' /etc/kubernetes/manifests/etcd.yaml`
+Default etcd CA on kubeadm :: `/etc/kubernetes/pki/etcd/ca.crt`, not `/etc/kubernetes/pki/ca.crt`
+Client certificate pair kubeadm makes for health checks :: `healthcheck-client.crt` and `healthcheck-client.key` in `/etc/kubernetes/pki/etcd/`
+Take a snapshot to /opt/backup/snap.db :: `etcdctl snapshot save /opt/backup/snap.db --endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/server.crt --key=/etc/kubernetes/pki/etcd/server.key`
+Create the backup directory safely :: `mkdir -p /opt/backup` (snapshot save does not create it)
+How many endpoints does `snapshot save` take? :: Exactly one
+Check a snapshot file offline :: `etcdutl snapshot status /opt/backup/snap.db -w table`
+Which fields does snapshot status print? :: hash, revision, total keys, total size
+Restore a snapshot into a new directory :: `etcdutl snapshot restore /opt/backup/snap.db --data-dir /var/lib/etcd-restore`
+`etcdctl snapshot restore` is what? :: Deprecated; use `etcdutl snapshot restore`
+Restore without `--data-dir` writes where? :: `default.etcd` in the current directory
+Can you restore into a directory that already holds a member folder? :: No, use a new or empty directory
+Flag for a snapshot copied from a data directory (no hash) :: `--skip-hash-check`
+Which line changes in the etcd manifest after a restore? :: The hostPath `path` of the volume named `etcd-data`
+Do you change `--data-dir` and the `mountPath` after a restore? :: No, they stay `/var/lib/etcd`; only the node-side hostPath changes
+What happens if only `--data-dir` is changed? :: etcd writes to the container's own layer and starts empty
+What recreates etcd after you save the manifest? :: The kubelet, which watches `/etc/kubernetes/manifests`
+Why is `kubectl` down after the edit? :: The API server needs etcd; wait and use `crictl ps`
+List running containers when the API is down :: `crictl ps` (add `-a` for exited ones)
+Read an etcd container's log without the API :: `crictl logs <container-id>`
+Check etcd health :: `etcdctl endpoint health --endpoints=https://127.0.0.1:2379 --cacert=... --cert=... --key=...`
+Healthy output ends with what? :: `is healthy: successfully committed proposal: took = ...`
+List etcd members as a table :: `etcdctl member list -w table` plus endpoint and TLS flags
+What does a member status `started` mean? :: The member is running and part of the cluster
+After restoring, what happens to objects created after the snapshot? :: They are gone; later deletions come back
+Is `/etc/kubernetes/pki` inside an etcd snapshot? :: No, certificates are files on disk; back them up separately
+Does a snapshot contain Secrets? :: Yes, so keep `/opt/backup` readable by root only (mode 700)
+Which Pod label finds the etcd Pod? :: `component=etcd` (`kubectl -n kube-system get pod -l component=etcd`)
+External etcd: where do you find endpoints and certificates? :: `--etcd-servers`, `--etcd-cafile`, `--etcd-certfile`, `--etcd-keyfile` in the kube-apiserver manifest
+Error `certificate signed by unknown authority` on snapshot save :: Wrong CA; use `/etc/kubernetes/pki/etcd/ca.crt`
+Error `context deadline exceeded` on snapshot save :: Missing or wrong TLS flags, or wrong port
+Error `no such file or directory` for a `.part` file :: The target directory does not exist; `mkdir -p` it
+Why restore to a new directory? :: The original stays intact, so the restore can be undone by pointing the hostPath back
+External etcd restore on a systemd host :: Restore with `etcdutl` into a new dir, change the data dir in the unit or env file, `systemctl daemon-reload`, `systemctl restart etcd`
+Where do you read an external etcd's client files? :: In the `kube-apiserver` manifest: `--etcd-servers`, `--etcd-cafile`, `--etcd-certfile`, `--etcd-keyfile`

@@ -162,6 +162,7 @@ export function publicItem(it: PracticeItem) {
     kind: it.kind,
     hints: it.hints,
     lab: it.lab,
+    task: it.task,
     level: levelOf(it),
     checks: it.checks?.map((c) => ({ node: c.node, label: c.label })),
     shape: it.shape,

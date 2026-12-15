@@ -1,0 +1,199 @@
+module: c06-nodes
+incidents:
+  - id: k-nodes-stale-audit-taint
+    title: Reports Pods stuck Pending after the audit
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The finance team's `reports` Deployment (namespace `finance`, 2 replicas) will not start: both Pods are Pending. Both nodes show Ready and nobody cordoned anything.
+      The audit exercise that used the worker ended last week and was supposed to be cleaned up completely. Get both replicas running. Do not recreate the Deployment and do not change its Pod template.
+    setup:
+      controlplane: |
+        fresh_ns finance
+        k taint node cka-worker team=audit:NoSchedule
+        k -n finance create deployment reports --image=nginx:1.27-alpine --replicas=2
+        k -n finance annotate deployment reports ticket=t-5521
+    checks:
+      - node: controlplane
+        command: kubectl -n finance get deploy reports -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both replicas of reports are ready
+      - node: controlplane
+        command: kubectl get node cka-worker -o jsonpath={.spec.taints[*].key}
+        expect: 'team'
+        absent: true
+        label: the audit taint is gone from the worker
+      - node: controlplane
+        command: kubectl -n finance get deploy reports -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-5521$'
+        label: the original Deployment is still there
+    hints:
+      - kubectl describe pod on one of the Pending Pods gives the scheduler's reason.
+      - The reason mentions a taint; find which node carries it with kubectl describe node.
+      - kubectl taint node NODE KEY:EFFECT- removes a taint.
+    cause: A taint team=audit:NoSchedule was left on the worker after the audit. The control plane has its own NoSchedule taint, so no node was eligible for the Pods.
+    find: |
+      kubectl -n finance describe pod -l app=reports shows "0/2 nodes are available ... untolerated taint". kubectl describe node cka-worker lists Taints: team=audit:NoSchedule. Remove it with kubectl taint node cka-worker team:NoSchedule- and wait for the rollout.
+    solution:
+      controlplane:
+        - kubectl taint node cka-worker team:NoSchedule-
+        - kubectl -n finance rollout status deploy/reports --timeout=120s
+
+  - id: k-nodes-wrong-runtime-endpoint
+    title: Worker NotReady after a kubelet flag change
+    level: medium
+    minutes: 20
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      After a "small tuning change" yesterday the node `cka-worker` is NotReady and has been for hours. Colleagues say containerd looks fine when they run `crictl ps` on the worker.
+      Find out why the node does not report, fix it on the worker and bring it back to Ready. Do not delete or re-join the node.
+    setup:
+      controlplane: |
+        k label node cka-worker labpane/ticket=t-6107 --overwrite
+      worker: |
+        sed -i 's#\$KUBELET_EXTRA_ARGS#--container-runtime-endpoint=unix:///run/containerd/containerd.sockk $KUBELET_EXTRA_ARGS#' /etc/systemd/system/kubelet.service.d/10-kubeadm.conf
+        systemctl daemon-reload
+        systemctl restart kubelet || true
+    checks:
+      - node: worker
+        command: grep -c containerd.sockk /etc/systemd/system/kubelet.service.d/10-kubeadm.conf
+        expect: '^0$'
+        label: the bad runtime endpoint is gone from the drop-in
+      - node: worker
+        command: systemctl is-active kubelet
+        expect: '^active$'
+        label: kubelet is running
+      - node: controlplane
+        command: kubectl get node cka-worker -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'
+        expect: '^True$'
+        label: cka-worker is Ready
+      - node: controlplane
+        command: kubectl get node -l labpane/ticket=t-6107 -o name
+        expect: '^node/cka-worker$'
+        label: the original node object was kept
+    hints:
+      - The kubelet is not running steadily. systemctl status kubelet shows the state.
+      - The journal complains about the container runtime endpoint it was given.
+      - systemctl cat kubelet shows the unit with its drop-ins and the full command line.
+    cause: A --container-runtime-endpoint flag with a misspelled socket path (containerd.sockk) was appended to the kubelet command line in the systemd drop-in, so the kubelet could not reach the runtime and exited.
+    find: |
+      On the worker: systemctl status kubelet shows auto-restart; journalctl -u kubelet --no-pager -n 40 shows the CRI connection failing on ...containerd.sockk. systemctl cat kubelet shows where the flag sits. Remove it from 10-kubeadm.conf, systemctl daemon-reload, systemctl restart kubelet, then wait for Ready.
+    solution:
+      worker:
+        - sed -i 's# *--container-runtime-endpoint=unix:///run/containerd/containerd.sockk##' /etc/systemd/system/kubelet.service.d/10-kubeadm.conf
+        - systemctl daemon-reload
+        - systemctl restart kubelet
+      controlplane:
+        - kubectl wait --for=condition=Ready node/cka-worker --timeout=120s
+
+  - id: k-nodes-typo-host-and-cordon
+    title: Batch jobs gone after worker outage
+    level: hard
+    minutes: 30
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The nightly `batcher` Deployment (namespace `ops`, 2 replicas) is not running. The worker `cka-worker` shows NotReady, and the on-call engineer says that once the node came back during a previous test, Pods still would not start there.
+      Restore the worker and make both `batcher` replicas run. Keep the Deployment as it is, and do not delete the node.
+    setup:
+      controlplane: |
+        fresh_ns ops
+        k -n ops create deployment batcher --image=nginx:1.27-alpine --replicas=0
+        k -n ops annotate deployment batcher ticket=t-7341
+        k label node cka-worker labpane/ticket=t-7341 --overwrite
+        k cordon cka-worker
+        k -n ops scale deployment batcher --replicas=2
+      worker: |
+        sed -i 's#\(server: https://[^:]*\):#\1x:#' /etc/kubernetes/kubelet.conf
+        systemctl restart kubelet
+    checks:
+      - node: worker
+        command: 'grep -c "server: https://[^:]*x:" /etc/kubernetes/kubelet.conf'
+        expect: '^0$'
+        label: kubelet.conf names a valid API host again
+      - node: controlplane
+        command: kubectl get node cka-worker -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'
+        expect: '^True$'
+        label: cka-worker is Ready
+      - node: controlplane
+        command: kubectl get node cka-worker -o jsonpath={.spec.unschedulable}
+        expect: 'true'
+        absent: true
+        label: cka-worker is schedulable
+      - node: controlplane
+        command: kubectl -n ops get deploy batcher -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both batcher replicas are ready
+      - node: controlplane
+        command: kubectl -n ops get deploy batcher -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-7341$'
+        label: the original Deployment was kept
+    hints:
+      - Two separate problems hide here. Start with why the node does not report, then check how it is marked in the API.
+      - The kubelet runs but its journal shows it cannot resolve the API server name from kubelet.conf.
+      - After the node is Ready, kubectl get nodes may still show SchedulingDisabled.
+    cause: The server host name in the worker's /etc/kubernetes/kubelet.conf was misspelled, so the kubelet could not register or report, and the node had been left cordoned from an earlier maintenance step, so even a healthy node would take no new Pods.
+    find: |
+      kubectl describe node cka-worker shows Ready Unknown. On the worker journalctl -u kubelet shows "lookup ... no such host" with the bad name. Correct the server line in /etc/kubernetes/kubelet.conf, restart the kubelet and wait for Ready. Then kubectl get nodes shows SchedulingDisabled: kubectl uncordon cka-worker, and the Pending batcher Pods get scheduled.
+    solution:
+      worker:
+        - "sed -i 's#\\(server: https://[^:]*\\)x:#\\1:#' /etc/kubernetes/kubelet.conf"
+        - systemctl restart kubelet
+      controlplane:
+        - kubectl wait --for=condition=Ready node/cka-worker --timeout=120s
+        - kubectl uncordon cka-worker
+        - kubectl -n ops rollout status deploy/batcher --timeout=120s
+
+  - id: k-nodes-bad-sandbox-image
+    title: New Pods hang in ContainerCreating on the worker
+    level: medium
+    minutes: 20
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Since the container runtime on `cka-worker` was "tidied up", every new Pod there hangs in `ContainerCreating`. In namespace `ops` the Deployment `tracker` (2 replicas) shows the problem. The node itself still reports Ready.
+      Find the cause on the node and fix it so both `tracker` replicas run. Do not touch the Deployment.
+    setup:
+      controlplane: |
+        fresh_ns ops
+        k -n ops create deployment tracker --image=nginx:1.27-alpine --replicas=0
+        k -n ops annotate deployment tracker ticket=t-8812
+        sleep 20
+        k -n ops scale deployment tracker --replicas=2
+      worker: |
+        sed -i 's#registry.k8s.io/pause:#registry.invalid/pause:#' /etc/containerd/config.toml
+        grep -q 'registry.invalid/pause:' /etc/containerd/config.toml
+        systemctl restart containerd
+    checks:
+      - node: worker
+        command: grep -c registry.invalid /etc/containerd/config.toml
+        expect: '^0$'
+        label: the sandbox image reference is valid again
+      - node: worker
+        command: systemctl is-active containerd
+        expect: '^active$'
+        label: containerd is running
+      - node: controlplane
+        command: kubectl -n ops get deploy tracker -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both tracker replicas are ready
+      - node: controlplane
+        command: kubectl -n ops get deploy tracker -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-8812$'
+        label: the original Deployment was kept
+    hints:
+      - kubectl -n ops describe pod on a stuck Pod shows FailedCreatePodSandBox events.
+      - The event names an image that the runtime cannot pull. Which file configures that image?
+      - /etc/containerd/config.toml holds the sandbox (pause) image reference; restart containerd after fixing it.
+    cause: The pause (sandbox) image reference in /etc/containerd/config.toml was changed to a registry that does not exist, so containerd could not create sandboxes for new Pods.
+    find: |
+      kubectl -n ops describe pod shows "Failed to create pod sandbox ... pull image registry.invalid/pause". On the worker grep pause /etc/containerd/config.toml shows the bad registry. Restore registry.k8s.io/pause:..., systemctl restart containerd, and wait for the Pods.
+    solution:
+      worker:
+        - sed -i 's#registry.invalid/pause:#registry.k8s.io/pause:#' /etc/containerd/config.toml
+        - systemctl restart containerd
+      controlplane:
+        - kubectl -n ops rollout status deploy/tracker --timeout=180s

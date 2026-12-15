@@ -1,0 +1,58 @@
+# CoreDNS and service discovery
+What answers DNS queries inside the cluster? :: CoreDNS, Deployment `coredns` in `kube-system` (2 replicas by default)
+Which Service fronts CoreDNS, and its ClusterIP here? :: `kube-dns` in `kube-system`, `10.96.0.10`
+Label that selects the CoreDNS Pods :: `k8s-app=kube-dns`
+Where is the CoreDNS configuration stored? :: ConfigMap `coredns` in `kube-system`, key `Corefile`, mounted at `/etc/coredns`
+FQDN of Service `shop` in namespace `store` :: `shop.store.svc.cluster.local`
+DNS pattern for a Service :: `<service>.<namespace>.svc.<cluster-domain>`
+A record of a Pod with IP 10.244.1.7 in namespace `blue` :: `10-244-1-7.blue.pod.cluster.local`
+What does an ExternalName Service return in DNS? :: A CNAME to `spec.externalName`; no ClusterIP, no proxying
+What does a headless Service (`clusterIP: None`) return? :: One A record per ready Pod IP
+Per-Pod name of a StatefulSet Pod :: `<pod>.<headless-svc>.<ns>.svc.cluster.local`, e.g. `db-0.db-hl.shop.svc.cluster.local`
+The headless Service of a StatefulSet must be named like :: `spec.serviceName` of the StatefulSet (the Pod's `subdomain`)
+SRV record name for a named port :: `_<port-name>._<protocol>.<service>.<ns>.svc.cluster.local`
+Why is there no SRV record for my Service? :: The Service port has no `name`
+Query an SRV record with busybox :: `kubectl exec POD -- nslookup -type=SRV _http._tcp.web.dns-lab.svc.cluster.local`
+Who writes `/etc/resolv.conf` in a Pod? :: The kubelet, at Pod start, from `dnsPolicy`, `dnsConfig` and its own `clusterDNS` and `clusterDomain`
+Default resolv.conf of a Pod in namespace `app` :: `search app.svc.cluster.local svc.cluster.local cluster.local`, `nameserver 10.96.0.10`, `options ndots:5`
+What does ndots:5 mean? :: A name with fewer than 5 dots is tried with every search suffix before it is tried as typed
+Reach Service `db` in namespace `green` from another namespace :: `db.green` (or `db.green.svc`, or the full name); a bare `db` only searches your own namespace
+How to skip the search list for an external name? :: Add a trailing dot: `api.example.com.`
+Two ways to reduce wasted lookups :: Trailing dot on names, or `dnsConfig.options` `ndots` lower in the Pod template
+Which kubelet fields set Pod DNS? :: `clusterDNS` (list of IPs) and `clusterDomain` in `/var/lib/kubelet/config.yaml`
+After fixing kubelet `clusterDNS`, what about running Pods? :: They keep the old resolv.conf; recreate them
+Default `dnsPolicy` :: `ClusterFirst`
+dnsPolicy `Default` means :: Inherit the node's resolver; cluster names do not resolve
+dnsPolicy for a hostNetwork Pod that needs cluster DNS :: `ClusterFirstWithHostNet`
+dnsPolicy `None` requires :: A `dnsConfig` with at least one entry in `nameservers` (max 3)
+dnsConfig fields :: `nameservers`, `searches`, `options` (list of `name` and `value`, value is a string)
+Add ndots 2 to a Pod :: `dnsConfig: {options: [{name: ndots, value: "2"}]}`
+Can you change dnsPolicy or dnsConfig on a running Pod? :: No; recreate the Pod (or patch the template of a Deployment)
+Corefile block `.:53 { ... }` means :: A server block for zone `.` (all names) on port 53
+Plugin that answers cluster.local from the API :: `kubernetes cluster.local in-addr.arpa ip6.arpa`
+Plugin that sends other names upstream :: `forward . /etc/resolv.conf`
+Plugin that keeps answers for a short time :: `cache 30`
+Plugin that detects a forwarding loop :: `loop` (CoreDNS exits with a FATAL loop message)
+Plugin that re-reads a changed Corefile :: `reload` (30 to 60 seconds, not instant)
+Which plugins serve probes? :: `health` on :8080 `/health`, `ready` on :8181 `/ready`
+Which plugin exports metrics? :: `prometheus :9153`
+Plugin that rotates the order of A records :: `loadbalance`
+Add a fixed name to cluster DNS :: `hosts { 192.0.2.50 legacy.example.internal  fallthrough }` inside the `.:53` block
+Why must `hosts` have `fallthrough`? :: Otherwise it answers every query itself and the kubernetes plugin never sees Service names
+Alias one name to another in CoreDNS :: `rewrite name old.example.internal api.prod.svc.cluster.local`
+Send a whole domain to another resolver :: A second server block: `corp.example:53 { errors cache 30 forward . 10.20.0.2 }`
+Make a Corefile change live now :: `kubectl -n kube-system rollout restart deploy coredns` then `rollout status`
+Corefile typo, what happens? :: New CoreDNS Pods crash (`Unknown directive ...`); old Pods keep serving until the rollout is stuck
+Scale CoreDNS to 3 :: `kubectl -n kube-system scale deploy coredns --replicas=3`
+Start a DNS test client :: `kubectl run dnscheck --image=busybox:1.37 -- sleep 3600`
+Look up a Service from a Pod :: `kubectl exec dnscheck -- nslookup shop.store.svc.cluster.local`
+Ask one specific server :: `kubectl exec dnscheck -- nslookup shop.store.svc.cluster.local 10.96.0.10`
+Read a Pod's resolver file :: `kubectl exec dnscheck -- cat /etc/resolv.conf`
+NXDOMAIN means :: The server answered: that name does not exist (wrong name, namespace or domain)
+A DNS timeout means :: No server answered: kube-dns has no ready endpoints, port 53 is blocked, or the nameserver is wrong
+Check that kube-dns has backends :: `kubectl -n kube-system get endpointslices -l kubernetes.io/service-name=kube-dns` (`get endpoints` still works but warns it is deprecated)
+Read CoreDNS logs :: `kubectl -n kube-system logs -l k8s-app=kube-dns`
+Default-deny egress policy and DNS :: Allow UDP and TCP port 53 to the `k8s-app=kube-dns` Pods in `kube-system`
+Does the kube-dns ClusterIP answer ping? :: No; only its declared ports (53) are forwarded
+`pods insecure` vs `pods verified` :: insecure answers any dashed-IP Pod name; verified checks that the Pod exists in the namespace
+Docs pages to search :: "DNS for Services and Pods", "Customizing DNS Service", "Debugging DNS Resolution"

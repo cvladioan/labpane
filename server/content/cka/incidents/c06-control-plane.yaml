@@ -1,0 +1,221 @@
+module: c06-control-plane
+incidents:
+  - id: k-cp-scheduler-image-typo
+    title: Parcels Deployment stuck Pending after the registry cleanup
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The shipping team's Deployment `parcels` (namespace `cpi-ship`, 2 replicas) has two Pods that have been Pending for a quarter of an hour.
+      Nodes are Ready, nothing is cordoned and the Pods carry no resource requests, yet `kubectl describe pod` shows no events at all.
+      Yesterday somebody cleaned up image references on the control plane node. Get both replicas running. Do not recreate the Deployment.
+    setup:
+      controlplane: |
+        fresh_ns cpi-ship
+        sed -i 's#/kube-scheduler:#/kube-scheduller:#' /etc/kubernetes/manifests/kube-scheduler.yaml
+        wait_for 60 bash -c '! crictl ps --name kube-scheduler -q | grep -q .'
+        k -n cpi-ship create deployment parcels --image=nginx:1.27-alpine --replicas=2
+        k -n cpi-ship annotate deployment parcels ticket=t-7316
+    checks:
+      - node: controlplane
+        command: grep -c 'kube-scheduller' /etc/kubernetes/manifests/kube-scheduler.yaml
+        expect: '^0$'
+        label: the mis-spelt image name is gone from the manifest
+      - node: controlplane
+        command: kubectl -n cpi-ship get deploy parcels -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both parcels replicas are ready
+      - node: controlplane
+        command: kubectl -n cpi-ship get deploy parcels -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-7316$'
+        label: the original Deployment was kept
+    hints:
+      - Pending without any event means the scheduler is not working. Look for its Pod in kube-system.
+      - '`kubectl -n kube-system describe pod kube-scheduler-cka-control-plane` shows why the container does not start.'
+      - Compare the image reference with the other control-plane images; fix it in the manifest on the control plane node.
+    cause: The image reference in the kube-scheduler static Pod manifest was changed to `kube-scheduller` (one letter too many). The kubelet cannot pull it, so the scheduler is not running and nothing binds Pods.
+    find: |
+      `kubectl -n cpi-ship describe pod -l app=parcels` shows `Node: <none>` and `Events: <none>`. `kubectl -n kube-system get pods` lists the scheduler Pod in ImagePullBackOff or ErrImagePull, and `describe pod` names the image `registry.k8s.io/kube-scheduller:...`. Fix it with sed in `/etc/kubernetes/manifests/kube-scheduler.yaml` and wait for the Deployment.
+    solution:
+      controlplane:
+        - sed -i 's#/kube-scheduller:#/kube-scheduler:#' /etc/kubernetes/manifests/kube-scheduler.yaml
+        - kubectl -n cpi-ship rollout status deploy/parcels --timeout=150s
+
+  - id: k-cp-cm-hostpath-mismatch
+    title: Nothing reconciles since the credentials were "moved"
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Since last night's change window nothing in the cluster reconciles: the `intake` Deployment in namespace `cpi-intake` was created this morning and shows `0/2`,
+      with no ReplicaSet and no Pods, although `kubectl` itself works fine. Somebody touched the credential files of the control plane components during the window.
+      Get `intake` running. The credential files on the node must keep their names, and the Deployment must not be recreated.
+    setup:
+      controlplane: |
+        fresh_ns cpi-intake
+        sed -i 's#^\( *path: /etc/kubernetes/controller-manager\.\)conf$#\1cnf#' /etc/kubernetes/manifests/kube-controller-manager.yaml
+        wait_for 60 bash -c '! crictl ps --name kube-controller-manager -q | grep -q .'
+        k -n cpi-intake create deployment intake --image=nginx:1.27-alpine --replicas=2
+        k -n cpi-intake annotate deployment intake ticket=t-8120
+    checks:
+      - node: controlplane
+        command: "grep -c '^ *path: /etc/kubernetes/controller-manager.conf$' /etc/kubernetes/manifests/kube-controller-manager.yaml"
+        expect: '^1$'
+        label: the hostPath points at the real kubeconfig again
+      - node: controlplane
+        command: kubectl -n cpi-intake get deploy intake -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both intake replicas are ready
+      - node: controlplane
+        command: kubectl -n cpi-intake get deploy intake -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-8120$'
+        label: the original Deployment was kept
+      - node: controlplane
+        command: kubectl -n kube-system get pod kube-controller-manager-cka-control-plane -o jsonpath={.status.containerStatuses[0].ready}
+        expect: '^true$'
+        label: the controller-manager Pod is Ready
+    hints:
+      - A Deployment without a ReplicaSet points at the controller-manager. Check its Pod and its last log lines.
+      - The error complains about the configuration it was given, not about a missing file. What does the container actually see at its kubeconfig path?
+      - Compare the `hostPath.path` of the kubeconfig volume with the file names in /etc/kubernetes.
+    cause: In kube-controller-manager.yaml the hostPath of the kubeconfig volume was changed to `controller-manager.cnf`. Its type `FileOrCreate` made the kubelet create an empty file with that name, which got mounted at the path the flags use, so the process found no usable credentials and exited.
+    find: |
+      `kubectl -n kube-system logs kube-controller-manager-cka-control-plane --previous` (or `crictl logs`) reports an unusable or empty configuration. `ls -l /etc/kubernetes` shows a zero-byte `controller-manager.cnf` next to the real `controller-manager.conf`; `grep -n -B2 -A3 controller-manager /etc/kubernetes/manifests/kube-controller-manager.yaml` shows the volume pointing at `.cnf`. Correct the `hostPath.path` line, not the files.
+    solution:
+      controlplane:
+        - |
+          sed -i 's#^\( *path: /etc/kubernetes/controller-manager\.\)cnf$#\1conf#' /etc/kubernetes/manifests/kube-controller-manager.yaml
+        - kubectl -n cpi-intake rollout status deploy/intake --timeout=180s
+        - wait_for 150 kubectl -n kube-system get pod kube-controller-manager-cka-control-plane
+        - kubectl -n kube-system wait --for=condition=Ready pod/kube-controller-manager-cka-control-plane --timeout=150s
+
+  - id: k-cp-apiserver-secure-port
+    title: kubectl refused on the control plane node after a hardening change
+    level: medium
+    minutes: 20
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      After a "hardening" change on the control plane node, every kubectl command is refused, here and from the CI runner.
+      The node itself is up and the kubelet is running. Restore the API server so that `kubectl get nodes` works again.
+      Do not change the kubeconfig files: they are correct and shared with other tools.
+    setup:
+      controlplane: |
+        sed -i 's#^\( *- --secure-port=\)6443$#\16444#' /etc/kubernetes/manifests/kube-apiserver.yaml
+    checks:
+      - node: controlplane
+        command: grep -c 'secure-port=6444' /etc/kubernetes/manifests/kube-apiserver.yaml
+        expect: '^0$'
+        label: the secure port in the manifest is back to the default
+      - node: controlplane
+        command: kubectl get nodes -o jsonpath='{.items[*].metadata.name}'
+        expect: 'cka-control-plane'
+        label: kubectl answers again
+      - node: controlplane
+        command: kubectl config view --minify -o jsonpath={.clusters[0].cluster.server}
+        expect: ':6443$'
+        label: the kubeconfig still points at port 6443
+    hints:
+      - '`crictl ps -a --name kube-apiserver` shows whether the container exists and how often it restarted.'
+      - The container is running, yet nothing answers on 6443. Where does the process listen?
+      - The listening port is set by a flag of the API server in its manifest.
+    cause: The `--secure-port` flag of the kube-apiserver was changed from 6443 to 6444. The process starts, but listens on the new port while kubeconfigs and the kubelet's probes still use 6443, so clients are refused and the kubelet keeps restarting the container after failed probes.
+    find: |
+      `kubectl` says connection refused to :6443. `crictl ps -a --name kube-apiserver` shows a container that restarts (ATTEMPT rises) although it does not exit on its own; `crictl logs` ends with the serving address `:6444`, and `journalctl -u kubelet` shows liveness probe failures against 6443. `grep secure-port /etc/kubernetes/manifests/kube-apiserver.yaml` shows 6444. Set it back to 6443 and poll `kubectl get nodes`.
+    solution:
+      controlplane:
+        - sed -i 's#^\( *- --secure-port=\)6444$#\16443#' /etc/kubernetes/manifests/kube-apiserver.yaml
+        - wait_for 180 kubectl get nodes
+
+  - id: k-cp-apiserver-audit-flags
+    title: API server did not come back after the audit logging change
+    level: hard
+    minutes: 25
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The security team asked for audit logging and a colleague edited the control plane before going home. Since then `kubectl` times out or is refused for everyone,
+      and the colleague cannot be reached. Their notes say only "audit flags added, policy file is in /etc/kubernetes/audit".
+      Bring the API server back. The cluster must work again today; how audit logging is finished afterwards is a separate ticket.
+    setup:
+      controlplane: |
+        mkdir -p /etc/kubernetes/audit
+        printf 'apiVersion: audit.k8s.io/v1\nkind: Policy\nrules:\n- level: Metadata\n' > /etc/kubernetes/audit/policy.yaml
+        sed -i 's#^\( *\)- --secure-port=6443$#&\n\1- --audit-policy-file=/etc/kubernetes/audit/policy.yaml\n\1- --audit-log-path=/var/log/kubernetes/audit/audit.log#' /etc/kubernetes/manifests/kube-apiserver.yaml
+    checks:
+      - node: controlplane
+        command: kubectl get nodes -o jsonpath='{.items[*].metadata.name}'
+        expect: 'cka-control-plane'
+        label: kubectl answers again
+      - node: controlplane
+        command: kubectl -n kube-system get pod kube-apiserver-cka-control-plane -o jsonpath={.status.containerStatuses[0].ready}
+        expect: '^true$'
+        label: the API server Pod is Ready
+      - node: controlplane
+        command: grep -c -e '--authorization-mode=Node,RBAC' /etc/kubernetes/manifests/kube-apiserver.yaml
+        expect: '^1$'
+        label: the other flags are untouched
+      - node: controlplane
+        command: ls /etc/kubernetes/manifests
+        expect: '\.(bak|orig|old)'
+        absent: true
+        label: no backup copies in the manifests directory
+    hints:
+      - '`crictl ps -a --name kube-apiserver` shows an Exited container; its log says what it tried to open.'
+      - The file the log names exists on the node. Why can the container not see it?
+      - A container sees only host paths that the Pod spec mounts. Either finish the change with volumes and mounts or take the flags out.
+    cause: The audit flags in kube-apiserver.yaml point at `/etc/kubernetes/audit/policy.yaml` and `/var/log/kubernetes/audit/audit.log`, but the manifest has no volume or volumeMount for those paths. Inside the container the policy file does not exist, so the API server exits at start.
+    find: |
+      `crictl ps -a --name kube-apiserver -q | head -1` gives the newest container ID; `crictl logs --tail 5 <id>` ends with an error opening the audit policy file. `ls /etc/kubernetes/audit` shows the file on the node, `grep -n -A3 volumeMounts /etc/kubernetes/manifests/kube-apiserver.yaml` shows no mount for it. Remove the two audit flags (the quick fix) or add hostPath volumes and mounts for the policy file and the log directory, then poll `kubectl get nodes`.
+    solution:
+      controlplane:
+        - sed -i '/--audit-policy-file=/d;/--audit-log-path=/d' /etc/kubernetes/manifests/kube-apiserver.yaml
+        - wait_for 180 kubectl get nodes
+        - wait_for 120 kubectl -n kube-system get pod kube-apiserver-cka-control-plane
+        - wait_for 150 kubectl -n kube-system get pod kube-apiserver-cka-control-plane
+        - kubectl -n kube-system wait --for=condition=Ready pod/kube-apiserver-cka-control-plane --timeout=150s
+
+  - id: k-cp-etcd-bad-boolean
+    title: kubectl hangs after the etcd change
+    level: hard
+    minutes: 30
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      After a change to the etcd static Pod, kubectl either hangs or returns errors. The API server container is running, so the platform team suspects the API server and wants to rebuild it.
+      The namespace `cpi-marker` holds records that must survive: nothing may be restored from backup, and `/var/lib/etcd` must not be touched.
+      Find the real cause and bring the cluster back.
+    setup:
+      controlplane: |
+        fresh_ns cpi-marker
+        k annotate ns cpi-marker ticket=t-8802
+        sed -i 's#^\( *- --client-cert-auth=\)true$#\1flase#' /etc/kubernetes/manifests/etcd.yaml
+    checks:
+      - node: controlplane
+        command: grep -c 'cert-auth=flase' /etc/kubernetes/manifests/etcd.yaml
+        expect: '^0$'
+        label: the invalid boolean is gone from the etcd manifest
+      - node: controlplane
+        command: kubectl get ns cpi-marker -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-8802$'
+        label: the data in etcd survived
+      - node: controlplane
+        command: kubectl -n kube-system get pod etcd-cka-control-plane -o jsonpath={.status.containerStatuses[0].ready}
+        expect: '^true$'
+        label: the etcd Pod is Ready
+    hints:
+      - Hanging or erroring kubectl with a running API server container often points at the datastore behind it. Check `crictl ps -a` for every control-plane container.
+      - etcd's container is Exited; its last log lines show a flag parsing complaint.
+      - The value of one flag is not a valid boolean. Fix the manifest, never the data directory.
+    cause: In etcd.yaml the value of `--client-cert-auth` was mis-typed as `flase`. etcd cannot parse the boolean, exits at start, and the API server, still running, can no longer reach its datastore.
+    find: |
+      `crictl ps -a` shows etcd Exited with a rising ATTEMPT while kube-apiserver is Running. `crictl logs --tail 5 <etcd id>` prints an invalid value for `client-cert-auth`. `grep client-cert-auth /etc/kubernetes/manifests/etcd.yaml` shows `flase`. Correct it to `true`, wait for etcd, then for the API server to answer; the data in `/var/lib/etcd` was never touched.
+    solution:
+      controlplane:
+        - sed -i 's#^\( *- --client-cert-auth=\)flase$#\1true#' /etc/kubernetes/manifests/etcd.yaml
+        - wait_for 240 kubectl get nodes
+        - wait_for 120 kubectl get ns cpi-marker
+        - wait_for 150 kubectl -n kube-system get pod etcd-cka-control-plane
+        - kubectl -n kube-system wait --for=condition=Ready pod/etcd-cka-control-plane --timeout=150s

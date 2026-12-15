@@ -50,6 +50,7 @@ export interface IncidentDef {
   cause: string; // the root cause, for the post-mortem
   find: string; // how a good engineer finds it
   solution: Record<string, string[]>; // lines that fix it, per device, typed from privileged mode (tests run them)
+  setup?: Record<string, string>; // cluster incidents: setup scripts per node (run from the lab template by the helper)
   walk?: { from: string; to: string; kind?: 'ping' | 'tcp' | 'dns'; port?: number };
   // false when the guard checks only make sense once the fault's config exists (tests skip the base-lab pass)
   baseCheck?: boolean;
@@ -64,6 +65,17 @@ export function incidentDefs(): Map<string, IncidentDef> {
 
 function loadIncidents(base: Map<string, SimLabDef>) {
   incidents = new Map();
+  // CKA incidents run on the real cluster lab: no simulator lab is built for them.
+  const kdir = path.join(contentDir(), 'cka', 'incidents');
+  if (existsSync(kdir))
+    for (const f of readdirSync(kdir).filter((x) => x.endsWith('.yaml')).sort()) {
+      const doc = parseYaml(readFileSync(path.join(kdir, f), 'utf8')) as { module?: string; incidents?: IncidentDef[] } | null;
+      for (const inc of doc?.incidents ?? []) {
+        inc.module ??= doc!.module!;
+        if (incidents.has(inc.id)) throw new Error(`incident ${inc.id} (${f}): duplicate id`);
+        incidents.set(inc.id, inc);
+      }
+    }
   const dir = path.join(contentDir(), 'ccna', 'incidents');
   if (!existsSync(dir)) return;
   for (const f of readdirSync(dir).filter((x) => x.endsWith('.yaml')).sort()) {

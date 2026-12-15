@@ -1,3 +1,4 @@
+import { getTrack } from '../tracks';
 import { useEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { loadDisplay } from '../display';
@@ -170,6 +171,7 @@ export function LabView({ sessionId, pane, onNode, onMap, onTab }: { sessionId: 
       setPicker(false);
       await api.practicePick(sessionId, t.id, 'lab');
       if (t.lab && !(pane.lab?.id === t.lab && pane.lab.deployedAt)) await api.labDeploy(sessionId, t.lab);
+      if (t.task) await api.practiceSetupTask(sessionId, t.id);
     });
 
   const refresh = () =>
@@ -177,7 +179,7 @@ export function LabView({ sessionId, pane, onNode, onMap, onTab }: { sessionId: 
       .labs()
       .then((r) => {
         setAvailable(r.available);
-        setLabs(r.labs);
+        setLabs(r.labs.filter((l) => !l.meta.track || l.meta.track === getTrack() || l.id === pane.lab?.id));
         if (r.error) setError(r.error);
       })
       .catch((e) => setError(String(e.message ?? e)));
@@ -215,9 +217,10 @@ export function LabView({ sessionId, pane, onNode, onMap, onTab }: { sessionId: 
   }
 
   const current = pane.lab ? labs?.find((l) => l.id === pane.lab!.id) : undefined;
+  const isCluster = (current?.meta as { engine?: string } | undefined)?.engine === 'kind';
   const running = current && Object.values(current.nodes).some((s) => s === 'running');
 
-  const titleOf = (id?: string) => labs?.find((l) => l.id === id)?.meta.title ?? (id ? `Real lab: ${id} (FRR routers on your server)` : '');
+  const titleOf = (id?: string) => labs?.find((l) => l.id === id)?.meta.title ?? (id === 'cka-cluster' ? 'Real Kubernetes cluster (kind, 1 control plane + 1 worker, on your server)' : id ? `Real lab: ${id} (FRR routers on your server)` : '');
   const canRun = (id?: string) => !!labs?.some((l) => l.id === id);
   const labCard = (l: LabInfo) => (
     <div key={l.id} className="lab-card">
@@ -337,11 +340,11 @@ export function LabView({ sessionId, pane, onNode, onMap, onTab }: { sessionId: 
             className="ghost"
             disabled={!!busy}
             onClick={() => {
-              if (running && !confirm('Reset the lab? This erases all configuration on every device.')) return;
+              if (running && !confirm(isCluster ? 'Rebuild the cluster from scratch? It takes a few minutes and erases everything on it.' : 'Reset the lab? This erases all configuration on every device.')) return;
               run('deploy', () => api.labDeploy(sessionId, current.id, running));
             }}
           >
-            {busy === 'deploy' ? 'Starting…' : running ? 'Reset lab' : 'Start lab'}
+            {busy === 'deploy' ? (isCluster ? 'Building the cluster (a few minutes)…' : 'Starting…') : running ? (isCluster ? 'Rebuild cluster' : 'Reset lab') : isCluster ? 'Start cluster' : 'Start lab'}
           </button>
           {running && (
             <button className="ghost" disabled={!!busy} onClick={() => run('destroy', () => api.labDestroy(sessionId))}>

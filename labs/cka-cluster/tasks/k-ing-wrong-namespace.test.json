@@ -1,0 +1,32 @@
+{
+ "id": "k-ing-wrong-namespace",
+ "source": "incidents/c04-ingress.yaml k-ing-wrong-namespace",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n ing-inc3-fin exec client -- wget -qO- -T 3 --header \"Host: billing.example.com\" http://traefik.traefik.svc/invoices",
+   "expect": "^billing$",
+   "label": "billing.example.com serves the application"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n ing-inc3-web get ingress -o name",
+   "expect": "billing",
+   "absent": true,
+   "label": "the misplaced Ingress is gone"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n ing-inc3-fin get deploy billing -o jsonpath={.metadata.annotations.ticket}",
+   "expect": "^t-3300$",
+   "label": "the application was not moved or recreated"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n ing-inc3-fin create ingress billing --class=traefik --rule=\"billing.example.com/*=billing:80\"",
+   "k -n ing-inc3-web delete ingress billing",
+   "wait_for 60 kubectl -n ing-inc3-fin exec client -- wget -qO- -T 3 --header \"Host: billing.example.com\" http://traefik.traefik.svc/invoices"
+  ]
+ }
+}

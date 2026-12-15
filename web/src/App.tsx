@@ -1,3 +1,4 @@
+import { TRACKS, getTrack, setTrack } from './tracks';
 import { useStudyReminder } from './components/Goals';
 import { TutorSettingsButton } from './components/TutorSettings';
 import { DisplaySettingsButton } from './components/DisplaySettings';
@@ -98,7 +99,15 @@ export default function App() {
     return () => mq.removeEventListener('change', onChange);
   }, []);
   const currentSession = sessions.find((s) => s.id === current);
-  const track = currentSession?.track ?? 'ccna';
+  // The session's track wins; on Home and other views the topbar switch decides.
+  const [pickedTrack, setPickedTrack] = useState<string>(getTrack());
+  useEffect(() => {
+    const on = (e: Event) => setPickedTrack((e as CustomEvent).detail);
+    window.addEventListener('labpane:track', on);
+    return () => window.removeEventListener('labpane:track', on);
+  }, []);
+  const track = (view === 'session' ? currentSession?.track : undefined) ?? pickedTrack;
+  if (track !== getTrack()) setTrack(track);
   const currentModule = currentSession?.module;
 
   const refreshCourse = useCallback(() => api.course(track).then((c) => setChapters(c.chapters)).catch(() => {}), [track]);
@@ -426,7 +435,22 @@ export default function App() {
         <div className="brand">
           <img src="/favicon.svg" alt="" width={22} height={22} />
           <span>Labpane</span>
-          <span className="track">{track.toUpperCase()}</span>
+          <select
+            className="track track-switch"
+            value={track}
+            aria-label="Study track"
+            title="Switch course"
+            onChange={(e) => {
+              setTrack(e.target.value);
+              setView('home');
+            }}
+          >
+            {Object.values(TRACKS).map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name}
+              </option>
+            ))}
+          </select>
         </div>
         <div className="session-picker" ref={pickerRef}>
           <button className="session-current" onClick={() => setMenu(!menu)} title={title}>
@@ -476,6 +500,7 @@ export default function App() {
       {view === 'home' || (view === 'session' && !current) ? (
         <main className="exam-main" id="main" tabIndex={-1}>
           <Home
+            key={track}
             chapters={chapters}
             sessions={sessions}
             cardsDue={cardsDue}

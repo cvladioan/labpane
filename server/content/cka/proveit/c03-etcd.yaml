@@ -1,0 +1,221 @@
+# Prove it: held-out items for c03-etcd. Never shown in practice, exams or flashcards.
+items:
+  - id: p1
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: external-etcd
+    read: Finding endpoints and certificates
+    prompt: |
+      A task says the cluster uses an external etcd. There is no `etcd.yaml` on the control plane node, but the API server manifest contains:
+      ```yaml
+          - --etcd-servers=https://10.20.0.31:2379
+          - --etcd-cafile=/etc/kubernetes/pki/etcd/ca.crt
+          - --etcd-certfile=/etc/kubernetes/pki/apiserver-etcd-client.crt
+          - --etcd-keyfile=/etc/kubernetes/pki/apiserver-etcd-client.key
+      ```
+      Which flags give a working `etcdctl snapshot save` from this node?
+    options:
+      - "--endpoints=https://10.20.0.31:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/apiserver-etcd-client.crt --key=/etc/kubernetes/pki/apiserver-etcd-client.key"
+      - "--endpoints=https://10.20.0.31:6443 --cacert=/etc/kubernetes/pki/ca.crt --cert=/etc/kubernetes/pki/apiserver.crt --key=/etc/kubernetes/pki/apiserver.key"
+      - "--endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/server.crt --key=/etc/kubernetes/pki/etcd/server.key"
+      - "--endpoints=https://10.20.0.31:2380 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/peer.crt --key=/etc/kubernetes/pki/etcd/peer.key"
+    answer: 0
+    notes:
+      - ''
+      - 6443 is the API server and its certificates are for that server, not etcd.
+      - Loopback and the local server pair exist only where etcd runs on this node.
+      - The peer port and pair are for member-to-member traffic.
+    explain: The API server is an etcd client, so its etcd flags are a ready-made client configuration. The same files work for etcdctl.
+
+  - id: p2
+    type: short
+    level: 3
+    shape: build
+    concept: manifest-edit
+    read: Pointing etcd at the restored data
+    prompt: |
+      You restored a snapshot into `/var/lib/etcd-2027-q1`. Write the exact `path:` line (indentation ignored) that the `etcd-data` volume needs in the etcd manifest.
+    kind: text
+    answer:
+      - 'path: /var/lib/etcd-2027-q1'
+    explain: Only the hostPath changes; `--data-dir` and the `mountPath` keep the in-container path.
+
+  - id: p3
+    type: order
+    level: 4
+    shape: order
+    concept: recovery-flow
+    read: Verifying the cluster afterwards
+    prompt: A teammate deleted namespace `billing` at noon. The last good snapshot is from 08:00 and the whole cluster state is to be rewound to it. Order the steps.
+    steps:
+      - Run `etcdutl snapshot status` on the 08:00 file to confirm it is valid
+      - Run `etcdutl snapshot restore` with `--data-dir` set to a directory that does not exist yet
+      - Change the hostPath of `etcd-data` in the etcd manifest to that directory
+      - Wait until `crictl ps` shows etcd and the API server running
+      - Confirm that `billing` exists and tell everyone that changes since 08:00 were rewound
+    explain: Validate, restore to a new directory, redirect the Pod, wait, verify. The last step matters because everything since 08:00 is lost too.
+
+  - id: p4
+    type: mcq
+    level: 4
+    shape: predict
+    concept: snapshot-choice
+    read: What etcd holds and why you back it up
+    prompt: |
+      You have two valid snapshots:
+      ```
+      $ etcdutl snapshot status /opt/backup/mon.db -w json
+      {"hash":887120331,"revision":30410,"totalKey":512,"totalSize":3801088}
+      $ etcdutl snapshot status /opt/backup/thu.db -w json
+      {"hash":1904488261,"revision":71955,"totalKey":590,"totalSize":4120576}
+      ```
+      A bad change was applied on Wednesday evening. Which statement is right?
+    options:
+      - Monday predates the change; Thursday (higher revision) is after it
+      - The Thursday snapshot is safe because its revision is higher
+      - Both snapshots contain the same data because they come from one cluster
+      - The Monday snapshot is corrupt because it has fewer keys
+    answer: 0
+    notes:
+      - ''
+      - A higher revision is later in time, so it includes the bad change.
+      - Snapshots are points in time; the data differs.
+      - Fewer keys is normal for an older, smaller cluster state.
+    explain: The revision orders snapshots in time. Restore the one from before the change.
+
+  - id: p5
+    type: short
+    level: 3
+    shape: predict
+    concept: member-count
+    read: Verifying the cluster afterwards
+    prompt: |
+      On a one-node kubeadm control plane, how many lines does `etcdctl member list` print after a correct restore (without a header)? Give a number.
+    kind: number
+    answer:
+      - '1'
+    explain: One control plane node runs one etcd member, so one line is shown.
+
+  - id: p6
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: restore-in-place
+    read: Restoring into a new data directory
+    prompt: |
+      A junior wrote this and reports that the restore "ran without errors" but nothing changed in the cluster:
+      ```
+      $ etcdutl snapshot restore /opt/backup/snap.db --data-dir /var/lib/etcd-new
+      $ kubectl get ns     # same namespaces as before
+      ```
+      What step is missing?
+    options:
+      - Pointing the `etcd-data` volume at `/var/lib/etcd-new`
+      - Running `etcdctl snapshot restore` once more
+      - Restarting the API server with a new `--etcd-servers`
+      - Deleting the kubeadm-config ConfigMap
+    answer: 0
+    notes:
+      - ''
+      - The same restore with the other tool changes nothing either.
+      - The API server address is unchanged.
+      - That ConfigMap plays no role.
+    explain: A restore only writes files. etcd keeps using its old directory until the hostPath is changed.
+
+  - id: p7
+    type: multi
+    level: 3
+    shape: recall
+    concept: manifest-flags
+    read: Finding endpoints and certificates
+    prompt: Which three of these flags of the etcd manifest tell you which files an `etcdctl` client needs to trust the server and to present itself? (Choose three.)
+    options:
+      - --trusted-ca-file
+      - --cert-file
+      - --key-file
+      - --snapshot-count
+      - --initial-cluster-state
+    answer: [0, 1, 2]
+    notes:
+      - ''
+      - ''
+      - ''
+      - It controls how often etcd writes a snapshot of its log; it names no client files.
+      - It concerns how a member joins a cluster, not client authentication.
+    explain: The CA is the file the client trusts, and the certificate and key are what it presents. All three are needed for mutual TLS.
+  - id: p8
+    type: free
+    level: 4
+    shape: explain
+    concept: restore-meaning
+    read: Verifying the cluster afterwards
+    prompt: After an etcd restore the cluster is healthy, yet developers complain that two Deployments changed back to older images and one new Deployment is missing. Explain why this is expected and what you tell them.
+    points:
+      - A snapshot is a point in time and a restore rewinds all objects to that moment.
+      - Objects created after the snapshot are gone and later edits are undone.
+      - Controllers then reconcile Pods to the restored objects.
+      - The teams must reapply their later changes from their manifests or pipelines.
+
+  - id: p9
+    type: short
+    level: 3
+    shape: recall
+    concept: restore-layout
+    read: Restoring into a new data directory
+    prompt: Inside `member/` of a restored data directory there are two folders, `snap` and one other. What is the other one called?
+    kind: text
+    answer:
+      - wal
+    explain: '`member/wal` holds the write-ahead log and `member/snap` the database file.'
+
+  - id: p10
+    type: free
+    level: 4
+    shape: teach
+    concept: etcd-triage
+    read: Exam traps
+    prompt: Teach a colleague the three most common mistakes in an etcd backup and restore task on the exam, and how to avoid each of them.
+    points:
+      - Wrong or missing TLS inputs (the etcd CA, not the Kubernetes CA); read them from the manifest.
+      - Restoring in place or deleting the live directory instead of using a new directory.
+      - Changing the wrong thing in the manifest (the hostPath, not --data-dir or mountPath) and not waiting for the API.
+      - Verify every step with snapshot status, endpoint health and kubectl.
+
+  - id: p11
+    type: mcq
+    level: 4
+    shape: diagnose
+    concept: expired-cert
+    read: Finding endpoints and certificates
+    prompt: |
+      A previously working backup job now fails with:
+      ```
+      transport: authentication handshake failed: remote error: tls: expired certificate
+      ```
+      All paths in the script are unchanged. Which check should you run next?
+    options:
+      - '`openssl x509 -in server.crt -noout -enddate`'
+      - '`etcdutl snapshot status` on the last snapshot file'
+      - '`mkdir -p /opt/backup`'
+      - '`crictl images`'
+    answer: 0
+    notes:
+      - ''
+      - The last snapshot is a file and says nothing about the TLS handshake.
+      - The directory is irrelevant to a handshake error.
+      - Images have no relation to certificate validity.
+    explain: The error names an expired certificate. Check the validity dates of the certificates in use.
+
+  - id: p12
+    type: short
+    level: 3
+    shape: build
+    concept: get-etcd-pod
+    read: Finding endpoints and certificates
+    prompt: |
+      Print the full YAML of the etcd Pod `etcd-cka-control-plane` in namespace `kube-system` to read its command line through the API. One kubectl command.
+    kind: kubectl
+    answer:
+      - kubectl get pod etcd-cka-control-plane -n kube-system -o yaml
+    explain: The mirror Pod in the API shows the same command line as the manifest on disk.
