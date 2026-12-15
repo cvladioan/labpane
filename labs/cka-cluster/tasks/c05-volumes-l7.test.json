@@ -1,0 +1,37 @@
+{
+ "id": "c05-volumes-l7",
+ "source": "items/c05-volumes.yaml l7",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n volmode get pvc shared -o jsonpath={.status.phase}/{.spec.volumeName}/{.spec.accessModes[*]}",
+   "expect": "^Bound/volmode-pv/ReadWriteOnce$",
+   "label": "shared is Bound to volmode-pv with ReadWriteOnce"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl get pv volmode-pv -o jsonpath={.spec.accessModes[*]}",
+   "expect": "^ReadWriteOnce$",
+   "label": "the PV still offers only ReadWriteOnce"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n volmode get pod reader -o jsonpath={.spec.containers[0].volumeMounts[0].readOnly}",
+   "expect": "^true$",
+   "label": "the mount is read-only"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n volmode exec reader -- cat /in/seed.txt",
+   "expect": "^hello-mode$",
+   "label": "the Pod reads the seeded file"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n volmode delete pvc shared",
+   "k apply -f - <<'EOF'\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: shared\n  namespace: volmode\nspec:\n  accessModes: [\"ReadWriteOnce\"]\n  storageClassName: volmode\n  resources:\n    requests:\n      storage: 1Gi\n---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: reader\n  namespace: volmode\nspec:\n  containers:\n  - name: main\n    image: busybox:1.37\n    command: [\"sleep\", \"3600\"]\n    volumeMounts:\n    - name: data\n      mountPath: /in\n      readOnly: true\n  volumes:\n  - name: data\n    persistentVolumeClaim:\n      claimName: shared\nEOF\n",
+   "wait_for 90 k -n volmode exec reader -- cat /in/seed.txt"
+  ]
+ }
+}

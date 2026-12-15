@@ -1,0 +1,37 @@
+{
+ "id": "c07-mixed-lab1",
+ "source": "items/c07-mixed.yaml lab1",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n mx-store get pvc reports -o jsonpath={.spec.volumeName}",
+   "expect": "^mx-pv-reports$",
+   "label": "the claim is bound to mx-pv-reports"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl get pv mx-pv-reports -o jsonpath={.spec.persistentVolumeReclaimPolicy}",
+   "expect": "^Retain$",
+   "label": "the volume keeps its data after the claim goes"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n mx-store get pod reporter -o jsonpath={.status.phase}",
+   "expect": "^Running$",
+   "label": "Pod reporter is Running"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n mx-store get pod reporter -o jsonpath={.spec.volumes[*].persistentVolumeClaim.claimName}",
+   "expect": "^reports$",
+   "label": "the Pod mounts the claim reports"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k apply -f - <<'EOF2'\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: reports\n  namespace: mx-store\nspec:\n  accessModes: [ReadWriteOnce]\n  storageClassName: mx-manual\n  resources:\n    requests:\n      storage: 1Gi\n---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: reporter\n  namespace: mx-store\nspec:\n  containers:\n  - name: main\n    image: busybox:1.37\n    command: [\"sleep\", \"3600\"]\n    volumeMounts:\n    - name: data\n      mountPath: /reports\n  volumes:\n  - name: data\n    persistentVolumeClaim:\n      claimName: reports\nEOF2\n",
+   "k patch pv mx-pv-reports -p '{\"spec\":{\"persistentVolumeReclaimPolicy\":\"Retain\"}}'",
+   "k -n mx-store wait --for=condition=Ready pod/reporter --timeout=90s"
+  ]
+ }
+}

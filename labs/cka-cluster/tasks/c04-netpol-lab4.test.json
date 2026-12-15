@@ -1,0 +1,33 @@
+{
+ "id": "c04-netpol-lab4",
+ "source": "items/c04-netpol.yaml lab4",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-ci exec builder -- wget -qO- -T 2 http://registry.np-reg",
+   "expect": "Welcome to nginx",
+   "label": "the builder in np-ci still reaches the registry"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-ci exec sidekick -- wget -qO- -T 2 http://registry.np-reg",
+   "expect": "Welcome to nginx",
+   "absent": true,
+   "label": "the helper Pod in np-ci is blocked"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-reg exec local-builder -- wget -qO- -T 2 http://registry",
+   "expect": "Welcome to nginx",
+   "absent": true,
+   "label": "the builder label in np-reg is not enough"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: allow-build\n  namespace: np-reg\nspec:\n  podSelector:\n    matchLabels:\n      app: registry\n  policyTypes: [Ingress]\n  ingress:\n  - from:\n    - namespaceSelector:\n        matchLabels:\n          kubernetes.io/metadata.name: np-ci\n      podSelector:\n        matchLabels:\n          role: builder\nEOF\n",
+   "wait_for 30 bash -c '! kubectl -n np-ci exec sidekick -- wget -qO- -T 2 http://registry.np-reg'",
+   "wait_for 30 bash -c '! kubectl -n np-reg exec local-builder -- wget -qO- -T 2 http://registry'"
+  ]
+ }
+}

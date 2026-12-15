@@ -1,3 +1,4 @@
+import { getTrack } from './tracks';
 import type { Me } from './me';
 import type { ChatMessage, Concept, IncidentPane, ModuleProgress, PaneState, PracticeItemView, PredictionResult, ServerEvent } from './types';
 
@@ -254,15 +255,15 @@ export interface StudyProfile {
 }
 
 export const api = {
-  profile: () => fetch('/api/profile').then(j<StudyProfile>),
-  goals: () => fetch('/api/goals').then(j<GoalsData>),
+  profile: (track: string = getTrack()) => fetch(`/api/profile?track=${encodeURIComponent(track)}`).then(j<StudyProfile>),
+  goals: (track: string = getTrack()) => fetch(`/api/goals?track=${encodeURIComponent(track)}`).then(j<GoalsData>),
   saveGoals: (g: Partial<GoalSettings>) => fetch('/api/goals/settings', { method: 'PUT', ...json(g) }).then(j<GoalSettings>),
-  saveProfile: (p: Partial<StudyProfile>) => fetch('/api/profile', { method: 'PUT', ...json(p) }).then(j<StudyProfile>),
-  flashcards: (module?: string, track = 'ccna') => fetch(`/api/flashcards?track=${track}${module ? `&module=${encodeURIComponent(module)}` : ''}`).then(j<FlashQueue>),
-  flashStats: (track = 'ccna') => fetch(`/api/flashcards/stats?track=${track}`).then(j<FlashStats>),
-  flashGrade: (id: string, grade: FlashGrade, track = 'ccna') => fetch('/api/flashcards/grade', { method: 'POST', ...json({ track, id, grade }) }).then(j<{ id: string; due: string; intervalDays: number; stats: FlashStats; intervals: Record<FlashGrade, string> }>),
-  exams: (track = 'ccna') => fetch(`/api/exams?track=${track}`).then(j<ExamSummary[]>),
-  examStart: (size: number, track = 'ccna') => fetch('/api/exams', { method: 'POST', ...json({ track, size }) }).then(j<ExamState>),
+  saveProfile: (p: Partial<StudyProfile>, track: string = getTrack()) => fetch(`/api/profile?track=${encodeURIComponent(track)}`, { method: 'PUT', ...json(p) }).then(j<StudyProfile>),
+  flashcards: (module?: string, track: string = getTrack()) => fetch(`/api/flashcards?track=${track}${module ? `&module=${encodeURIComponent(module)}` : ''}`).then(j<FlashQueue>),
+  flashStats: (track: string = getTrack()) => fetch(`/api/flashcards/stats?track=${track}`).then(j<FlashStats>),
+  flashGrade: (id: string, grade: FlashGrade, track: string = getTrack()) => fetch('/api/flashcards/grade', { method: 'POST', ...json({ track, id, grade }) }).then(j<{ id: string; due: string; intervalDays: number; stats: FlashStats; intervals: Record<FlashGrade, string> }>),
+  exams: (track: string = getTrack()) => fetch(`/api/exams?track=${track}`).then(j<ExamSummary[]>),
+  examStart: (size: number, track: string = getTrack()) => fetch('/api/exams', { method: 'POST', ...json({ track, size }) }).then(j<ExamState>),
   exam: (id: string) => fetch(`/api/exams/${id}`).then(j<ExamState>),
   examSave: (id: string, answers: Record<string, string | number>) => fetch(`/api/exams/${id}/answers`, { method: 'PUT', ...json({ answers }) }).then(j),
   examSubmit: (id: string, answers: Record<string, string | number>) => fetch(`/api/exams/${id}/submit`, { method: 'POST', ...json({ answers }) }).then(j<ExamResult>),
@@ -270,11 +271,11 @@ export const api = {
   saveTutorSettings: (body: { model?: string; effort?: string; classmate?: boolean }) => fetch('/api/settings/tutor', { method: 'PUT', ...json(body) }).then(j<{ model: string; effort: string; classmate: boolean }>),
   logout: () => fetch('/api/auth/logout', { method: 'POST' }).then(() => window.dispatchEvent(new Event('labpane:unauthorized'))),
   sessions: () => fetch('/api/sessions').then(j<SessionInfo[]>),
-  create: (track = 'ccna', title?: string) => fetch('/api/sessions', { method: 'POST', ...json({ track, title }) }).then(j<SessionInfo>),
+  create: (track: string = getTrack(), title?: string) => fetch('/api/sessions', { method: 'POST', ...json({ track, title }) }).then(j<SessionInfo>),
   createModule: (track: string, module: string) => fetch('/api/sessions', { method: 'POST', ...json({ track, module }) }).then(j<SessionInfo>),
-  searchCourse: (q: string, track = 'ccna') =>
+  searchCourse: (q: string, track: string = getTrack()) =>
     fetch(`/api/course/search?track=${track}&q=${encodeURIComponent(q)}`).then(j<{ hits: CourseSearchHit[] }>),
-  moduleProgress: (module: string, track = 'ccna') =>
+  moduleProgress: (module: string, track: string = getTrack()) =>
     fetch(`/api/course/modules/${encodeURIComponent(module)}/progress?track=${track}`).then(j<ModuleProgressData>),
   course: (track: string) => fetch(`/api/course?track=${track}`).then(j<{ track: string; chapters: CourseChapter[] }>),
   practiceNext: (id: string, skip = false) => fetch(`/api/sessions/${id}/practice/next`, { method: 'POST', ...json({ skip }) }).then(j<{ pane: PaneState }>),
@@ -295,6 +296,8 @@ export const api = {
   practicePick: (id: string, itemId: string, tab?: 'practice' | 'lab') =>
     fetch(`/api/sessions/${id}/practice/pick`, { method: 'POST', ...json({ itemId, tab }) }).then(j<{ pane: PaneState }>),
   practiceShowTopology: (id: string) => fetch(`/api/sessions/${id}/practice/show-topology`, { method: 'POST', ...json({}) }).then(j<{ pane: PaneState }>),
+  practiceSetupTask: (id: string, itemId: string) =>
+    fetch(`/api/sessions/${id}/practice/setup-task`, { method: 'POST', ...json({ itemId }) }).then(j<{ pane: PaneState }>),
   practiceCheckLab: (id: string, itemId: string) =>
     fetch(`/api/sessions/${id}/practice/check-lab`, { method: 'POST', ...json({ itemId }) }).then(j<{ pane: PaneState; passed: boolean }>),
   get: (id: string) =>
@@ -370,9 +373,9 @@ export interface DrillCheck {
   next: { mode: DrillMode; mastered: boolean; best?: number };
 }
 export const buildit = {
-  list: (module: string, track = 'ccna') => fetch(`/api/buildit?track=${track}&module=${encodeURIComponent(module)}`).then(j<{ drills: DrillSummary[] }>),
-  drill: (id: string, track = 'ccna') => fetch(`/api/buildit/drill/${encodeURIComponent(id)}?track=${track}`).then(j<DrillDetail>),
-  check: (id: string, body: { config: string; seconds?: number; mode?: DrillMode }, track = 'ccna') =>
+  list: (module: string, track: string = getTrack()) => fetch(`/api/buildit?track=${track}&module=${encodeURIComponent(module)}`).then(j<{ drills: DrillSummary[] }>),
+  drill: (id: string, track: string = getTrack()) => fetch(`/api/buildit/drill/${encodeURIComponent(id)}?track=${track}`).then(j<DrillDetail>),
+  check: (id: string, body: { config: string; seconds?: number; mode?: DrillMode }, track: string = getTrack()) =>
     fetch(`/api/buildit/drill/${encodeURIComponent(id)}/check`, { method: 'POST', ...json({ track, ...body }) }).then(j<DrillCheck>),
 };
 
@@ -388,11 +391,11 @@ export interface DailySession {
 }
 export type DailyAnswer = { correct: boolean; expected: string; explain?: string } | { rubric: string };
 export const dailyApi = {
-  get: (track = 'ccna') => fetch(`/api/daily?track=${track}`).then(j<DailySession>),
-  count: (track = 'ccna') => fetch(`/api/daily/count?track=${track}`).then(j<{ due: number }>),
-  answer: (module: string, itemId: string, answer: string | number, track = 'ccna') =>
+  get: (track: string = getTrack()) => fetch(`/api/daily?track=${track}`).then(j<DailySession>),
+  count: (track: string = getTrack()) => fetch(`/api/daily/count?track=${track}`).then(j<{ due: number }>),
+  answer: (module: string, itemId: string, answer: string | number, track: string = getTrack()) =>
     fetch('/api/daily/answer', { method: 'POST', ...json({ track, module, itemId, answer }) }).then(j<DailyAnswer>),
-  grade: (module: string, itemId: string, correct: boolean, track = 'ccna') =>
+  grade: (module: string, itemId: string, correct: boolean, track: string = getTrack()) =>
     fetch('/api/daily/grade', { method: 'POST', ...json({ track, module, itemId, correct }) }).then(j<{ ok: true }>),
 };
 

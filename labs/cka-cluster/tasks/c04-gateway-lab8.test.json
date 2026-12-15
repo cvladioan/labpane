@@ -1,0 +1,37 @@
+{
+ "id": "c04-gateway-lab8",
+ "source": "items/c04-gateway.yaml lab8",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n gw-xns-data get referencegrant -o jsonpath='{.items[*].spec.from[*].namespace}'",
+   "expect": "gw-xns-app",
+   "label": "a ReferenceGrant in gw-xns-data trusts gw-xns-app"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n gw-xns-data get referencegrant -o jsonpath='{.items[*].spec.to[*].kind}'",
+   "expect": "Service",
+   "label": "the grant covers Services"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n gw-xns-app get httproute ledger -o jsonpath='{.status.parents[*].conditions[?(@.type==\"ResolvedRefs\")].status}'",
+   "expect": "^True$",
+   "label": "the route resolves its backend"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n gw-xns-app get httproute ledger -o jsonpath={.spec.rules[0].backendRefs[0].namespace}",
+   "expect": "^gw-xns-data$",
+   "label": "the route still points across namespaces"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n gw-xns-data apply -f - <<'EOF'\napiVersion: gateway.networking.k8s.io/v1beta1\nkind: ReferenceGrant\nmetadata:\n  name: allow-app-routes\nspec:\n  from:\n  - group: gateway.networking.k8s.io\n    kind: HTTPRoute\n    namespace: gw-xns-app\n  to:\n  - group: \"\"\n    kind: Service\nEOF\n",
+   "kubectl -n gw-xns-app annotate httproute ledger labpane/touched=1 --overwrite",
+   "kubectl -n gw-xns-app wait --for=jsonpath='{.status.parents[0].conditions[?(@.type==\"ResolvedRefs\")].status}'=True httproute/ledger --timeout=60s"
+  ]
+ }
+}

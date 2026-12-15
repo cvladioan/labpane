@@ -2,7 +2,9 @@
 import { answerText } from './check.js';
 import { explainFailure, configTips } from './labfeedback.js';
 import * as store from '../db.js';
-import { execLab, getLab } from '../labs.js';
+import { execLab, getLab, setupTask } from '../labs.js';
+import { CLUSTER_LAB } from '../k8s/tasks.js';
+import { NODES } from '../k8s/allow.js';
 import { findModule } from './course.js';
 import { nextItem, itemById, publicItem, recordAttempt, moduleStats, checkAnswer, allItems, setUnlockedLevel } from './engine.js';
 import { db } from '../db.js';
@@ -41,7 +43,7 @@ export function moduleOf(sessionId: string) {
 export function labStartNode(it: PracticeItem, lab?: string) {
   if (it.type !== 'lab') return undefined;
   const def = lab ? simDefs().get(lab) : undefined;
-  const nodes = def ? Object.keys(def.devices) : [...new Set((it.checks ?? []).map((c) => c.node))];
+  const nodes = def ? Object.keys(def.devices) : lab === CLUSTER_LAB ? [...NODES] : [...new Set((it.checks ?? []).map((c) => c.node))];
   const hosts = def ? Object.entries(def.devices).filter(([, d]) => d.kind === 'host' && !d.role).map(([n]) => n) : [];
   return taskNode(it.prompt, it.checks, nodes, it.start, hosts);
 }
@@ -168,6 +170,23 @@ export function gradePractice(sessionId: string, itemId: string, correct: boolea
   return { pane: save(sessionId, pane) };
 }
 
+/** Cluster lab items: heal the cluster and build this task's starting state (a minute or so). */
+export async function prepareLabTask(sessionId: string, itemId?: string) {
+  const { module: m, pane, item } = current(sessionId, itemId);
+  if (item.type !== 'lab' || !item.task) throw new PracticeError('The current item has no cluster task.');
+  const labId = item.lab ?? m.lab!;
+  if (pane.lab?.id !== labId || !pane.lab.deployedAt) throw new PracticeError('Start the cluster first (Open the lab).', 409);
+  const r = await setupTask(labId, item.task).catch((e) => ({ ok: false, error: String(e?.message ?? e), output: '' }));
+  if (!r.ok) throw new PracticeError(`Task setup failed: ${r.error ?? ''} ${(r.output ?? '').slice(-400)}`.trim(), 500);
+  const fresh = store.getPane(sessionId);
+  if (fresh.practice) {
+    fresh.practice.taskReady = item.id;
+    fresh.practice.result = undefined;
+  }
+  if (fresh.lab && item.start) fresh.lab.node = item.start;
+  return { pane: save(sessionId, fresh) };
+}
+
 /** Run the current lab item's checks against the running lab. */
 export async function checkLabItem(sessionId: string, itemId?: string) {
   const { session, module: m, pane, item } = current(sessionId, itemId);
@@ -176,6 +195,7 @@ export async function checkLabItem(sessionId: string, itemId?: string) {
   if (pane.lab?.id !== labId || !pane.lab.deployedAt) throw new PracticeError(`Start the lab first (${labId}).`, 409);
   const info = await getLab(labId).catch(() => undefined);
   if (!info || !Object.values(info.nodes).length || !Object.values(info.nodes).every((s) => s === 'running')) throw new PracticeError('The lab is not running. Start it from the Lab tab.', 409);
+  if (item.task && pane.practice?.taskReady !== item.id) throw new PracticeError('Set up this task on the cluster first ("Set up task").', 409);
   const results: NonNullable<PracticeResult['checks']> = [];
   for (const c of item.checks ?? []) {
     const r = await execLab(labId, c.node, c.command).catch((e) => ({ ok: false, error: String(e?.message ?? e), output: '' }));
@@ -192,7 +212,7 @@ export async function checkLabItem(sessionId: string, itemId?: string) {
   const passed = results.every((r) => r.ok);
   // On a pass: review tips from the running-config of each device the task graded.
   let tips: string[] | undefined;
-  if (passed) {
+  if (passed && !item.task) {
     tips = [];
     for (const node of [...new Set((item.checks ?? []).map((c) => c.node))]) {
       const r = await execLab(labId, node, 'show running-config').catch(() => undefined);

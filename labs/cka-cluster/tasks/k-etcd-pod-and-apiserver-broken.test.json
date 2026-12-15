@@ -1,0 +1,43 @@
+{
+ "id": "k-etcd-pod-and-apiserver-broken",
+ "source": "incidents/c03-etcd.yaml k-etcd-pod-and-apiserver-broken",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "grep -c 'ca.crtt' /etc/kubernetes/manifests/etcd.yaml",
+   "expect": "^0$",
+   "label": "the etcd manifest has no bad CA path"
+  },
+  {
+   "node": "controlplane",
+   "command": "etcdctl endpoint health --endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/healthcheck-client.crt --key=/etc/kubernetes/pki/etcd/healthcheck-client.key",
+   "expect": "is healthy",
+   "label": "etcd is healthy"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl get node cka-control-plane -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].status}'",
+   "expect": "^True$",
+   "label": "the API server answers and the control plane node is Ready"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n etcdinc-ledger get configmap ticket -o jsonpath={.data.id}",
+   "expect": "^t-7314$",
+   "label": "the data in etcd is intact"
+  },
+  {
+   "node": "controlplane",
+   "command": "grep -c '^ *path: /var/lib/etcd$' /etc/kubernetes/manifests/etcd.yaml",
+   "expect": "^1$",
+   "label": "etcd still uses its original data directory"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "sed -i 's#ca.crtt#ca.crt#' /etc/kubernetes/manifests/etcd.yaml",
+   "sed -i 's#--etcd-servers=https://127.0.0.1:2389#--etcd-servers=https://127.0.0.1:2379#' /etc/kubernetes/manifests/kube-apiserver.yaml",
+   "wait_for 300 kubectl -n etcdinc-ledger get configmap ticket"
+  ]
+ }
+}

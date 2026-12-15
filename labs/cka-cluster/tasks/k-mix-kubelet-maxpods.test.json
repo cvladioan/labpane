@@ -1,0 +1,40 @@
+{
+ "id": "k-mix-kubelet-maxpods",
+ "source": "incidents/c07-mixed.yaml k-mix-kubelet-maxpods",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n mx-inc-pods get deploy batch -o jsonpath={.status.readyReplicas}",
+   "expect": "^3$",
+   "label": "all three replicas are Ready"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl get node cka-worker -o jsonpath={.status.allocatable.pods}",
+   "expect": "^[1-9][0-9]+$",
+   "label": "the worker offers room for many Pods again"
+  },
+  {
+   "node": "worker",
+   "command": "grep -c '^maxPods: 2' /var/lib/kubelet/config.yaml",
+   "expect": "^0$",
+   "label": "the small Pod limit is gone from the kubelet config"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n mx-inc-pods get deploy batch -o jsonpath={.metadata.annotations.mx/ticket}",
+   "expect": "^t-9006$",
+   "label": "the original Deployment is still there"
+  }
+ ],
+ "solution": {
+  "worker": [
+   "sed -i '/^maxPods:/d' /var/lib/kubelet/config.yaml",
+   "systemctl restart kubelet"
+  ],
+  "controlplane": [
+   "wait_for 60 bash -c \"[ \\\"\\$(kubectl get node cka-worker -o jsonpath='{.status.allocatable.pods}')\\\" != 2 ]\"",
+   "k -n mx-inc-pods rollout status deploy/batch --timeout=150s"
+  ]
+ }
+}

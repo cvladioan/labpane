@@ -1,0 +1,31 @@
+{
+ "id": "k-ha-apiserver-etcd-peer-port",
+ "source": "incidents/c03-ha.yaml k-ha-apiserver-etcd-peer-port",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl get nodes -o name",
+   "expect": "^node/cka-control-plane$",
+   "label": "the API server answers and lists the node"
+  },
+  {
+   "node": "controlplane",
+   "command": "grep -c -e '--etcd-servers=https://127.0.0.1:2380' /etc/kubernetes/manifests/kube-apiserver.yaml",
+   "expect": "^0$",
+   "label": "the API server no longer points at the etcd peer port"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n ha-ledger get configmap marker -o jsonpath={.data.ticket}",
+   "expect": "^t-9207$",
+   "label": "the data survived"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "sed -i 's#--etcd-servers=https://127.0.0.1:2380#--etcd-servers=https://127.0.0.1:2379#' /etc/kubernetes/manifests/kube-apiserver.yaml",
+   "for i in $(seq 1 60); do kubectl get --raw /readyz >/dev/null 2>&1 && break; sleep 3; done",
+   "kubectl get --raw /readyz"
+  ]
+ }
+}

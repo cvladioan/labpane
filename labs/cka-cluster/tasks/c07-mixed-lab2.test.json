@@ -1,0 +1,31 @@
+{
+ "id": "c07-mixed-lab2",
+ "source": "items/c07-mixed.yaml lab2",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n mx-dyn get pvc logs -o jsonpath={.spec.storageClassName}",
+   "expect": "^standard$",
+   "label": "the claim uses the default class standard"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n mx-dyn exec writer -- cat /out/msg.txt",
+   "expect": "^hello$",
+   "label": "the Pod wrote to the volume"
+  },
+  {
+   "node": "controlplane",
+   "command": "cat /opt/answers/mx-pv.txt",
+   "expect": "^pvc-[0-9a-f-]{36}$",
+   "label": "the answer file holds the PV name"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k apply -f - <<'EOF2'\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: logs\n  namespace: mx-dyn\nspec:\n  accessModes: [ReadWriteOnce]\n  resources:\n    requests:\n      storage: 200Mi\n---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: writer\n  namespace: mx-dyn\nspec:\n  containers:\n  - name: main\n    image: busybox:1.37\n    command: [\"sh\", \"-c\", \"echo hello > /out/msg.txt; sleep 3600\"]\n    volumeMounts:\n    - name: out\n      mountPath: /out\n  volumes:\n  - name: out\n    persistentVolumeClaim:\n      claimName: logs\nEOF2\n",
+   "k -n mx-dyn wait --for=condition=Ready pod/writer --timeout=120s",
+   "k -n mx-dyn get pvc logs -o jsonpath='{.spec.volumeName}' > /opt/answers/mx-pv.txt"
+  ]
+ }
+}

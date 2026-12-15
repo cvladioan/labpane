@@ -1,0 +1,37 @@
+{
+ "id": "c03-upgrade-e10",
+ "source": "items/c03-upgrade.yaml e10",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl get node cka-worker -o jsonpath={.spec.unschedulable}",
+   "expect": "^true$",
+   "label": "cka-worker is cordoned"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n upg-gate get pods -o jsonpath={.items[*].spec.nodeName}",
+   "expect": "cka-worker",
+   "absent": true,
+   "label": "no gate Pod runs on cka-worker"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n upg-gate get pdb gate-pdb -o name",
+   "expect": "gate-pdb$",
+   "label": "the PodDisruptionBudget still exists"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n upg-gate get deploy gate -o jsonpath={.metadata.annotations.upg/ticket}",
+   "expect": "^g-31$",
+   "label": "the original Deployment was kept"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "kubectl -n upg-gate patch pdb gate-pdb --type merge -p '{\"spec\":{\"minAvailable\":0}}'",
+   "kubectl drain cka-worker --ignore-daemonsets --delete-emptydir-data --timeout=150s"
+  ]
+ }
+}

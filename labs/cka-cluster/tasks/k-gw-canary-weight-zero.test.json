@@ -1,0 +1,35 @@
+{
+ "id": "k-gw-canary-weight-zero",
+ "source": "incidents/c04-gateway.yaml k-gw-canary-weight-zero",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n gw-inc4 get httproute api -o jsonpath='{.spec.rules[*].backendRefs[?(@.name==\"api-v2\")].weight}'",
+   "expect": "^([1-9][0-9]*)$",
+   "label": "api-v2 has a positive weight"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n gw-inc4 get httproute api -o jsonpath='{range .spec.rules[*].backendRefs[*]}{.weight}{\" \"}{end}'",
+   "expect": "^(80 20|4 1|8 2|16 4|40 10) ?$",
+   "label": "the split is four to one"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n gw-inc4 get httproute api -o jsonpath={.metadata.annotations.ticket}",
+   "expect": "^t-4404$",
+   "label": "the original route was edited, not recreated"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n gw-inc4 get httproute api -o jsonpath='{.status.parents[*].conditions[?(@.type==\"ResolvedRefs\")].status}'",
+   "expect": "^True$",
+   "label": "both backends resolve"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "kubectl -n gw-inc4 patch httproute api --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/rules/0/backendRefs/0/weight\",\"value\":80},{\"op\":\"replace\",\"path\":\"/spec/rules/0/backendRefs/1/weight\",\"value\":20}]'"
+  ]
+ }
+}

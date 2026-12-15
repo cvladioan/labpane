@@ -1,0 +1,32 @@
+{
+ "id": "c07-mixed-lab6",
+ "source": "items/c07-mixed.yaml lab6",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n mx-cfg exec billing -- printenv MODE",
+   "expect": "^prod$",
+   "label": "MODE comes from the ConfigMap"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n mx-cfg exec billing -- printenv LEVEL",
+   "expect": "^warn$",
+   "label": "LEVEL comes from the ConfigMap"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n mx-cfg exec billing -- printenv DB_PASSWORD",
+   "expect": "^Tr0ub4dor$",
+   "label": "DB_PASSWORD comes from the Secret"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n mx-cfg create configmap mx-app --from-literal=MODE=prod --from-literal=LEVEL=warn",
+   "k -n mx-cfg create secret generic mx-db --from-literal=password=Tr0ub4dor",
+   "k apply -f - <<'EOF2'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: billing\n  namespace: mx-cfg\nspec:\n  containers:\n  - name: main\n    image: busybox:1.37\n    command: [\"sleep\", \"3600\"]\n    envFrom:\n    - configMapRef:\n        name: mx-app\n    env:\n    - name: DB_PASSWORD\n      valueFrom:\n        secretKeyRef:\n          name: mx-db\n          key: password\nEOF2\n",
+   "k -n mx-cfg wait --for=condition=Ready pod/billing --timeout=90s"
+  ]
+ }
+}

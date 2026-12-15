@@ -1,0 +1,37 @@
+{
+ "id": "k-ctl-storefront-two-ports",
+ "source": "incidents/c02-controllers.yaml k-ctl-storefront-two-ports",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n ctl-shop get deploy storefront -o jsonpath={.status.readyReplicas}",
+   "expect": "^2$",
+   "label": "both storefront Pods are Ready"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n ctl-shop exec client -- wget -qO- -T 3 http://storefront",
+   "expect": "Welcome to nginx",
+   "label": "the Service answers from the client Pod"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n ctl-shop get deploy storefront -o jsonpath={.metadata.annotations.ticket}",
+   "expect": "^t-7731$",
+   "label": "the original Deployment was kept"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n ctl-shop get svc storefront -o jsonpath={.metadata.annotations.ticket}",
+   "expect": "^t-7731$",
+   "label": "the original Service was kept"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "kubectl -n ctl-shop patch deploy storefront --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/readinessProbe/httpGet/port\",\"value\":80}]'",
+   "kubectl -n ctl-shop patch svc storefront --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/ports/0/targetPort\",\"value\":80}]'",
+   "kubectl -n ctl-shop rollout status deploy/storefront --timeout=120s"
+  ]
+ }
+}

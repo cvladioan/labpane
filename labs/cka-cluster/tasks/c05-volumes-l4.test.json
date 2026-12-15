@@ -1,0 +1,30 @@
+{
+ "id": "c05-volumes-l4",
+ "source": "items/c05-volumes.yaml l4",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n volcfg exec site -- wget -qO- http://localhost",
+   "expect": "labpane volumes",
+   "label": "nginx serves the ConfigMap page"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n volcfg exec site -- cat /etc/creds/user",
+   "expect": "^admin$",
+   "label": "the Secret is mounted at /etc/creds"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n volcfg get pod site -o jsonpath={.spec.volumes[*].secret.defaultMode}",
+   "expect": "^256$",
+   "label": "defaultMode is 0400 (256 decimal)"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: site\n  namespace: volcfg\nspec:\n  containers:\n  - name: nginx\n    image: nginx:1.28-alpine\n    volumeMounts:\n    - name: html\n      mountPath: /usr/share/nginx/html\n    - name: creds\n      mountPath: /etc/creds\n  volumes:\n  - name: html\n    configMap:\n      name: site-html\n  - name: creds\n    secret:\n      secretName: site-creds\n      defaultMode: 0400\nEOF\n",
+   "k -n volcfg wait --for=condition=Ready pod/site --timeout=90s"
+  ]
+ }
+}

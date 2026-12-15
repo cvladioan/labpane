@@ -1,0 +1,37 @@
+{
+ "id": "k-dns-corefile-parse-error",
+ "source": "incidents/c04-coredns.yaml k-dns-corefile-parse-error",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n kube-system rollout status deploy/coredns --timeout=90s",
+   "expect": "successfully rolled out",
+   "label": "the coredns rollout has completed"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n kube-system get deploy coredns -o jsonpath={.status.readyReplicas}",
+   "expect": "^2$",
+   "label": "two CoreDNS replicas are ready"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n dns-inc-parse exec probe -- nslookup intranet.example.internal",
+   "expect": "Address:\\s+192\\.0\\.2\\.70$",
+   "label": "the hosts entry resolves"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n dns-inc-parse exec probe -- nslookup kubernetes.default.svc.cluster.local",
+   "expect": "Address:\\s+10\\.96\\.0\\.1$",
+   "label": "cluster names resolve"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "kubectl apply -f - <<'EOF'\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: coredns\n  namespace: kube-system\ndata:\n  Corefile: |\n    .:53 {\n        errors\n        health {\n           lameduck 5s\n        }\n        ready\n        hosts {\n           192.0.2.70 intranet.example.internal\n           fallthrough\n        }\n        kubernetes cluster.local in-addr.arpa ip6.arpa {\n           pods insecure\n           fallthrough in-addr.arpa ip6.arpa\n           ttl 30\n        }\n        prometheus :9153\n        forward . /etc/resolv.conf {\n           max_concurrent 1000\n        }\n        cache 30\n        loop\n        reload\n        loadbalance\n    }\nEOF",
+   "kubectl -n kube-system rollout restart deploy coredns\nkubectl -n kube-system rollout status deploy coredns --timeout=120s",
+   "wait_for 90 kubectl -n dns-inc-parse exec probe -- nslookup intranet.example.internal"
+  ]
+ }
+}

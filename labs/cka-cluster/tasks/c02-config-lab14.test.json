@@ -1,0 +1,31 @@
+{
+ "id": "c02-config-lab14",
+ "source": "items/c02-config.yaml lab14",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl exec deploy/web -n cfg-dir -- cat /etc/web-conf/a.conf",
+   "expect": "^workers=4$",
+   "label": "a.conf is mounted"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl exec deploy/web -n cfg-dir -- cat /etc/web-conf/b.conf",
+   "expect": "^timeout=30$",
+   "label": "b.conf is mounted"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n cfg-dir get deploy web -o jsonpath={.status.readyReplicas}",
+   "expect": "^2$",
+   "label": "both replicas are Ready"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n cfg-dir create configmap web-conf --from-file=/opt/cfglab/conf.d/",
+   "k apply -f - <<'YAML'\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n  namespace: cfg-dir\nspec:\n  replicas: 2\n  selector:\n    matchLabels:\n      app: web\n  template:\n    metadata:\n      labels:\n        app: web\n    spec:\n      containers:\n      - name: main\n        image: busybox:1.37\n        command: [\"sleep\", \"3600\"]\n        volumeMounts:\n        - name: conf\n          mountPath: /etc/web-conf\n          readOnly: true\n      volumes:\n      - name: conf\n        configMap:\n          name: web-conf\nYAML\n",
+   "k -n cfg-dir rollout status deploy/web --timeout=120s"
+  ]
+ }
+}

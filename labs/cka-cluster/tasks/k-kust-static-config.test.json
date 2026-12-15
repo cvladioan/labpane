@@ -1,0 +1,44 @@
+{
+ "id": "k-kust-static-config",
+ "source": "incidents/c03-helm-kustomize.yaml k-kust-static-config",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n inc-kust-cfg logs -l app=web",
+   "expect": "^MODE=fast$",
+   "label": "the Pod logs MODE=fast"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n inc-kust-cfg logs -l app=web",
+   "expect": "^MODE=slow$",
+   "absent": true,
+   "label": "no Pod still logs MODE=slow"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n inc-kust-cfg get deploy web -o jsonpath={.metadata.annotations.ticket}",
+   "expect": "^t-9902$",
+   "label": "the original Deployment was kept"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n inc-kust-cfg get deploy web -o jsonpath={.spec.template.spec.containers[0].envFrom[0].configMapRef.name}",
+   "expect": "^appcfg-[a-z0-9]{10}$",
+   "label": "the Deployment references a hashed ConfigMap name"
+  },
+  {
+   "node": "controlplane",
+   "command": "grep -c 'mode=fast' /root/kustomize/inc-cfg/kustomization.yaml",
+   "expect": "^1$",
+   "label": "the kustomization still says mode=fast"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "cat > /root/kustomize/inc-cfg/kustomization.yaml <<'EOF'\nresources:\n- deployment.yaml\nnamespace: inc-kust-cfg\nconfigMapGenerator:\n- name: appcfg\n  literals:\n  - mode=fast\nEOF\n",
+   "kubectl apply -k /root/kustomize/inc-cfg",
+   "kubectl -n inc-kust-cfg rollout status deploy/web --timeout=120s"
+  ]
+ }
+}

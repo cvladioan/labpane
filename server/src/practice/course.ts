@@ -6,6 +6,7 @@ import type { PracticeItem } from './types.js';
 import { generators } from './generators.js';
 import { rng } from './rng.js';
 import { builtinTopologies } from '../topologies.js';
+import { CLUSTER_LAB, labTaskId } from '../k8s/tasks.js';
 
 /** Content files put the right option first; shuffle per item (stable, seeded by its id). */
 function shuffleMcq(it: PracticeItem): PracticeItem {
@@ -102,6 +103,18 @@ function readProveit(courseDir: string, id: string): PracticeItem[] | undefined 
   return existsSync(f) ? ((parse(readFileSync(f, 'utf8'))?.items ?? []) as PracticeItem[]) : undefined;
 }
 
+/** Items kept in their own file (content/<track>/items/<module>.yaml, `items:` list), as the CKA track does. */
+function readItems(courseDir: string, id: string): any[] {
+  const f = path.join(courseDir, '..', 'items', `${id}.yaml`);
+  if (!existsSync(f)) return [];
+  return ((parse(readFileSync(f, 'utf8'))?.items ?? []) as any[]).map((it) => {
+    if (it.type !== 'lab' || it.lab !== CLUSTER_LAB) return it;
+    // Setup scripts run from the lab template (labs/cka-cluster/tasks), never from here; solutions are for the self-test.
+    const { setup: _s, solution: _sol, ...rest } = it;
+    return { ...rest, task: labTaskId(id, it.id) };
+  });
+}
+
 function readLesson(courseDir: string, id: string): string | undefined {
   const f = path.join(courseDir, '..', 'reading', `${id}.md`);
   return existsSync(f) ? readFileSync(f, 'utf8').trim() : undefined;
@@ -136,17 +149,19 @@ export function loadCourse(track: string): Course | undefined {
         // With a bank, practice uses only fixed questions: the generators' checked output is already in it.
         generators: bank ? [] : gens,
         bankFrom: bank ? gens : undefined,
-        items: [...(m.items ?? []), ...(bank ?? [])].flatMap((it: any) => expandParts({ ...it, id: `${m.id}/${it.id}` })).map(shuffleMcq),
-        proveit: readProveit(dir, m.id)?.map((it: any) => shuffleMcq({ ...it, id: `${m.id}/prove-${it.id}` })),
+        items: [...(m.items ?? []), ...readItems(dir, m.id), ...(bank ?? [])].flatMap((it: any) => expandParts({ ...it, id: `${m.id}/${it.id}` })).map(shuffleMcq),
+        proveit: readProveit(dir, m.id)?.map((it: any) => shuffleMcq({ ...it, ...(it.type === 'free' && !it.rubric && it.points ? { rubric: it.points.join(' ') } : {}), id: `${m.id}/prove-${it.id}` })),
       };
       }),
     };
   });
-  const course = { track, title: track.toUpperCase(), chapters };
+  const course = { track, title: TRACK_TITLES[track] ?? track.toUpperCase(), chapters };
   validate(course);
   cache.set(track, course);
   return course;
 }
+
+export const TRACK_TITLES: Record<string, string> = { ccna: 'CCNA', cka: 'CKA' };
 
 export function findModule(track: string, moduleId: string) {
   const c = loadCourse(track);

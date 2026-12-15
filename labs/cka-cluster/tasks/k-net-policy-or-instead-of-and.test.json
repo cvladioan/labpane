@@ -1,0 +1,32 @@
+{
+ "id": "k-net-policy-or-instead-of-and",
+ "source": "incidents/c06-network.yaml k-net-policy-or-instead-of-and",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n net-inc4-apps exec api -- wget -qO- -T 3 http://ledgerdb.net-inc4-db",
+   "expect": "Welcome to nginx",
+   "label": "api still reaches the database"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n net-inc4-apps exec batch -- wget -qO- -T 3 http://ledgerdb.net-inc4-db",
+   "expect": "Welcome to nginx",
+   "absent": true,
+   "label": "batch is blocked"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n net-inc4-db get pod ledgerdb -o jsonpath={.metadata.annotations.ticket}",
+   "expect": "^t-6104$",
+   "label": "the database Pod was not recreated"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k apply -f - <<'EOF2'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: ledgerdb-in\n  namespace: net-inc4-db\nspec:\n  podSelector:\n    matchLabels:\n      app: ledgerdb\n  policyTypes: [Ingress]\n  ingress:\n  - from:\n    - namespaceSelector:\n        matchLabels:\n          kubernetes.io/metadata.name: net-inc4-apps\n      podSelector:\n        matchLabels:\n          role: api\n    ports:\n    - protocol: TCP\n      port: 80\nEOF2\n",
+   "wait_for 60 kubectl -n net-inc4-apps exec api -- wget -qO- -T 3 http://ledgerdb.net-inc4-db",
+   "sleep 3"
+  ]
+ }
+}

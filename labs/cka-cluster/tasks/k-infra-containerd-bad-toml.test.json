@@ -1,0 +1,47 @@
+{
+ "id": "k-infra-containerd-bad-toml",
+ "source": "incidents/c03-infra.yaml k-infra-containerd-bad-toml",
+ "checks": [
+  {
+   "node": "worker",
+   "command": "grep -c 'max_concurrent_downloads = \\[3' /etc/containerd/config.toml",
+   "expect": "^0$",
+   "label": "the invalid line is gone from config.toml"
+  },
+  {
+   "node": "worker",
+   "command": "systemctl is-active containerd",
+   "expect": "^active$",
+   "label": "containerd is running"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl get node cka-worker -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].status}'",
+   "expect": "^True$",
+   "label": "cka-worker is Ready"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n infra-toml get deploy ledger -o jsonpath={.status.readyReplicas}",
+   "expect": "^2$",
+   "label": "both ledger replicas are ready"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n infra-toml get deploy ledger -o jsonpath={.metadata.annotations.ticket}",
+   "expect": "^t-9255$",
+   "label": "the original Deployment is still there"
+  }
+ ],
+ "solution": {
+  "worker": [
+   "sed -i '/max_concurrent_downloads = \\[3/d' /etc/containerd/config.toml",
+   "systemctl restart containerd",
+   "systemctl is-active containerd"
+  ],
+  "controlplane": [
+   "kubectl wait --for=condition=Ready node/cka-worker --timeout=180s",
+   "kubectl -n infra-toml rollout status deploy/ledger --timeout=180s"
+  ]
+ }
+}

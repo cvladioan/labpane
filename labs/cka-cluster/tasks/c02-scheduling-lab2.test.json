@@ -1,0 +1,31 @@
+{
+ "id": "c02-scheduling-lab2",
+ "source": "items/c02-scheduling.yaml lab2",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl get node cka-worker -o jsonpath={.metadata.labels}",
+   "expect": "\"labpane/tier\":\"batch\"",
+   "label": "the worker is labelled labpane/tier=batch"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n sched-aff get deploy crunch -o jsonpath={.spec.template.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[*].matchExpressions[*].values[*]}",
+   "expect": "^(?=.*\\bbatch\\b)(?=.*\\bgpu\\b)",
+   "label": "the required affinity lists batch and gpu"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n sched-aff get deploy crunch -o jsonpath={.status.readyReplicas}",
+   "expect": "^2$",
+   "label": "both replicas are Ready"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k label node cka-worker labpane/tier=batch --overwrite",
+   "k -n sched-aff apply -f - <<'YAML'\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: crunch\nspec:\n  replicas: 2\n  selector:\n    matchLabels:\n      app: crunch\n  template:\n    metadata:\n      labels:\n        app: crunch\n    spec:\n      affinity:\n        nodeAffinity:\n          requiredDuringSchedulingIgnoredDuringExecution:\n            nodeSelectorTerms:\n            - matchExpressions:\n              - key: labpane/tier\n                operator: In\n                values: [\"batch\", \"gpu\"]\n      containers:\n      - name: nginx\n        image: nginx:1.27-alpine\nYAML\n",
+   "k -n sched-aff rollout status deploy/crunch --timeout=90s"
+  ]
+ }
+}

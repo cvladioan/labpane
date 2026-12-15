@@ -1,0 +1,37 @@
+{
+ "id": "k-gw-grant-wrong-namespace",
+ "source": "incidents/c04-gateway.yaml k-gw-grant-wrong-namespace",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n gw-inc3-web get httproute catalog -o jsonpath='{.status.parents[*].conditions[?(@.type==\"ResolvedRefs\")].status}'",
+   "expect": "^True$",
+   "label": "the route resolves its backend"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n gw-inc3-web get httproute catalog -o jsonpath={.spec.rules[0].backendRefs[0].namespace}",
+   "expect": "^gw-inc3-data$",
+   "label": "the backendRef still points into gw-inc3-data"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n gw-inc3-data get service catalog -o jsonpath={.metadata.annotations.ticket}",
+   "expect": "^t-3303$",
+   "label": "the original Service is untouched"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n gw-inc3-web exec client -- wget -qO- -T 3 --header \"Host: catalog.inc3.test\" http://traefik.traefik.svc/",
+   "expect": "^catalog uri=/",
+   "label": "catalog.inc3.test answers"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "kubectl -n gw-inc3-data patch referencegrant web-routes --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/from/0/namespace\",\"value\":\"gw-inc3-web\"}]'",
+   "kubectl -n gw-inc3-web annotate httproute catalog nudge=1 --overwrite",
+   "wait_for 60 kubectl -n gw-inc3-web exec client -- wget -qO- -T 3 --header 'Host: catalog.inc3.test' http://traefik.traefik.svc/"
+  ]
+ }
+}

@@ -1,3 +1,4 @@
+import { trackInfo } from '../tracks';
 import { useEffect, useState } from 'react';
 import { api, type CourseModule, type GoalsData, type GoalSettings } from '../api';
 import { userKey } from '../me';
@@ -33,6 +34,8 @@ export function GoalsPanel(props: { refreshKey?: unknown; byId: Map<string, Cour
   const load = () => api.goals().then(setG, () => {});
   useEffect(() => {
     load();
+    window.addEventListener('labpane:track', load);
+    return () => window.removeEventListener('labpane:track', load);
   }, [props.refreshKey]);
   if (!g) return null;
   const p = g.plan;
@@ -231,7 +234,7 @@ export function useStudyReminder() {
       const key = userKey(`labpane:reminded:${now.toDateString()}`);
       if (localStorage.getItem(key)) return;
       localStorage.setItem(key, '1');
-      new Notification('Time for CCNA practice', { body: `${Math.max(0, g.settings.dailyGoal - g.today)} answers to today's goal. Your streak is ${g.streak} days.`, icon: '/favicon.svg' });
+      new Notification(`Time for ${trackInfo().name} practice`, { body: `${Math.max(0, g.settings.dailyGoal - g.today)} answers to today's goal. Your streak is ${g.streak} days.`, icon: '/favicon.svg' });
     };
     const t = setInterval(tick, 60_000);
     tick();

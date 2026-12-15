@@ -1,0 +1,31 @@
+{
+ "id": "k-netpol-private-range-egress",
+ "source": "incidents/c04-netpol.yaml k-netpol-private-range-egress",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-fence exec scraper -- wget -qO- -T 2 http://inventory",
+   "expect": "Welcome to nginx",
+   "label": "scraper reaches inventory"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-fence exec scraper -- wget -qO- -T 2 http://vault",
+   "expect": "Welcome to nginx",
+   "absent": true,
+   "label": "scraper still cannot reach vault"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-fence get netpol scraper-out -o jsonpath={.spec.egress[*].to[*].ipBlock.except[*]}",
+   "expect": "10\\.0\\.0\\.0/8",
+   "label": "the private-range exclusion is kept"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: scraper-out\n  namespace: np-fence\nspec:\n  podSelector:\n    matchLabels:\n      role: scraper\n  policyTypes: [Egress]\n  egress:\n  - to:\n    - namespaceSelector:\n        matchLabels:\n          kubernetes.io/metadata.name: kube-system\n      podSelector:\n        matchLabels:\n          k8s-app: kube-dns\n    ports:\n    - protocol: UDP\n      port: 53\n    - protocol: TCP\n      port: 53\n  - to:\n    - ipBlock:\n        cidr: 0.0.0.0/0\n        except:\n        - 10.0.0.0/8\n        - 172.16.0.0/12\n        - 192.168.0.0/16\n  - to:\n    - podSelector:\n        matchLabels:\n          app: inventory\n    ports:\n    - protocol: TCP\n      port: 80\nEOF\n",
+   "wait_for 30 kubectl -n np-fence exec scraper -- wget -qO- -T 2 http://inventory"
+  ]
+ }
+}

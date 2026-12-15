@@ -1,0 +1,31 @@
+{
+ "id": "c04-coredns-lab6",
+ "source": "items/c04-coredns.yaml lab6",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n dns-hosts exec probe -- nslookup legacy-db.example.internal",
+   "expect": "Address:\\s+192\\.0\\.2\\.50$",
+   "label": "legacy-db.example.internal resolves to 192.0.2.50"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n dns-hosts exec probe -- nslookup kubernetes.default.svc.cluster.local",
+   "expect": "Address:\\s+10\\.96\\.0\\.1$",
+   "label": "cluster names still resolve"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n kube-system get cm coredns -o jsonpath={.data.Corefile}",
+   "expect": "^\\s*hosts\\b",
+   "label": "the Corefile uses the hosts plugin"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "kubectl apply -f - <<'EOF'\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: coredns\n  namespace: kube-system\ndata:\n  Corefile: |\n    .:53 {\n        errors\n        health {\n           lameduck 5s\n        }\n        ready\n        hosts {\n           192.0.2.50 legacy-db.example.internal\n           fallthrough\n        }\n        kubernetes cluster.local in-addr.arpa ip6.arpa {\n           pods insecure\n           fallthrough in-addr.arpa ip6.arpa\n           ttl 30\n        }\n        prometheus :9153\n        forward . /etc/resolv.conf {\n           max_concurrent 1000\n        }\n        cache 30\n        loop\n        reload\n        loadbalance\n    }\nEOF",
+   "kubectl -n kube-system rollout restart deploy coredns\nkubectl -n kube-system rollout status deploy coredns --timeout=120s",
+   "wait_for 90 kubectl -n dns-hosts exec probe -- nslookup legacy-db.example.internal"
+  ]
+ }
+}

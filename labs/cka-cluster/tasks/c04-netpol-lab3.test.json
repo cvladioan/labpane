@@ -1,0 +1,33 @@
+{
+ "id": "c04-netpol-lab3",
+ "source": "items/c04-netpol.yaml lab3",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-app exec client -- wget -qO- -T 2 http://db.np-data",
+   "expect": "Welcome to nginx",
+   "label": "np-app can reach the database"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-batch exec client -- wget -qO- -T 2 http://db.np-data",
+   "expect": "Welcome to nginx",
+   "absent": true,
+   "label": "np-batch is still blocked"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl get ns np-app np-batch -o jsonpath='{.items[*].metadata.labels}'",
+   "expect": "team",
+   "absent": true,
+   "label": "no extra labels were put on the namespaces"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: allow-from-app\n  namespace: np-data\nspec:\n  podSelector:\n    matchLabels:\n      app: db\n  policyTypes: [Ingress]\n  ingress:\n  - from:\n    - namespaceSelector:\n        matchLabels:\n          kubernetes.io/metadata.name: np-app\nEOF\n",
+   "wait_for 30 kubectl -n np-app exec client -- wget -qO- -T 2 http://db.np-data",
+   "wait_for 30 bash -c '! kubectl -n np-batch exec client -- wget -qO- -T 2 http://db.np-data'"
+  ]
+ }
+}

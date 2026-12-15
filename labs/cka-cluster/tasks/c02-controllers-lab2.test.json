@@ -1,0 +1,36 @@
+{
+ "id": "c02-controllers-lab2",
+ "source": "items/c02-controllers.yaml lab2",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n ctl-lab2 get sts kv -o jsonpath={.status.readyReplicas}",
+   "expect": "^2$",
+   "label": "both StatefulSet Pods are Ready"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n ctl-lab2 get svc kvsvc -o jsonpath={.spec.clusterIP}",
+   "expect": "^None$",
+   "label": "kvsvc is headless"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n ctl-lab2 get pvc -o jsonpath='{.items[*].metadata.name}'",
+   "expect": "^data-kv-0 data-kv-1$",
+   "label": "one claim per Pod exists"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n ctl-lab2 get sts kv -o jsonpath={.spec.volumeClaimTemplates[0].spec.resources.requests.storage}",
+   "expect": "^50Mi$",
+   "label": "claims request 50Mi"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "kubectl apply -f - <<'EOF'\napiVersion: v1\nkind: Service\nmetadata:\n  name: kvsvc\n  namespace: ctl-lab2\nspec:\n  clusterIP: None\n  selector:\n    app: kv\n  ports:\n  - port: 6379\n---\napiVersion: apps/v1\nkind: StatefulSet\nmetadata:\n  name: kv\n  namespace: ctl-lab2\nspec:\n  serviceName: kvsvc\n  replicas: 2\n  selector:\n    matchLabels:\n      app: kv\n  template:\n    metadata:\n      labels:\n        app: kv\n    spec:\n      containers:\n      - name: redis\n        image: redis:7-alpine\n        volumeMounts:\n        - name: data\n          mountPath: /data\n  volumeClaimTemplates:\n  - metadata:\n      name: data\n    spec:\n      accessModes: [\"ReadWriteOnce\"]\n      resources:\n        requests:\n          storage: 50Mi\nEOF\n",
+   "kubectl -n ctl-lab2 rollout status sts/kv --timeout=150s"
+  ]
+ }
+}

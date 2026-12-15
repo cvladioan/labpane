@@ -1,0 +1,31 @@
+{
+ "id": "k-netpol-dns-bare-podselector",
+ "source": "incidents/c04-netpol.yaml k-netpol-dns-bare-podselector",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-ledger exec reporter -- wget -qO- -T 2 http://ledger-api",
+   "expect": "Welcome to nginx",
+   "label": "reporter fetches ledger-api by name"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-ledger exec reporter -- wget -qO- -T 2 http://ledger-admin",
+   "expect": "Welcome to nginx",
+   "absent": true,
+   "label": "reporter still cannot reach ledger-admin"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-ledger get pod reporter -o jsonpath={.metadata.annotations.ticket}",
+   "expect": "^t-7001$",
+   "label": "the reporter Pod was not recreated"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: reporter-egress\n  namespace: np-ledger\nspec:\n  podSelector:\n    matchLabels:\n      role: reporter\n  policyTypes: [Egress]\n  egress:\n  - to:\n    - namespaceSelector:\n        matchLabels:\n          kubernetes.io/metadata.name: kube-system\n      podSelector:\n        matchLabels:\n          k8s-app: kube-dns\n    ports:\n    - protocol: UDP\n      port: 53\n    - protocol: TCP\n      port: 53\n  - to:\n    - podSelector:\n        matchLabels:\n          app: ledger-api\n    ports:\n    - protocol: TCP\n      port: 80\nEOF\n",
+   "wait_for 30 kubectl -n np-ledger exec reporter -- wget -qO- -T 2 http://ledger-api"
+  ]
+ }
+}

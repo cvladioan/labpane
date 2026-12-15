@@ -137,7 +137,7 @@ function validate(mod: { id: string; title: string }) {
         else if (new Set(it.pairs.map((p: any) => String(p[1]))).size !== it.pairs.length) errors.push(`${where}: match right sides must differ`);
         break;
       case 'free':
-        if (!it.rubric && !it.points) errors.push(`${where}: free needs rubric`);
+        if (!it.rubric && !where.startsWith('proveit')) errors.push(`${where}: free needs rubric`);
         break;
       case 'lab':
         break;
@@ -155,7 +155,7 @@ function validate(mod: { id: string; title: string }) {
     if (!it.concept) warns.push(`${where}: no concept`);
     if (!it.read || !headings.has(String(it.read).trim())) errors.push(`${where}: read "${it.read}" is not a lesson heading`);
     if (typeof it.prompt !== 'string' || it.prompt.trim().length < 10) errors.push(`${where}: prompt`);
-    const key = String(it.prompt ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+    const key = (String(it.prompt ?? '') + JSON.stringify([it.options, it.pairs, it.steps, it.answer])).trim().toLowerCase().replace(/\s+/g, ' ');
     if (key && prompts.has(key)) errors.push(`${where}: same prompt as ${prompts.get(key)}`);
     prompts.set(key, `${id}/${it.id}`);
     if (/```/.test(it.prompt ?? '')) exhibits++;

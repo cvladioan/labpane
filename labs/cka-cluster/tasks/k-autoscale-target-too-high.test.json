@@ -1,0 +1,30 @@
+{
+ "id": "k-autoscale-target-too-high",
+ "source": "incidents/c02-autoscaling.yaml k-autoscale-target-too-high",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n as-orders get hpa orders-api -o jsonpath='{.spec.metrics[0].resource.target.averageUtilization}'",
+   "expect": "^([1-9]|[1-9][0-9]|1[0-4][0-9])$",
+   "label": "the CPU target is realistic (below 150%)"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n as-orders get deploy orders-api -o jsonpath={.status.readyReplicas}",
+   "expect": "^[3-6]$",
+   "label": "the Deployment has scaled out beyond 2 Pods"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n as-orders get hpa orders-api -o jsonpath='{.metadata.annotations.ticket} {.spec.minReplicas} {.spec.maxReplicas}'",
+   "expect": "^t-3101 2 6$",
+   "label": "the original HPA is kept with bounds 2 to 6"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "kubectl -n as-orders patch hpa orders-api --type merge -p '{\"spec\":{\"metrics\":[{\"type\":\"Resource\",\"resource\":{\"name\":\"cpu\",\"target\":{\"type\":\"Utilization\",\"averageUtilization\":70}}}]}}'",
+   "wait_for 240 bash -c 'n=$(kubectl -n as-orders get deploy orders-api -o jsonpath={.status.readyReplicas}); [ \"${n:-0}\" -ge 3 ]'"
+  ]
+ }
+}

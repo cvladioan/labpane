@@ -1,0 +1,31 @@
+{
+ "id": "c04-gateway-lab2",
+ "source": "items/c04-gateway.yaml lab2",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n gw-paths get httproute portal -o jsonpath='{.status.parents[*].conditions[?(@.type==\"Accepted\")].status}'",
+   "expect": "^True$",
+   "label": "route portal is Accepted"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n gw-paths exec client -- wget -qO- -T 3 --header \"Host: portal.paths.test\" http://traefik.traefik.svc/api/users",
+   "expect": "^api uri=/api/users",
+   "label": "/api/users reaches api"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n gw-paths exec client -- wget -qO- -T 3 --header \"Host: portal.paths.test\" http://traefik.traefik.svc/",
+   "expect": "^web uri=/$",
+   "label": "/ reaches web"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n gw-paths apply -f - <<'EOF'\napiVersion: gateway.networking.k8s.io/v1\nkind: HTTPRoute\nmetadata:\n  name: portal\nspec:\n  parentRefs:\n  - name: edge\n  hostnames: [portal.paths.test]\n  rules:\n  - matches:\n    - path:\n        type: PathPrefix\n        value: /api\n    backendRefs:\n    - name: api\n      port: 80\n  - backendRefs:\n    - name: web\n      port: 80\nEOF\n",
+   "wait_for 60 kubectl -n gw-paths exec client -- wget -qO- -T 3 --header 'Host: portal.paths.test' http://traefik.traefik.svc/api/users",
+   "wait_for 60 kubectl -n gw-paths exec client -- wget -qO- -T 3 --header 'Host: portal.paths.test' http://traefik.traefik.svc/"
+  ]
+ }
+}

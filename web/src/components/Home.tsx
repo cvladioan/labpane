@@ -1,3 +1,4 @@
+import { trackInfo, getTrack } from '../tracks';
 import { useEffect, useState } from 'react';
 import { api, type CourseChapter, type CourseModule, type ExamSummary, type SessionInfo, type StudyProfile } from '../api';
 import type { PaneState } from '../types';
@@ -63,8 +64,8 @@ export function Home(props: {
     <div className="home">
       <div className="home-head">
         <div>
-          <div className="eyebrow">CCNA 200-301 · v2.0</div>
-          <h2>{days === null ? 'Your CCNA study' : days > 0 ? `${days} days to your exam` : days === 0 ? 'Exam day. Good luck!' : 'Exam date has passed'}</h2>
+          <div className="eyebrow">{trackInfo().exam}</div>
+          <h2>{days === null ? `Your ${trackInfo().name} study` : days > 0 ? `${days} days to your exam` : days === 0 ? 'Exam day. Good luck!' : 'Exam date has passed'}</h2>
           <div className="muted small">
             {mastered}/{all.length} modules mastered
             {profile.examDate && ` · exam ${fmtDate(profile.examDate)}`}
@@ -129,10 +130,12 @@ export function Home(props: {
           <b>🃏 Flashcards</b>
           <span>{cardsDue > 0 ? `${cardsDue} cards for today · about ${Math.max(1, Math.round(cardsDue / 4))} min` : 'All done for today'}</span>
         </button>
-        <button className="home-tool" onClick={() => onShow('speed')}>
-          <b>⚡ Speed drills</b>
-          <span>Subnetting and number drills against the clock</span>
-        </button>
+        {getTrack() === 'ccna' && (
+          <button className="home-tool" onClick={() => onShow('speed')}>
+            <b>⚡ Speed drills</b>
+            <span>Subnetting and number drills against the clock</span>
+          </button>
+        )}
         <button className="home-tool" onClick={() => onShow('exam')}>
           <b>⏱ Mock exam</b>
           <span>{lastExam ? `Last: ${Math.round((lastExam.score ?? 0) * 100)}% on ${lastExam.size} questions` : 'Not taken yet · 20, 50 or 100 questions'}</span>
@@ -164,7 +167,7 @@ function Welcome({ onDone }: { onDone: (p: Partial<StudyProfile>) => void }) {
   return (
     <div className="home welcome-home">
       <div className="eyebrow">Welcome to Labpane</div>
-      <h2>Let's set up your CCNA study</h2>
+      <h2>Let's set up your {trackInfo().name} study</h2>
       <p className="muted">
         Each module is short: <b>read</b> a 3-minute lesson{tutor ? <>, <b>talk it over</b> with the tutor if you like,</> : ','} then <b>practice</b> from easy to hard, with labs that run right in your browser.
       </p>

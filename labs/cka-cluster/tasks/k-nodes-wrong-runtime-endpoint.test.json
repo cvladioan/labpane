@@ -1,0 +1,40 @@
+{
+ "id": "k-nodes-wrong-runtime-endpoint",
+ "source": "incidents/c06-nodes.yaml k-nodes-wrong-runtime-endpoint",
+ "checks": [
+  {
+   "node": "worker",
+   "command": "grep -c containerd.sockk /etc/systemd/system/kubelet.service.d/10-kubeadm.conf",
+   "expect": "^0$",
+   "label": "the bad runtime endpoint is gone from the drop-in"
+  },
+  {
+   "node": "worker",
+   "command": "systemctl is-active kubelet",
+   "expect": "^active$",
+   "label": "kubelet is running"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl get node cka-worker -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].status}'",
+   "expect": "^True$",
+   "label": "cka-worker is Ready"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl get node -l labpane/ticket=t-6107 -o name",
+   "expect": "^node/cka-worker$",
+   "label": "the original node object was kept"
+  }
+ ],
+ "solution": {
+  "worker": [
+   "sed -i 's# *--container-runtime-endpoint=unix:///run/containerd/containerd.sockk##' /etc/systemd/system/kubelet.service.d/10-kubeadm.conf",
+   "systemctl daemon-reload",
+   "systemctl restart kubelet"
+  ],
+  "controlplane": [
+   "kubectl wait --for=condition=Ready node/cka-worker --timeout=120s"
+  ]
+ }
+}

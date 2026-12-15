@@ -20,6 +20,7 @@ const only = process.env.INCIDENT ? new Set(process.env.INCIDENT.split(',')) : u
 const modules = new Set((loadCourse('ccna')?.chapters ?? []).flatMap((c) => c.modules.map((m) => m.id)));
 
 for (const inc of incidentDefs().values()) {
+  if (inc.lab === 'cka-cluster') continue; // real-cluster incidents: helper/cka_selftest.py
   if (only && !only.has(inc.id) && !only.has(inc.module)) continue;
   test(`incident ${inc.module}/${inc.id}: fault breaks it, the fix repairs it`, () => {
     assert.ok(modules.has(inc.module), `unknown module ${inc.module}`);

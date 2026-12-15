@@ -32,6 +32,40 @@ systemctl daemon-reload
 systemctl enable --now labpane-helper
 systemctl restart labpane-helper
 
+echo "== CKA cluster lab: kind, Kubernetes v1.37 node image, helm, add-on manifests"
+KIND_VERSION=v0.33.0
+K8S_PATCH=v1.37.4
+CACHE=/opt/labpane/cache
+install -d -m 755 "$CACHE" "$CACHE/upgrade/$K8S_PATCH"
+if ! kind version 2>/dev/null | grep -q "$KIND_VERSION"; then
+  curl -fsSLo /usr/local/bin/kind "https://kind.sigs.k8s.io/dl/$KIND_VERSION/kind-linux-amd64"
+  chmod 755 /usr/local/bin/kind
+fi
+kind version
+# kind runs systemd and many inotify watchers per node: the Ubuntu defaults are too low for two nodes.
+cat > /etc/sysctl.d/99-labpane-kind.conf <<'SYS'
+fs.inotify.max_user_watches = 524288
+fs.inotify.max_user_instances = 512
+SYS
+sysctl -q --system
+if [ ! -x "$CACHE/helm" ]; then
+  HV=$(curl -fsSL https://api.github.com/repos/helm/helm/releases | grep -o '"tag_name": "v3\.[0-9]*\.[0-9]*"' | head -1 | grep -o 'v3[^"]*')
+  curl -fsSL "https://get.helm.sh/helm-$HV-linux-amd64.tar.gz" | tar -xz -C /tmp linux-amd64/helm
+  install -m 755 /tmp/linux-amd64/helm "$CACHE/helm"
+fi
+for b in kubeadm kubelet kubectl; do
+  [ -x "$CACHE/upgrade/$K8S_PATCH/$b" ] || { curl -fsSLo "$CACHE/upgrade/$K8S_PATCH/$b" "https://dl.k8s.io/release/$K8S_PATCH/bin/linux/amd64/$b"; chmod 755 "$CACHE/upgrade/$K8S_PATCH/$b"; }
+done
+curl -fsSLo "$CACHE/metrics-server.yaml" https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
+curl -fsSLo "$CACHE/gateway-api.yaml" https://github.com/kubernetes-sigs/gateway-api/releases/latest/download/standard-install.yaml
+rm -f "$CACHE"/traefik-*.tgz
+"$CACHE/helm" pull traefik --repo https://traefik.github.io/charts -d "$CACHE"
+TRAEFIK_APP=$("$CACHE/helm" show chart "$(ls "$CACHE"/traefik-*.tgz)" | awk '/^appVersion:/ {print $2}')
+{ grep -o 'image: *[^ ]*' "$CACHE/metrics-server.yaml" | awk '{print $2}'; echo "traefik:$TRAEFIK_APP"; } > "$CACHE/addon-images.txt"
+docker pull -q kindest/node:v1.37.0
+grep -hv '^\s*#' /opt/labpane/labs/cka-cluster/images.txt "$CACHE/addon-images.txt" | grep -v '^\s*$' | while read -r img; do docker pull -q "$img"; done
+chmod 755 /opt/labpane/labs/cka-cluster/*.sh
+
 echo "== Pre-pulling lab images"
 grep -ho 'image: *[^ ]*' /opt/labpane/labs/*/lab.clab.yml | awk '{print $2}' | sort -u | while read -r img; do
   docker pull -q "$img"

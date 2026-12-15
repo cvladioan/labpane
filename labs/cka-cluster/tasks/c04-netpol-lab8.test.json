@@ -1,0 +1,38 @@
+{
+ "id": "c04-netpol-lab8",
+ "source": "items/c04-netpol.yaml lab8",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-range exec client -- wget -qO- -T 2 http://multi:8081/hostname",
+   "expect": "^multi$",
+   "label": "port 8081 is reachable"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-range exec client -- wget -qO- -T 2 http://multi:8082/hostname",
+   "expect": "^multi$",
+   "label": "port 8082 is reachable"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-range exec client -- wget -qO- -T 2 http://multi:8090/hostname",
+   "expect": "^multi$",
+   "absent": true,
+   "label": "port 8090 is blocked"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-range get netpol -o jsonpath={.items[*].spec.ingress[*].ports[*].endPort}",
+   "expect": "8082",
+   "label": "a port range with endPort is used"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: allow-range\n  namespace: np-range\nspec:\n  podSelector:\n    matchLabels:\n      app: multi\n  policyTypes: [Ingress]\n  ingress:\n  - from:\n    - podSelector:\n        matchLabels:\n          role: client\n    ports:\n    - protocol: TCP\n      port: 8081\n      endPort: 8082\nEOF\n",
+   "wait_for 30 kubectl -n np-range exec client -- wget -qO- -T 2 http://multi:8082/hostname",
+   "wait_for 30 bash -c '! kubectl -n np-range exec client -- wget -qO- -T 2 http://multi:8090/hostname'"
+  ]
+ }
+}

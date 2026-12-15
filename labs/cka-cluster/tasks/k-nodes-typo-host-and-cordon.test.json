@@ -1,0 +1,48 @@
+{
+ "id": "k-nodes-typo-host-and-cordon",
+ "source": "incidents/c06-nodes.yaml k-nodes-typo-host-and-cordon",
+ "checks": [
+  {
+   "node": "worker",
+   "command": "grep -c \"server: https://[^:]*x:\" /etc/kubernetes/kubelet.conf",
+   "expect": "^0$",
+   "label": "kubelet.conf names a valid API host again"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl get node cka-worker -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].status}'",
+   "expect": "^True$",
+   "label": "cka-worker is Ready"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl get node cka-worker -o jsonpath={.spec.unschedulable}",
+   "expect": "true",
+   "absent": true,
+   "label": "cka-worker is schedulable"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n ops get deploy batcher -o jsonpath={.status.readyReplicas}",
+   "expect": "^2$",
+   "label": "both batcher replicas are ready"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n ops get deploy batcher -o jsonpath={.metadata.annotations.ticket}",
+   "expect": "^t-7340$",
+   "label": "the original Deployment was kept"
+  }
+ ],
+ "solution": {
+  "worker": [
+   "sed -i 's#\\(server: https://[^:]*\\)x:#\\1:#' /etc/kubernetes/kubelet.conf",
+   "systemctl restart kubelet"
+  ],
+  "controlplane": [
+   "kubectl wait --for=condition=Ready node/cka-worker --timeout=120s",
+   "kubectl uncordon cka-worker",
+   "kubectl -n ops rollout status deploy/batcher --timeout=120s"
+  ]
+ }
+}

@@ -1,0 +1,33 @@
+{
+ "id": "c04-netpol-lab9",
+ "source": "items/c04-netpol.yaml lab9",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-obs exec probe -- wget -qO- -T 2 http://web.np-prod",
+   "expect": "Welcome to nginx",
+   "label": "the np-obs Pod reaches web"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-prod exec admin -- wget -qO- -T 2 http://web",
+   "expect": "Welcome to nginx",
+   "label": "the admin Pod reaches web"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-prod exec guest -- wget -qO- -T 2 http://web",
+   "expect": "Welcome to nginx",
+   "absent": true,
+   "label": "the guest Pod is blocked"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: web-in\n  namespace: np-prod\nspec:\n  podSelector:\n    matchLabels:\n      app: web\n  policyTypes: [Ingress]\n  ingress:\n  - from:\n    - namespaceSelector:\n        matchLabels:\n          kubernetes.io/metadata.name: np-obs\n    - podSelector:\n        matchLabels:\n          role: admin\n    ports:\n    - protocol: TCP\n      port: 80\nEOF\n",
+   "wait_for 30 kubectl -n np-obs exec probe -- wget -qO- -T 2 http://web.np-prod",
+   "wait_for 30 kubectl -n np-prod exec admin -- wget -qO- -T 2 http://web",
+   "wait_for 30 bash -c '! kubectl -n np-prod exec guest -- wget -qO- -T 2 http://web'"
+  ]
+ }
+}

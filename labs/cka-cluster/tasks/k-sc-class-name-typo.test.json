@@ -1,0 +1,40 @@
+{
+ "id": "k-sc-class-name-typo",
+ "source": "incidents/c05-storageclass.yaml k-sc-class-name-typo",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n sc-inv get deploy inventory -o jsonpath={.status.readyReplicas}",
+   "expect": "^1$",
+   "label": "the Deployment has a ready Pod"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n sc-inv get pvc inventory-data -o jsonpath={.spec.storageClassName}",
+   "expect": "^standard$",
+   "label": "the claim uses standard"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n sc-inv get pvc inventory-data -o jsonpath={.status.phase}",
+   "expect": "^Bound$",
+   "label": "the claim is Bound"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n sc-inv get deploy inventory -o jsonpath={.metadata.annotations.labpane/ticket}",
+   "expect": "^t-8841$",
+   "label": "the original Deployment is still there"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "kubectl -n sc-inv scale deploy/inventory --replicas=0",
+   "kubectl -n sc-inv wait --for=delete pod -l app=inventory --timeout=90s || true",
+   "kubectl -n sc-inv delete pvc inventory-data",
+   "kubectl apply -n sc-inv -f - <<'EOF2'\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: inventory-data\nspec:\n  storageClassName: standard\n  accessModes: [ReadWriteOnce]\n  resources:\n    requests:\n      storage: 1Gi\nEOF2\n",
+   "kubectl -n sc-inv scale deploy/inventory --replicas=1",
+   "kubectl -n sc-inv rollout status deploy/inventory --timeout=180s"
+  ]
+ }
+}

@@ -1,0 +1,32 @@
+{
+ "id": "k-dns-stub-stale-ip",
+ "source": "incidents/c04-coredns.yaml k-dns-stub-stale-ip",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n dns-inc-stub exec probe -- nslookup db.corp.example",
+   "expect": "Address:\\s+10\\.20\\.30\\.40$",
+   "label": "db.corp.example resolves"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n kube-system get cm coredns -o jsonpath={.data.Corefile}",
+   "expect": "^\\s*corp\\.example(:53)?\\s*\\{",
+   "label": "the corp.example stub zone is still configured"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n kube-system get cm coredns -o jsonpath={.data.Corefile}",
+   "expect": "10\\.96\\.99\\.99",
+   "label": "the old forwarder address is gone",
+   "absent": true
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "IP=$(kubectl -n dns-inc-stub get svc corp-dns -o jsonpath='{.spec.clusterIP}')\nkubectl apply -f - <<EOF\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: coredns\n  namespace: kube-system\ndata:\n  Corefile: |\n    .:53 {\n        errors\n        health {\n           lameduck 5s\n        }\n        ready\n        kubernetes cluster.local in-addr.arpa ip6.arpa {\n           pods insecure\n           fallthrough in-addr.arpa ip6.arpa\n           ttl 30\n        }\n        prometheus :9153\n        forward . /etc/resolv.conf {\n           max_concurrent 1000\n        }\n        cache 30\n        loop\n        reload\n        loadbalance\n    }\n    corp.example:53 {\n        errors\n        cache 30\n        forward . $IP\n    }\nEOF",
+   "kubectl -n kube-system rollout restart deploy coredns\nkubectl -n kube-system rollout status deploy coredns --timeout=120s",
+   "wait_for 90 kubectl -n dns-inc-stub exec probe -- nslookup db.corp.example"
+  ]
+ }
+}

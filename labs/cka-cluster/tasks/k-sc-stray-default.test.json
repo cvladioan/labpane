@@ -1,0 +1,40 @@
+{
+ "id": "k-sc-stray-default",
+ "source": "incidents/c05-storageclass.yaml k-sc-stray-default",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl get sc -o jsonpath='{.items[?(@.metadata.annotations.storageclass\\.kubernetes\\.io/is-default-class==\"true\")].metadata.name}'",
+   "expect": "^standard$",
+   "label": "standard is the only default class"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl get sc sc-archive -o name",
+   "expect": "sc-archive",
+   "label": "sc-archive still exists"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n sc-docs get pvc notes -o jsonpath={.spec.storageClassName}",
+   "expect": "^standard$",
+   "label": "the claim notes uses standard"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n sc-docs get pod reader -o jsonpath={.status.phase}",
+   "expect": "^Running$",
+   "label": "reader is Running"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "kubectl annotate sc sc-archive storageclass.kubernetes.io/is-default-class-",
+   "kubectl -n sc-docs delete pod reader --wait=true",
+   "kubectl -n sc-docs delete pvc notes",
+   "sleep 4",
+   "kubectl apply -n sc-docs -f - <<'EOF2'\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: notes\nspec:\n  accessModes: [ReadWriteOnce]\n  resources:\n    requests:\n      storage: 1Gi\n---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: reader\nspec:\n  containers:\n  - name: reader\n    image: busybox:1.37\n    command: [\"sleep\", \"3600\"]\n    volumeMounts:\n    - name: notes\n      mountPath: /notes\n  volumes:\n  - name: notes\n    persistentVolumeClaim:\n      claimName: notes\nEOF2\n",
+   "kubectl -n sc-docs wait --for=condition=Ready pod/reader --timeout=180s"
+  ]
+ }
+}

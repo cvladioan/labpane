@@ -17,6 +17,7 @@ export interface LabMeta {
   nodes: Record<string, { kind: 'router' | 'switch' | 'host'; label?: string; shell: string[] }>;
   topology?: Topology;
   sim?: boolean; // runs in Labpane's own IOS simulator (no helper needed)
+  engine?: 'kind'; // a real Kubernetes cluster (kind) instead of containerlab
 }
 export interface LabInfo {
   id: string;
@@ -76,11 +77,15 @@ export async function getLab(id: string): Promise<LabInfo | undefined> {
   return (await listLabs()).find((l) => l.id === id);
 }
 
-export const deployLab = async (lab: string) =>
-  isSimLab(lab) ? simDeploy(lab) : helperCall<{ ok: boolean; output?: string; error?: string; nodes?: Record<string, string> }>({ op: 'deploy', lab }, 15 * 60_000);
+export const deployLab = async (lab: string, rebuild = false) =>
+  isSimLab(lab) ? simDeploy(lab) : helperCall<{ ok: boolean; output?: string; error?: string; nodes?: Record<string, string> }>({ op: 'deploy', lab, rebuild }, 40 * 60_000);
 
 export const destroyLab = async (lab: string) =>
   isSimLab(lab) ? simDestroy(lab) : helperCall<{ ok: boolean; output?: string; error?: string }>({ op: 'destroy', lab }, 5 * 60_000);
+
+/** Cluster labs: heal the cluster and run a task's setup scripts (from the lab template). */
+export const setupTask = async (lab: string, task: string) =>
+  helperCall<{ ok: boolean; output?: string; error?: string }>({ op: 'task', lab, task }, 20 * 60_000);
 
 export const execLab = async (lab: string, node: string, command: string) =>
   isSimLab(lab) ? simExec(lab, node, command) : helperCall<{ ok: boolean; output?: string; error?: string }>({ op: 'exec', lab, node, argv: [command] }, 60_000);

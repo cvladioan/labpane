@@ -1,0 +1,31 @@
+{
+ "id": "c06-network-lab5",
+ "source": "items/c06-network.yaml lab5",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n nw-dns exec client -- wget -qO- -T 3 http://backend",
+   "expect": "Welcome to nginx",
+   "label": "client reaches backend by name"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n nw-dns exec client -- wget -qO- -T 3 http://other",
+   "expect": "Welcome to nginx",
+   "absent": true,
+   "label": "client still cannot reach other"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n nw-dns get netpol client-egress -o jsonpath={.spec.policyTypes[0]}",
+   "expect": "^Egress$",
+   "label": "the original policy still exists"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k apply -f - <<'EOF2'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: client-dns\n  namespace: nw-dns\nspec:\n  podSelector:\n    matchLabels:\n      role: client\n  policyTypes: [Egress]\n  egress:\n  - to:\n    - namespaceSelector:\n        matchLabels:\n          kubernetes.io/metadata.name: kube-system\n      podSelector:\n        matchLabels:\n          k8s-app: kube-dns\n    ports:\n    - protocol: UDP\n      port: 53\n    - protocol: TCP\n      port: 53\nEOF2\n",
+   "wait_for 60 kubectl -n nw-dns exec client -- wget -qO- -T 3 http://backend"
+  ]
+ }
+}

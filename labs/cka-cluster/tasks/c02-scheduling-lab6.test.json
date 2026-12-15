@@ -1,0 +1,31 @@
+{
+ "id": "c02-scheduling-lab6",
+ "source": "items/c02-scheduling.yaml lab6",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n sched-anti get deploy shard -o jsonpath={.status.readyReplicas}",
+   "expect": "^3$",
+   "label": "all three replicas are Ready"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n sched-anti get deploy shard -o jsonpath={.spec.template.spec.affinity.podAntiAffinity}",
+   "expect": "preferredDuringSchedulingIgnoredDuringExecution",
+   "label": "a preferred anti-affinity is present"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n sched-anti get deploy shard -o jsonpath={.spec.template.spec.affinity.podAntiAffinity}",
+   "expect": "requiredDuringSchedulingIgnoredDuringExecution",
+   "absent": true,
+   "label": "no required anti-affinity is left"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n sched-anti apply -f - <<'YAML'\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: shard\nspec:\n  replicas: 3\n  selector:\n    matchLabels:\n      app: shard\n  template:\n    metadata:\n      labels:\n        app: shard\n    spec:\n      tolerations:\n      - key: node-role.kubernetes.io/control-plane\n        operator: Exists\n        effect: NoSchedule\n      affinity:\n        podAntiAffinity:\n          preferredDuringSchedulingIgnoredDuringExecution:\n          - weight: 100\n            podAffinityTerm:\n              labelSelector:\n                matchLabels:\n                  app: shard\n              topologyKey: kubernetes.io/hostname\n      containers:\n      - name: nginx\n        image: nginx:1.27-alpine\nYAML\n",
+   "k -n sched-anti rollout status deploy/shard --timeout=120s"
+  ]
+ }
+}

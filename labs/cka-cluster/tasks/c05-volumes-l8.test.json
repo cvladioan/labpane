@@ -1,0 +1,31 @@
+{
+ "id": "c05-volumes-l8",
+ "source": "items/c05-volumes.yaml l8",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl get pv volrel-pv -o jsonpath={.status.phase}/{.spec.claimRef.name}",
+   "expect": "^Bound/restore$",
+   "label": "volrel-pv is Bound to restore"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl get pv volrel-pv -o jsonpath={.metadata.annotations.labpane/ticket}",
+   "expect": "^t-8841$",
+   "label": "the original PV object is still there"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n volrel exec inspector -- cat /archive/data.txt",
+   "expect": "^archive-2025$",
+   "label": "the archive data is readable in the Pod"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k patch pv volrel-pv --type=json -p='[{\"op\":\"remove\",\"path\":\"/spec/claimRef\"}]'",
+   "k apply -f - <<'EOF'\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: restore\n  namespace: volrel\nspec:\n  accessModes: [\"ReadWriteOnce\"]\n  storageClassName: volrel\n  resources:\n    requests:\n      storage: 1Gi\n---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: inspector\n  namespace: volrel\nspec:\n  containers:\n  - name: main\n    image: busybox:1.37\n    command: [\"sleep\", \"3600\"]\n    volumeMounts:\n    - name: data\n      mountPath: /archive\n  volumes:\n  - name: data\n    persistentVolumeClaim:\n      claimName: restore\nEOF\n",
+   "wait_for 90 k -n volrel exec inspector -- cat /archive/data.txt"
+  ]
+ }
+}

@@ -128,7 +128,7 @@ const coreModules = (track: string) => (loadCourse(track)?.chapters ?? []).flatM
 
 /** This week's slice of the course: unmastered modules in order, enough per week to finish before the exam. */
 export function weekPlan(track: string, now = Date.now()) {
-  const profile = studyProfile();
+  const profile = studyProfile(track);
   const s = goalSettings();
   const mods = coreModules(track).map((m) => ({ m, st: moduleStats(m) }));
   const left = mods.filter((x) => !x.st.mastered);

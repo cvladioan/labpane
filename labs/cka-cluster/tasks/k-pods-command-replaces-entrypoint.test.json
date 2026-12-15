@@ -1,0 +1,31 @@
+{
+ "id": "k-pods-command-replaces-entrypoint",
+ "source": "incidents/c01-pods.yaml k-pods-command-replaces-entrypoint",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n pods-metrics get pod exporter -o jsonpath={.status.containerStatuses[0].ready}",
+   "expect": "^true$",
+   "label": "the server container is ready"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n pods-metrics get pod exporter -o jsonpath={.status.containerStatuses[0].restartCount}",
+   "expect": "^0$",
+   "label": "the container is not restarting"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n pods-metrics get pod exporter -o jsonpath={.spec.containers[0].image}",
+   "expect": "^registry\\.k8s\\.io/e2e-test-images/agnhost:2\\.53$",
+   "label": "the image is unchanged"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n pods-metrics delete pod exporter --force --grace-period=0",
+   "k apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: exporter\n  namespace: pods-metrics\nspec:\n  containers:\n  - name: server\n    image: registry.k8s.io/e2e-test-images/agnhost:2.53\n    args: [\"netexec\", \"--http-port=8080\"]\nEOF\n",
+   "k -n pods-metrics wait --for=condition=Ready pod/exporter --timeout=90s"
+  ]
+ }
+}

@@ -1,0 +1,32 @@
+{
+ "id": "k-ext-storage-driver-removed",
+ "source": "incidents/c03-extensions.yaml k-ext-storage-driver-removed",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n c03-inc6 get pod ledger -o jsonpath={.status.phase}",
+   "expect": "^Running$",
+   "label": "the Pod ledger is Running"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n c03-inc6 get pvc ledger-data -o jsonpath={.status.phase}-{.spec.resources.requests.storage}",
+   "expect": "^Bound-1Gi$",
+   "label": "the PVC ledger-data is Bound with 1Gi"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n c03-inc6 get pod ledger -o jsonpath={.spec.volumes[0].persistentVolumeClaim.claimName}",
+   "expect": "^ledger-data$",
+   "label": "the Pod mounts ledger-data"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n c03-inc6 delete pod ledger --wait=true",
+   "k -n c03-inc6 delete pvc ledger-data --wait=true",
+   "k apply -f - <<'YAML'\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: ledger-data\n  namespace: c03-inc6\nspec:\n  storageClassName: standard\n  accessModes: [ReadWriteOnce]\n  resources:\n    requests:\n      storage: 1Gi\n---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: ledger\n  namespace: c03-inc6\nspec:\n  containers:\n  - name: app\n    image: busybox:1.37\n    command: [sh, -c, \"echo ok > /data/f; sleep 3600\"]\n    volumeMounts:\n    - name: d\n      mountPath: /data\n  volumes:\n  - name: d\n    persistentVolumeClaim:\n      claimName: ledger-data\nYAML\n",
+   "k -n c03-inc6 wait --for=condition=Ready pod/ledger --timeout=120s"
+  ]
+ }
+}

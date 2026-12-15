@@ -1,0 +1,30 @@
+{
+ "id": "c05-volumes-l5",
+ "source": "items/c05-volumes.yaml l5",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n volstatic get pvc ledger -o jsonpath={.status.phase}/{.spec.volumeName}",
+   "expect": "^Bound/volstatic-pv$",
+   "label": "PVC ledger is Bound to volstatic-pv"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl get pv volstatic-pv -o jsonpath={.spec.persistentVolumeReclaimPolicy}/{.spec.hostPath.path}",
+   "expect": "^Retain//var/labpane/volstatic$",
+   "label": "the PV is Retain and uses the right path"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n volstatic exec ledger-app -- cat /data/seed.txt",
+   "expect": "^ledger-v1$",
+   "label": "the Pod reads the seeded file"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k apply -f - <<'EOF'\napiVersion: v1\nkind: PersistentVolume\nmetadata:\n  name: volstatic-pv\nspec:\n  capacity:\n    storage: 1Gi\n  accessModes: [\"ReadWriteOnce\"]\n  persistentVolumeReclaimPolicy: Retain\n  storageClassName: volstatic\n  hostPath:\n    path: /var/labpane/volstatic\n---\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: ledger\n  namespace: volstatic\nspec:\n  accessModes: [\"ReadWriteOnce\"]\n  storageClassName: volstatic\n  resources:\n    requests:\n      storage: 500Mi\n---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: ledger-app\n  namespace: volstatic\nspec:\n  containers:\n  - name: main\n    image: busybox:1.37\n    command: [\"sleep\", \"3600\"]\n    volumeMounts:\n    - name: data\n      mountPath: /data\n  volumes:\n  - name: data\n    persistentVolumeClaim:\n      claimName: ledger\nEOF\n",
+   "wait_for 90 k -n volstatic exec ledger-app -- cat /data/seed.txt"
+  ]
+ }
+}

@@ -1,0 +1,31 @@
+{
+ "id": "k-pods-orphaned-replica",
+ "source": "incidents/c01-pods.yaml k-pods-orphaned-replica",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n pods-orders get pods -o custom-columns=APP:.metadata.labels.app --no-headers",
+   "expect": "<none>",
+   "absent": true,
+   "label": "no Pod without the app label remains"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n pods-orders get pods -l app=orders -o jsonpath='{.items[*].status.phase}'",
+   "expect": "^Running Running$",
+   "label": "exactly two orders Pods are running"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n pods-orders get deploy orders -o jsonpath={.metadata.annotations.ticket}",
+   "expect": "^t-8842$",
+   "label": "the original Deployment is untouched"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "orphan=$(kubectl -n pods-orders get pods -o custom-columns=N:.metadata.name,A:.metadata.labels.app --no-headers | awk '$2==\"<none>\"{print $1}')\nkubectl -n pods-orders delete pod $orphan\n",
+   "k -n pods-orders rollout status deploy/orders --timeout=90s"
+  ]
+ }
+}

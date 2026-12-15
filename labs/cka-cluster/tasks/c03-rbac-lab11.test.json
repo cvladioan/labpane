@@ -1,0 +1,38 @@
+{
+ "id": "c03-rbac-lab11",
+ "source": "items/c03-rbac.yaml lab11",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl get csr rbac-l11-wen -o jsonpath={.spec.expirationSeconds}/{.status.conditions[*].type}",
+   "expect": "^7200/Approved$",
+   "label": "CSR asks for 7200 seconds and is approved"
+  },
+  {
+   "node": "controlplane",
+   "command": "openssl x509 -in /opt/answers/rbac-l11/wen.crt -noout -subject",
+   "expect": "CN ?= ?rbac-l11-wen",
+   "label": "wen.crt is the issued certificate"
+  },
+  {
+   "node": "controlplane",
+   "command": "openssl x509 -in /opt/answers/rbac-l11/wen.crt -noout -checkend 5400",
+   "expect": "will not expire",
+   "label": "the certificate is valid for more than 90 minutes"
+  },
+  {
+   "node": "controlplane",
+   "command": "openssl x509 -in /opt/answers/rbac-l11/wen.crt -noout -checkend 9000",
+   "expect": "will expire",
+   "label": "the certificate is not valid for more than 2.5 hours"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "cat <<EOF | kubectl apply -f -\napiVersion: certificates.k8s.io/v1\nkind: CertificateSigningRequest\nmetadata:\n  name: rbac-l11-wen\nspec:\n  request: $(base64 -w0 /opt/answers/rbac-l11/wen.csr)\n  signerName: kubernetes.io/kube-apiserver-client\n  usages: [\"client auth\"]\n  expirationSeconds: 7200\nEOF\n",
+   "kubectl certificate approve rbac-l11-wen",
+   "until [ -n \"$(kubectl get csr rbac-l11-wen -o jsonpath='{.status.certificate}')\" ]; do sleep 2; done",
+   "kubectl get csr rbac-l11-wen -o jsonpath='{.status.certificate}' | base64 -d > /opt/answers/rbac-l11/wen.crt"
+  ]
+ }
+}

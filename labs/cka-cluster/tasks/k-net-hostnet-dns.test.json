@@ -1,0 +1,31 @@
+{
+ "id": "k-net-hostnet-dns",
+ "source": "incidents/c04-pod-network.yaml k-net-hostnet-dns",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n net-dns exec deploy/collector -- nslookup store.net-dns.svc.cluster.local",
+   "expect": "^Name:\\s+store\\.net-dns\\.svc\\.cluster\\.local",
+   "label": "the collector resolves the Service name"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n net-dns get deploy collector -o jsonpath={.spec.template.spec.hostNetwork}",
+   "expect": "^true$",
+   "label": "the collector still uses the node network"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n net-dns get deploy collector -o jsonpath={.metadata.annotations.ticket}",
+   "expect": "^t-7522$",
+   "label": "the original Deployment was kept"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n net-dns patch deploy collector -p '{\"spec\":{\"template\":{\"spec\":{\"dnsPolicy\":\"ClusterFirstWithHostNet\"}}}}'",
+   "k -n net-dns rollout status deploy/collector --timeout=120s",
+   "wait_for 60 kubectl -n net-dns exec deploy/collector -- nslookup store.net-dns.svc.cluster.local"
+  ]
+ }
+}

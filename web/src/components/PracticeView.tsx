@@ -117,10 +117,12 @@ export function PracticeView(props: { sessionId: string; pane: PaneState; busy: 
   const answer = (a: string | number) => item && run(() => api.practiceAnswer(sessionId, item.id, a, item.askSure ? !unsure : undefined));
   const selfGrade = (correct: boolean) => item && run(() => api.practiceSelfGrade(sessionId, item.id, correct));
   const checkLab = () => item && run(() => api.practiceCheckLab(sessionId, item.id));
+  const setupTask = () => item && run(async () => (await api.practiceSetupTask(sessionId, item.id), onTab('lab')));
   const openLab = () =>
     item?.lab &&
     run(async () => {
       await api.labDeploy(sessionId, item.lab!);
+      if (item.task) await api.practiceSetupTask(sessionId, item.id);
       onTab('lab');
     });
 
@@ -141,6 +143,7 @@ export function PracticeView(props: { sessionId: string; pane: PaneState; busy: 
   if (!p) return <div className="empty">Open a module from the course menu to practice.</div>;
 
   const labOpen = item?.type === 'lab' && pane.lab?.id === item.lab && !!pane.lab?.deployedAt;
+  const taskReady = !item?.task || p.taskReady === item.id;
   const answered = !!result && result.correct !== null;
 
   return (
@@ -331,7 +334,11 @@ export function PracticeView(props: { sessionId: string; pane: PaneState; busy: 
               <div className="pc-buttons">
                 {!labOpen ? (
                   <button className="btn" onClick={openLab} disabled={pending}>
-                    {pending ? 'Starting lab…' : 'Open the lab'}
+                    {pending ? (item.task ? 'Starting the cluster (first time: a few minutes)…' : 'Starting lab…') : 'Open the lab'}
+                  </button>
+                ) : !taskReady ? (
+                  <button className="btn" onClick={setupTask} disabled={pending} title="Resets the cluster's earlier task changes and prepares this task">
+                    {pending ? 'Setting up the task…' : 'Set up this task'}
                   </button>
                 ) : (
                   <>
@@ -501,6 +508,10 @@ export function LabTaskStrip({ sessionId, pane, onTab, onNextTask }: { sessionId
               Next item →
             </button>
           )
+        ) : item.task && pane.practice?.taskReady !== item.id ? (
+          <button className="btn small" disabled={pending} onClick={() => go(() => api.practiceSetupTask(sessionId, item.id))}>
+            {pending ? 'Setting up…' : 'Set up this task'}
+          </button>
         ) : (
           <button className="btn small" disabled={pending} onClick={() => go(() => api.practiceCheckLab(sessionId, item.id))}>
             {pending ? 'Checking…' : 'Check my work'}

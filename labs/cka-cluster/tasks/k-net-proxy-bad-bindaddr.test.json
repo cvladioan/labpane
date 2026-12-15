@@ -1,0 +1,32 @@
+{
+ "id": "k-net-proxy-bad-bindaddr",
+ "source": "incidents/c04-pod-network.yaml k-net-proxy-bad-bindaddr",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n kube-system get ds kube-proxy -o jsonpath={.status.numberReady}",
+   "expect": "^2$",
+   "label": "both kube-proxy Pods are Ready"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n kube-system get cm kube-proxy -o 'jsonpath={.data.config\\.conf}'",
+   "expect": "999\\.0\\.0\\.1",
+   "absent": true,
+   "label": "the invalid address is gone from the ConfigMap"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n kube-system get ds kube-proxy -o jsonpath={.metadata.annotations.labpane-ticket}",
+   "expect": "^t-7201$",
+   "label": "the original DaemonSet was kept"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n kube-system get cm kube-proxy -o yaml | sed -E 's/^( *)bindAddress: .*/\\1bindAddress: 0.0.0.0/' | k replace -f -\n",
+   "k -n kube-system delete pod -l k8s-app=kube-proxy",
+   "k -n kube-system rollout status ds/kube-proxy --timeout=120s"
+  ]
+ }
+}

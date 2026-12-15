@@ -1,0 +1,45 @@
+{
+ "id": "k-upgrade-single-replica-drain",
+ "source": "incidents/c03-upgrade.yaml k-upgrade-single-replica-drain",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl get node cka-worker -o jsonpath={.spec.unschedulable}",
+   "expect": "^true$",
+   "label": "cka-worker is cordoned"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n upg-mailer get pods -o jsonpath={.items[*].spec.nodeName}",
+   "expect": "cka-worker",
+   "absent": true,
+   "label": "no mailer Pod runs on cka-worker"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n upg-mailer get deploy mailer -o jsonpath={.status.readyReplicas}",
+   "expect": "^[12]$",
+   "label": "mailer is still serving"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n upg-mailer get pdb mailer-pdb -o jsonpath={.spec.minAvailable}",
+   "expect": "^1$",
+   "label": "the budget is unchanged"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n upg-mailer get deploy mailer -o jsonpath={.metadata.annotations.upg/ticket}",
+   "expect": "^m-77$",
+   "label": "the original Deployment was kept"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "kubectl cordon cka-worker",
+   "kubectl -n upg-mailer scale deploy mailer --replicas=2",
+   "kubectl -n upg-mailer rollout status deploy/mailer --timeout=120s",
+   "kubectl drain cka-worker --ignore-daemonsets --delete-emptydir-data --timeout=150s"
+  ]
+ }
+}

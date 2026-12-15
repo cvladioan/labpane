@@ -1,0 +1,31 @@
+{
+ "id": "c05-volumes-l6",
+ "source": "items/c05-volumes.yaml l6",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n volfixclass get pvc reports -o jsonpath={.status.phase}/{.spec.volumeName}",
+   "expect": "^Bound/volfixclass-pv$",
+   "label": "reports is Bound to volfixclass-pv"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl get pv volfixclass-pv -o jsonpath={.spec.storageClassName}",
+   "expect": "^volfixclass-gold$",
+   "label": "the PV class was left alone"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n volfixclass exec reports-app -- cat /reports/seed.txt",
+   "expect": "^quarterly$",
+   "label": "the Pod reads the volume"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n volfixclass delete pvc reports",
+   "k apply -f - <<'EOF'\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: reports\n  namespace: volfixclass\nspec:\n  accessModes: [\"ReadWriteOnce\"]\n  storageClassName: volfixclass-gold\n  resources:\n    requests:\n      storage: 1Gi\n---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: reports-app\n  namespace: volfixclass\nspec:\n  containers:\n  - name: main\n    image: busybox:1.37\n    command: [\"sleep\", \"3600\"]\n    volumeMounts:\n    - name: data\n      mountPath: /reports\n  volumes:\n  - name: data\n    persistentVolumeClaim:\n      claimName: reports\nEOF\n",
+   "wait_for 90 k -n volfixclass exec reports-app -- cat /reports/seed.txt"
+  ]
+ }
+}

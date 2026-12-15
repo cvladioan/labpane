@@ -1,0 +1,32 @@
+{
+ "id": "k-net-corefile-zone-typo",
+ "source": "incidents/c06-network.yaml k-net-corefile-zone-typo",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n net-inc3 exec client -- wget -qO- -T 3 http://reports",
+   "expect": "Welcome to nginx",
+   "label": "the Service name resolves again"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n kube-system get configmap coredns -o jsonpath={.data.Corefile}",
+   "expect": "kubernetes cluster\\.local in-addr\\.arpa",
+   "label": "the Corefile serves cluster.local"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n kube-system get deploy coredns -o jsonpath={.status.readyReplicas}",
+   "expect": "^[1-9]",
+   "label": "CoreDNS is Ready"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n kube-system get cm coredns -o jsonpath='{.data.Corefile}' > /tmp/net-inc3-fixed\nsed -i 's/cluster\\.locl/cluster.local/' /tmp/net-inc3-fixed\nk -n kube-system create configmap coredns --from-file=Corefile=/tmp/net-inc3-fixed --dry-run=client -o yaml | k -n kube-system replace -f -\n",
+   "k -n kube-system rollout restart deploy/coredns",
+   "k -n kube-system rollout status deploy/coredns --timeout=90s",
+   "wait_for 60 kubectl -n net-inc3 exec client -- wget -qO- -T 3 http://reports"
+  ]
+ }
+}

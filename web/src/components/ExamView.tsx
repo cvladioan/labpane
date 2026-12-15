@@ -1,3 +1,4 @@
+import { trackInfo } from '../tracks';
 import { MatchInput, MultiInput, OrderInput, parseIdx, pickCount } from './ItemInputs';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, type ExamResult, type ExamState, type ExamSummary } from '../api';
@@ -67,7 +68,7 @@ export function ExamView(props: { onOpenModule: (moduleId: string) => void }) {
   return (
     <div className="exam">
       <div className="exam-start">
-        <span className="reading-kicker">Mock exam · CCNA v2.0</span>
+        <span className="reading-kicker">Mock exam · {trackInfo().exam}</span>
         <h2>Test yourself against the clock</h2>
         <p className="muted">
           Questions from every chapter, weighted like Cisco's blueprint: infrastructure 25%, switching 25%, routing 20%, services and

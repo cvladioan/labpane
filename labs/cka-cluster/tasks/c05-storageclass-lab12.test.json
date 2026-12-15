@@ -1,0 +1,40 @@
+{
+ "id": "c05-storageclass-lab12",
+ "source": "items/c05-storageclass.yaml lab12",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n scl-mig get pvc cache-data -o jsonpath={.spec.storageClassName}",
+   "expect": "^standard$",
+   "label": "the claim uses standard"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n scl-mig get pvc cache-data -o jsonpath={.status.phase}",
+   "expect": "^Bound$",
+   "label": "the claim is Bound"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n scl-mig get deploy cache -o jsonpath={.status.readyReplicas}",
+   "expect": "^1$",
+   "label": "the Deployment has 1 ready replica"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n scl-mig get deploy cache -o jsonpath={.metadata.annotations.labpane/ticket}",
+   "expect": "^mig-9$",
+   "label": "the original Deployment was kept"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "kubectl -n scl-mig scale deploy/cache --replicas=0",
+   "kubectl -n scl-mig wait --for=delete pod -l app=cache --timeout=90s || true",
+   "kubectl -n scl-mig delete pvc cache-data",
+   "kubectl apply -n scl-mig -f - <<'EOF2'\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: cache-data\nspec:\n  storageClassName: standard\n  accessModes: [ReadWriteOnce]\n  resources:\n    requests:\n      storage: 500Mi\nEOF2\n",
+   "kubectl -n scl-mig scale deploy/cache --replicas=1",
+   "kubectl -n scl-mig rollout status deploy/cache --timeout=180s"
+  ]
+ }
+}

@@ -1,0 +1,41 @@
+{
+ "id": "c03-etcd-e8",
+ "source": "items/c03-etcd.yaml e8",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "etcdutl snapshot status /opt/backup/e8.db --write-out=json",
+   "expect": "\"totalKey\":[1-9][0-9]*",
+   "label": "a valid snapshot exists at /opt/backup/e8.db"
+  },
+  {
+   "node": "controlplane",
+   "command": "grep -c '^ *path: /var/lib/etcd-restore-e8$' /etc/kubernetes/manifests/etcd.yaml",
+   "expect": "^1$",
+   "label": "etcd uses the restored directory"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n e8-ledger get configmap keep -o jsonpath={.data.owner}",
+   "expect": "^finance$",
+   "label": "keep survived the restore"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n e8-ledger get configmap -o name",
+   "expect": "configmap/drift",
+   "absent": true,
+   "label": "drift is gone after the restore"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "etcdctl snapshot save /opt/backup/e8.db --endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/server.crt --key=/etc/kubernetes/pki/etcd/server.key",
+   "k -n e8-ledger create configmap drift --from-literal=x=1",
+   "etcdutl snapshot restore /opt/backup/e8.db --data-dir /var/lib/etcd-restore-e8",
+   "sed -i 's#^\\( *\\)path: /var/lib/etcd$#\\1path: /var/lib/etcd-restore-e8#' /etc/kubernetes/manifests/etcd.yaml\n",
+   "sleep 15",
+   "wait_for 240 kubectl -n e8-ledger get configmap keep"
+  ]
+ }
+}

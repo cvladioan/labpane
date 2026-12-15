@@ -1,0 +1,36 @@
+{
+ "id": "k-mix-local-pv-controlplane",
+ "source": "incidents/c07-mixed.yaml k-mix-local-pv-controlplane",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n mx-inc-vault get deploy vault -o jsonpath={.status.readyReplicas}",
+   "expect": "^1$",
+   "label": "the vault Pod is Ready"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n mx-inc-vault get pods -l app=vault -o jsonpath={.items[0].spec.nodeName}",
+   "expect": "^cka-control-plane$",
+   "label": "the Pod runs where the volume is"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl get node cka-control-plane -o jsonpath={.spec.taints[*].key}",
+   "expect": "node-role\\.kubernetes\\.io/control-plane",
+   "label": "the control plane keeps its taint"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n mx-inc-vault get pvc vault-data -o jsonpath={.spec.volumeName}",
+   "expect": "^mx-inc-pv-vault$",
+   "label": "the original claim and volume are used"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n mx-inc-vault patch deploy vault -p '{\"spec\":{\"template\":{\"spec\":{\"tolerations\":[{\"key\":\"node-role.kubernetes.io/control-plane\",\"operator\":\"Exists\",\"effect\":\"NoSchedule\"}]}}}}'",
+   "k -n mx-inc-vault rollout status deploy/vault --timeout=120s"
+  ]
+ }
+}

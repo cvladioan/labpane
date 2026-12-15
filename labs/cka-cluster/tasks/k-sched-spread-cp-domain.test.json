@@ -1,0 +1,42 @@
+{
+ "id": "k-sched-spread-cp-domain",
+ "source": "incidents/c02-scheduling.yaml k-sched-spread-cp-domain",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n sched-grid get deploy grid -o jsonpath={.status.readyReplicas}",
+   "expect": "^4$",
+   "label": "all four replicas are Ready"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n sched-grid get deploy grid -o jsonpath={.spec.template.spec.topologySpreadConstraints[*].whenUnsatisfiable}",
+   "expect": "^DoNotSchedule$",
+   "label": "the hard spread constraint is still there"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n sched-grid get deploy grid -o jsonpath={.spec.template.spec.topologySpreadConstraints[*].maxSkew}",
+   "expect": "^1$",
+   "label": "maxSkew is still 1"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl get node cka-control-plane -o jsonpath={.spec.taints[*].key}",
+   "expect": "node-role\\.kubernetes\\.io/control-plane",
+   "label": "the control-plane taint is untouched"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n sched-grid get deploy grid -o jsonpath={.metadata.annotations.ticket}",
+   "expect": "^t-7203$",
+   "label": "the original Deployment is still there"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n sched-grid patch deploy grid -p '{\"spec\":{\"template\":{\"spec\":{\"tolerations\":[{\"key\":\"node-role.kubernetes.io/control-plane\",\"operator\":\"Exists\",\"effect\":\"NoSchedule\"}]}}}}'",
+   "k -n sched-grid rollout status deploy/grid --timeout=150s"
+  ]
+ }
+}

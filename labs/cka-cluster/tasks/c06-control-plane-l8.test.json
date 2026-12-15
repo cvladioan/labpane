@@ -1,0 +1,44 @@
+{
+ "id": "c06-control-plane-l8",
+ "source": "items/c06-control-plane.yaml l8",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "grep -c -e --v=4 /etc/kubernetes/manifests/kube-scheduler.yaml",
+   "expect": "^1$",
+   "label": "the manifest contains --v=4 once"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n kube-system get pod kube-scheduler-cka-control-plane -o jsonpath={.spec.containers[0].command}",
+   "expect": "--v=4",
+   "label": "the running Pod uses the flag"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n kube-system get pod kube-scheduler-cka-control-plane -o jsonpath={.status.containerStatuses[0].ready}",
+   "expect": "^true$",
+   "label": "the scheduler Pod is Ready"
+  },
+  {
+   "node": "controlplane",
+   "command": "ls /etc/kubernetes/manifests",
+   "expect": "\\.(bak|orig|old)",
+   "absent": true,
+   "label": "no backup left in the manifests directory"
+  },
+  {
+   "node": "controlplane",
+   "command": "ls /root",
+   "expect": "kube-scheduler",
+   "label": "a backup copy exists in /root"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "cp /etc/kubernetes/manifests/kube-scheduler.yaml /root/kube-scheduler.yaml.orig",
+   "sed -i 's#^\\( *\\)- kube-scheduler$#&\\n\\1- --v=4#' /etc/kubernetes/manifests/kube-scheduler.yaml",
+   "for i in $(seq 1 60); do\n  C=$(kubectl -n kube-system get pod kube-scheduler-cka-control-plane -o jsonpath='{.spec.containers[0].command}' 2>/dev/null || true)\n  R=$(kubectl -n kube-system get pod kube-scheduler-cka-control-plane -o jsonpath='{.status.containerStatuses[0].ready}' 2>/dev/null || true)\n  case \"$C\" in *--v=4*) [ \"$R\" = true ] && break;; esac\n  sleep 3\ndone\n"
+  ]
+ }
+}
