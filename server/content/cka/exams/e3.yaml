@@ -1,0 +1,1192 @@
+exam: e3
+title: Hands-on mock exam 3
+minutes: 120
+tasks:
+  - id: t1
+    domain: troubleshooting
+    weight: 5
+    title: Report Pods never get scheduled
+    task: |
+      In namespace `e3-t1-batch` the Deployment `report` should run 2 replicas, but both Pods stay `Pending`.
+
+      1. Find out which resource the scheduler says is insufficient and write its name (one word, lower case) into `/opt/answers/e3-t1-resource.txt` on controlplane.
+      2. Fix the Deployment so that both replicas are `Running` and `Ready`. Keep the image and the replica count.
+    setup:
+      controlplane: |
+        fresh_ns e3-t1-batch
+        rm -f /opt/answers/e3-t1-resource.txt
+        k -n e3-t1-batch apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: report
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: report
+          template:
+            metadata:
+              labels:
+                app: report
+            spec:
+              containers:
+              - name: report
+                image: nginx:1.27-alpine
+                resources:
+                  requests:
+                    cpu: "1000"
+                    memory: 32Mi
+        YAML
+        wait_for 30 k -n e3-t1-batch get pod -l app=report -o name
+    solution:
+      controlplane:
+        - echo cpu > /opt/answers/e3-t1-resource.txt
+        - k -n e3-t1-batch set resources deploy report --requests=cpu=100m,memory=32Mi
+        - k -n e3-t1-batch rollout status deploy/report --timeout=120s
+    checks:
+      - node: controlplane
+        command: cat /opt/answers/e3-t1-resource.txt
+        expect: '^\s*cpu\s*$'
+        label: answer file names the insufficient resource
+      - node: controlplane
+        command: kubectl -n e3-t1-batch get deploy report -o jsonpath={.status.readyReplicas}/{.spec.replicas}/{.spec.template.spec.containers[0].image}
+        expect: '^2/2/nginx:1\.27-alpine$'
+        label: both replicas are ready with the replica count and image unchanged
+        points: 3
+    explain: |
+      `k -n e3-t1-batch describe pod` shows the event `0/2 nodes are available: ... Insufficient cpu`: the Pods request 1000 CPUs, far more than any node has.
+      Lower the request, for example `k -n e3-t1-batch set resources deploy report --requests=cpu=100m`; the rollout then replaces the Pending Pods.
+      Do not scale the Deployment down or change the image.
+
+  - id: t2
+    domain: workloads
+    weight: 8
+    title: Log shipper as a native sidecar
+    task: |
+      In namespace `e3-t2-logs` the Deployment `web` (1 replica, label `app=web`) runs `nginx:1.27-alpine` and mounts an `emptyDir` volume named `logs` at `/var/log/nginx`.
+
+      Add a log reader to the Pod template as a **native sidecar** (not as a second regular container):
+
+      - container name `log-tail`, image `busybox:1.37`
+      - command `tail -n+1 -F /var/log/nginx/access.log`
+      - it mounts the volume `logs` at `/var/log/nginx`
+      - it must start before the `web` container and be restarted on its own if it exits
+
+      The Deployment must roll out with the new Pod Ready.
+    setup:
+      controlplane: |
+        fresh_ns e3-t2-logs
+        k -n e3-t2-logs apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: web
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: web
+          template:
+            metadata:
+              labels:
+                app: web
+            spec:
+              containers:
+              - name: web
+                image: nginx:1.27-alpine
+                volumeMounts:
+                - name: logs
+                  mountPath: /var/log/nginx
+              volumes:
+              - name: logs
+                emptyDir: {}
+        YAML
+        wait_rollout e3-t2-logs deploy/web
+    solution:
+      controlplane:
+        - |
+          k -n e3-t2-logs apply -f - <<'YAML'
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: web
+          spec:
+            replicas: 1
+            selector:
+              matchLabels:
+                app: web
+            template:
+              metadata:
+                labels:
+                  app: web
+              spec:
+                initContainers:
+                - name: log-tail
+                  image: busybox:1.37
+                  restartPolicy: Always
+                  command: ["sh", "-c", "tail -n+1 -F /var/log/nginx/access.log"]
+                  volumeMounts:
+                  - name: logs
+                    mountPath: /var/log/nginx
+                containers:
+                - name: web
+                  image: nginx:1.27-alpine
+                  volumeMounts:
+                  - name: logs
+                    mountPath: /var/log/nginx
+                volumes:
+                - name: logs
+                  emptyDir: {}
+          YAML
+        - k -n e3-t2-logs rollout status deploy/web --timeout=120s
+    checks:
+      - node: controlplane
+        command: kubectl -n e3-t2-logs get deploy web -o jsonpath='{.spec.template.spec.initContainers[?(@.name=="log-tail")].restartPolicy}'
+        expect: '^Always$'
+        label: log-tail is an init container with restartPolicy Always
+        points: 2
+      - node: controlplane
+        command: kubectl -n e3-t2-logs get deploy web -o jsonpath='{.spec.template.spec.initContainers[?(@.name=="log-tail")].volumeMounts[*].mountPath}'
+        expect: '/var/log/nginx'
+        label: sidecar mounts the log volume
+      - node: controlplane
+        command: kubectl -n e3-t2-logs get deploy web -o jsonpath={.spec.template.spec.containers[*].name}
+        expect: '^web$'
+        label: web is the only regular container
+      - node: controlplane
+        command: kubectl -n e3-t2-logs get pods -l app=web -o jsonpath='{.items[*].status.initContainerStatuses[?(@.name=="log-tail")].started}'
+        expect: '^true( true)*$'
+        label: the sidecar is running in the Pod
+      - node: controlplane
+        command: kubectl -n e3-t2-logs get deploy web -o jsonpath={.status.readyReplicas}
+        expect: '^1$'
+        label: Deployment ready after the rollout
+    explain: |
+      A native sidecar is an init container with `restartPolicy: Always`. Move `log-tail` under `initContainers`, keep the shared `emptyDir`, and the kubelet starts it before `web`, keeps it running and restarts it alone.
+      A second entry in `containers` would not start earlier and fails the first check.
+
+  - id: t3
+    domain: networking
+    weight: 6
+    title: Canary split with an HTTPRoute
+    task: |
+      Namespace `e3-t3-shop` has two Deployments with Services, `app-v1` (stable) and `app-v2` (canary), both on port 80, and a Gateway `shop-gw` (GatewayClass `traefik`, HTTP listener on port 8000).
+
+      Create an HTTPRoute `shop` in `e3-t3-shop` that attaches to `shop-gw`, serves hostname `shop.canary.test`, and sends all paths under `/` to the two Services: 80 percent of the traffic to `app-v1` and 20 percent to `app-v2`.
+    setup:
+      controlplane: |
+        fresh_ns e3-t3-shop
+        k -n e3-t3-shop create deployment app-v1 --image=nginx:1.27-alpine
+        k -n e3-t3-shop create deployment app-v2 --image=httpd:2.4-alpine
+        k -n e3-t3-shop expose deployment app-v1 --port=80
+        k -n e3-t3-shop expose deployment app-v2 --port=80
+        k -n e3-t3-shop apply -f - <<'YAML'
+        apiVersion: gateway.networking.k8s.io/v1
+        kind: Gateway
+        metadata:
+          name: shop-gw
+        spec:
+          gatewayClassName: traefik
+          listeners:
+          - name: web
+            protocol: HTTP
+            port: 8000
+        YAML
+    solution:
+      controlplane:
+        - |
+          k -n e3-t3-shop apply -f - <<'YAML'
+          apiVersion: gateway.networking.k8s.io/v1
+          kind: HTTPRoute
+          metadata:
+            name: shop
+          spec:
+            parentRefs:
+            - name: shop-gw
+            hostnames: ["shop.canary.test"]
+            rules:
+            - matches:
+              - path:
+                  type: PathPrefix
+                  value: /
+              backendRefs:
+              - name: app-v1
+                port: 80
+                weight: 80
+              - name: app-v2
+                port: 80
+                weight: 20
+          YAML
+    checks:
+      - node: controlplane
+        command: kubectl -n e3-t3-shop get httproute shop -o jsonpath={.spec.parentRefs[*].name}
+        expect: '^shop-gw$'
+        label: route attaches to shop-gw
+      - node: controlplane
+        command: kubectl -n e3-t3-shop get httproute shop -o jsonpath={.spec.hostnames[*]}
+        expect: '^shop\.canary\.test$'
+        label: hostname is shop.canary.test
+      - node: controlplane
+        command: kubectl -n e3-t3-shop get httproute shop -o jsonpath='{range .spec.rules[*].backendRefs[*]}{.name}={.weight} {end}'
+        expect: '^(?=.*app-v1=80\b)(?=.*app-v2=20\b)'
+        label: weights 80 for app-v1 and 20 for app-v2
+        points: 2
+      - node: controlplane
+        command: kubectl -n e3-t3-shop get httproute shop -o jsonpath='{.status.parents[*].conditions[?(@.type=="Accepted")].status}'
+        expect: '^True'
+        label: the Gateway accepted the route
+    explain: |
+      An HTTPRoute with `parentRefs: [{name: shop-gw}]`, `hostnames: [shop.canary.test]` and one rule whose two `backendRefs` carry `weight: 80` and `weight: 20`.
+      Weights are relative shares, so 8 and 2 would also do for the traffic split, but the task asks for 80 and 20 exactly.
+
+  - id: t4
+    domain: storage
+    weight: 5
+    title: Rebind a released archive volume
+    task: |
+      PersistentVolume `e3-t4-pv-archive` (1Gi, reclaim policy `Retain`, storageClassName `e3-t4-manual`) was used by a claim that has since been deleted. It still holds the file `ledger.txt` and is now `Released`.
+
+      In namespace `e3-t4-data`:
+
+      1. Make the volume available again **without recreating it** and create a PVC `archive` (`ReadWriteOnce`, 1Gi, storageClassName `e3-t4-manual`) that binds to it.
+      2. Create a Pod `reader` (`busybox:1.37`, command `sleep 3600`) that mounts the claim at `/data`.
+
+      The reclaim policy of the volume must stay `Retain`.
+    setup:
+      worker: |
+        mkdir -p /var/e3-t4-archive
+        echo ledger-2025 > /var/e3-t4-archive/ledger.txt
+      controlplane: |
+        fresh_ns e3-t4-data
+        k delete pv e3-t4-pv-archive --ignore-not-found
+        k apply -f - <<'YAML'
+        apiVersion: v1
+        kind: PersistentVolume
+        metadata:
+          name: e3-t4-pv-archive
+        spec:
+          capacity:
+            storage: 1Gi
+          accessModes: [ReadWriteOnce]
+          persistentVolumeReclaimPolicy: Retain
+          storageClassName: e3-t4-manual
+          hostPath:
+            path: /var/e3-t4-archive
+            type: DirectoryOrCreate
+          nodeAffinity:
+            required:
+              nodeSelectorTerms:
+              - matchExpressions:
+                - key: kubernetes.io/hostname
+                  operator: In
+                  values: [cka-worker]
+        YAML
+        k -n e3-t4-data apply -f - <<'YAML'
+        apiVersion: v1
+        kind: PersistentVolumeClaim
+        metadata:
+          name: old-claim
+        spec:
+          accessModes: [ReadWriteOnce]
+          storageClassName: e3-t4-manual
+          volumeName: e3-t4-pv-archive
+          resources:
+            requests:
+              storage: 1Gi
+        YAML
+        wait_for 40 test "$(k get pv e3-t4-pv-archive -o jsonpath={.status.phase})" = Bound
+        k -n e3-t4-data delete pvc old-claim
+        wait_for 40 test "$(k get pv e3-t4-pv-archive -o jsonpath={.status.phase})" = Released
+    solution:
+      controlplane:
+        - k patch pv e3-t4-pv-archive --type=merge -p '{"spec":{"claimRef":null}}'
+        - |
+          k -n e3-t4-data apply -f - <<'YAML'
+          apiVersion: v1
+          kind: PersistentVolumeClaim
+          metadata:
+            name: archive
+          spec:
+            accessModes: [ReadWriteOnce]
+            storageClassName: e3-t4-manual
+            volumeName: e3-t4-pv-archive
+            resources:
+              requests:
+                storage: 1Gi
+          ---
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: reader
+          spec:
+            containers:
+            - name: reader
+              image: busybox:1.37
+              command: ["sleep", "3600"]
+              volumeMounts:
+              - name: data
+                mountPath: /data
+            volumes:
+            - name: data
+              persistentVolumeClaim:
+                claimName: archive
+          YAML
+        - k -n e3-t4-data wait pod/reader --for=condition=Ready --timeout=90s
+    checks:
+      - node: controlplane
+        command: kubectl -n e3-t4-data get pvc archive -o jsonpath={.status.phase}/{.spec.volumeName}
+        expect: '^Bound/e3-t4-pv-archive$'
+        label: claim archive is bound to the archive volume
+        points: 2
+      - node: controlplane
+        command: kubectl get pv e3-t4-pv-archive -o jsonpath={.spec.persistentVolumeReclaimPolicy}
+        expect: '^Retain$'
+        label: reclaim policy is still Retain
+      - node: controlplane
+        command: kubectl -n e3-t4-data exec reader -- cat /data/ledger.txt
+        expect: '^ledger-2025$'
+        label: Pod reader sees the old data at /data
+        points: 2
+    explain: |
+      A `Released` PV keeps `spec.claimRef` pointing at the deleted claim, so no new claim can bind. Clear it with `k patch pv e3-t4-pv-archive --type=merge -p '{"spec":{"claimRef":null}}'` (or remove the field in an edit); the volume becomes `Available`.
+      Then a PVC with matching class, mode and size (optionally `volumeName`) binds to it, and the Pod mounts the claim. Do not delete the PV: that would not keep the data reference and breaks the task.
+
+  - id: t5
+    domain: troubleshooting
+    weight: 6
+    title: Portal has no endpoints
+    task: |
+      In namespace `e3-t5-portal` the Deployment `portal` (2 replicas) is Running but never becomes Ready, and Service `portal` has no endpoints. Requests to the Service fail.
+
+      Fix it so that both Pods are Ready and Service `portal` has two ready endpoints. The Pods must keep a readiness probe, and the Service must stay as it is.
+    setup:
+      controlplane: |
+        fresh_ns e3-t5-portal
+        k -n e3-t5-portal apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: portal
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: portal
+          template:
+            metadata:
+              labels:
+                app: portal
+            spec:
+              containers:
+              - name: portal
+                image: nginx:1.27-alpine
+                ports:
+                - containerPort: 80
+                readinessProbe:
+                  httpGet:
+                    path: /
+                    port: 8080
+                  periodSeconds: 3
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: portal
+        spec:
+          selector:
+            app: portal
+          ports:
+          - port: 80
+            targetPort: 80
+        YAML
+        wait_for 40 k -n e3-t5-portal get pod -l app=portal -o name
+    solution:
+      controlplane:
+        - k -n e3-t5-portal patch deploy portal --type=json -p '[{"op":"replace","path":"/spec/template/spec/containers/0/readinessProbe/httpGet/port","value":80}]'
+        - k -n e3-t5-portal rollout status deploy/portal --timeout=120s
+    checks:
+      - node: controlplane
+        command: kubectl -n e3-t5-portal get deploy portal -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both Pods are Ready
+        points: 2
+      - node: controlplane
+        command: kubectl -n e3-t5-portal get endpointslices -l kubernetes.io/service-name=portal -o jsonpath={.items[*].endpoints[*].conditions.ready}
+        expect: '^true true$'
+        label: Service has two ready endpoints
+      - node: controlplane
+        command: kubectl -n e3-t5-portal get deploy portal -o jsonpath={.spec.template.spec.containers[0].readinessProbe}
+        expect: '\S'
+        label: a readiness probe is still configured
+      - node: controlplane
+        command: kubectl -n e3-t5-portal get svc portal -o jsonpath={.spec.selector.app}/{.spec.ports[0].targetPort}
+        expect: '^portal/80$'
+        label: Service unchanged
+    explain: |
+      `k -n e3-t5-portal describe pod` shows `Readiness probe failed: ... connection refused` on port 8080, while nginx listens on 80. The Pod is Running but not Ready, so the endpoint controller leaves it out.
+      Change the probe port to 80 (do not delete the probe, do not change the Service).
+
+  - id: t6
+    domain: cluster
+    weight: 9
+    title: Gadget CRD and operator permissions
+    task: |
+      A small operator runs as Deployment `gadget-operator` in namespace `e3-t6-ops` under ServiceAccount `gadget-op`. It watches a custom resource that does not exist yet.
+
+      1. Create a CustomResourceDefinition `gadgets.e3-t6.example.com`: group `e3-t6.example.com`, kind `Gadget`, plural `gadgets`, namespaced, one version `v1` (served and stored) with a schema where `spec.size` is an integer and `spec.color` is a string.
+      2. Create a `Gadget` named `g1` in `e3-t6-ops` with `size: 3` and `color: blue`.
+      3. Give the operator the least privilege it needs: a ClusterRole `e3-t6-gadget-watch` that allows `get`, `list`, `watch` on `gadgets` of that group and `update`, `patch` on `gadgets/status`, bound to ServiceAccount `gadget-op` with a ClusterRoleBinding `e3-t6-gadget-watch`. It must not be able to delete gadgets.
+    setup:
+      controlplane: |
+        k delete crd gadgets.e3-t6.example.com --ignore-not-found --wait=false
+        k delete clusterrolebinding e3-t6-gadget-watch --ignore-not-found
+        k delete clusterrole e3-t6-gadget-watch --ignore-not-found
+        fresh_ns e3-t6-ops
+        k -n e3-t6-ops create serviceaccount gadget-op
+        k -n e3-t6-ops apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: gadget-operator
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: gadget-operator
+          template:
+            metadata:
+              labels:
+                app: gadget-operator
+            spec:
+              serviceAccountName: gadget-op
+              containers:
+              - name: operator
+                image: busybox:1.37
+                command: ["sleep", "86400"]
+        YAML
+        wait_rollout e3-t6-ops deploy/gadget-operator
+    solution:
+      controlplane:
+        - |
+          k apply -f - <<'YAML'
+          apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: gadgets.e3-t6.example.com
+          spec:
+            group: e3-t6.example.com
+            scope: Namespaced
+            names:
+              kind: Gadget
+              plural: gadgets
+              singular: gadget
+            versions:
+            - name: v1
+              served: true
+              storage: true
+              subresources:
+                status: {}
+              schema:
+                openAPIV3Schema:
+                  type: object
+                  properties:
+                    spec:
+                      type: object
+                      properties:
+                        size:
+                          type: integer
+                        color:
+                          type: string
+          YAML
+        - k wait --for=condition=Established crd/gadgets.e3-t6.example.com --timeout=60s
+        - |
+          k -n e3-t6-ops apply -f - <<'YAML'
+          apiVersion: e3-t6.example.com/v1
+          kind: Gadget
+          metadata:
+            name: g1
+          spec:
+            size: 3
+            color: blue
+          YAML
+        - k create clusterrole e3-t6-gadget-watch --verb=get,list,watch --resource=gadgets.e3-t6.example.com
+        - |
+          k patch clusterrole e3-t6-gadget-watch --type=json -p '[{"op":"add","path":"/rules/-","value":{"apiGroups":["e3-t6.example.com"],"resources":["gadgets/status"],"verbs":["update","patch"]}}]'
+        - k create clusterrolebinding e3-t6-gadget-watch --clusterrole=e3-t6-gadget-watch --serviceaccount=e3-t6-ops:gadget-op
+    checks:
+      - node: controlplane
+        command: kubectl get crd gadgets.e3-t6.example.com -o jsonpath='{.status.conditions[?(@.type=="Established")].status}'
+        expect: '^True$'
+        label: CRD is established
+      - node: controlplane
+        command: kubectl get crd gadgets.e3-t6.example.com -o jsonpath={.spec.versions[0].schema.openAPIV3Schema.properties.spec.properties.size.type}/{.spec.versions[0].schema.openAPIV3Schema.properties.spec.properties.color.type}
+        expect: '^integer/string$'
+        label: the schema types spec.size as integer and spec.color as string
+      - node: controlplane
+        command: kubectl -n e3-t6-ops get gadgets.e3-t6.example.com g1 -o jsonpath={.spec.size}/{.spec.color}
+        expect: '^3/blue$'
+        label: Gadget g1 has size 3 and color blue
+      - node: controlplane
+        command: kubectl auth can-i list gadgets.e3-t6.example.com --all-namespaces --as=system:serviceaccount:e3-t6-ops:gadget-op
+        expect: '^yes$'
+        label: operator can list gadgets in all namespaces
+        points: 2
+      - node: controlplane
+        command: kubectl auth can-i patch gadgets.e3-t6.example.com/status -n e3-t6-ops --as=system:serviceaccount:e3-t6-ops:gadget-op
+        expect: '^yes$'
+        label: operator can patch gadgets/status
+      - node: controlplane
+        command: kubectl auth can-i delete gadgets.e3-t6.example.com -n e3-t6-ops --as=system:serviceaccount:e3-t6-ops:gadget-op
+        expect: '^no$'
+        label: operator cannot delete gadgets
+    explain: |
+      Write the CRD with a structural `openAPIV3Schema` (type object, properties under `spec`), wait for `Established`, then create the custom resource.
+      RBAC: the group is `e3-t6.example.com`; `gadgets` and the subresource `gadgets/status` are separate resource names. Use `k create clusterrole ... --resource=gadgets.e3-t6.example.com` for the first rule and a second rule for `gadgets/status`, then a ClusterRoleBinding (a watch across namespaces needs cluster scope).
+      Verify with `k auth can-i ... --as=system:serviceaccount:e3-t6-ops:gadget-op`.
+
+  - id: t7
+    domain: networking
+    weight: 5
+    title: Database ingress by role label
+    task: |
+      Namespace `e3-t7-pay` runs the Pod `db` (labels `app=db`, `tier=data`) exposed by Service `db` on port 80, and client Pods `api` (`role=api`), `batch` (`role=batch`) and `guest` (`role=guest`). Today every Pod can reach the database.
+
+      Create a NetworkPolicy `db-ingress` in `e3-t7-pay` that selects the database Pods and allows ingress only from Pods whose `role` label is `api` or `batch`, on TCP port 80. Use a `matchExpressions` selector (operator `In`) for the allowed clients, not one rule per label value. `guest` must no longer reach the database.
+    setup:
+      controlplane: |
+        fresh_ns e3-t7-pay
+        k -n e3-t7-pay run db --image=nginx:1.27-alpine --labels=app=db,tier=data
+        k -n e3-t7-pay expose pod db --port=80 --name=db
+        for r in api batch guest; do
+          k -n e3-t7-pay run $r --image=busybox:1.37 --labels=role=$r --command -- sleep 3600
+        done
+        for p in db api batch guest; do wait_pod e3-t7-pay $p; done
+    solution:
+      controlplane:
+        - |
+          k -n e3-t7-pay apply -f - <<'YAML'
+          apiVersion: networking.k8s.io/v1
+          kind: NetworkPolicy
+          metadata:
+            name: db-ingress
+          spec:
+            podSelector:
+              matchLabels:
+                tier: data
+            policyTypes: [Ingress]
+            ingress:
+            - from:
+              - podSelector:
+                  matchExpressions:
+                  - key: role
+                    operator: In
+                    values: [api, batch]
+              ports:
+              - protocol: TCP
+                port: 80
+          YAML
+    checks:
+      - node: controlplane
+        command: kubectl -n e3-t7-pay get networkpolicy db-ingress -o jsonpath={.spec.ingress[*].from[*].podSelector.matchExpressions[*].operator}
+        expect: '^In$'
+        label: allowed clients use a matchExpressions selector
+      - node: controlplane
+        command: kubectl -n e3-t7-pay exec api -- wget -qO- -T 3 http://db
+        expect: 'Welcome to nginx'
+        label: api can reach db
+      - node: controlplane
+        command: kubectl -n e3-t7-pay exec batch -- wget -qO- -T 3 http://db
+        expect: 'Welcome to nginx'
+        label: batch can reach db
+      - node: controlplane
+        command: kubectl -n e3-t7-pay exec guest -- wget -qO- -T 3 http://db
+        expect: 'Welcome to nginx'
+        absent: true
+        label: guest is blocked
+        points: 2
+    explain: |
+      The policy selects the database Pods (`tier: data` or `app: db`) and has one ingress rule whose `from` is a `podSelector` with `matchExpressions: [{key: role, operator: In, values: [api, batch]}]` plus `ports: [{protocol: TCP, port: 80}]`.
+      Test with `k -n e3-t7-pay exec guest -- wget -qO- -T 3 http://db` (must time out) and the same from `api`.
+
+  - id: t8
+    domain: troubleshooting
+    weight: 7
+    title: Catalog manifest will not apply
+    task: |
+      The team keeps the desired Deployment `catalog` in `/opt/answers/e3-t8-catalog.yaml` on controlplane (2 replicas of `nginx:1.28-alpine`, Pods labeled `app=catalog` and `track=stable`). `kubectl apply -f` on that file fails. An older `catalog` Deployment (1 replica, `nginx:1.27-alpine`) is currently running in namespace `e3-t8-store` behind Service `catalog`.
+
+      Get the namespace into the state the file describes: Deployment `catalog` with 2 Ready replicas of `nginx:1.28-alpine`, a selector that includes `track=stable`, and Service `catalog` with two ready endpoints. Leave the Service as it is.
+    setup:
+      controlplane: |
+        fresh_ns e3-t8-store
+        k -n e3-t8-store apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: catalog
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: catalog
+          template:
+            metadata:
+              labels:
+                app: catalog
+            spec:
+              containers:
+              - name: catalog
+                image: nginx:1.27-alpine
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: catalog
+        spec:
+          selector:
+            app: catalog
+          ports:
+          - port: 80
+            targetPort: 80
+        YAML
+        wait_rollout e3-t8-store deploy/catalog
+        cat > /opt/answers/e3-t8-catalog.yaml <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: catalog
+          namespace: e3-t8-store
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: catalog
+              track: stable
+          template:
+            metadata:
+              labels:
+                app: catalog
+                release: stable
+            spec:
+              containers:
+              - name: catalog
+                image: nginx:1.28-alpine
+        YAML
+    solution:
+      controlplane:
+        - 'sed -i ''s/release: stable/track: stable/'' /opt/answers/e3-t8-catalog.yaml'
+        - k -n e3-t8-store delete deploy catalog
+        - k apply -f /opt/answers/e3-t8-catalog.yaml
+        - k -n e3-t8-store rollout status deploy/catalog --timeout=120s
+    checks:
+      - node: controlplane
+        command: kubectl -n e3-t8-store get deploy catalog -o jsonpath={.status.readyReplicas}/{.spec.template.spec.containers[0].image}
+        expect: '^2/nginx:1\.28-alpine$'
+        label: two ready replicas on nginx:1.28-alpine
+        points: 2
+      - node: controlplane
+        command: kubectl -n e3-t8-store get deploy catalog -o jsonpath={.spec.selector.matchLabels.track}/{.spec.template.metadata.labels.track}
+        expect: '^stable/stable$'
+        label: selector and template both carry track=stable
+        points: 2
+      - node: controlplane
+        command: kubectl -n e3-t8-store get endpointslices -l kubernetes.io/service-name=catalog -o jsonpath={.items[*].endpoints[*].conditions.ready}
+        expect: '^true true$'
+        label: Service catalog has two ready endpoints
+    explain: |
+      The file's selector requires `track: stable` but the template labels say `release: stable`, so the API rejects it (`selector does not match template labels`). Fix the template label.
+      Once the manifest is valid, applying it still fails or is refused because `spec.selector` of an existing Deployment is immutable. Delete the old Deployment (or use `k replace --force`) and apply the file again; the Service selects `app=catalog` and picks up the new Pods.
+
+  - id: t9
+    domain: cluster
+    weight: 4
+    title: Join command for a new worker
+    task: |
+      A new worker node will join the cluster later. On controlplane:
+
+      1. Create a new bootstrap token and save the complete join command that kubeadm prints (one line, starting with `kubeadm join`) into `/opt/answers/e3-t9-join.txt`.
+      2. Compute the CA certificate hash with openssl from `/etc/kubernetes/pki/ca.crt` and write it in the form `sha256:<hex>` (nothing else) into `/opt/answers/e3-t9-hash.txt`.
+    setup:
+      controlplane: |
+        rm -f /opt/answers/e3-t9-join.txt /opt/answers/e3-t9-hash.txt
+    solution:
+      controlplane:
+        - kubeadm token create --ttl 2h --print-join-command > /opt/answers/e3-t9-join.txt
+        - echo "sha256:$(openssl x509 -pubkey -in /etc/kubernetes/pki/ca.crt | openssl rsa -pubin -outform der 2>/dev/null | openssl dgst -sha256 -hex | sed 's/^.* //')" > /opt/answers/e3-t9-hash.txt
+    checks:
+      - node: controlplane
+        command: cat /opt/answers/e3-t9-join.txt
+        expect: '^kubeadm join \S+:6443 --token [a-z0-9]{6}\.[a-z0-9]{16} --discovery-token-ca-cert-hash sha256:[0-9a-f]{64}\s*$'
+        label: join command saved
+        points: 2
+      - node: controlplane
+        command: wc -l /opt/answers/e3-t9-join.txt
+        expect: '^1 '
+        label: file holds exactly one line
+      - node: controlplane
+        command: cat /opt/answers/e3-t9-hash.txt
+        expect: '^sha256:[0-9a-f]{64}\s*$'
+        label: hash file has the sha256 form
+      - node: controlplane
+        command: grep -c -F -f /opt/answers/e3-t9-hash.txt /opt/answers/e3-t9-join.txt
+        expect: '^1$'
+        label: your hash matches the one in the join command
+    explain: |
+      `kubeadm token create --print-join-command > /opt/answers/e3-t9-join.txt` (add `--ttl 1h` so the exam leaves no 24 h token behind).
+      The hash is the SHA-256 of the DER-encoded public key of the cluster CA: `openssl x509 -pubkey -in /etc/kubernetes/pki/ca.crt | openssl rsa -pubin -outform der 2>/dev/null | openssl dgst -sha256 -hex`, prefixed with `sha256:`. It must equal the hash in the join command.
+
+  - id: t10
+    domain: workloads
+    weight: 7
+    title: Priority class for the alerts
+    task: |
+      1. Create a PriorityClass `e3-t10-urgent` with value `80000`, not the global default, and `preemptionPolicy: Never`.
+      2. In namespace `e3-t10-queue` create a Deployment `alerts` with 2 replicas of `nginx:1.27-alpine` (label `app=alerts`) whose Pods use that priority class.
+    setup:
+      controlplane: |
+        k delete priorityclass e3-t10-urgent --ignore-not-found
+        fresh_ns e3-t10-queue
+    solution:
+      controlplane:
+        - |
+          k apply -f - <<'YAML'
+          apiVersion: scheduling.k8s.io/v1
+          kind: PriorityClass
+          metadata:
+            name: e3-t10-urgent
+          value: 80000
+          globalDefault: false
+          preemptionPolicy: Never
+          description: Alert pipeline
+          YAML
+        - |
+          k -n e3-t10-queue apply -f - <<'YAML'
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: alerts
+          spec:
+            replicas: 2
+            selector:
+              matchLabels:
+                app: alerts
+            template:
+              metadata:
+                labels:
+                  app: alerts
+              spec:
+                priorityClassName: e3-t10-urgent
+                containers:
+                - name: alerts
+                  image: nginx:1.27-alpine
+          YAML
+        - k -n e3-t10-queue rollout status deploy/alerts --timeout=120s
+    checks:
+      - node: controlplane
+        command: kubectl get priorityclass e3-t10-urgent -o jsonpath={.value}/{.globalDefault}/{.preemptionPolicy}
+        expect: '^80000/(false)?/Never$'
+        label: PriorityClass has value 80000, is not default, never preempts
+        points: 2
+      - node: controlplane
+        command: kubectl -n e3-t10-queue get deploy alerts -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: alerts has two ready replicas
+      - node: controlplane
+        command: kubectl -n e3-t10-queue get deploy alerts -o jsonpath={.spec.template.spec.priorityClassName}
+        expect: '^e3-t10-urgent$'
+        label: Pod template names the priority class
+      - node: controlplane
+        command: kubectl -n e3-t10-queue get pods -l app=alerts -o jsonpath={.items[*].spec.priority}
+        expect: '^80000 80000$'
+        label: running Pods got priority 80000
+    explain: |
+      PriorityClass is cluster scoped: `value: 80000`, `globalDefault: false`, `preemptionPolicy: Never`. The Deployment sets `spec.template.spec.priorityClassName`; admission turns it into the numeric `spec.priority` on each Pod.
+      Create the class first, otherwise Pod creation is rejected.
+
+  - id: t11
+    domain: networking
+    weight: 5
+    title: HTTPS for the shop Ingress
+    task: |
+      Namespace `e3-t11-web` has Deployment and Service `web` (port 80).
+
+      1. With openssl, create a self-signed RSA 2048 certificate valid for 365 days with CN and subjectAltName `shop.example.test`. Keep the files as `/opt/answers/e3-t11-tls.crt` and `/opt/answers/e3-t11-tls.key`.
+      2. Create a TLS Secret `shop-tls` in `e3-t11-web` from them.
+      3. Create an Ingress `shop` (IngressClass `traefik`) for host `shop.example.test`, path `/` (Prefix) to Service `web` port 80, with TLS enabled for that host using `shop-tls`.
+    setup:
+      controlplane: |
+        fresh_ns e3-t11-web
+        rm -f /opt/answers/e3-t11-tls.crt /opt/answers/e3-t11-tls.key
+        k -n e3-t11-web create deployment web --image=nginx:1.27-alpine
+        k -n e3-t11-web expose deployment web --port=80
+    solution:
+      controlplane:
+        - openssl req -x509 -nodes -newkey rsa:2048 -days 365 -keyout /opt/answers/e3-t11-tls.key -out /opt/answers/e3-t11-tls.crt -subj /CN=shop.example.test -addext subjectAltName=DNS:shop.example.test
+        - k -n e3-t11-web create secret tls shop-tls --cert=/opt/answers/e3-t11-tls.crt --key=/opt/answers/e3-t11-tls.key
+        - k -n e3-t11-web create ingress shop --class=traefik --rule="shop.example.test/*=web:80,tls=shop-tls"
+    checks:
+      - node: controlplane
+        command: openssl x509 -in /opt/answers/e3-t11-tls.crt -noout -subject
+        expect: 'shop\.example\.test'
+        label: certificate is for shop.example.test
+      - node: controlplane
+        command: openssl x509 -in /opt/answers/e3-t11-tls.crt -noout -checkend 31000000
+        expect: 'will not expire'
+        label: certificate is valid for about a year
+      - node: controlplane
+        command: kubectl -n e3-t11-web get secret shop-tls -o jsonpath={.type}
+        expect: '^kubernetes\.io/tls$'
+        label: Secret shop-tls is of type kubernetes.io/tls
+      - node: controlplane
+        command: kubectl -n e3-t11-web get ingress shop -o jsonpath={.spec.ingressClassName}/{.spec.tls[0].secretName}/{.spec.tls[0].hosts[0]}
+        expect: '^traefik/shop-tls/shop\.example\.test$'
+        label: Ingress uses class traefik and TLS secret shop-tls
+        points: 2
+      - node: controlplane
+        command: kubectl -n e3-t11-web get ingress shop -o jsonpath={.spec.rules[0].host}/{.spec.rules[0].http.paths[0].path}/{.spec.rules[0].http.paths[0].backend.service.name}:{.spec.rules[0].http.paths[0].backend.service.port.number}
+        expect: '^shop\.example\.test//?[*]?/web:80$|^shop\.example\.test/\S*/web:80$'
+        label: host and backend web:80
+    explain: |
+      `openssl req -x509 -nodes -newkey rsa:2048 -days 365 -keyout ... -out ... -subj /CN=shop.example.test -addext subjectAltName=DNS:shop.example.test`, then `k create secret tls shop-tls --cert --key`, then `k create ingress shop --class=traefik --rule="shop.example.test/*=web:80,tls=shop-tls"` (or YAML with `spec.tls[].hosts` and `secretName`).
+      The Secret must be in the same namespace as the Ingress.
+
+  - id: t12
+    domain: troubleshooting
+    weight: 6
+    title: Deployer has too much access
+    task: |
+      ServiceAccount `deployer` in namespace `e3-t12-ops` is supposed to create, get, list and delete Pods in `e3-t12-ops` only.
+      An audit found that it can also list Pods in other namespaces such as `e3-t12-dev` and `kube-system`.
+
+      Restrict the ServiceAccount so that it can manage Pods in `e3-t12-ops` only, and still cannot touch Deployments anywhere.
+      Keep using the existing ClusterRole `e3-t12-pod-manager`; do not edit it.
+    setup:
+      controlplane: |
+        k delete clusterrolebinding e3-t12-deployer-pods --ignore-not-found
+        k delete clusterrole e3-t12-pod-manager --ignore-not-found
+        fresh_ns e3-t12-ops e3-t12-dev
+        k -n e3-t12-ops create serviceaccount deployer
+        k create clusterrole e3-t12-pod-manager --verb=create,get,list,delete --resource=pods
+        k create clusterrolebinding e3-t12-deployer-pods --clusterrole=e3-t12-pod-manager --serviceaccount=e3-t12-ops:deployer
+    solution:
+      controlplane:
+        - k delete clusterrolebinding e3-t12-deployer-pods
+        - k -n e3-t12-ops create rolebinding deployer-pods --clusterrole=e3-t12-pod-manager --serviceaccount=e3-t12-ops:deployer
+    checks:
+      - node: controlplane
+        command: kubectl auth can-i create pods -n e3-t12-ops --as=system:serviceaccount:e3-t12-ops:deployer
+        expect: '^yes$'
+        label: can create Pods in e3-t12-ops
+      - node: controlplane
+        command: kubectl auth can-i delete pods -n e3-t12-ops --as=system:serviceaccount:e3-t12-ops:deployer
+        expect: '^yes$'
+        label: can delete Pods in e3-t12-ops
+      - node: controlplane
+        command: kubectl auth can-i list pods -n e3-t12-dev --as=system:serviceaccount:e3-t12-ops:deployer
+        expect: '^no$'
+        label: no access to Pods in e3-t12-dev
+        points: 2
+      - node: controlplane
+        command: kubectl auth can-i list pods -n kube-system --as=system:serviceaccount:e3-t12-ops:deployer
+        expect: '^no$'
+        label: no access to Pods in kube-system
+      - node: controlplane
+        command: kubectl auth can-i create deployments.apps -n e3-t12-ops --as=system:serviceaccount:e3-t12-ops:deployer
+        expect: '^no$'
+        label: still cannot create Deployments
+      - node: controlplane
+        command: kubectl -n e3-t12-ops get rolebindings -o jsonpath='{.items[*].roleRef.name}'
+        expect: 'e3-t12-pod-manager'
+        label: a RoleBinding in e3-t12-ops still uses the ClusterRole
+    explain: |
+      A ClusterRole bound with a ClusterRoleBinding applies in every namespace. The same ClusterRole bound with a RoleBinding is
+      limited to the RoleBinding's namespace. Delete the ClusterRoleBinding `e3-t12-deployer-pods` and create a RoleBinding in
+      `e3-t12-ops` with `--clusterrole=e3-t12-pod-manager --serviceaccount=e3-t12-ops:deployer`. Check with
+      `k auth can-i ... --as=system:serviceaccount:e3-t12-ops:deployer -n NS`.
+
+  - id: t13
+    domain: cluster
+    weight: 7
+    title: Retire the old webapp release
+    task: |
+      Two Helm releases of the local chart `webapp` are installed somewhere in the cluster. You do not know their names or namespaces.
+
+      1. Find the release whose chart version is `1.0.0` and uninstall it. Write its release name into `/opt/answers/e3-t13-removed.txt` on controlplane.
+      2. Keep the other release (chart version `1.1.0`), but give it 3 replicas by upgrading it with the chart package `/opt/charts/webapp-1.1.0.tgz` and `replicaCount=3`.
+    setup:
+      controlplane: |
+        export KUBECONFIG=/etc/kubernetes/admin.conf
+        rm -f /opt/answers/e3-t13-removed.txt
+        fresh_ns e3-t13-red e3-t13-blue
+        helm install harbor /opt/charts/webapp-1.1.0.tgz -n e3-t13-red
+        helm install mirror /opt/charts/webapp-1.0.0.tgz -n e3-t13-blue
+    solution:
+      controlplane:
+        - export KUBECONFIG=/etc/kubernetes/admin.conf
+        - helm list -A
+        - helm uninstall mirror -n e3-t13-blue
+        - echo mirror > /opt/answers/e3-t13-removed.txt
+        - helm upgrade harbor /opt/charts/webapp-1.1.0.tgz -n e3-t13-red --reuse-values --set replicaCount=3
+    checks:
+      - node: controlplane
+        command: helm list -n e3-t13-blue -q
+        expect: '\S'
+        absent: true
+        label: old release is uninstalled
+        points: 2
+      - node: controlplane
+        command: helm list -n e3-t13-red -q
+        expect: '^harbor$'
+        label: the 1.1.0 release is still installed
+      - node: controlplane
+        command: kubectl -n e3-t13-red get deploy -o jsonpath={.items[*].spec.replicas}
+        expect: '^3$'
+        label: kept release runs 3 replicas
+      - node: controlplane
+        command: cat /opt/answers/e3-t13-removed.txt
+        expect: '^\s*mirror\s*$'
+        label: removed release name recorded
+    explain: |
+      `helm list -A` shows NAME, NAMESPACE and CHART for all releases; the one with `webapp-1.0.0` is `mirror` in `e3-t13-blue`. Remove it with `helm uninstall mirror -n e3-t13-blue`.
+      For the other: `helm upgrade harbor /opt/charts/webapp-1.1.0.tgz -n e3-t13-red --reuse-values --set replicaCount=3`.
+
+  - id: t14
+    domain: storage
+    weight: 5
+    title: Maintenance page via subPath
+    task: |
+      In namespace `e3-t14-cfg` the Deployment `site` (`nginx:1.27-alpine`) serves the default pages from `/usr/share/nginx/html` through Service `site` (port 80).
+
+      Create a ConfigMap `page-conf` with the key `maintenance.html` and the content `Back at 09:00 UTC`, and mount just that one file at `/usr/share/nginx/html/maintenance.html` in the `site` container so that `http://site/maintenance.html` returns the text while `index.html` and the other existing files in that directory keep working.
+    setup:
+      controlplane: |
+        fresh_ns e3-t14-cfg
+        k -n e3-t14-cfg create deployment site --image=nginx:1.27-alpine
+        k -n e3-t14-cfg expose deployment site --port=80
+        k -n e3-t14-cfg run probe --image=busybox:1.37 --command -- sleep 3600
+        wait_rollout e3-t14-cfg deploy/site
+        wait_pod e3-t14-cfg probe
+    solution:
+      controlplane:
+        - k -n e3-t14-cfg create configmap page-conf --from-literal=maintenance.html='Back at 09:00 UTC'
+        - |
+          k -n e3-t14-cfg patch deploy site --type=json -p '[{"op":"add","path":"/spec/template/spec/volumes","value":[{"name":"page","configMap":{"name":"page-conf"}}]},{"op":"add","path":"/spec/template/spec/containers/0/volumeMounts","value":[{"name":"page","mountPath":"/usr/share/nginx/html/maintenance.html","subPath":"maintenance.html"}]}]'
+        - k -n e3-t14-cfg rollout status deploy/site --timeout=120s
+    checks:
+      - node: controlplane
+        command: kubectl -n e3-t14-cfg exec probe -- wget -qO- http://site/maintenance.html
+        expect: 'Back at 09:00 UTC'
+        label: maintenance page is served
+        points: 2
+      - node: controlplane
+        command: kubectl -n e3-t14-cfg exec probe -- wget -qO- http://site/index.html
+        expect: 'Welcome to nginx'
+        label: default index.html still works
+      - node: controlplane
+        command: kubectl -n e3-t14-cfg get deploy site -o jsonpath={.spec.template.spec.containers[0].volumeMounts[*].subPath}
+        expect: 'maintenance\.html'
+        label: the file is mounted with subPath
+    explain: |
+      Mounting a ConfigMap volume at `/usr/share/nginx/html` would hide `index.html`. Use `subPath: maintenance.html` with `mountPath: /usr/share/nginx/html/maintenance.html` so only that file is added.
+      Note: a subPath mount does not receive later ConfigMap updates, a Pod restart is needed.
+
+  - id: t15
+    domain: troubleshooting
+    weight: 6
+    title: Web Pods stuck in init
+    task: |
+      In namespace `e3-t15-app` the Deployment `web` (2 replicas) never starts: its Pods stay in `Init:0/1`. A Deployment `redis` is running in the same namespace.
+
+      Make the `web` Pods Running and Ready (2/2). The init container `wait-redis` must stay as it is, and `redis` must not be modified.
+    setup:
+      controlplane: |
+        fresh_ns e3-t15-app
+        k -n e3-t15-app create deployment redis --image=redis:7-alpine
+        k -n e3-t15-app apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: web
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: web
+          template:
+            metadata:
+              labels:
+                app: web
+            spec:
+              initContainers:
+              - name: wait-redis
+                image: busybox:1.37
+                command: ["sh", "-c", "until nslookup redis-cache.e3-t15-app.svc.cluster.local; do echo waiting; sleep 2; done"]
+              containers:
+              - name: web
+                image: nginx:1.27-alpine
+        YAML
+        wait_rollout e3-t15-app deploy/redis
+        wait_for 40 k -n e3-t15-app get pod -l app=web -o name
+    solution:
+      controlplane:
+        - k -n e3-t15-app expose deployment redis --name=redis-cache --port=6379
+        - k -n e3-t15-app rollout status deploy/web --timeout=150s
+    checks:
+      - node: controlplane
+        command: kubectl -n e3-t15-app get deploy web -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both web Pods are Ready
+        points: 2
+      - node: controlplane
+        command: kubectl -n e3-t15-app get deploy web -o jsonpath={.spec.template.spec.initContainers[0].name}/{.spec.template.spec.initContainers[0].command[2]}
+        expect: '^wait-redis/.*redis-cache\.e3-t15-app\.svc\.cluster\.local'
+        label: init container left untouched
+      - node: controlplane
+        command: kubectl -n e3-t15-app get endpointslices -l kubernetes.io/service-name=redis-cache -o jsonpath={.items[*].endpoints[*].conditions.ready}
+        expect: '^true$'
+        label: redis-cache Service points to the running redis Pod
+    explain: |
+      `k -n e3-t15-app logs POD -c wait-redis` shows `nslookup` failing for `redis-cache.e3-t15-app.svc.cluster.local`: no Service of that name exists. Create it in front of the `redis` Pods: `k -n e3-t15-app expose deploy redis --name=redis-cache --port=6379`.
+      The init loop then succeeds and the main container starts.
+
+  - id: t16
+    domain: networking
+    weight: 4
+    title: Service that follows a named port
+    task: |
+      In namespace `e3-t16-media` the Deployment `player` (1 replica) runs an HTTP server in the container port named `web`. The Pod `probe` (busybox) is available for tests.
+
+      1. Create a ClusterIP Service `player` in `e3-t16-media` on port 80 that selects the Deployment's Pods and targets the container port **by its name**.
+      2. The team now moves the server to port 9000: change the Deployment so that the server listens on 9000 and the port named `web` is 9000. The Service must keep working without any change.
+
+      `http://player/hostname` must answer from the probe Pod at the end.
+    setup:
+      controlplane: |
+        fresh_ns e3-t16-media
+        k -n e3-t16-media apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: player
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: player
+          template:
+            metadata:
+              labels:
+                app: player
+            spec:
+              containers:
+              - name: player
+                image: registry.k8s.io/e2e-test-images/agnhost:2.53
+                args: ["netexec", "--http-port=8080"]
+                ports:
+                - name: web
+                  containerPort: 8080
+                - name: metrics
+                  containerPort: 9090
+        YAML
+        k -n e3-t16-media run probe --image=busybox:1.37 --command -- sleep 3600
+        wait_rollout e3-t16-media deploy/player
+        wait_pod e3-t16-media probe
+    solution:
+      controlplane:
+        - |
+          k -n e3-t16-media apply -f - <<'YAML'
+          apiVersion: v1
+          kind: Service
+          metadata:
+            name: player
+          spec:
+            selector:
+              app: player
+            ports:
+            - port: 80
+              targetPort: web
+          YAML
+        - |
+          k -n e3-t16-media patch deploy player --type=json -p '[{"op":"replace","path":"/spec/template/spec/containers/0/args/1","value":"--http-port=9000"},{"op":"replace","path":"/spec/template/spec/containers/0/ports/0/containerPort","value":9000}]'
+        - k -n e3-t16-media rollout status deploy/player --timeout=120s
+    checks:
+      - node: controlplane
+        command: kubectl -n e3-t16-media get svc player -o jsonpath={.spec.ports[0].port}/{.spec.ports[0].targetPort}
+        expect: '^80/web$'
+        label: Service targets the port by name
+        points: 2
+      - node: controlplane
+        command: kubectl -n e3-t16-media get deploy player -o jsonpath='{.spec.template.spec.containers[0].ports[?(@.name=="web")].containerPort}'
+        expect: '^9000$'
+        label: named port web is 9000
+      - node: controlplane
+        command: kubectl -n e3-t16-media get deploy player -o jsonpath={.spec.template.spec.containers[0].args}
+        expect: '9000'
+        label: server is started on 9000
+      - node: controlplane
+        command: kubectl -n e3-t16-media exec probe -- wget -qO- -T 3 http://player/hostname
+        expect: '^player-'
+        label: Service answers from the new Pod
+        points: 2
+    explain: |
+      In the Service use `targetPort: web` (the string), not a number. When the container port number changes, the endpoints are recomputed from the Pod's named port, so the Service needs no edit.
+      Change both the server flag (`--http-port=9000`) and the `containerPort` of the port named `web`. If you only edit one of them the Service answers nothing.
+
+  - id: t17
+    domain: cluster
+    weight: 5
+    title: Container IDs from crictl
+    task: |
+      On node `cka-worker` the static Pod `tracker` (namespace `e3-t17-node`, containers `main` and `logger`) is running. Log in to the worker (`ssh worker`) and use `crictl`:
+
+      1. Write the **full** (untruncated) container ID of the container `main` into `/opt/answers/e3-t17-cid.txt` on the worker.
+      2. Write the **full** ID of the Pod sandbox of that Pod into `/opt/answers/e3-t17-sandbox.txt` on the worker.
+
+      Each file holds only the ID. Do not stop or change the Pod.
+    setup:
+      worker: |
+        mkdir -p /opt/answers
+        rm -f /opt/answers/e3-t17-cid.txt /opt/answers/e3-t17-sandbox.txt
+        cat > /etc/kubernetes/manifests/e3-t17-tracker.yaml <<'YAML'
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: tracker
+          namespace: e3-t17-node
+        spec:
+          containers:
+          - name: main
+            image: busybox:1.37
+            command: ["sleep", "86400"]
+          - name: logger
+            image: busybox:1.37
+            command: ["sleep", "86400"]
+        YAML
+        wait_for 50 bash -c "crictl pods --name '^tracker-' --namespace e3-t17-node -q --no-trunc | grep -q ."
+        SB=$(crictl pods --name '^tracker-' --namespace e3-t17-node -q --no-trunc | head -1)
+        echo "$SB" > /root/.e3-t17-sandbox
+        wait_for 50 bash -c "crictl ps --pod $SB --name '^main$' -q --no-trunc | grep -q ."
+        crictl ps --pod "$SB" --name '^main$' -q --no-trunc > /root/.e3-t17-cid
+    solution:
+      worker:
+        - crictl ps --name '^main$' --label io.kubernetes.pod.namespace=e3-t17-node -q --no-trunc > /opt/answers/e3-t17-cid.txt
+        - crictl pods --name '^tracker-' --namespace e3-t17-node -q --no-trunc > /opt/answers/e3-t17-sandbox.txt
+    checks:
+      - node: worker
+        command: grep -c -x -F -f /root/.e3-t17-cid /opt/answers/e3-t17-cid.txt
+        expect: '^1$'
+        label: container ID of main is correct
+        points: 2
+      - node: worker
+        command: grep -c -x -F -f /root/.e3-t17-sandbox /opt/answers/e3-t17-sandbox.txt
+        expect: '^1$'
+        label: Pod sandbox ID is correct
+        points: 2
+      - node: worker
+        command: "crictl ps --name '^main$' -q"
+        expect: '\S'
+        label: the Pod is still running
+    explain: |
+      `crictl ps --name main --no-trunc` lists containers with full IDs (add `-q` for IDs only; make sure you pick the container of Pod `tracker`). `crictl pods --name tracker --no-trunc` shows the sandbox (POD ID).
+      Static Pod mirror names carry the node suffix (`tracker-cka-worker`), the sandbox name too.

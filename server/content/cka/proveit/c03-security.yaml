@@ -1,0 +1,194 @@
+# Prove it: held-out items for c03-security. Never shown in practice, exams or flashcards.
+items:
+  - id: p1
+    type: short
+    level: 3
+    shape: build
+    concept: openssl-read
+    read: Reading and renewing certificates
+    prompt: |
+      Print only the issuer of the certificate `/etc/kubernetes/pki/front-proxy-client.crt`. Which openssl option, together with `x509 -noout`, does that? (Give the option.)
+    kind: text
+    answer:
+      - -issuer
+    explain: '`-issuer` prints the CA that signed the certificate. For a kubeadm front proxy client it is the `front-proxy-ca`.'
+
+  - id: p2
+    type: short
+    level: 4
+    shape: diagnose
+    concept: san
+    read: Reading and renewing certificates
+    prompt: |
+      Hosts reach the API server through the load balancer name `api.corp.test`, and clients report
+      `x509: certificate is valid for kubernetes, kubernetes.default, kubernetes.default.svc, not api.corp.test`.
+      Which part of the serving certificate lacks the name? (Give the extension name as openssl prints it.)
+    kind: text
+    answer:
+      - subjectAltName
+      - Subject Alternative Name
+    explain: The name check uses the subject alternative names. The certificate has to be reissued with `api.corp.test` added (for kubeadm via `certSANs`).
+
+  - id: p3
+    type: order
+    level: 3
+    shape: order
+    concept: user-csr-flow
+    read: Adding a user with a CSR and a kubeconfig
+    prompt: A contractor `lea` needs read access to namespace `docs` for two hours. Order the steps from key to working access.
+    steps:
+      - Create a key and a request with subject /CN=lea
+      - Submit a CertificateSigningRequest with expirationSeconds 7200 and the client signer
+      - Approve the request
+      - Save status.certificate decoded as lea.crt
+      - Create a RoleBinding for lea in docs with the view ClusterRole
+      - Build a kubeconfig with set-credentials, set-context and use-context
+    explain: The RoleBinding can be created at any time before the first call, but the certificate must exist before the kubeconfig can be built.
+
+  - id: p4
+    type: mcq
+    level: 4
+    shape: justify
+    concept: embed-certs
+    read: Kubeconfig structure and ServiceAccount tokens
+    prompt: |
+      A kubeconfig built with `set-credentials ... --client-certificate=/root/lea.crt --client-key=/root/lea.key` works on the node but not after being mailed
+      to the user. Why?
+    options:
+      - It stores file paths instead of the certificate data
+      - The certificate expires when the file is copied
+      - Kubeconfigs only work for the user that created them
+      - The context name contains an at sign
+    answer: 0
+    notes:
+      - ''
+      - Lifetime is inside the certificate and does not change on copy.
+      - A kubeconfig is just a file; it is not tied to a login.
+      - Context names are free text.
+    explain: Without `--embed-certs=true` the user entry holds paths that do not exist on the other machine.
+
+  - id: p5
+    type: short
+    level: 3
+    shape: build
+    concept: create-token
+    read: Kubeconfig structure and ServiceAccount tokens
+    prompt: |
+      In namespace `data`, print a token for ServiceAccount `loader` that lasts 45 minutes. One command with the `--duration` flag.
+    kind: kubectl
+    answer:
+      - kubectl create token loader -n data --duration=45m
+      - kubectl create token loader -n data --duration=2700s
+    explain: The duration may be written in minutes or seconds; the floor is 10 minutes.
+
+  - id: p6
+    type: short
+    level: 4
+    shape: fix
+    concept: field-level
+    read: securityContext at Pod and container level
+    prompt: |
+      Applying this Pod fails with `unknown field "spec.securityContext.allowPrivilegeEscalation"`. Which one keyword names the level where the field must be placed?
+      ```yaml
+      spec:
+        securityContext:
+          runAsUser: 2000
+          allowPrivilegeEscalation: false
+        containers:
+        - name: x
+          image: busybox:1.37
+      ```
+    kind: text
+    answer:
+      - container
+    explain: '`allowPrivilegeEscalation` is only valid inside each container''s securityContext.'
+
+  - id: p7
+    type: multi
+    level: 4
+    shape: diagnose
+    concept: restricted-rules
+    read: Pod Security Admission
+    prompt: |
+      Namespace `pay` enforces `restricted`. The Pod runs `busybox:1.37` as UID 1000 with `runAsNonRoot: true`, `allowPrivilegeEscalation: false` and `capabilities.drop: ["ALL"]`,
+      yet it is rejected. Which two additions are still needed or would also make it fail? (Choose two.)
+    options:
+      - A seccompProfile of type RuntimeDefault, which it lacks
+      - Removing a hostPath volume it mounts
+      - Setting readOnlyRootFilesystem to true
+      - Setting privileged to true
+    answer: [0, 1]
+    notes:
+      - ''
+      - ''
+      - A good habit, but restricted does not require it.
+      - Privileged is forbidden, not required.
+    explain: Restricted needs a seccomp profile and allows only safe volume types, so hostPath fails even when the identity fields are right.
+
+  - id: p8
+    type: short
+    level: 3
+    shape: build
+    concept: psa-label
+    read: Pod Security Admission
+    prompt: |
+      Namespace `crm` should only get a warning, never a rejection, for Pods that fail `baseline`. One command that sets only that label.
+    kind: kubectl
+    answer:
+      - kubectl label namespace crm pod-security.kubernetes.io/warn=baseline
+    explain: The `warn` mode accepts Pods and prints the problem to the person applying the object.
+
+  - id: p9
+    type: short
+    level: 4
+    shape: predict
+    concept: psa-existing
+    read: Pod Security Admission
+    prompt: |
+      Namespace `app` is switched to `enforce=restricted`. A running Deployment's Pod template violates it, and one of its Pods is deleted by a node drain.
+      Does the ReplicaSet manage to create the replacement Pod (yes or no)?
+    kind: text
+    answer:
+      - 'no'
+    explain: The replacement is a new create request and is judged. The Deployment looks healthy until the first restart of a Pod, which is why dry-run labels matter.
+
+  - id: p10
+    type: short
+    level: 4
+    shape: build
+    concept: enable-plugins
+    read: Admission controllers
+    prompt: |
+      A team wants the default plugin `DefaultStorageClass` switched off on the API server. Which flag, written with its value, does that?
+    kind: text
+    answer:
+      - --disable-admission-plugins=DefaultStorageClass
+    explain: Defaults cannot be removed from `--enable-admission-plugins`; the disable flag takes the plugin names to turn off.
+
+  - id: p11
+    type: free
+    level: 4
+    shape: teach
+    concept: user-csr-flow
+    read: Adding a user with a CSR and a kubeconfig
+    prompt: A new teammate asks how to get cluster access for a contractor who must not use your admin kubeconfig. Walk through the process from the contractor's key to a verified login.
+    points:
+      - the contractor creates a private key and a CSR with a CN (user) and an optional O (group); the key never leaves them
+      - the admin submits a CertificateSigningRequest with signerName kubernetes.io/kube-apiserver-client, usages client auth and a short expirationSeconds, then approves it
+      - the certificate is read from status.certificate (base64) and returned; a kubeconfig is built with set-cluster, set-credentials and set-context
+      - nothing is allowed until a Role or ClusterRole is bound to the user or group; verify with kubectl auth can-i --as and auth whoami
+    explain: A strong answer keeps the key with the contractor, scopes the lifetime, and grants the minimum through RBAC.
+
+  - id: p12
+    type: free
+    level: 4
+    shape: explain
+    concept: securitycontext-layers
+    read: securityContext at Pod and container level
+    prompt: A workload must run as a non-root user, keep a read-only root file system, and still write to `/cache`. Explain which settings you use, at which level, and how a container-level value interacts with a Pod-level one.
+    points:
+      - Pod level has runAsUser or runAsNonRoot and fsGroup for volume ownership; container level has readOnlyRootFilesystem and allowPrivilegeEscalation
+      - mount an emptyDir (or volume) at /cache so the writable path is separate from the read-only root file system
+      - a numeric runAsUser is needed for runAsNonRoot to work on an image that runs as root
+      - where both levels set the same field, the container value wins; containers without their own value inherit the Pod value
+    explain: Layered hardening needs the right field at the right level, a writable volume for scratch space, and awareness that the more specific setting overrides.

@@ -1,4 +1,5 @@
 # items/c06-logs.yaml lab12
+rm -f /opt/answers/logs-lab12-pod.txt
 fresh_ns logs-lab12
 k -n logs-lab12 apply -f - <<'EOF'
 apiVersion: v1

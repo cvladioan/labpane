@@ -20,11 +20,17 @@
    "expect": "Welcome to nginx",
    "absent": true,
    "label": "the guest Pod is blocked"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-prod get netpol default-deny -o jsonpath={.spec.policyTypes}",
+   "expect": "Egress",
+   "label": "default-deny was kept"
   }
  ],
  "solution": {
   "controlplane": [
-   "k apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: web-in\n  namespace: np-prod\nspec:\n  podSelector:\n    matchLabels:\n      app: web\n  policyTypes: [Ingress]\n  ingress:\n  - from:\n    - namespaceSelector:\n        matchLabels:\n          kubernetes.io/metadata.name: np-obs\n    - podSelector:\n        matchLabels:\n          role: admin\n    ports:\n    - protocol: TCP\n      port: 80\nEOF\n",
+   "k apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: web-in\n  namespace: np-prod\nspec:\n  podSelector:\n    matchLabels:\n      app: web\n  policyTypes: [Ingress]\n  ingress:\n  - from:\n    - namespaceSelector:\n        matchLabels:\n          kubernetes.io/metadata.name: np-obs\n    - podSelector:\n        matchLabels:\n          role: admin\n    ports:\n    - protocol: TCP\n      port: 80\n---\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: admin-out\n  namespace: np-prod\nspec:\n  podSelector:\n    matchLabels:\n      role: admin\n  policyTypes: [Egress]\n  egress:\n  - to:\n    - namespaceSelector:\n        matchLabels:\n          kubernetes.io/metadata.name: kube-system\n      podSelector:\n        matchLabels:\n          k8s-app: kube-dns\n    ports:\n    - {protocol: UDP, port: 53}\n    - {protocol: TCP, port: 53}\n  - to:\n    - podSelector:\n        matchLabels:\n          app: web\n    ports:\n    - protocol: TCP\n      port: 80\nEOF\n",
    "wait_for 30 kubectl -n np-obs exec probe -- wget -qO- -T 2 http://web.np-prod",
    "wait_for 30 kubectl -n np-prod exec admin -- wget -qO- -T 2 http://web",
    "wait_for 30 bash -c '! kubectl -n np-prod exec guest -- wget -qO- -T 2 http://web'"

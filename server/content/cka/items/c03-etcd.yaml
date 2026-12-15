@@ -1503,29 +1503,34 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      On the control plane node, take an etcd snapshot and store it as `/opt/backup/e1-first.db`. The directory `/opt/backup` may not exist yet. Use the endpoint and certificate files that the etcd static Pod itself is configured with, then make sure the file is a usable snapshot.
+      Namespace `e1-ledger` holds a ConfigMap `entry` that must be in tonight's backup. On the control plane node, take an etcd snapshot and store it as `/opt/backup/e1-first.db` (the directory `/opt/backup` may not exist yet). Use the endpoint and certificate files that the etcd static Pod itself is configured with. Then prove the file is usable by saving the table output of `etcdutl snapshot status` for it to `/opt/answers/e1-status.txt`.
     setup:
       controlplane: |
-        rm -f /opt/backup/e1-first.db
+        rm -f /opt/backup/e1-first.db /opt/answers/e1-status.txt
+        fresh_ns e1-ledger
+        k -n e1-ledger create configmap entry --from-literal=amount=42
     solution:
       controlplane:
         - mkdir -p /opt/backup
         - ETCDCTL_API=3 etcdctl snapshot save /opt/backup/e1-first.db --endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/server.crt --key=/etc/kubernetes/pki/etcd/server.key
-        - etcdutl snapshot status /opt/backup/e1-first.db
+        - etcdutl snapshot status /opt/backup/e1-first.db -w table > /opt/answers/e1-status.txt
     checks:
-      - node: controlplane
-        command: ls /opt/backup/e1-first.db
-        expect: 'e1-first\.db$'
-        label: the snapshot file exists
       - node: controlplane
         command: etcdutl snapshot status /opt/backup/e1-first.db --write-out=json
         expect: '"totalKey":[1-9][0-9]*'
         label: the file is a valid snapshot with keys
+      - node: controlplane
+        command: grep -c -a 'e1-ledger/entry' /opt/backup/e1-first.db
+        expect: '^[1-9]'
+        label: the snapshot contains the ConfigMap entry
+      - node: controlplane
+        command: grep -c -E 'HASH|REVISION' /opt/answers/e1-status.txt
+        expect: '^[1-9]'
+        label: the status table was saved
     hints:
       - The values come from /etc/kubernetes/manifests/etcd.yaml.
-      - snapshot save needs --endpoints, --cacert, --cert and --key; the directory is not created for you.
-    explain: Read the four values from the etcd manifest, create the directory, run `etcdctl snapshot save`, and prove the result with `etcdutl snapshot status`.
-
+      - snapshot save needs --endpoints, --cacert, --cert and --key; the directory is not created for you. snapshot status reads the file, no certificates needed.
+    explain: Read the four values from the etcd manifest, create the directory, run `etcdctl snapshot save`, and prove the result with `etcdutl snapshot status`. A snapshot holds every object, so the ConfigMap is inside it.
   - id: e2
     type: lab
     level: 2
@@ -1586,11 +1591,11 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Three backup files from this week sit in `/opt/backup`: `e3-mon.db`, `e3-tue.db` and `e3-wed.db`. Only one of them is a usable etcd snapshot. Find out which one without restoring anything, and write just its file name (for example `e3-xxx.db`) into `/opt/answers/e3-valid.txt`.
+      Three backup files from this week sit in `/opt/backup`: `e3-mon.db`, `e3-tue.db` and `e3-wed.db`. Only one of them is a usable etcd snapshot. Find out which one without restoring it blindly, write just its file name (for example `e3-xxx.db`) into `/opt/answers/e3-valid.txt`, move the two unusable files into `/opt/backup/rejected/`, and rehearse a restore of the good one into the new data directory `/var/lib/etcd-restore-e3`. The running etcd must keep its own data directory.
     setup:
       controlplane: |
         mkdir -p /opt/backup /opt/answers
-        rm -f /opt/answers/e3-valid.txt
+        rm -rf /opt/answers/e3-valid.txt /opt/backup/rejected /var/lib/etcd-restore-e3
         etcdctl snapshot save /opt/backup/e3-tue.db --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/server.crt --key=/etc/kubernetes/pki/etcd/server.key --endpoints=https://127.0.0.1:2379
         echo "not a snapshot" > /opt/backup/e3-mon.db
         cp /opt/backup/e3-tue.db /opt/backup/e3-wed.db
@@ -1598,20 +1603,30 @@ items:
     solution:
       controlplane:
         - echo e3-tue.db > /opt/answers/e3-valid.txt
+        - mkdir -p /opt/backup/rejected
+        - mv /opt/backup/e3-mon.db /opt/backup/e3-wed.db /opt/backup/rejected/
+        - etcdutl snapshot restore /opt/backup/e3-tue.db --data-dir /var/lib/etcd-restore-e3
     checks:
       - node: controlplane
         command: cat /opt/answers/e3-valid.txt
         expect: '^e3-tue\.db$'
         label: the answer names the valid snapshot
       - node: controlplane
-        command: ls /opt/backup/e3-tue.db /opt/backup/e3-mon.db /opt/backup/e3-wed.db
-        expect: 'e3-wed\.db'
-        label: the backup files were left in place
+        command: ls /opt/backup/rejected
+        expect: '(?=[\s\S]*e3-mon\.db)(?=[\s\S]*e3-wed\.db)'
+        label: both unusable files were moved to rejected
+      - node: controlplane
+        command: ls /opt/backup/e3-tue.db
+        expect: 'e3-tue\.db'
+        label: the good snapshot stayed in place
+      - node: controlplane
+        command: ls /var/lib/etcd-restore-e3/member/snap
+        expect: 'db'
+        label: the good snapshot was restored into the new directory
     hints:
-      - etcdutl snapshot status reads a file and fails on one that is not a snapshot.
-      - Run it on each of the three files.
-    explain: '`etcdutl snapshot status` is the offline validity check. Two of the three files make it fail, one prints a hash and a key count.'
-
+      - etcdutl snapshot status reads a file and fails on one that is not a snapshot. Run it on each of the three files.
+      - The restore target directory must not exist yet.
+    explain: '`etcdutl snapshot status` is the offline validity check. Two of the three files make it fail, one prints a hash and a key count. Only a file that passes it is worth restoring.'
   - id: e4
     type: lab
     level: 3
@@ -1751,20 +1766,28 @@ items:
   - id: e7
     type: lab
     level: 3
-    shape: build
+    shape: fix
     concept: verify-cluster
     read: Verifying the cluster afterwards
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Check etcd the way you would after a restore. Save the output of `etcdctl member list` in table format to `/opt/answers/e7-members.txt` and the output of `etcdctl endpoint health` to `/opt/answers/e7-health.txt` (capture both stdout and stderr, because the health line may be printed on either stream). Use the loopback client endpoint and the `healthcheck-client` certificate pair with the etcd CA.
+      The post-restore check script `/opt/answers/e7-check.sh` was written for another cluster and fails here: it should save `etcdctl member list` (table format) to `/opt/answers/e7-members.txt` and `etcdctl endpoint health` to `/opt/answers/e7-health.txt` using the loopback client endpoint of this etcd, the etcd CA and the `healthcheck-client` certificate pair. Fix the script in place, then run it once so both output files hold the results (the health line may be printed on either stream, so the script captures both).
     setup:
       controlplane: |
         rm -f /opt/answers/e7-members.txt /opt/answers/e7-health.txt
+        cat > /opt/answers/e7-check.sh <<'SCRIPT'
+        #!/bin/bash
+        CA=/etc/kubernetes/pki/ca.crt; EP=https://127.0.0.1:2381
+        FLAGS="--cacert=$CA --cert=/etc/kubernetes/pki/etcd/healthcheck-client.crt --key=/etc/kubernetes/pki/etcd/healthcheck-client.key --endpoints=$EP"
+        etcdctl member list -w table $FLAGS > /opt/answers/e7-members.txt 2>&1
+        etcdctl endpoint health $FLAGS > /opt/answers/e7-health.txt 2>&1
+        SCRIPT
+        chmod +x /opt/answers/e7-check.sh
     solution:
       controlplane:
-        - etcdctl member list -w table --endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/healthcheck-client.crt --key=/etc/kubernetes/pki/etcd/healthcheck-client.key > /opt/answers/e7-members.txt 2>&1
-        - etcdctl endpoint health --endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/healthcheck-client.crt --key=/etc/kubernetes/pki/etcd/healthcheck-client.key > /opt/answers/e7-health.txt 2>&1
+        - sed -i 's#^CA=.*#CA=/etc/kubernetes/pki/etcd/ca.crt#; s#:2381#:2379#' /opt/answers/e7-check.sh
+        - bash /opt/answers/e7-check.sh
     checks:
       - node: controlplane
         command: grep -c started /opt/answers/e7-members.txt
@@ -1774,11 +1797,14 @@ items:
         command: grep -c 'is healthy' /opt/answers/e7-health.txt
         expect: '^[1-9]'
         label: the health output reports healthy
+      - node: controlplane
+        command: grep -c -E 'pki/ca\.crt' /opt/answers/e7-check.sh
+        expect: '^0$'
+        label: the script no longer uses the Kubernetes CA
     hints:
-      - Both commands need --endpoints, --cacert, --cert and --key.
-      - Redirect the output with > file.
-    explain: '`member list` shows every member and its status, `endpoint health` proves a write can be committed.'
-
+      - Run the script once and read the errors in the output files; one is about trust, one about the connection.
+      - etcd has its own CA under /etc/kubernetes/pki/etcd, and its client port is in --listen-client-urls.
+    explain: 'The two classic faults are the wrong CA (the Kubernetes CA instead of the etcd CA) and the wrong port. `member list` shows each member as started and `endpoint health` proves a write can be committed.'
   - id: e8
     type: lab
     level: 4
@@ -1914,3 +1940,115 @@ items:
       - Two snapshot save commands with different target files, one write in between.
       - Compare the revision fields of both files to see the difference.
     explain: Each snapshot is a point in time. The second file has a higher revision because of the ConfigMap write.
+
+  - id: e11
+    type: lab
+    level: 4
+    shape: diagnose
+    concept: etcd-secrets
+    read: What etcd holds and why you back it up
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      A security reviewer asks whether Secrets are protected inside etcd on this cluster. In namespace `e11-vault` the Secret `api-token` holds the value `tok-9f3a-lab`. Read the raw stored value of that Secret directly from etcd (the key is `/registry/secrets/e11-vault/api-token`) and save it to `/opt/answers/e11-raw.txt`. Then write `plaintext` or `encrypted` into `/opt/answers/e11-verdict.txt`, according to what the raw value shows.
+    setup:
+      controlplane: |
+        rm -f /opt/answers/e11-raw.txt /opt/answers/e11-verdict.txt
+        fresh_ns e11-vault
+        k -n e11-vault create secret generic api-token --from-literal=token=tok-9f3a-lab
+    solution:
+      controlplane:
+        - etcdctl get /registry/secrets/e11-vault/api-token --print-value-only --endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/server.crt --key=/etc/kubernetes/pki/etcd/server.key > /opt/answers/e11-raw.txt
+        - |
+          if grep -q -a 'tok-9f3a-lab' /opt/answers/e11-raw.txt; then echo plaintext > /opt/answers/e11-verdict.txt; else echo encrypted > /opt/answers/e11-verdict.txt; fi
+    checks:
+      - node: controlplane
+        command: grep -c -a 'e11-vault' /opt/answers/e11-raw.txt
+        expect: '^[1-9]'
+        label: the raw etcd value of the Secret was saved
+      - node: controlplane
+        command: grep -c -a 'tok-9f3a-lab' /opt/answers/e11-raw.txt
+        expect: '^[1-9]'
+        label: the saved value is the stored bytes, not the kubectl output
+      - node: controlplane
+        command: cat /opt/answers/e11-verdict.txt
+        expect: '^plaintext$'
+        label: the verdict says plaintext
+    hints:
+      - etcdctl get needs the same four connection flags as a snapshot.
+      - Add --print-value-only to print the stored bytes without the key.
+    explain: Without an EncryptionConfiguration the API server writes Secrets to etcd unencrypted, so anyone with a snapshot file or etcd client certificate can read them. That is one more reason to protect backups.
+
+  - id: e12
+    type: lab
+    level: 4
+    shape: build
+    concept: backup-before-delete
+    read: Restoring into a new data directory
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      The CustomResourceDefinition `reports.e12.example.com` (namespaced, kind `Report`, version `v1`) and its object `q3` in namespace `e12-crd` are about to be removed by a cleanup. First take a snapshot `/opt/backup/e12-crd.db` that contains the object. Then delete the CRD (which removes `q3` with it). Finally rehearse the way back: restore the snapshot into the new data directory `/var/lib/etcd-restore-e12` without touching the running etcd.
+    setup:
+      controlplane: |
+        mkdir -p /opt/backup
+        rm -rf /opt/backup/e12-crd.db /var/lib/etcd-restore-e12
+        k delete crd reports.e12.example.com --ignore-not-found
+        fresh_ns e12-crd
+        k apply -f - <<'YAML'
+        apiVersion: apiextensions.k8s.io/v1
+        kind: CustomResourceDefinition
+        metadata:
+          name: reports.e12.example.com
+        spec:
+          group: e12.example.com
+          scope: Namespaced
+          names:
+            plural: reports
+            singular: report
+            kind: Report
+          versions:
+          - name: v1
+            served: true
+            storage: true
+            schema:
+              openAPIV3Schema:
+                type: object
+                x-kubernetes-preserve-unknown-fields: true
+        YAML
+        k wait --for=condition=established crd/reports.e12.example.com --timeout=30s
+        k -n e12-crd apply -f - <<'YAML'
+        apiVersion: e12.example.com/v1
+        kind: Report
+        metadata:
+          name: q3
+        spec:
+          title: third quarter
+        YAML
+    solution:
+      controlplane:
+        - etcdctl snapshot save /opt/backup/e12-crd.db --endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/server.crt --key=/etc/kubernetes/pki/etcd/server.key
+        - k delete crd reports.e12.example.com
+        - etcdutl snapshot restore /opt/backup/e12-crd.db --data-dir /var/lib/etcd-restore-e12
+    checks:
+      - node: controlplane
+        command: grep -c -a 'e12-crd/q3' /opt/backup/e12-crd.db
+        expect: '^[1-9]'
+        label: the snapshot contains the object q3
+      - node: controlplane
+        command: kubectl get crd reports.e12.example.com -o name
+        expect: 'reports\.e12\.example\.com'
+        absent: true
+        label: the CRD was deleted
+      - node: controlplane
+        command: ls /var/lib/etcd-restore-e12/member/snap
+        expect: 'db'
+        label: the snapshot was restored into the new directory
+      - node: controlplane
+        command: 'grep -c ''^ *path: /var/lib/etcd$'' /etc/kubernetes/manifests/etcd.yaml'
+        expect: '^1$'
+        label: the running etcd still uses /var/lib/etcd
+    hints:
+      - 'Order matters, the snapshot must be taken before the CRD is deleted.'
+      - Deleting a CRD deletes every object of that kind.
+    explain: A snapshot taken before a destructive change is the only way back for objects like custom resources. Restoring into a separate directory lets you rehearse recovery without touching the live cluster.

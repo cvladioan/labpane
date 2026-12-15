@@ -1,0 +1,45 @@
+{
+ "id": "c02-config-lab16",
+ "source": "items/c02-config.yaml lab16",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl auth can-i get configmap/app-settings -n cfg-rbac --as=system:serviceaccount:cfg-rbac:scanner",
+   "expect": "^yes$",
+   "label": "scanner can get app-settings"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl auth can-i get configmap/other-settings -n cfg-rbac --as=system:serviceaccount:cfg-rbac:scanner",
+   "expect": "^no$",
+   "label": "scanner cannot get other-settings"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl auth can-i list configmaps -n cfg-rbac --as=system:serviceaccount:cfg-rbac:scanner",
+   "expect": "^no$",
+   "label": "scanner cannot list ConfigMaps"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n cfg-rbac get job dump -o jsonpath='{.spec.template.spec.serviceAccountName} {.status.succeeded}'",
+   "expect": "^scanner 1$",
+   "label": "the Job ran as scanner and succeeded"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n cfg-rbac logs job/dump",
+   "expect": "^region=eu-north$",
+   "label": "the Job printed the injected value"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n cfg-rbac create serviceaccount scanner",
+   "k -n cfg-rbac create role settings-getter --verb=get --resource=configmaps --resource-name=app-settings",
+   "k -n cfg-rbac create rolebinding scanner-getter --role=settings-getter --serviceaccount=cfg-rbac:scanner",
+   "k -n cfg-rbac apply -f - <<'YAML'\napiVersion: batch/v1\nkind: Job\nmetadata:\n  name: dump\nspec:\n  template:\n    spec:\n      serviceAccountName: scanner\n      restartPolicy: Never\n      containers:\n        - name: c\n          image: busybox:1.37\n          command: [\"sh\", \"-c\", \"echo region=$REGION\"]\n          env:\n            - name: REGION\n              valueFrom:\n                configMapKeyRef:\n                  name: app-settings\n                  key: REGION\nYAML\n",
+   "k -n cfg-rbac wait --for=condition=complete job/dump --timeout=90s"
+  ]
+ }
+}

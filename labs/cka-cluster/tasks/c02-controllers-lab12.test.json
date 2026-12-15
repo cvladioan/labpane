@@ -10,22 +10,30 @@
   },
   {
    "node": "controlplane",
-   "command": "kubectl -n ctl-lab12 get ds ssd-agent -o jsonpath={.status.numberReady}",
-   "expect": "^1$",
-   "label": "one Pod is Ready"
+   "command": "kubectl -n ctl-lab12 get ds ssd-agent -o jsonpath='{.spec.updateStrategy.type} {.status.desiredNumberScheduled} {.status.numberReady}'",
+   "expect": "^OnDelete 1 1$",
+   "label": "OnDelete kept and one Pod Ready"
   },
   {
    "node": "controlplane",
-   "command": "kubectl -n ctl-lab12 get ds ssd-agent -o jsonpath={.status.desiredNumberScheduled}",
+   "command": "kubectl -n ctl-lab12 get pods -l app=ssd-agent -o jsonpath='{.items[*].spec.containers[0].env[0].value}'",
+   "expect": "^fast$",
+   "label": "the running Pod has MODE=fast"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n ctl-lab12 get ds ssd-agent -o jsonpath={.status.updatedNumberScheduled}",
    "expect": "^1$",
-   "label": "the DaemonSet targets exactly one node"
+   "label": "the Pod matches the current template"
   }
  ],
  "solution": {
   "controlplane": [
    "kubectl label node cka-worker labpane/disk=ssd --overwrite",
-   "kubectl apply -f - <<'EOF'\napiVersion: apps/v1\nkind: DaemonSet\nmetadata:\n  name: ssd-agent\n  namespace: ctl-lab12\nspec:\n  selector:\n    matchLabels:\n      app: ssd-agent\n  template:\n    metadata:\n      labels:\n        app: ssd-agent\n    spec:\n      nodeSelector:\n        labpane/disk: ssd\n      containers:\n      - name: agent\n        image: busybox:1.37\n        command: [\"sh\", \"-c\", \"sleep 3600\"]\nEOF\n",
-   "kubectl -n ctl-lab12 rollout status ds/ssd-agent --timeout=90s"
+   "kubectl -n ctl-lab12 patch ds ssd-agent --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/env/0/value\",\"value\":\"fast\"}]'\n",
+   "wait_for 60 bash -c '[ -n \"$(kubectl -n ctl-lab12 get pods -l app=ssd-agent -o name)\" ]'",
+   "kubectl -n ctl-lab12 delete pod -l app=ssd-agent --wait=true",
+   "wait_for 60 bash -c '[ \"$(kubectl -n ctl-lab12 get ds ssd-agent -o jsonpath={.status.numberReady})\" = 1 ] && [ \"$(kubectl -n ctl-lab12 get ds ssd-agent -o jsonpath={.status.updatedNumberScheduled})\" = 1 ]'"
   ]
  }
 }

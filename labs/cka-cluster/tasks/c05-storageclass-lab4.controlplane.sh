@@ -13,4 +13,21 @@ spec:
   resources:
     requests:
       storage: 1Gi
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: consumer
+spec:
+      containers:
+  - name: c
+    image: busybox:1.37
+    command: ["sleep", "3600"]
+    volumeMounts:
+    - name: vol
+      mountPath: /mnt/claim
+  volumes:
+  - name: vol
+    persistentVolumeClaim:
+      claimName: claims
 EOF2

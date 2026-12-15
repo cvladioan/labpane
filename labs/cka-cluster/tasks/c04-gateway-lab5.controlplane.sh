@@ -1,5 +1,4 @@
 # items/c04-gateway.yaml lab5
-fresh_ns gw-redir
 app() { # ns name [port]: nginx app that answers "NAME uri=PATH env=HEADER"
   sed "s/APPNAME/$2/g;s/SVCPORT/${3:-80}/g" <<'MANIFEST' | k -n "$1" apply -f -
 apiVersion: v1
@@ -54,4 +53,8 @@ spec:
 MANIFEST
   kubectl -n "$1" wait --for=condition=Programmed gateway/"$2" --timeout=60s
 }
+
+fresh_ns gw-redir
+app gw-redir site
+client gw-redir
 mkgw gw-redir edge

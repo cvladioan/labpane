@@ -1,0 +1,41 @@
+{
+ "id": "c03-infra-lab10",
+ "source": "items/c03-infra.yaml lab10",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl get node cka-worker -o jsonpath={.status.allocatable.pods}",
+   "expect": "^40$",
+   "label": "the node reports 40 allocatable Pods"
+  },
+  {
+   "node": "worker",
+   "command": "grep -c -E '^maxPods: 40 *$' /var/lib/kubelet/config.yaml",
+   "expect": "^1$",
+   "label": "maxPods is set in the kubelet config file"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl get node cka-worker -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].status}'",
+   "expect": "^True$",
+   "label": "the worker is Ready"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n infra-mp get deploy ticker -o jsonpath={.status.readyReplicas}",
+   "expect": "^2$",
+   "label": "ticker is still ready"
+  }
+ ],
+ "solution": {
+  "worker": [
+   "sed -i '/^maxPods:/d' /var/lib/kubelet/config.yaml",
+   "echo 'maxPods: 40' >> /var/lib/kubelet/config.yaml",
+   "systemctl restart kubelet"
+  ],
+  "controlplane": [
+   "wait_for 120 bash -c '[ \"$(k get node cka-worker -o jsonpath={.status.allocatable.pods})\" = 40 ]'",
+   "k wait --for=condition=Ready node/cka-worker --timeout=120s"
+  ]
+ }
+}

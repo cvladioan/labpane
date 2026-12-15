@@ -1,0 +1,42 @@
+{
+ "id": "c05-volumes-l15",
+ "source": "items/c05-volumes.yaml l15",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n volapp get pvc portal-logs -o jsonpath={.status.phase}",
+   "expect": "^Bound$",
+   "label": "the claim is Bound"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n volapp exec deploy/portal -- wget -qO- -T 3 http://127.0.0.1",
+   "expect": "^portal v2$",
+   "label": "nginx serves the page from the ConfigMap"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n volapp exec deploy/portal -- cat /etc/portal/token",
+   "expect": "^s3cret$",
+   "label": "the Secret token is readable"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n volapp get deploy portal -o jsonpath='{.spec.template.spec.containers[0].volumeMounts[?(@.mountPath==\"/etc/portal\")].readOnly}'",
+   "expect": "^true$",
+   "label": "the Secret mount is read-only"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n volapp exec deploy/portal -- cat /proc/mounts",
+   "expect": " /var/log/nginx ",
+   "label": "the claim is mounted at /var/log/nginx"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k apply -f - <<'EOF'\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: portal-logs\n  namespace: volapp\nspec:\n  accessModes: [\"ReadWriteOnce\"]\n  resources:\n    requests:\n      storage: 200Mi\n---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: portal\n  namespace: volapp\nspec:\n  replicas: 1\n  selector:\n    matchLabels: {app: portal}\n  template:\n    metadata:\n      labels: {app: portal}\n    spec:\n      containers:\n      - name: nginx\n        image: nginx:1.28-alpine\n        volumeMounts:\n        - {name: html, mountPath: /usr/share/nginx/html}\n        - {name: key, mountPath: /etc/portal, readOnly: true}\n        - {name: logs, mountPath: /var/log/nginx}\n      volumes:\n      - name: html\n        configMap: {name: portal-html}\n      - name: key\n        secret: {secretName: portal-key}\n      - name: logs\n        persistentVolumeClaim: {claimName: portal-logs}\nEOF\n",
+   "wait_rollout volapp deploy/portal"
+  ]
+ }
+}

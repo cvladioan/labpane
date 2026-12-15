@@ -1,0 +1,44 @@
+{
+ "id": "c02-autoscaling-l18",
+ "source": "items/c02-autoscaling.yaml l18",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n hpa-ops get hpa worker -o jsonpath='{.spec.scaleTargetRef.name} {.spec.minReplicas} {.spec.maxReplicas} {.spec.metrics[0].resource.target.averageUtilization}'",
+   "expect": "^worker 2 6 75$",
+   "label": "HPA worker targets the Deployment, 2 to 6 Pods, 75% CPU"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl auth can-i patch horizontalpodautoscalers.autoscaling -n hpa-ops --as=system:serviceaccount:hpa-ops:capacity-bot",
+   "expect": "^yes$",
+   "label": "the bot can patch HPAs"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl auth can-i watch horizontalpodautoscalers.autoscaling -n hpa-ops --as=system:serviceaccount:hpa-ops:capacity-bot",
+   "expect": "^yes$",
+   "label": "the bot can watch HPAs"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl auth can-i get deployments/scale -n hpa-ops --as=system:serviceaccount:hpa-ops:capacity-bot",
+   "expect": "^yes$",
+   "label": "the bot can read the Deployment scale"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl auth can-i delete horizontalpodautoscalers.autoscaling -n hpa-ops --as=system:serviceaccount:hpa-ops:capacity-bot",
+   "expect": "^no$",
+   "label": "the bot cannot delete HPAs"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "kubectl apply -f - <<'YAML'\napiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\nmetadata:\n  name: worker\n  namespace: hpa-ops\nspec:\n  scaleTargetRef:\n    apiVersion: apps/v1\n    kind: Deployment\n    name: worker\n  minReplicas: 2\n  maxReplicas: 6\n  metrics:\n  - type: Resource\n    resource:\n      name: cpu\n      target:\n        type: Utilization\n        averageUtilization: 75\nYAML\n",
+   "kubectl -n hpa-ops create role hpa-tuner --verb=get,list,watch,patch --resource=horizontalpodautoscalers.autoscaling",
+   "kubectl -n hpa-ops patch role hpa-tuner --type=json -p '[{\"op\":\"add\",\"path\":\"/rules/-\",\"value\":{\"apiGroups\":[\"apps\"],\"resources\":[\"deployments/scale\"],\"verbs\":[\"get\"]}}]'\n",
+   "kubectl -n hpa-ops create rolebinding hpa-tuner --role=hpa-tuner --serviceaccount=hpa-ops:capacity-bot"
+  ]
+ }
+}

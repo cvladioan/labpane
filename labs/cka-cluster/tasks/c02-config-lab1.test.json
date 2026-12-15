@@ -4,26 +4,34 @@
  "checks": [
   {
    "node": "controlplane",
-   "command": "kubectl -n cfg-site get configmap site-settings -o jsonpath={.data.LOG_LEVEL}",
-   "expect": "^debug$",
-   "label": "LOG_LEVEL is debug"
-  },
-  {
-   "node": "controlplane",
-   "command": "kubectl -n cfg-site get configmap site-settings -o jsonpath={.data.REGION}",
-   "expect": "^eu-west$",
-   "label": "REGION is eu-west"
+   "command": "kubectl -n cfg-site get configmap site-settings -o 'jsonpath={.data.LOG_LEVEL} {.data.REGION}'",
+   "expect": "^debug eu-west$",
+   "label": "the ConfigMap holds both literals"
   },
   {
    "node": "controlplane",
    "command": "kubectl -n cfg-site get configmap site-settings -o 'jsonpath={.data.site\\.conf}'",
    "expect": "listen 8080;",
    "label": "the key site.conf holds the file content"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl exec site-check -n cfg-site -- printenv REGION",
+   "expect": "^eu-west$",
+   "label": "REGION reaches the container as an env var"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl exec site-check -n cfg-site -- cat /etc/site/site.conf",
+   "expect": "listen 8080;",
+   "label": "site.conf is mounted under /etc/site"
   }
  ],
  "solution": {
   "controlplane": [
-   "k -n cfg-site create configmap site-settings --from-literal=LOG_LEVEL=debug --from-literal=REGION=eu-west --from-file=site.conf=/opt/cfglab/site.conf"
+   "k -n cfg-site create configmap site-settings --from-literal=LOG_LEVEL=debug --from-literal=REGION=eu-west --from-file=site.conf=/opt/cfglab/site.conf",
+   "k -n cfg-site apply -f - <<'YAML'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: site-check\nspec:\n  containers:\n    - name: c\n      image: busybox:1.37\n      command: [\"sleep\", \"3600\"]\n      envFrom:\n        - configMapRef:\n            name: site-settings\n      volumeMounts:\n        - name: conf\n          mountPath: /etc/site\n  volumes:\n    - name: conf\n      configMap:\n        name: site-settings\nYAML\n",
+   "wait_pod cfg-site site-check"
   ]
  }
 }

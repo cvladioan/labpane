@@ -1,0 +1,44 @@
+{
+ "id": "c02-resources-lab14",
+ "source": "items/c02-resources.yaml lab14",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n resl14 get deploy app -o jsonpath={.status.readyReplicas}",
+   "expect": "^1$",
+   "label": "app is Ready"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl exec deploy/app -n resl14 -- printenv MODE",
+   "expect": "^prod$",
+   "label": "MODE comes from the ConfigMap"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl exec deploy/app -n resl14 -- printenv API_TOKEN",
+   "expect": "^s3cr3t-9$",
+   "label": "API_TOKEN comes from the Secret"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n resl14 get pvc app-data -o jsonpath={.status.phase}/{.spec.resources.requests.storage}",
+   "expect": "^Bound/200Mi$",
+   "label": "the claim is Bound at 200Mi"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n resl14 get pods -l app=app -o jsonpath='{.items[0].spec.volumes[*].persistentVolumeClaim.claimName}'",
+   "expect": "app-data",
+   "label": "the Pod mounts the claim"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n resl14 create configmap app-conf --from-literal=mode=prod",
+   "k -n resl14 create secret generic app-secret --from-literal=token=s3cr3t-9",
+   "kubectl apply -f - <<'YAML'\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: app-data\n  namespace: resl14\nspec:\n  accessModes: [ReadWriteOnce]\n  resources:\n    requests:\n      storage: 200Mi\n---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: app\n  namespace: resl14\nspec:\n  replicas: 1\n  selector:\n    matchLabels:\n      app: app\n  template:\n    metadata:\n      labels:\n        app: app\n    spec:\n      containers:\n      - name: web\n        image: nginx:1.27-alpine\n        resources:\n          requests: {cpu: 100m}\n          limits: {memory: 128Mi}\n        env:\n        - name: MODE\n          valueFrom:\n            configMapKeyRef: {name: app-conf, key: mode}\n        - name: API_TOKEN\n          valueFrom:\n            secretKeyRef: {name: app-secret, key: token}\n        volumeMounts:\n        - name: data\n          mountPath: /data\n      volumes:\n      - name: data\n        persistentVolumeClaim:\n          claimName: app-data\nYAML\n",
+   "k -n resl14 rollout status deploy/app --timeout=120s"
+  ]
+ }
+}

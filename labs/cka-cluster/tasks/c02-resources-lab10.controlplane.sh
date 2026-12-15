@@ -5,7 +5,7 @@ fresh_ns resl10
 k apply -f - <<'YAML'
 apiVersion: v1
 kind: Pod
-metadata: {name: ledger, namespace: resl10}
+metadata: {name: app-c, namespace: resl10}
 spec:
   containers:
   - name: c
@@ -17,7 +17,7 @@ spec:
 ---
 apiVersion: v1
 kind: Pod
-metadata: {name: worker, namespace: resl10}
+metadata: {name: app-a, namespace: resl10}
 spec:
   containers:
   - name: c
@@ -28,7 +28,7 @@ spec:
 ---
 apiVersion: v1
 kind: Pod
-metadata: {name: metrics, namespace: resl10}
+metadata: {name: app-d, namespace: resl10}
 spec:
   containers:
   - name: c
@@ -39,7 +39,7 @@ spec:
 ---
 apiVersion: v1
 kind: Pod
-metadata: {name: scratch, namespace: resl10}
+metadata: {name: app-b, namespace: resl10}
 spec:
   containers:
   - name: c
@@ -48,11 +48,11 @@ spec:
 ---
 apiVersion: v1
 kind: Pod
-metadata: {name: tmp, namespace: resl10}
+metadata: {name: app-e, namespace: resl10}
 spec:
   containers:
   - name: c
     image: busybox:1.37
     command: ["sleep", "3600"]
 YAML
-wait_pod resl10 tmp
+wait_pod resl10 app-e

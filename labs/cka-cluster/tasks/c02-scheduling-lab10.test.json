@@ -4,28 +4,38 @@
  "checks": [
   {
    "node": "controlplane",
-   "command": "kubectl get priorityclass sched-polite -o jsonpath={.preemptionPolicy}",
-   "expect": "^Never$",
-   "label": "the class never preempts"
+   "command": "kubectl get priorityclass sched-polite -o jsonpath={.value}/{.preemptionPolicy}",
+   "expect": "^5000/Never$",
+   "label": "sched-polite is 5000 and never preempts"
   },
   {
    "node": "controlplane",
-   "command": "kubectl -n sched-nopre get pod report -o jsonpath={.spec.preemptionPolicy}",
-   "expect": "^Never$",
-   "label": "the Pod inherited the policy"
+   "command": "kubectl get priorityclass sched-rush -o jsonpath={.value}/{.preemptionPolicy}",
+   "expect": "^8000/PreemptLowerPriority$",
+   "label": "sched-rush is 8000 with the default policy"
   },
   {
    "node": "controlplane",
-   "command": "kubectl -n sched-nopre get pod report -o jsonpath={.status.phase}",
-   "expect": "^Running$",
-   "label": "report is Running"
+   "command": "kubectl -n sched-nopre get pods report urgent -o jsonpath='{.items[*].spec.priority} {.items[*].status.phase}'",
+   "expect": "^5000 8000 Running Running$",
+   "label": "both Pods carry their class and are Running"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n sched-nopre get pods -l app=nightly -o jsonpath='{.items[*].spec.priority}/{.items[*].spec.preemptionPolicy}'",
+   "expect": "^5000/Never$",
+   "label": "the Deployment Pods run with sched-polite"
   }
  ],
  "solution": {
   "controlplane": [
    "k create priorityclass sched-polite --value=5000 --preemption-policy=Never",
+   "k create priorityclass sched-rush --value=8000",
    "k -n sched-nopre run report --image=busybox:1.37 --overrides='{\"spec\":{\"priorityClassName\":\"sched-polite\"}}' -- sleep 3600",
-   "k -n sched-nopre wait --for=condition=Ready pod/report --timeout=90s"
+   "k -n sched-nopre run urgent --image=busybox:1.37 --overrides='{\"spec\":{\"priorityClassName\":\"sched-rush\"}}' -- sleep 3600",
+   "k -n sched-nopre patch deploy nightly -p '{\"spec\":{\"template\":{\"spec\":{\"priorityClassName\":\"sched-polite\"}}}}'",
+   "k -n sched-nopre rollout status deploy/nightly --timeout=90s",
+   "k -n sched-nopre wait --for=condition=Ready pod/report pod/urgent --timeout=90s"
   ]
  }
 }

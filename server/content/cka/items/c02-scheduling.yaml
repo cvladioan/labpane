@@ -933,7 +933,7 @@ items:
     kind: number
     answer:
       - '2'
-    explain: One Pod per node means at most two Pods. Required anti-affinity never doubles up, so the other two wait forever.
+    explain: Because the Pods tolerate the control-plane taint, both nodes are usable, so at most two Pods run (without the toleration only one would). Required anti-affinity never doubles up, so the other two wait forever.
 
   - id: c7
     type: free
@@ -1859,47 +1859,45 @@ items:
   - id: lab5
     type: lab
     level: 3
-    shape: build
+    shape: fix
     concept: control-plane-scheduling
     read: Taints and tolerations
     lab: cka-cluster
     start: controlplane
     prompt: |
-      In namespace `sched-cp`, create a Deployment `cpprobe` (2 replicas, image `busybox:1.37`, command `sleep 3600`) whose Pods run
-      **only on the control-plane node**. Do not remove or change any taint on the node. Wait until both replicas are Ready.
+      In namespace `sched-cp`, the Deployment `cpprobe` (2 replicas, `nginx:1.27-alpine`) is meant to run only on the control-plane node, but both Pods are Pending.
+      Fix the Deployment in place without removing or changing any taint, and keep its Pods on the control plane only. Then publish it with a ClusterIP Service `cpprobe` on port 80.
+      At the end both replicas are Ready and `wget http://cpprobe` works from inside one of the Pods.
     setup:
       controlplane: |
         fresh_ns sched-cp
+        k -n sched-cp apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: cpprobe
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: cpprobe
+          template:
+            metadata:
+              labels:
+                app: cpprobe
+            spec:
+              nodeSelector:
+                node-role.kubernetes.io/control-plane: ""
+              containers:
+              - name: web
+                image: nginx:1.27-alpine
+        YAML
     solution:
       controlplane:
         - |
-          k -n sched-cp apply -f - <<'YAML'
-          apiVersion: apps/v1
-          kind: Deployment
-          metadata:
-            name: cpprobe
-          spec:
-            replicas: 2
-            selector:
-              matchLabels:
-                app: cpprobe
-            template:
-              metadata:
-                labels:
-                  app: cpprobe
-              spec:
-                nodeSelector:
-                  node-role.kubernetes.io/control-plane: ""
-                tolerations:
-                - key: node-role.kubernetes.io/control-plane
-                  operator: Exists
-                  effect: NoSchedule
-                containers:
-                - name: probe
-                  image: busybox:1.37
-                  command: ["sleep", "3600"]
-          YAML
-        - k -n sched-cp rollout status deploy/cpprobe --timeout=90s
+          k -n sched-cp patch deploy cpprobe -p '{"spec":{"template":{"spec":{"tolerations":[{"key":"node-role.kubernetes.io/control-plane","operator":"Exists","effect":"NoSchedule"}]}}}}'
+        - k -n sched-cp expose deploy cpprobe --port=80
+        - k -n sched-cp rollout status deploy/cpprobe --timeout=120s
     checks:
       - node: controlplane
         command: kubectl -n sched-cp get deploy cpprobe -o jsonpath={.status.readyReplicas}
@@ -1913,10 +1911,15 @@ items:
         command: kubectl get node cka-control-plane -o jsonpath={.spec.taints[*].key}
         expect: 'node-role\.kubernetes\.io/control-plane'
         label: the control-plane taint is still in place
+      - node: controlplane
+        command: kubectl exec deploy/cpprobe -n sched-cp -- wget -qO- -T 3 http://cpprobe
+        expect: 'Welcome to nginx'
+        label: the Service answers
     hints:
-      - Two things are needed, one to be allowed in and one to be steered there.
-      - The control-plane node has the label `node-role.kubernetes.io/control-plane` (empty value).
-    explain: A toleration lets the Pods in; a nodeSelector or affinity on the control-plane label makes sure they go nowhere else.
+      - '`kubectl describe pod` names the taint that keeps the Pods away; the nodeSelector is already right.'
+      - A toleration lets the Pods in. Do not touch the node.
+      - '`kubectl expose deploy NAME --port=80` creates the Service from the Deployment selector.'
+    explain: The selector steered the Pods to the control plane, but only a toleration let them in. The Service then selects the same Pods, so both halves of the task rest on the Deployment you fixed.
 
   - id: lab6
     type: lab
@@ -2252,34 +2255,46 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Create a PriorityClass `sched-polite` with value 5000 and preemption policy `Never`. In namespace `sched-nopre`, run Pod
-      `report` (image `busybox:1.37`, command `sleep 3600`) with that class. Wait until it is Running.
+      Create two PriorityClasses: `sched-polite` with value 5000 and preemption policy `Never`, and `sched-rush` with value 8000 (default policy).
+      In namespace `sched-nopre`, run Pod `report` (`busybox:1.37`, command `sleep 3600`) with `sched-polite` and Pod `urgent` (same image and command) with `sched-rush`.
+      The existing Deployment `nightly` (1 replica) must also run with `sched-polite`, without being recreated. All three workloads are Running at the end.
     setup:
       controlplane: |
-        k delete priorityclass sched-polite --ignore-not-found
+        k delete priorityclass sched-polite sched-rush --ignore-not-found
         fresh_ns sched-nopre
+        k -n sched-nopre create deployment nightly --image=nginx:1.27-alpine --replicas=1
+        wait_rollout sched-nopre deploy/nightly
     solution:
       controlplane:
         - k create priorityclass sched-polite --value=5000 --preemption-policy=Never
+        - k create priorityclass sched-rush --value=8000
         - k -n sched-nopre run report --image=busybox:1.37 --overrides='{"spec":{"priorityClassName":"sched-polite"}}' -- sleep 3600
-        - k -n sched-nopre wait --for=condition=Ready pod/report --timeout=90s
+        - k -n sched-nopre run urgent --image=busybox:1.37 --overrides='{"spec":{"priorityClassName":"sched-rush"}}' -- sleep 3600
+        - k -n sched-nopre patch deploy nightly -p '{"spec":{"template":{"spec":{"priorityClassName":"sched-polite"}}}}'
+        - k -n sched-nopre rollout status deploy/nightly --timeout=90s
+        - k -n sched-nopre wait --for=condition=Ready pod/report pod/urgent --timeout=90s
     checks:
       - node: controlplane
-        command: kubectl get priorityclass sched-polite -o jsonpath={.preemptionPolicy}
-        expect: '^Never$'
-        label: the class never preempts
+        command: kubectl get priorityclass sched-polite -o jsonpath={.value}/{.preemptionPolicy}
+        expect: '^5000/Never$'
+        label: sched-polite is 5000 and never preempts
       - node: controlplane
-        command: kubectl -n sched-nopre get pod report -o jsonpath={.spec.preemptionPolicy}
-        expect: '^Never$'
-        label: the Pod inherited the policy
+        command: kubectl get priorityclass sched-rush -o jsonpath={.value}/{.preemptionPolicy}
+        expect: '^8000/PreemptLowerPriority$'
+        label: sched-rush is 8000 with the default policy
       - node: controlplane
-        command: kubectl -n sched-nopre get pod report -o jsonpath={.status.phase}
-        expect: '^Running$'
-        label: report is Running
+        command: kubectl -n sched-nopre get pods report urgent -o jsonpath='{.items[*].spec.priority} {.items[*].status.phase}'
+        expect: '^5000 8000 Running Running$'
+        label: both Pods carry their class and are Running
+      - node: controlplane
+        command: kubectl -n sched-nopre get pods -l app=nightly -o jsonpath='{.items[*].spec.priority}/{.items[*].spec.preemptionPolicy}'
+        expect: '^5000/Never$'
+        label: the Deployment Pods run with sched-polite
     hints:
       - The imperative create command has a flag for the policy.
-      - '`kubectl run` has no priority flag; use a manifest or `--overrides`.'
-    explain: The Pod gets `spec.priority` and `spec.preemptionPolicy` copied from its class at admission, which is why the Pod shows `Never` too.
+      - '`kubectl run` has no priority flag; use a manifest or `--overrides`. For a Deployment, patch `spec.template.spec.priorityClassName`.'
+      - '`spec.priority` and `spec.preemptionPolicy` are copied into each Pod when it is created.'
+    explain: A PriorityClass only matters once Pods name it, and Pods copy value and policy at admission. Changing a Deployment's template makes a new rollout whose Pods carry the class.
 
   - id: lab11
     type: lab
@@ -2457,8 +2472,10 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      In namespace `sch-lab14`, the Pod `bulk` stays Pending. Without changing the Pod, find out which resource shortage the scheduler reports for `cka-worker`
-      and write exactly that phrase (for example `Insufficient memory`) as the only content of `/opt/answers/sched-reason.txt` on the control plane node.
+      In namespace `sch-lab14`, the Pod `bulk` stays Pending. Without changing it, find the shortage the scheduler reports for `cka-worker` and write
+      the phrase exactly as the event shows it, including the node count in front (the form is `N Insufficient <resource>`), as the only content of
+      `/opt/answers/sched-reason.txt` on the control plane node.
+      Then create a second Pod `bulk-fit` (`nginx:1.27-alpine`) in the same namespace that requests `memory=64Mi` and `cpu=50m` and gets Running. Leave `bulk` as it is.
     setup:
       controlplane: |
         rm -f /opt/answers/sched-reason.txt
@@ -2474,38 +2491,46 @@ items:
             image: nginx:1.27-alpine
             resources:
               requests:
-                cpu: "64"
+                memory: 700Gi
         YAML
         wait_for 40 bash -c 'kubectl -n sch-lab14 describe pod bulk | grep -q FailedScheduling'
     solution:
       controlplane:
-        - kubectl -n sch-lab14 describe pod bulk | grep -o 'Insufficient cpu' | head -1 > /opt/answers/sched-reason.txt
+        - kubectl -n sch-lab14 describe pod bulk | grep -o '[0-9]* Insufficient [a-z-]*' | head -1 > /opt/answers/sched-reason.txt
+        - |
+          k -n sch-lab14 run bulk-fit --image=nginx:1.27-alpine --overrides='{"spec":{"containers":[{"name":"bulk-fit","image":"nginx:1.27-alpine","resources":{"requests":{"cpu":"50m","memory":"64Mi"}}}]}}'
+        - wait_pod sch-lab14 bulk-fit
     checks:
       - node: controlplane
         command: cat /opt/answers/sched-reason.txt
-        expect: '^\s*[Ii]nsufficient cpu\s*$'
-        label: the answer file names the CPU shortage
+        expect: '^\s*1 Insufficient memory\s*$'
+        label: the answer file holds the worker's shortage with its count
       - node: controlplane
         command: kubectl -n sch-lab14 get pod bulk -o jsonpath={.status.phase}
         expect: '^Pending$'
-        label: the Pod was left alone
+        label: bulk was left alone
+      - node: controlplane
+        command: kubectl -n sch-lab14 get pod bulk-fit -o jsonpath={.status.phase}/{.spec.containers[0].resources.requests.memory}/{.spec.containers[0].resources.requests.cpu}
+        expect: '^Running/64Mi/50m$'
+        label: bulk-fit is Running with small requests
     hints:
       - The reason is in the Events section at the end of `kubectl describe pod`.
-      - The event lists one reason per node; the control plane node is rejected for its taint, the worker for a resource.
-      - Copy the words after the node count for the worker, for example with grep -o into the file.
-    explain: The scheduler compares requests with allocatable. The event names the resource that does not fit on the worker, and the control plane is rejected separately for its taint.
+      - The event gives one reason per node; the control plane is rejected for its taint, the worker for a resource.
+      - Copy the words from the count up to the resource name, for example with `grep -o`.
+    explain: The scheduler compares requests with allocatable memory and CPU, never with live usage. The event names which resource did not fit on the worker, and a Pod with modest requests proves the node itself is fine.
 
   - id: lab15
     type: lab
-    level: 3
+    level: 4
     shape: build
     concept: cordon
     read: Taints and tolerations
     lab: cka-cluster
     start: controlplane
     prompt: |
-      In namespace `sch-lab15`, Deployment `edge` runs 2 replicas on `cka-worker`. Stop new Pods from landing on `cka-worker` without evicting the running ones,
-      then scale `edge` to 4 replicas. At the end the 2 original Pods are still Ready and the extra Pods wait as Pending.
+      Maintenance window for `cka-worker`. In namespace `sch-lab15`, Deployment `edge` runs 2 replicas, today only on the worker.
+      Empty the worker for maintenance so that nothing new lands on it and the Pods of `edge` are evicted, while `edge` stays available with both replicas Ready.
+      The control plane must carry the Pods after the drain; do not remove or change any taint on the nodes.
     setup:
       controlplane: |
         fresh_ns sch-lab15
@@ -2513,23 +2538,405 @@ items:
         wait_rollout sch-lab15 deploy/edge
     solution:
       controlplane:
-        - kubectl cordon cka-worker
-        - kubectl -n sch-lab15 scale deploy edge --replicas=4
-        - sleep 10
+        - |
+          k -n sch-lab15 patch deploy edge -p '{"spec":{"template":{"spec":{"tolerations":[{"key":"node-role.kubernetes.io/control-plane","operator":"Exists","effect":"NoSchedule"}]}}}}'
+        - k -n sch-lab15 rollout status deploy/edge --timeout=90s
+        - kubectl drain cka-worker --ignore-daemonsets --delete-emptydir-data --force --timeout=150s
+        - k -n sch-lab15 rollout status deploy/edge --timeout=90s
+        - wait_for 90 bash -c '[ "$(kubectl -n sch-lab15 get pods -l app=edge --field-selector spec.nodeName=cka-control-plane -o name | wc -l)" = 2 ]'
     checks:
       - node: controlplane
         command: kubectl get node cka-worker -o jsonpath={.spec.unschedulable}
         expect: '^true$'
         label: cka-worker is cordoned
       - node: controlplane
-        command: kubectl -n sch-lab15 get deploy edge -o jsonpath={.spec.replicas}/{.status.readyReplicas}
-        expect: '^4/2$'
-        label: 4 replicas wanted and only the original 2 are Ready
+        command: kubectl -n sch-lab15 get deploy edge -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both edge replicas are Ready
       - node: controlplane
-        command: kubectl -n sch-lab15 get pods -l app=edge --field-selector status.phase=Pending -o name
+        command: kubectl -n sch-lab15 get pods -l app=edge -o jsonpath={.items[*].spec.nodeName}
+        expect: '^cka-control-plane( cka-control-plane)*$'
+        label: edge runs on the control plane
+      - node: controlplane
+        command: kubectl -n sch-lab15 get pods --field-selector spec.nodeName=cka-worker -o name
         expect: '^pod/'
-        label: the new Pods are Pending
+        absent: true
+        label: nothing of edge is left on the worker
     hints:
-      - kubectl cordon marks the node unschedulable and leaves its Pods alone; drain would evict them.
-      - Cordon first, then scale, or the new Pods will simply land on the worker.
-    explain: A cordoned node gets the unschedulable taint, so new Pods are refused while running Pods continue. Pending Pods show `were unschedulable` in their events.
+      - '`kubectl drain` cordons and evicts; it refuses DaemonSet Pods unless you pass `--ignore-daemonsets`.'
+      - Evicted Pods are recreated by the ReplicaSet and need a node. Which node can take them, and what do they lack?
+      - Give the Pod template a toleration first, otherwise the replacements are Pending.
+    explain: Drain evicts but does not decide where Pods go next. With the only other node tainted, the Deployment needs a toleration or its replicas wait Pending and the app is down for the whole window.
+
+  - id: lab16
+    type: lab
+    level: 4
+    shape: diagnose
+    concept: second-scheduler
+    read: A second scheduler and scheduler profiles
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `sched-two` a second scheduler named `lab-sched` runs as the Deployment `lab-sched` (ServiceAccount `lab-sched`, its configuration in the ConfigMap `lab-sched-config`).
+      The Pod `pinned` asks for it with `schedulerName: lab-sched` but stays Pending and has no events, although the scheduler Pod is Running.
+      Find out why it places nothing and fix that without editing `pinned` or the ConfigMap. Then create a Pod `plain` (`nginx:1.27-alpine`, no `schedulerName`)
+      and let both Pods end up Running, `pinned` placed by `lab-sched` and `plain` by the default scheduler.
+    setup:
+      controlplane: |
+        fresh_ns sched-two
+        k get clusterrolebinding -o custom-columns=NAME:.metadata.name,SA:.subjects[*].name --no-headers | awk '$2 ~ /lab-sched/ {print $1}' | xargs -r kubectl delete clusterrolebinding
+        IMG=$(k -n kube-system get pod -l component=kube-scheduler -o jsonpath='{.items[0].spec.containers[0].image}')
+        k -n sched-two create serviceaccount lab-sched
+        k -n sched-two apply -f - <<YAML
+        apiVersion: v1
+        kind: ConfigMap
+        metadata:
+          name: lab-sched-config
+        data:
+          config.yaml: |
+            apiVersion: kubescheduler.config.k8s.io/v1
+            kind: KubeSchedulerConfiguration
+            leaderElection:
+              leaderElect: false
+            profiles:
+            - schedulerName: lab-sched
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: lab-sched
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: lab-sched
+          template:
+            metadata:
+              labels:
+                app: lab-sched
+            spec:
+              serviceAccountName: lab-sched
+              nodeSelector:
+                node-role.kubernetes.io/control-plane: ""
+              tolerations:
+              - key: node-role.kubernetes.io/control-plane
+                operator: Exists
+                effect: NoSchedule
+              containers:
+              - name: scheduler
+                image: ${IMG}
+                imagePullPolicy: IfNotPresent
+                command: ["kube-scheduler", "--config=/etc/sched/config.yaml"]
+                volumeMounts:
+                - name: cfg
+                  mountPath: /etc/sched
+              volumes:
+              - name: cfg
+                configMap:
+                  name: lab-sched-config
+        ---
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: pinned
+        spec:
+          schedulerName: lab-sched
+          containers:
+          - name: web
+            image: nginx:1.27-alpine
+        YAML
+        wait_for 90 bash -c '[ "$(kubectl -n sched-two get deploy lab-sched -o jsonpath={.status.readyReplicas})" = 1 ]'
+    solution:
+      controlplane:
+        - kubectl create clusterrolebinding lab-sched-binding --clusterrole=system:kube-scheduler --serviceaccount=sched-two:lab-sched
+        - kubectl create clusterrolebinding lab-sched-volume --clusterrole=system:volume-scheduler --serviceaccount=sched-two:lab-sched
+        - k -n sched-two run plain --image=nginx:1.27-alpine
+        - wait_for 150 bash -c '[ "$(kubectl -n sched-two get pod pinned -o jsonpath={.status.phase})" = Running ]'
+        - wait_pod sched-two plain
+    checks:
+      - node: controlplane
+        command: kubectl -n sched-two get pod pinned -o jsonpath={.status.phase}/{.spec.schedulerName}
+        expect: '^Running/lab-sched$'
+        label: pinned is Running and still names lab-sched
+      - node: controlplane
+        command: kubectl -n sched-two describe pod pinned
+        expect: 'Scheduled\s+.*lab-sched\s+Successfully assigned sched-two/pinned'
+        label: the Scheduled event comes from lab-sched
+      - node: controlplane
+        command: kubectl -n sched-two get pod plain -o jsonpath={.status.phase}/{.spec.schedulerName}
+        expect: '^Running/default-scheduler$'
+        label: plain is Running under the default scheduler
+      - node: controlplane
+        command: kubectl -n sched-two get deploy lab-sched -o jsonpath={.status.readyReplicas}
+        expect: '^1$'
+        label: the second scheduler is still running
+    hints:
+      - '`kubectl -n sched-two logs deploy/lab-sched` is the place to look; a scheduler that can not read Pods and Nodes places nothing.'
+      - The messages say `forbidden` for the ServiceAccount `lab-sched`. Schedulers get their rights from the ClusterRole `system:kube-scheduler`.
+      - A ClusterRoleBinding connects the ClusterRole to the ServiceAccount; give it a minute to sync, no restart is needed.
+    explain: A second scheduler is an ordinary workload, so it needs RBAC like any controller. Without the `system:kube-scheduler` binding it starts, finds nothing it may list and silently places no Pod; the default scheduler ignores Pods that name another scheduler.
+
+  - id: lab17
+    type: lab
+    level: 4
+    shape: build
+    concept: affinity-storage
+    read: Node affinity
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      Node `cka-worker` carries the label `labpane/zone=a`. In namespace `sched-pvc`, create the PVC `queue-data` (100Mi, ReadWriteOnce, default StorageClass)
+      and a Deployment `queue` (`nginx:1.27-alpine`, 1 replica) that mounts it at `/var/data`. The Pod must require a node whose `labpane/zone` is `a` or `b`
+      (node affinity) and prefer zone `a` with weight 50. When it is Ready, write the name of the node that the bound PersistentVolume is pinned to
+      into `/opt/answers/sched-pv-node.txt`.
+    setup:
+      controlplane: |
+        rm -f /opt/answers/sched-pv-node.txt
+        k label node cka-worker labpane/zone=a --overwrite
+        fresh_ns sched-pvc
+    solution:
+      controlplane:
+        - |
+          kubectl apply -f - <<'YAML'
+          apiVersion: v1
+          kind: PersistentVolumeClaim
+          metadata:
+            name: queue-data
+            namespace: sched-pvc
+          spec:
+            accessModes: [ReadWriteOnce]
+            resources:
+              requests:
+                storage: 100Mi
+          ---
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: queue
+            namespace: sched-pvc
+          spec:
+            replicas: 1
+            selector:
+              matchLabels:
+                app: queue
+            template:
+              metadata:
+                labels:
+                  app: queue
+              spec:
+                affinity:
+                  nodeAffinity:
+                    requiredDuringSchedulingIgnoredDuringExecution:
+                      nodeSelectorTerms:
+                      - matchExpressions:
+                        - key: labpane/zone
+                          operator: In
+                          values: ["a", "b"]
+                    preferredDuringSchedulingIgnoredDuringExecution:
+                    - weight: 50
+                      preference:
+                        matchExpressions:
+                        - key: labpane/zone
+                          operator: In
+                          values: ["a"]
+                containers:
+                - name: web
+                  image: nginx:1.27-alpine
+                  volumeMounts:
+                  - name: data
+                    mountPath: /var/data
+                volumes:
+                - name: data
+                  persistentVolumeClaim:
+                    claimName: queue-data
+          YAML
+        - k -n sched-pvc rollout status deploy/queue --timeout=120s
+        - kubectl get pv $(kubectl -n sched-pvc get pvc queue-data -o jsonpath={.spec.volumeName}) -o jsonpath='{.spec.nodeAffinity.required.nodeSelectorTerms[0].matchExpressions[0].values[0]}' > /opt/answers/sched-pv-node.txt
+    checks:
+      - node: controlplane
+        command: kubectl -n sched-pvc get deploy queue -o jsonpath={.status.readyReplicas}
+        expect: '^1$'
+        label: queue is Ready
+      - node: controlplane
+        command: kubectl -n sched-pvc get pvc queue-data -o jsonpath={.status.phase}
+        expect: '^Bound$'
+        label: the claim is Bound
+      - node: controlplane
+        command: kubectl -n sched-pvc get deploy queue -o jsonpath='{.spec.template.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchExpressions[0].key} {.spec.template.spec.affinity.nodeAffinity.preferredDuringSchedulingIgnoredDuringExecution[0].weight}'
+        expect: '^labpane/zone 50$'
+        label: required terms on labpane/zone and a preferred weight of 50
+      - node: controlplane
+        command: kubectl -n sched-pvc get pods -l app=queue -o jsonpath={.items[0].spec.nodeName}
+        expect: '^cka-worker$'
+        label: the Pod runs on cka-worker
+      - node: controlplane
+        command: cat /opt/answers/sched-pv-node.txt
+        expect: '^cka-worker\s*$'
+        label: the answer file names the node of the volume
+    hints:
+      - 'Required terms go under `requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms`; the preferred ones are a list with `weight` and `preference`.'
+      - The default StorageClass binds a claim only when a Pod using it is scheduled, so a Pending claim before the Deployment is normal.
+      - '`kubectl get pv NAME -o yaml` shows the node in `spec.nodeAffinity`.'
+    explain: With local storage the volume is created on the node the scheduler picked and then pins every later Pod there. Node affinity and a volume claim therefore have to agree, and the PV's own `nodeAffinity` is the proof.
+
+  - id: lab18
+    type: lab
+    level: 4
+    shape: build
+    concept: dedicate-node
+    read: Taints and tolerations
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      Reserve `cka-worker` for the search workload. Taint it `dedicated=search:NoSchedule` and label it `labpane/pool=search`.
+      In namespace `sched-pool`, create a Deployment `search` (`nginx:1.27-alpine`, 2 replicas) that tolerates the taint and requires the label, and expose it with a ClusterIP Service `search` on port 80.
+      The Pod `probe` that already runs there must keep running and reach the Service. Finally create a Pod `other` (`busybox:1.37`, `sleep 3600`) with no toleration:
+      it must not be placed on the reserved node.
+    setup:
+      controlplane: |
+        fresh_ns sched-pool
+        k -n sched-pool run probe --image=busybox:1.37 -- sleep 3600
+        wait_pod sched-pool probe
+    solution:
+      controlplane:
+        - k taint node cka-worker dedicated=search:NoSchedule --overwrite
+        - k label node cka-worker labpane/pool=search --overwrite
+        - |
+          kubectl apply -f - <<'YAML'
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: search
+            namespace: sched-pool
+          spec:
+            replicas: 2
+            selector:
+              matchLabels:
+                app: search
+            template:
+              metadata:
+                labels:
+                  app: search
+              spec:
+                nodeSelector:
+                  labpane/pool: search
+                tolerations:
+                - key: dedicated
+                  operator: Equal
+                  value: search
+                  effect: NoSchedule
+                containers:
+                - name: web
+                  image: nginx:1.27-alpine
+          YAML
+        - k -n sched-pool expose deploy search --port=80
+        - k -n sched-pool run other --image=busybox:1.37 -- sleep 3600
+        - k -n sched-pool rollout status deploy/search --timeout=90s
+    checks:
+      - node: controlplane
+        command: kubectl get node cka-worker -o jsonpath='{.spec.taints[?(@.key=="dedicated")].value}:{.spec.taints[?(@.key=="dedicated")].effect}'
+        expect: '^search:NoSchedule$'
+        label: the worker carries the dedicated taint
+      - node: controlplane
+        command: kubectl -n sched-pool get deploy search -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both search replicas are Ready
+      - node: controlplane
+        command: kubectl -n sched-pool get pods -l app=search -o jsonpath={.items[*].spec.nodeName}
+        expect: '^cka-worker( cka-worker)*$'
+        label: search runs on the reserved node
+      - node: controlplane
+        command: kubectl exec probe -n sched-pool -- wget -qO- -T 3 http://search
+        expect: 'Welcome to nginx'
+        label: probe reaches the Service
+      - node: controlplane
+        command: kubectl -n sched-pool get pod other -o jsonpath={.status.phase}
+        expect: '^Pending$'
+        label: other stays off the reserved node
+    hints:
+      - Taint, label, toleration and nodeSelector are four separate pieces; the taint keeps others out, the label plus selector keeps search in.
+      - A NoSchedule taint does not evict Pods that already run, so `probe` is unaffected.
+      - '`kubectl get pod other -o wide` and `describe` show why it waits: nothing else can take it.'
+    explain: A dedicated node needs both halves, the taint to repel and the label with a selector to attract. The taint stops new Pods only, which is why `probe` survived while `other` has nowhere to go.
+
+  # ---------------- Second scheduler and profiles ----------------
+  - id: e10
+    type: short
+    level: 2
+    shape: recall
+    concept: scheduler-profiles
+    read: A second scheduler and scheduler profiles
+    prompt: Which top-level field of a `KubeSchedulerConfiguration` holds the list of scheduler names (one entry per name) that a single kube-scheduler process serves?
+    kind: text
+    answer: [profiles]
+    explain: Each entry of `profiles` has a `schedulerName` and its own plugin settings. Pods choose one with `spec.schedulerName`.
+
+  - id: e11
+    type: mcq
+    level: 3
+    shape: predict
+    concept: scheduler-profiles
+    read: A second scheduler and scheduler profiles
+    prompt: |
+      The control plane's kube-scheduler runs with this configuration file.
+
+      ```yaml
+      apiVersion: kubescheduler.config.k8s.io/v1
+      kind: KubeSchedulerConfiguration
+      profiles:
+      - schedulerName: default-scheduler
+      - schedulerName: packing-scheduler
+        pluginConfig:
+        - name: NodeResourcesFit
+          args:
+            scoringStrategy:
+              type: MostAllocated
+      ```
+
+      A new Pod has `schedulerName: packing-scheduler`. What happens?
+    options:
+      - The same kube-scheduler process places it, scoring nodes with the settings of the second profile
+      - It stays Pending until a separate Deployment named packing-scheduler is created
+      - The default profile adopts it after a timeout and places it like any other Pod
+      - The API server rejects the Pod because no scheduler Pod with that name exists
+    answer: 0
+    notes:
+      - ''
+      - A profile is served by the process that loads the file; no extra Deployment is needed.
+      - Pods are never reassigned to another profile; nothing adopts them.
+      - The API server does not check scheduler names; an unknown name only leaves the Pod Pending.
+    explain: Profiles let one process act as several schedulers. The Pod is matched by name to the profile, and the Scheduled event shows `packing-scheduler` as the source.
+
+  - id: e12
+    type: order
+    level: 3
+    shape: order
+    concept: second-scheduler
+    read: A second scheduler and scheduler profiles
+    prompt: Put the steps in order to run a second scheduler `lab-sched` as a Deployment and prove that it places a Pod.
+    steps:
+      - Write the KubeSchedulerConfiguration with the profile name and leader election off, and store it in a ConfigMap
+      - Create the ServiceAccount and bind it to the ClusterRole system:kube-scheduler
+      - Create the Deployment that runs kube-scheduler with the mounted configuration under that ServiceAccount
+      - Create a Pod with spec.schedulerName set to lab-sched
+      - Read the Scheduled event in kubectl describe pod and check the scheduler name in the From column
+    explain: The configuration defines the name used everywhere else, the Deployment needs both the ConfigMap and the ServiceAccount, and only a running scheduler can place the Pod whose event you then read.
+
+  - id: e13
+    type: short
+    level: 4
+    shape: fix
+    concept: second-scheduler
+    read: A second scheduler and scheduler profiles
+    prompt: |
+      Pod `etl` (`schedulerName: lab-sched`) in namespace `sched-two` is Pending with no events. The scheduler Pod `lab-sched` is Running under the ServiceAccount `lab-sched` of that namespace, and its log says this.
+
+      ```text
+      E1215 10:02:11.402 reflector.go:150] failed to list *v1.Pod: pods is forbidden: User "system:serviceaccount:sched-two:lab-sched" cannot list resource "pods" in API group "" at the cluster scope
+      ```
+
+      Give one command that creates a ClusterRoleBinding named `lab-sched` which grants the ServiceAccount the standard scheduler rights.
+    kind: kubectl
+    answer:
+      - kubectl create clusterrolebinding lab-sched --clusterrole=system:kube-scheduler --serviceaccount=sched-two:lab-sched
+    explain: The scheduler needs cluster-wide read access to Pods and Nodes and the right to create bindings; the ready-made ClusterRole `system:kube-scheduler` bundles them. Without it the process runs and places nothing.

@@ -4,6 +4,12 @@
  "checks": [
   {
    "node": "controlplane",
+   "command": "kubectl -n net-cidr exec fw-client -- wget -qO- -T 3 http://fw-app",
+   "expect": "Welcome to nginx",
+   "label": "fw-app answers through the Service from fw-client"
+  },
+  {
+   "node": "controlplane",
    "command": "cat /opt/answers/c04-cidrs.txt",
    "expect": "^service=10\\.96\\.0\\.0/16$",
    "label": "the Service CIDR line is right"
@@ -16,14 +22,22 @@
   },
   {
    "node": "controlplane",
-   "command": "wc -l /opt/answers/c04-cidrs.txt",
-   "expect": "^[12] ",
-   "label": "the file has exactly two lines"
+   "command": "cat /opt/answers/c04-cidrs.txt",
+   "expect": "^clusterip=10\\.96\\.\\d+\\.\\d+$",
+   "label": "the file records a ClusterIP from the Service range"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n net-cidr get deploy fw-app -o jsonpath={.metadata.annotations.ticket}",
+   "expect": "^t-7611$",
+   "label": "the original Deployment was kept"
   }
  ],
  "solution": {
   "controlplane": [
-   "svc=$(grep -h -o -e '--service-cluster-ip-range=[^ ]*' /etc/kubernetes/manifests/kube-apiserver.yaml | cut -d= -f2)\npod=$(grep -h -o -e '--cluster-cidr=[^ ]*' /etc/kubernetes/manifests/kube-controller-manager.yaml | cut -d= -f2)\nprintf 'service=%s\\npod=%s\\n' \"$svc\" \"$pod\" > /opt/answers/c04-cidrs.txt\n"
+   "k -n net-cidr expose deploy fw-app --port=80",
+   "svc=$(grep -h -o -e '--service-cluster-ip-range=[^ ]*' /etc/kubernetes/manifests/kube-apiserver.yaml | cut -d= -f2)\npod=$(grep -h -o -e '--cluster-cidr=[^ ]*' /etc/kubernetes/manifests/kube-controller-manager.yaml | cut -d= -f2)\ncip=$(k -n net-cidr get svc fw-app -o jsonpath='{.spec.clusterIP}')\nprintf 'service=%s\\npod=%s\\nclusterip=%s\\n' \"$svc\" \"$pod\" \"$cip\" > /opt/answers/c04-cidrs.txt\n",
+   "wait_for 30 k -n net-cidr exec fw-client -- wget -qO- -T 3 http://fw-app"
   ]
  }
 }

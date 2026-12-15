@@ -1,0 +1,45 @@
+{
+ "id": "c03-rbac-lab16",
+ "source": "items/c03-rbac.yaml lab16",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n rbac-l16 get deploy billing -o jsonpath={.status.readyReplicas}",
+   "expect": "^1$",
+   "label": "billing has a ready replica"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n rbac-l16 exec deploy/billing -- printenv REGION API_KEY",
+   "expect": "^eu\\nk-91$",
+   "label": "both variables reach the container"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl auth can-i get secret/billing-keys -n rbac-l16 --as system:serviceaccount:rbac-l16:billing-sa",
+   "expect": "^yes$",
+   "label": "billing-sa can read billing-keys"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl auth can-i create deployments.apps -n rbac-l16 --as system:serviceaccount:rbac-l16:billing-sa",
+   "expect": "^no$",
+   "label": "the broad edit rights are gone"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl auth can-i get secrets -n rbac-l16 --as system:serviceaccount:rbac-l16:billing-sa",
+   "expect": "^no$",
+   "label": "only the named Secret is readable"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "kubectl -n rbac-l16 create configmap billing-config --from-literal=REGION=eu",
+   "kubectl -n rbac-l16 delete rolebinding billing-broad",
+   "kubectl -n rbac-l16 create role keys-reader --verb=get --resource=secrets --resource-name=billing-keys",
+   "kubectl -n rbac-l16 create rolebinding billing-keys-bind --role=keys-reader --serviceaccount=rbac-l16:billing-sa",
+   "kubectl -n rbac-l16 rollout status deploy/billing --timeout=120s"
+  ]
+ }
+}

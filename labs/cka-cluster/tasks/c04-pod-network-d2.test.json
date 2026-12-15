@@ -4,26 +4,34 @@
  "checks": [
   {
    "node": "controlplane",
-   "command": "grep -c -x -F -f /var/lib/labpane-c04/ips-w /opt/answers/c04-podips.txt",
-   "expect": "^1$",
-   "label": "the worker Pod's IP is in the file"
+   "command": "kubectl -n net-ips exec ips-cp -- wget -qO- -T 3 http://ips-w:8080",
+   "expect": "ips-w-ok",
+   "label": "the Service answers on port 8080 from ips-cp"
   },
   {
    "node": "controlplane",
-   "command": "grep -c -x -F -f /var/lib/labpane-c04/ips-cp /opt/answers/c04-podips.txt",
+   "command": "grep -c -x -F -f /var/lib/labpane-c04/ips-pod /opt/answers/c04-podips.txt",
    "expect": "^1$",
-   "label": "the control plane Pod's IP is in the file"
+   "label": "the Pod IP line is right"
   },
   {
    "node": "controlplane",
-   "command": "wc -l /opt/answers/c04-podips.txt",
-   "expect": "^[12] ",
-   "label": "exactly two lines"
+   "command": "grep -c -x -F -f /var/lib/labpane-c04/ips-ep /opt/answers/c04-podips.txt",
+   "expect": "^1$",
+   "label": "the endpoint line is right"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n net-ips get pod ips-w -o jsonpath={.spec.nodeName}",
+   "expect": "^cka-worker$",
+   "label": "ips-w was not recreated elsewhere"
   }
  ],
  "solution": {
   "controlplane": [
-   "{\n  k -n net-ips get pod ips-w -o jsonpath='{.status.podIP}'; echo\n  k -n net-ips get pod ips-cp -o jsonpath='{.status.podIP}'; echo\n} > /opt/answers/c04-podips.txt\n"
+   "k -n net-ips expose pod ips-w --name=ips-w --port=8080 --target-port=80",
+   "wait_for 30 k -n net-ips exec ips-cp -- wget -qO- -T 3 http://ips-w:8080",
+   "{\n  echo \"pod=$(k -n net-ips get pod ips-w -o jsonpath='{.status.podIP}')\"\n  echo \"endpoint=$(k -n net-ips get endpointslices -l kubernetes.io/service-name=ips-w -o jsonpath='{.items[0].endpoints[0].addresses[0]}')\"\n} > /opt/answers/c04-podips.txt\n"
   ]
  }
 }

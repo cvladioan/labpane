@@ -13,12 +13,26 @@
    "command": "grep -x provisioner=.* /opt/answers/lab10-storage.txt",
    "expect": "^provisioner=rancher\\.io/local-path$",
    "label": "the default provisioner is right"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n c03-lab10 get pvc data -o jsonpath={.status.phase}/{.spec.resources.requests.storage}",
+   "expect": "^Bound/1Gi$",
+   "label": "the claim is Bound with 1Gi"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n c03-lab10 exec writer -- cat /data/state",
+   "expect": "^ready$",
+   "label": "the Pod wrote to the volume"
   }
  ],
  "solution": {
   "controlplane": [
    "echo \"csidrivers=$(k get csidrivers --no-headers 2>/dev/null | wc -l)\" > /opt/answers/lab10-storage.txt",
-   "echo \"provisioner=$(k get sc standard -o jsonpath='{.provisioner}')\" >> /opt/answers/lab10-storage.txt"
+   "echo \"provisioner=$(k get sc standard -o jsonpath='{.provisioner}')\" >> /opt/answers/lab10-storage.txt",
+   "k apply -f - <<'YAML'\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: data\n  namespace: c03-lab10\nspec:\n  accessModes: [ReadWriteOnce]\n  resources:\n    requests:\n      storage: 1Gi\n---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: writer\n  namespace: c03-lab10\nspec:\n  containers:\n  - name: w\n    image: busybox:1.37\n    command: [\"sh\", \"-c\", \"echo ready > /data/state; sleep 3600\"]\n    volumeMounts:\n    - name: d\n      mountPath: /data\n  volumes:\n  - name: d\n    persistentVolumeClaim:\n      claimName: data\nYAML\n",
+   "k -n c03-lab10 wait --for=condition=Ready pod/writer --timeout=90s"
   ]
  }
 }

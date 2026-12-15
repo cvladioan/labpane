@@ -14,11 +14,39 @@
    "expect": "^Ready$",
    "absent": true,
    "label": "Ready is not listed because it is True"
+  },
+  {
+   "node": "controlplane",
+   "command": "cat /opt/answers/worker-pods.txt",
+   "expect": "^(?=[\\s\\S]*^(pod/)?kube-proxy-)(?=[\\s\\S]*^(pod/)?kindnet-)",
+   "label": "kube-proxy and kindnet, which run on every node, are listed"
+  },
+  {
+   "node": "controlplane",
+   "command": "cat /opt/answers/worker-pods.txt",
+   "expect": "etcd-|kube-apiserver-|kube-scheduler-",
+   "absent": true,
+   "label": "control plane Pods are not listed"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n nodes-health get pod cp-probe -o jsonpath={.spec.nodeName}-{.status.phase}",
+   "expect": "^cka-control-plane-Running$",
+   "label": "cp-probe runs on the control plane node"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl get node cka-control-plane -o jsonpath={.spec.taints[*].key}",
+   "expect": "node-role.kubernetes.io/control-plane",
+   "label": "the control plane taint is still there"
   }
  ],
  "solution": {
   "controlplane": [
-   "kubectl get node cka-worker -o jsonpath='{range .status.conditions[?(@.status==\"False\")]}{.type}{\"\\n\"}{end}' > /opt/answers/worker-ok.txt"
+   "kubectl get node cka-worker -o jsonpath='{range .status.conditions[?(@.status==\"False\")]}{.type}{\"\\n\"}{end}' > /opt/answers/worker-ok.txt",
+   "kubectl -n kube-system get pods --field-selector spec.nodeName=cka-worker -o name > /opt/answers/worker-pods.txt",
+   "kubectl -n nodes-health apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: cp-probe\nspec:\n  nodeName: cka-control-plane\n  tolerations:\n  - key: node-role.kubernetes.io/control-plane\n    operator: Exists\n    effect: NoSchedule\n  containers:\n  - name: probe\n    image: busybox:1.37\n    command: [\"sleep\", \"3600\"]\nEOF\n",
+   "kubectl -n nodes-health wait --for=condition=Ready pod/cp-probe --timeout=90s"
   ]
  }
 }

@@ -1,0 +1,302 @@
+module: c03-security
+incidents:
+  - id: k-sec-csr-wrong-signer
+    title: Approved certificate request never produced a certificate
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Contractor `bea` was given a client certificate request yesterday. The request `bea` shows `Approved` in `kubectl get csr`, but the certificate field stays empty and
+      nobody can log in. Her key and request file are in `/root/sec-i1/` (`bea.key`, `bea.csr`). Get a certificate issued by the cluster CA for the same request and save it as
+      `/root/sec-i1/bea.crt`. The CertificateSigningRequest must still be called `bea` and end up approved.
+    setup:
+      controlplane: |
+        rm -rf /root/sec-i1
+        mkdir -p /root/sec-i1
+        cd /root/sec-i1
+        openssl genrsa -out bea.key 2048 2>/dev/null
+        openssl req -new -key bea.key -out bea.csr -subj "/CN=bea/O=contractors"
+        k delete csr bea --ignore-not-found
+        cat <<EOF | k apply -f -
+        apiVersion: certificates.k8s.io/v1
+        kind: CertificateSigningRequest
+        metadata:
+          name: bea
+        spec:
+          request: $(base64 -w0 bea.csr)
+          signerName: example.com/internal-ca
+          usages: ["client auth"]
+        EOF
+        k certificate approve bea
+    checks:
+      - node: controlplane
+        command: kubectl get csr bea -o jsonpath={.spec.signerName}
+        expect: '^kubernetes\.io/kube-apiserver-client$'
+        label: request uses the client signer
+      - node: controlplane
+        command: kubectl get csr bea -o jsonpath='{.status.conditions[0].type}'
+        expect: '^Approved$'
+        label: request is approved
+      - node: controlplane
+        command: openssl x509 -in /root/sec-i1/bea.crt -noout -subject
+        expect: 'CN ?= ?bea'
+        label: saved certificate is for bea
+      - node: controlplane
+        command: openssl x509 -in /root/sec-i1/bea.crt -noout -issuer
+        expect: 'CN ?= ?kubernetes'
+        label: issued by the cluster CA
+    hints:
+      - Look at the columns of kubectl get csr, not only the condition.
+      - Something has to sign an approved request; check which signer this one names.
+      - signerName cannot be edited. Delete the request and apply it again from bea.csr with the client signer, then approve.
+    cause: The request names a custom signer (`example.com/internal-ca`) that no controller in the cluster serves. Approval is only a decision, so nothing ever signed it.
+    find: |
+      kubectl get csr bea shows SIGNERNAME example.com/internal-ca with condition Approved and no Issued. kubectl get csr bea -o yaml has no status.certificate.
+      Delete the request, recreate it with signerName kubernetes.io/kube-apiserver-client and usages client auth, approve it and decode status.certificate.
+    solution:
+      controlplane:
+        - kubectl delete csr bea
+        - |
+          cd /root/sec-i1 && cat <<EOF | kubectl apply -f -
+          apiVersion: certificates.k8s.io/v1
+          kind: CertificateSigningRequest
+          metadata:
+            name: bea
+          spec:
+            request: $(base64 -w0 bea.csr)
+            signerName: kubernetes.io/kube-apiserver-client
+            usages: ["client auth"]
+          EOF
+        - kubectl certificate approve bea
+        - wait_for 30 bash -c '[ -n "$(kubectl get csr bea -o jsonpath={.status.certificate})" ]'
+        - kubectl get csr bea -o jsonpath='{.status.certificate}' | base64 -d > /root/sec-i1/bea.crt
+
+  - id: k-sec-readonly-rootfs
+    title: Spooler crash-loops after the hardening change
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      After this week's hardening review, Deployment `spool` in namespace `sec-i2` crash-loops. The security team insists the container keeps a read-only root file system.
+      Make the Deployment healthy again without recreating it and without relaxing that rule.
+    setup:
+      controlplane: |
+        fresh_ns sec-i2
+        k -n sec-i2 apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: spool
+          annotations:
+            labpane/ticket: t-7342
+        spec:
+          replicas: 1
+          selector:
+            matchLabels: {app: spool}
+          template:
+            metadata:
+              labels: {app: spool}
+            spec:
+              containers:
+              - name: spool
+                image: busybox:1.37
+                command: ["sh", "-c", "echo $$ > /tmp/spool.pid && sleep 3600"]
+                securityContext:
+                  readOnlyRootFilesystem: true
+        YAML
+    checks:
+      - node: controlplane
+        command: kubectl -n sec-i2 get deploy spool -o jsonpath={.status.readyReplicas}
+        expect: '^1$'
+        label: the Deployment is ready
+      - node: controlplane
+        command: kubectl -n sec-i2 get deploy spool -o jsonpath={.spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem}
+        expect: '^true$'
+        label: root file system is still read-only
+      - node: controlplane
+        command: kubectl -n sec-i2 get deploy spool -o jsonpath={.metadata.annotations.labpane/ticket}
+        expect: '^t-7342$'
+        label: the original Deployment was kept
+    hints:
+      - Read the logs of the crashed container with --previous.
+      - The process wants to write under /tmp.
+      - Keep the root file system read-only and mount a writable volume at the path the process writes to.
+    cause: The container writes `/tmp/spool.pid` but the root file system is read-only, and no volume provides a writable `/tmp`.
+    find: |
+      kubectl -n sec-i2 logs deploy/spool --previous shows "Read-only file system". Mount an emptyDir at /tmp in the Pod template.
+    solution:
+      controlplane:
+        - |
+          kubectl -n sec-i2 patch deploy spool -p '{"spec":{"template":{"spec":{"volumes":[{"name":"tmp","emptyDir":{}}],"containers":[{"name":"spool","volumeMounts":[{"name":"tmp","mountPath":"/tmp"}]}]}}}}'
+        - kubectl -n sec-i2 rollout status deploy/spool --timeout=90s
+
+  - id: k-sec-apiserver-plugin-typo
+    title: kubectl refuses connections after the quota change
+    level: hard
+    minutes: 25
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      A colleague extended the admission plugin list on the control plane this afternoon to "make sure quotas are enforced". Since then every kubectl command ends with
+      `connection to the server ... was refused`. Bring the API server back. NodeRestriction must stay enabled, and keep a copy of what you change in `/root/sec-i3-notes.txt`
+      (any text that names the fix).
+    setup:
+      controlplane: |
+        rm -f /root/sec-i3-notes.txt
+        sed -i 's/\(--enable-admission-plugins=NodeRestriction\)$/\1,ResourceQuotas/' /etc/kubernetes/manifests/kube-apiserver.yaml
+        grep -q ResourceQuotas /etc/kubernetes/manifests/kube-apiserver.yaml
+    checks:
+      - node: controlplane
+        command: kubectl get nodes cka-control-plane -o 'jsonpath={.status.conditions[?(@.type=="Ready")].status}'
+        expect: '^True$'
+        label: the API server answers
+      - node: controlplane
+        command: grep -c ResourceQuotas /etc/kubernetes/manifests/kube-apiserver.yaml
+        expect: '^0$'
+        label: the misspelled plugin is gone
+      - node: controlplane
+        command: grep -c 'enable-admission-plugins=.*NodeRestriction' /etc/kubernetes/manifests/kube-apiserver.yaml
+        expect: '^1$'
+        label: NodeRestriction is still enabled
+      - node: controlplane
+        command: grep -c . /root/sec-i3-notes.txt
+        expect: '^[1-9]'
+        label: notes file exists
+    hints:
+      - kubectl cannot help; go to the node's container runtime and look at the exited kube-apiserver container.
+      - crictl ps -a shows it, and crictl logs prints why it exited.
+      - The plugin name is misspelled. The real plugin is already on by default, so removing the bad entry also works.
+    cause: '`ResourceQuotas` is not an admission plugin name (the plugin is `ResourceQuota`, and it is already enabled by default). An unknown name makes the API server exit at start-up.'
+    find: |
+      crictl ps -a --name kube-apiserver shows an Exited container. crictl logs CONTAINER prints "unknown admission plugin: ResourceQuotas".
+      grep admission /etc/kubernetes/manifests/kube-apiserver.yaml shows the value. Fix or remove the entry and wait for the kubelet to recreate the Pod.
+    solution:
+      controlplane:
+        - sed -i 's/,ResourceQuotas//' /etc/kubernetes/manifests/kube-apiserver.yaml
+        - echo "removed misspelled plugin ResourceQuotas from --enable-admission-plugins" > /root/sec-i3-notes.txt
+        - wait_for 240 kubectl get nodes
+
+  - id: k-sec-kubeconfig-context
+    title: Gina's kubeconfig points at the old cluster
+    level: easy
+    minutes: 10
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      Gina (certificate user `gina`) reports that every command with her kubeconfig `/root/sec-i4/gina.kubeconfig` fails with `connection refused`, but the same file
+      worked last month. Her access in namespace `sec-i4` is unchanged. Make the file work again. It must still authenticate as `gina`, and do not replace it with the admin kubeconfig.
+    setup:
+      controlplane: |
+        fresh_ns sec-i4
+        rm -rf /root/sec-i4
+        mkdir -p /root/sec-i4
+        cd /root/sec-i4
+        openssl genrsa -out gina.key 2048 2>/dev/null
+        openssl req -new -key gina.key -out gina.csr -subj "/CN=gina/O=viewers"
+        k delete csr gina --ignore-not-found
+        cat <<EOF | k apply -f -
+        apiVersion: certificates.k8s.io/v1
+        kind: CertificateSigningRequest
+        metadata:
+          name: gina
+        spec:
+          request: $(base64 -w0 gina.csr)
+          signerName: kubernetes.io/kube-apiserver-client
+          usages: ["client auth"]
+          expirationSeconds: 86400
+        EOF
+        k certificate approve gina
+        wait_for 30 bash -c '[ -n "$(kubectl get csr gina -o jsonpath={.status.certificate})" ]'
+        k get csr gina -o jsonpath='{.status.certificate}' | base64 -d > gina.crt
+        k -n sec-i4 create role pod-lister --verb=list,get --resource=pods
+        k -n sec-i4 create rolebinding gina-pods --role=pod-lister --user=gina
+        SERVER=$(k config view --minify -o jsonpath='{.clusters[0].cluster.server}')
+        k config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d > ca.crt
+        F=/root/sec-i4/gina.kubeconfig
+        k config set-cluster cka --server=$SERVER --certificate-authority=ca.crt --embed-certs=true --kubeconfig=$F
+        k config set-cluster cka-old --server=https://127.0.0.1:1 --certificate-authority=ca.crt --embed-certs=true --kubeconfig=$F
+        k config set-credentials gina --client-certificate=gina.crt --client-key=gina.key --embed-certs=true --kubeconfig=$F
+        k config set-context gina@cka --cluster=cka --user=gina --namespace=sec-i4 --kubeconfig=$F
+        k config set-context gina@old --cluster=cka-old --user=gina --namespace=sec-i4 --kubeconfig=$F
+        k config use-context gina@old --kubeconfig=$F
+    checks:
+      - node: controlplane
+        command: kubectl auth can-i list pods -n sec-i4 --kubeconfig /root/sec-i4/gina.kubeconfig
+        expect: '^yes$'
+        label: the file reaches the API server again
+      - node: controlplane
+        command: kubectl auth whoami --kubeconfig /root/sec-i4/gina.kubeconfig -o jsonpath={.status.userInfo.username}
+        expect: '^gina$'
+        label: still authenticates as gina
+      - node: controlplane
+        command: kubectl auth can-i delete pods -n sec-i4 --kubeconfig /root/sec-i4/gina.kubeconfig
+        expect: '^no$'
+        label: access was not widened
+    hints:
+      - Run kubectl config get-contexts with --kubeconfig pointing at her file.
+      - The star marks the active context; look at which cluster it names.
+      - A second context for the live cluster already exists; activate it.
+    cause: '`current-context` is `gina@old`, whose cluster entry points at a server that no longer exists. The working context `gina@cka` is in the file but not active.'
+    find: |
+      kubectl --kubeconfig /root/sec-i4/gina.kubeconfig config get-contexts shows two contexts with the star on gina@old. Switch with
+      kubectl config use-context gina@cka --kubeconfig /root/sec-i4/gina.kubeconfig.
+    solution:
+      controlplane:
+        - kubectl config use-context gina@cka --kubeconfig /root/sec-i4/gina.kubeconfig
+
+  - id: k-sec-psa-label-typo
+    title: Review finds a host-network Pod in the restricted namespace
+    level: medium
+    minutes: 15
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The security review says namespace `sec-i5` is documented as "restricted", yet Pod `legacy` runs there with `hostNetwork: true`, and new Pods of that kind are still accepted.
+      Make the namespace really enforce the restricted standard for new Pods. Pod `legacy` is scheduled for removal next month: leave it running. Keep the existing `warn` setting.
+    setup:
+      controlplane: |
+        fresh_ns sec-i5
+        k -n sec-i5 apply -f - <<'YAML'
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: legacy
+        spec:
+          hostNetwork: true
+          containers:
+          - name: legacy
+            image: busybox:1.37
+            command: ["sleep", "3600"]
+        YAML
+        wait_pod sec-i5 legacy
+        k label ns sec-i5 pod-security.kubernetes.io/enfroce=restricted pod-security.kubernetes.io/warn=restricted --overwrite
+    checks:
+      - node: controlplane
+        command: kubectl get ns sec-i5 -o 'jsonpath={.metadata.labels.pod-security\.kubernetes\.io/enforce}'
+        expect: '^restricted$'
+        label: enforce is restricted
+      - node: controlplane
+        command: kubectl get ns sec-i5 -o 'jsonpath={.metadata.labels.pod-security\.kubernetes\.io/warn}'
+        expect: '^restricted$'
+        label: warn is kept
+      - node: controlplane
+        command: kubectl get ns sec-i5 --show-labels
+        expect: 'enfroce'
+        absent: true
+        label: the misspelled label is removed
+      - node: controlplane
+        command: kubectl -n sec-i5 get pod legacy -o jsonpath={.status.phase}
+        expect: '^Running$'
+        label: legacy still runs
+    hints:
+      - Show the labels of the namespace and read every key letter by letter.
+      - Unknown labels under pod-security.kubernetes.io are ignored without any error.
+      - Fix the key, remove the wrong one, and do not touch the Pod.
+    cause: The label was written as `pod-security.kubernetes.io/enfroce`. Pod Security Admission ignores unknown keys, so only `warn` was active and nothing was enforced.
+    find: |
+      kubectl get ns sec-i5 --show-labels shows `enfroce`. Compare with the modes enforce, audit and warn. A dry-run or a test Pod with hostNetwork would not have been rejected.
+    solution:
+      controlplane:
+        - kubectl label namespace sec-i5 pod-security.kubernetes.io/enfroce- pod-security.kubernetes.io/enforce=restricted

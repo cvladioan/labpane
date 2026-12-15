@@ -10,14 +10,30 @@
   },
   {
    "node": "controlplane",
-   "command": "kubectl -n audit get deploy tracker -o jsonpath={.spec.template.spec.containers[0].image}",
-   "expect": "^nginx:1\\.28-alpine$",
-   "label": "the Deployment itself is unchanged"
+   "command": "kubectl -n audit get deploy tracker -o jsonpath='{.spec.template.spec.containers[0].image} {.status.readyReplicas} {.status.updatedReplicas}'",
+   "expect": "^httpd:2\\.4-alpine 1 1$",
+   "label": "the Deployment runs the revision 2 image and is rolled out"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n audit get service tracker -o jsonpath='{.spec.type} {.spec.ports[0].port}'",
+   "expect": "^ClusterIP 80$",
+   "label": "Service tracker is a ClusterIP on port 80"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n audit get endpointslices -l kubernetes.io/service-name=tracker -o jsonpath={.items[*].endpoints[*].conditions.ready}",
+   "expect": "^true$",
+   "label": "the Service has one ready endpoint"
   }
  ],
  "solution": {
   "controlplane": [
-   "k -n audit rollout history deploy/tracker --revision=2 | awk '/Image:/{print $2}' > /opt/answers/tracker-rev2.txt"
+   "k -n audit rollout history deploy/tracker --revision=2 | awk '/Image:/{print $2}' > /opt/answers/tracker-rev2.txt",
+   "k -n audit rollout undo deploy/tracker --to-revision=2",
+   "k -n audit rollout status deploy/tracker --timeout=90s",
+   "k -n audit expose deploy tracker --port=80",
+   "wait_for 60 bash -c '[ -n \"$(kubectl -n audit get endpointslices -l kubernetes.io/service-name=tracker -o jsonpath={.items[*].endpoints[*].addresses[0]})\" ]'"
   ]
  }
 }

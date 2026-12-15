@@ -1,0 +1,37 @@
+{
+ "id": "c04-pod-network-d9",
+ "source": "items/c04-pod-network.yaml d9",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n net-egress exec report -- wget -qO- -T 3 http://store",
+   "expect": "Welcome to nginx",
+   "label": "report reaches store by name"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n net-egress exec report -- wget -qO- -T 3 http://audit",
+   "expect": "Welcome to nginx",
+   "absent": true,
+   "label": "report still cannot reach audit"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n net-egress get networkpolicy report-deny -o jsonpath={.metadata.name}",
+   "expect": "^report-deny$",
+   "label": "report-deny was kept"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n net-egress get networkpolicy report-allow -o jsonpath={.spec.policyTypes[0]}",
+   "expect": "^Egress$",
+   "label": "report-allow is an egress policy"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n net-egress apply -f - <<'YAML'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: report-allow\nspec:\n  podSelector:\n    matchLabels:\n      app: report\n  policyTypes:\n  - Egress\n  egress:\n  - to:\n    - podSelector:\n        matchLabels:\n          app: store\n    ports:\n    - protocol: TCP\n      port: 80\n  - to:\n    - namespaceSelector:\n        matchLabels:\n          kubernetes.io/metadata.name: kube-system\n      podSelector:\n        matchLabels:\n          k8s-app: kube-dns\n    ports:\n    - protocol: UDP\n      port: 53\n    - protocol: TCP\n      port: 53\nYAML\n",
+   "wait_for 40 k -n net-egress exec report -- wget -qO- -T 3 http://store"
+  ]
+ }
+}

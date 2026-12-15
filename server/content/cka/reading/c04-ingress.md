@@ -8,6 +8,13 @@ In the lab cluster the controller is Traefik, running in namespace `traefik` beh
 
 Ingress handles HTTP and HTTPS only (layer 7). For raw TCP or UDP you use a Service of type NodePort or LoadBalancer. The `networking.k8s.io/v1` Ingress API is stable but frozen: new features go into the Gateway API (a later module), which is the designated successor.
 
+```text
+browser --Host: shop.example.com--> Traefik (NodePort 80)
+                                      |  reads Ingress rules (host + path)
+                                      v
+                       Service api:80 --> EndpointSlice --> Pod IPs
+```
+
 ### IngressClass: picking the controller
 
 A cluster can run several controllers. The **IngressClass** object names one of them. It is cluster-scoped and has a `spec.controller` string that identifies the implementation (for Traefik that is `traefik.io/ingress-controller`). An Ingress chooses its controller with `spec.ingressClassName`, which must equal the name of an IngressClass.
@@ -99,6 +106,8 @@ k run tmp --rm -it --image=busybox:1.37 --restart=Never -- \
 ```
 
 `k get ingress` shows CLASS, HOSTS, ADDRESS and PORTS; `k describe ingress NAME` lists each rule with its backend Service and the Pod IPs currently behind it. A backend shown as `<error: services "x" not found>` or with an empty endpoint list tells you where to look. The ADDRESS column is filled by the controller and may stay empty with a NodePort setup; that is not a fault.
+
+Worked example: `/api` must reach Service `api` (port 80, targetPort 8080) in namespace `web`. The Ingress backend says `port.number: 80`. The check is `wget --header 'Host: shop.example.com' http://traefik.traefik.svc/api/ping` from a Pod: a 404 means no rule or class matched, a 503 usually means the rule matched but the Service has no ready endpoints or the wrong port.
 
 ### TLS on an Ingress
 

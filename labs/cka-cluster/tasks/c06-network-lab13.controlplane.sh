@@ -1,7 +1,8 @@
 # items/c06-network.yaml lab13
+rm -f /opt/answers/nw-gw-port.txt
 fresh_ns nw-gw
 k -n nw-gw create deployment shop-web --image=nginx:1.27-alpine
-k -n nw-gw expose deployment shop-web --port=80
+k -n nw-gw expose deployment shop-web --port=8080 --target-port=80
 wait_rollout nw-gw deploy/shop-web
 k -n nw-gw apply -f - <<'EOF2'
 apiVersion: gateway.networking.k8s.io/v1

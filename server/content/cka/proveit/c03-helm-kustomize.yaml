@@ -4,17 +4,16 @@ items:
     type: short
     level: 3
     shape: build
-    concept: atomic-install
-    read: Install, upgrade and uninstall
+    concept: get-values-revision
+    read: Inspect, history and rollback
     prompt: |
-      Install the local chart `/opt/charts/webapp` as release `gate` in namespace `edge`, creating the namespace, with `replicaCount=2`.
-      The install must wait up to 60 seconds for the Pods and undo itself if they do not become ready. One helm command.
+      Release `gate` in namespace `edge` is at revision 5. A colleague says the overrides were different at revision 2. Print only the user-supplied values of revision 2. One helm command.
     kind: kubectl
     answer:
-      - helm install gate /opt/charts/webapp -n edge --create-namespace --set replicaCount=2 --atomic --timeout 60s
-      - helm install gate /opt/charts/webapp --namespace edge --create-namespace --set replicaCount=2 --atomic --wait --timeout 60s
-      - helm upgrade --install gate /opt/charts/webapp -n edge --create-namespace --set replicaCount=2 --atomic --timeout 60s
-    explain: '`--atomic` implies waiting and removes (install) or rolls back (upgrade) the release when the wait fails; `--timeout` sets the limit.'
+      - helm get values gate -n edge --revision 2
+      - helm get values gate --namespace edge --revision 2
+      - helm get values gate -n edge --revision=2
+    explain: '`helm get values` and `helm get manifest` accept `--revision N`, so you can read what any stored revision was configured with without touching the release.'
 
   - id: p2
     type: mcq
@@ -47,18 +46,36 @@ items:
     explain: The upgrade wrote a bad tag (`1.28-alpin`). History shows the revisions, and `helm rollback pay N -n fin` returns to the last good one while the old Pod still serves traffic.
 
   - id: p3
-    type: short
+    type: mcq
     level: 4
-    shape: predict
-    concept: atomic-revision
+    shape: diagnose
+    concept: pending-upgrade
     read: Install, upgrade and uninstall
     prompt: |
-      Release `gate` is at revision 1 and healthy. You run `helm upgrade gate ./chart -n edge --set image.tag=9.9-missing --atomic --timeout 30s`.
-      The new Pod never becomes ready. After helm returns, what is the highest revision number in `helm history gate -n edge`?
-    kind: number
-    answer:
-      - '3'
-    explain: 'Revision 2 is the failed upgrade; `--atomic` then rolls back, which is recorded as revision 3 (`Rollback to 1`).'
+      A CI job was killed in the middle of `helm upgrade gate`. Now every new upgrade stops immediately.
+
+      ```text
+      $ helm upgrade gate /opt/charts/webapp -n edge --set image.tag=1.28-alpine
+      Error: UPGRADE FAILED: another operation (install/upgrade/rollback) is in progress
+      $ helm history gate -n edge
+      REVISION  UPDATED   STATUS           CHART         DESCRIPTION
+      3         Mon 09:02 deployed         webapp-1.0.0  Upgrade complete
+      4         Mon 09:40 pending-upgrade webapp-1.1.0  Preparing upgrade
+      ```
+
+      What is the usual way to unblock the release?
+    options:
+      - Roll back to revision 3, which creates a fresh deployed revision
+      - Rerun the same upgrade with `--force` until it passes through
+      - Delete the Pods of the release so Helm notices the failure
+      - Raise `--history-max` so the stuck revision is pruned
+    answer: 0
+    notes:
+      - ''
+      - '`--force` replaces objects but does not clear a stuck revision record.'
+      - The block is in the release record, not in the Pods.
+      - History pruning keeps recent revisions and does not fix a pending one.
+    explain: The interrupted run left revision 4 in `pending-upgrade`, and Helm refuses a new operation while a revision is pending. `helm rollback gate 3 -n edge` creates a fresh deployed revision and unblocks upgrades.
 
   - id: p4
     type: short
@@ -156,16 +173,15 @@ items:
     type: free
     level: 4
     shape: explain
-    concept: generator-hash
+    concept: patch-target-selector
     read: Transformers, patches and generators
     prompt: |
-      After three edits of the source file and three `kubectl apply -k .` runs, `kubectl get cm -n shop` lists `settings-4b8k2m9d7t`, `settings-5hfc6g2d8m`,
-      `settings-7kt9d2b6c4` and `settings-9c2m5tbf8h`. A teammate asks whether something is broken. Explain what they see and how to tidy up.
+      A base holds three Deployments labeled `tier: web`, `tier: web` and `tier: batch`, plus a Service. An overlay must set the environment variable `LOG_LEVEL=debug` on the two `tier: web` Deployments only. Explain how you would write that with one entry in the overlay and how you would check that it hit exactly the right objects.
     points:
-      - Every change to the content gives a new hashed name, so each apply created a new ConfigMap
-      - Only the newest one is referenced by the Deployment; kustomize rewrote the reference, which also triggered the rolling updates
-      - Apply never deletes the older ones, so they remain until removed
-      - Delete the unreferenced ConfigMaps (or prune with a label selector); nothing is broken
+      - 'One `patches` entry with an inline or file patch and a `target` block (kind `Deployment`, `labelSelector: tier=web`)'
+      - The target selects the objects, so the patch body does not need a name for each of them
+      - The Service and the batch Deployment are not matched, so they stay unchanged
+      - Verify with `kubectl kustomize` (grep or diff against the base) before `apply -k`
 
   - id: p10
     type: mcq
@@ -197,16 +213,15 @@ items:
     type: free
     level: 4
     shape: teach
-    concept: compare-revisions
+    concept: helm-verify-routine
     read: Inspect, history and rollback
     prompt: |
-      Release `portal` in namespace `site` is at revision 6 and users report a regression that started after revision 5. Teach a junior colleague how to find
-      out what changed between revisions 4 and 6 before deciding on a rollback, and what a rollback will do to the history.
+      On exam day a Helm task is finished when the command returns. Teach a colleague the short routine you run afterwards, so a "success" message does not hide a wrong namespace, wrong values or Pods that never started.
     points:
-      - '`helm history portal -n site` lists the revisions with status and description'
-      - '`helm get values` and `helm get manifest` with `--revision 4` and `--revision 6` can be compared with a diff'
-      - '`helm rollback portal 4 -n site` is the fix if the old state is wanted'
-      - The rollback creates revision 7; nothing is erased and the old numbers stay in history
+      - Check the release in the right namespace (`helm list -n NS` or `-A`) and that its status is `deployed`
+      - Read the values that were actually applied with `helm get values` (add `--all` if defaults matter)
+      - Check the Pods or Deployment with kubectl, because Helm without `--wait` does not prove readiness
+      - Use `helm history` after a rollback or upgrade to confirm the new revision and its description
 
   - id: p12
     type: short

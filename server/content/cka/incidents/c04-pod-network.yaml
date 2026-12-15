@@ -190,8 +190,8 @@ incidents:
 
   - id: k-net-proxy-ds-selector
     title: New Service times out from every Pod
-    level: hard
-    minutes: 25
+    level: medium
+    minutes: 20
     lab: cka-cluster
     start: controlplane
     ticket: |
@@ -224,7 +224,7 @@ incidents:
     hints:
       - 'Old Services work and new ones do not: something that keeps Service rules up to date has stopped.'
       - Check which Pods exist in kube-system for kube-proxy and what the DaemonSet reports as DESIRED.
-      - Compare the DESIRED column of the DaemonSet with the number of nodes, then read what describe says about its scheduling.
+      - Compare the DESIRED column of the DaemonSet with the number of nodes, then read the DaemonSet's Pod template for what limits where it may run.
     cause: The kube-proxy DaemonSet's nodeSelector was changed to `kubernetes.io/os=windows`, so no node matches and no kube-proxy Pod runs. Rules for existing Services stay in the kernel, but nobody programs rules for the new Service.
     find: |
       kubectl -n kube-system get ds,pods -l k8s-app=kube-proxy shows DESIRED 0 and no Pods. kubectl -n kube-system get ds kube-proxy -o wide shows the windows node selector. Patch it back to kubernetes.io/os=linux, wait for the rollout and retest the Service from the probe Pod.
@@ -233,3 +233,97 @@ incidents:
         - k -n kube-system patch ds kube-proxy -p '{"spec":{"template":{"spec":{"nodeSelector":{"kubernetes.io/os":"linux"}}}}}'
         - k -n kube-system rollout status ds/kube-proxy --timeout=120s
         - wait_for 60 kubectl -n net-newsvc exec probe -- wget -qO- -T 3 http://vault
+
+  - id: k-net-svc-two-faults
+    title: Stock lookups fail from the control plane side
+    level: medium
+    minutes: 20
+    lab: cka-cluster
+    start: controlplane
+    ticket: |
+      The `stock` Deployment in namespace `net-stock` (2 replicas) is Running and Ready. The reporting job runs in the Pod `probe` on the control plane node and calls
+      `http://stock/hostname`. It used to print a Pod name; since yesterday's change to the Service it fails. The app team insists the container serves on port 8080.
+      Make `http://stock/hostname` answer from `probe` through the Service. Do not recreate the Deployment, the Service or `probe`, and do not change the Pod labels.
+    setup:
+      controlplane: |
+        fresh_ns net-stock
+        k -n net-stock apply -f - <<'EOF'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: stock
+          annotations:
+            ticket: t-7742
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: stock
+          template:
+            metadata:
+              labels:
+                app: stock
+            spec:
+              containers:
+              - name: web
+                image: registry.k8s.io/e2e-test-images/agnhost:2.53
+                args: ["netexec", "--http-port=8080"]
+                ports:
+                - containerPort: 8080
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: stock
+          annotations:
+            ticket: t-7742
+        spec:
+          selector:
+            app: stocks
+          ports:
+          - port: 80
+            targetPort: 80
+        ---
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: probe
+        spec:
+          nodeName: cka-control-plane
+          tolerations:
+          - operator: Exists
+          containers:
+          - name: c
+            image: busybox:1.37
+            command: ["sleep", "3600"]
+        EOF
+        wait_rollout net-stock deploy/stock
+        k -n net-stock wait --for=condition=Ready pod/probe --timeout=90s
+    checks:
+      - node: controlplane
+        command: kubectl -n net-stock exec probe -- wget -qO- -T 5 http://stock/hostname
+        expect: '^stock-'
+        label: the Service answers from probe with a Pod name
+      - node: controlplane
+        command: kubectl -n net-stock get endpointslices -l kubernetes.io/service-name=stock -o jsonpath={.items[*].endpoints[*].addresses[0]}
+        expect: '^\d+\.\d+\.\d+\.\d+ \d+\.\d+\.\d+\.\d+$'
+        label: both Pods are endpoints of the Service
+      - node: controlplane
+        command: kubectl -n net-stock get svc stock -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-7742$'
+        label: the original Service was kept
+      - node: controlplane
+        command: kubectl -n net-stock get deploy stock -o jsonpath={.spec.template.metadata.labels.app}
+        expect: '^stock$'
+        label: the Pod labels were left alone
+    hints:
+      - 'A fault in the first hop hides the second one: fix what you find, then test again.'
+      - The Service name resolves, so start from the EndpointSlices and compare the selector with the Pod labels.
+      - After the endpoints appear, read the PORTS column of the slice and compare it with the port the container really serves.
+    cause: Two separate faults sit behind the same symptom. The Service selector says `stocks` while the Pods carry `app=stock`, so no endpoints exist. Once that is fixed, the targetPort is 80 while the application listens on 8080, so the traffic is refused.
+    find: |
+      kubectl -n net-stock get endpointslices -l kubernetes.io/service-name=stock shows no endpoints. Compare kubectl -n net-stock get svc stock -o jsonpath='{.spec.selector}' with get pods --show-labels, fix the selector, and retest. The request is now refused: the slice PORTS column shows 80, but kubectl -n net-stock get deploy stock -o yaml shows containerPort 8080. Change the targetPort and retest from probe.
+    solution:
+      controlplane:
+        - k -n net-stock patch svc stock --type=json -p '[{"op":"replace","path":"/spec/selector/app","value":"stock"},{"op":"replace","path":"/spec/ports/0/targetPort","value":8080}]'
+        - wait_for 30 kubectl -n net-stock exec probe -- wget -qO- -T 3 http://stock/hostname

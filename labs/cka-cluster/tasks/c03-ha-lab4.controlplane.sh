@@ -8,3 +8,10 @@ cat > /opt/answers/members.txt <<'LIST'
 4d7e5f2a6b8c9da4, started, cp4, https://10.0.0.14:2380, https://10.0.0.14:2379, false
 5e8f6a3b7c9daeb5, started, cp5, https://10.0.0.15:2380, https://10.0.0.15:2379, false
 LIST
+cat > /opt/answers/health.txt <<'LIST'
+https://10.0.0.11:2379 is healthy: successfully committed proposal: took = 8.1ms
+https://10.0.0.12:2379 is healthy: successfully committed proposal: took = 9.4ms
+https://10.0.0.13:2379 is unhealthy: failed to commit proposal: context deadline exceeded
+https://10.0.0.14:2379 is unhealthy: failed to commit proposal: context deadline exceeded
+https://10.0.0.15:2379 is unhealthy: failed to commit proposal: context deadline exceeded
+LIST

@@ -1,0 +1,42 @@
+{
+ "id": "c02-controllers-lab19",
+ "source": "items/c02-controllers.yaml lab19",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n ctl-lab19 get endpointslices -l kubernetes.io/service-name=legacy -o jsonpath='{.items[*].endpoints[*].conditions.ready}'",
+   "expect": "^true true$",
+   "label": "the Service has two ready endpoints"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n ctl-lab19 get deploy legacy -o jsonpath='{.spec.template.spec.containers[0].livenessProbe.initialDelaySeconds} {.spec.template.spec.containers[0].livenessProbe.periodSeconds} {.spec.template.spec.containers[0].livenessProbe.failureThreshold}'",
+   "expect": "^3 3 2$",
+   "label": "the liveness probe is untouched"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n ctl-lab19 get deploy legacy -o jsonpath={.spec.template.spec.containers[0].startupProbe.httpGet.port}",
+   "expect": "^80$",
+   "label": "a startup probe protects the slow start"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl exec deploy/legacy -n ctl-lab19 -- wget -qO- -T 3 http://legacy",
+   "expect": "Welcome to nginx",
+   "label": "the application answers through the Service"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n ctl-lab19 get pods -l app=legacy -o jsonpath='{.items[*].status.containerStatuses[0].restartCount}'",
+   "expect": "^0 0$",
+   "label": "no container restarts"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n ctl-lab19 patch deploy legacy -p '{\"spec\":{\"template\":{\"spec\":{\"containers\":[{\"name\":\"web\",\"startupProbe\":{\"httpGet\":{\"path\":\"/\",\"port\":80},\"periodSeconds\":3,\"failureThreshold\":20}}]}}}}'\n",
+   "k -n ctl-lab19 rollout status deploy/legacy --timeout=170s"
+  ]
+ }
+}

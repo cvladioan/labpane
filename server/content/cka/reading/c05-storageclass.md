@@ -84,6 +84,8 @@ Events:
 
 Create a Pod that mounts it, and the sequence continues: the claim gets a selected node, the provisioner reports `Provisioning` then `ProvisioningSucceeded`, the claim becomes `Bound`, and the Pod starts. Two consequences: describe the **PVC** to see why it waits, and never set `nodeName` on a Pod that uses such a claim, because that bypasses the scheduler and nobody ever picks a node for the volume.
 
+Worked example, end to end: create a class `keep` (provisioner `rancher.io/local-path`, `reclaimPolicy: Retain`, `WaitForFirstConsumer`), then a PVC in namespace `demo` with `storageClassName: keep`. `k -n demo get pvc` shows `Pending`, which is normal. Start a Pod that mounts the claim; now `k -n demo get pvc` and `k get pv` show `Bound`, and the PV's reclaim policy is `Retain`, copied from the class. Delete the PVC and the PV turns `Released`: the data stays.
+
 ### StatefulSets and claim templates
 
 Pods of a Deployment that name one claim all share it, which is wrong for a database where every replica needs its own disk. A StatefulSet solves this with `volumeClaimTemplates`: a list of PVC blueprints. For every replica and every template the controller creates one claim named `<template>-<statefulset>-<ordinal>`, so template `data` of StatefulSet `ledger` gives `data-ledger-0`, `data-ledger-1` and so on. Two templates and three replicas mean six claims.

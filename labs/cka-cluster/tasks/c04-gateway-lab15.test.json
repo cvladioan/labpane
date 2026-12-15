@@ -1,0 +1,36 @@
+{
+ "id": "c04-gateway-lab15",
+ "source": "items/c04-gateway.yaml lab15",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n gw-helm get secret -l owner=helm,name=docs,status=deployed -o name",
+   "expect": "release",
+   "label": "release docs is deployed in gw-helm"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n gw-helm get deploy docs -o jsonpath={.status.readyReplicas}",
+   "expect": "^2$",
+   "label": "two replicas of the release are ready"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n gw-helm get httproute docs -o jsonpath='{.spec.rules[0].backendRefs[0].name} {.spec.rules[0].backendRefs[0].port} {.status.parents[*].conditions[?(@.type==\"Accepted\")].status}'",
+   "expect": "^docs 8080 True$",
+   "label": "route docs points at Service docs port 8080 and is Accepted"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n gw-helm exec client -- wget -qO- -T 3 --header \"Host: docs.helm.test\" http://traefik.traefik.svc/",
+   "expect": "Welcome to nginx",
+   "label": "the chart answers through the Gateway"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "helm -n gw-helm install docs /opt/charts/webapp --set replicaCount=2 --set service.port=8080\nwait_rollout gw-helm deploy/docs\nk -n gw-helm apply -f - <<'EOF'\napiVersion: gateway.networking.k8s.io/v1\nkind: HTTPRoute\nmetadata:\n  name: docs\nspec:\n  parentRefs:\n  - name: edge\n  hostnames: [docs.helm.test]\n  rules:\n  - backendRefs:\n    - name: docs\n      port: 8080\nEOF\n",
+   "wait_for 60 kubectl -n gw-helm exec client -- wget -qO- -T 3 --header 'Host: docs.helm.test' http://traefik.traefik.svc/"
+  ]
+ }
+}

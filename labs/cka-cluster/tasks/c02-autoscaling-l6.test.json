@@ -5,14 +5,28 @@
   {
    "node": "controlplane",
    "command": "cat /opt/answers/top-busiest.txt",
-   "expect": "^burner$",
-   "label": "the answer file names the busiest Pod"
+   "expect": "^spinner-[a-z0-9]+-[a-z0-9]+$",
+   "label": "the answer file names a Pod of the busy Deployment"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n top-lab get hpa spinner -o jsonpath='{.spec.scaleTargetRef.name} {.spec.minReplicas} {.spec.maxReplicas} {.spec.metrics[0].resource.target.averageUtilization}'",
+   "expect": "^spinner 1 4 80$",
+   "label": "HPA spinner targets Deployment spinner, 1 to 4 Pods, 80% CPU"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n top-lab get hpa spinner -o jsonpath={.status.currentMetrics}",
+   "expect": "averageUtilization",
+   "label": "the HPA reports a real utilization"
   }
  ],
  "solution": {
   "controlplane": [
    "wait_for 180 bash -c '[ \"$(kubectl -n top-lab top pods --no-headers | wc -l)\" -ge 3 ]'",
-   "kubectl -n top-lab top pods --no-headers --sort-by=cpu | head -1 | awk '{print $1}' > /opt/answers/top-busiest.txt"
+   "kubectl -n top-lab top pods --no-headers --sort-by=cpu | head -1 | awk '{print $1}' > /opt/answers/top-busiest.txt",
+   "kubectl apply -f - <<'YAML'\napiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\nmetadata:\n  name: spinner\n  namespace: top-lab\nspec:\n  scaleTargetRef:\n    apiVersion: apps/v1\n    kind: Deployment\n    name: spinner\n  minReplicas: 1\n  maxReplicas: 4\n  metrics:\n  - type: Resource\n    resource:\n      name: cpu\n      target:\n        type: Utilization\n        averageUtilization: 80\nYAML\n",
+   "wait_for 180 bash -c 'kubectl -n top-lab get hpa spinner -o jsonpath={.status.currentMetrics} | grep -q averageUtilization'"
   ]
  }
 }

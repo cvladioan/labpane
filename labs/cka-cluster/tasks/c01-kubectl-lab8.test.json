@@ -4,27 +4,35 @@
  "checks": [
   {
    "node": "controlplane",
-   "command": "cat /opt/answers/kctl-notrunning.txt",
-   "expect": "^fs-stuck-1$",
-   "label": "fs-stuck-1 is listed"
+   "command": "grep -c -E '^ingest-[a-z0-9]+-[a-z0-9]+$' /opt/answers/kctl-notrunning.txt",
+   "expect": "^2$",
+   "label": "the two broken ingest Pods are listed"
   },
   {
    "node": "controlplane",
-   "command": "cat /opt/answers/kctl-notrunning.txt",
-   "expect": "^fs-stuck-2$",
-   "label": "fs-stuck-2 is listed"
-  },
-  {
-   "node": "controlplane",
-   "command": "cat /opt/answers/kctl-notrunning.txt",
-   "expect": "fs-ok",
-   "absent": true,
+   "command": "grep -c fs-ok /opt/answers/kctl-notrunning.txt",
+   "expect": "^0$",
    "label": "running Pods are not listed"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n kctl-fs get deploy ingest -o jsonpath='{.spec.template.spec.containers[0].image} {.status.readyReplicas}'",
+   "expect": "^nginx:1\\.27-alpine 2$",
+   "label": "ingest runs a valid image with 2 ready replicas"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n kctl-fs get pods --field-selector=status.phase!=Running -o name",
+   "expect": "pod/",
+   "absent": true,
+   "label": "every Pod in the namespace is Running"
   }
  ],
  "solution": {
   "controlplane": [
-   "k -n kctl-fs get pods --field-selector=status.phase!=Running --no-headers -o custom-columns=NAME:.metadata.name > /opt/answers/kctl-notrunning.txt"
+   "k -n kctl-fs get pods --field-selector=status.phase!=Running --no-headers -o custom-columns=NAME:.metadata.name > /opt/answers/kctl-notrunning.txt",
+   "k -n kctl-fs set image deploy/ingest nginx=nginx:1.27-alpine",
+   "k -n kctl-fs rollout status deploy/ingest --timeout=120s"
   ]
  }
 }

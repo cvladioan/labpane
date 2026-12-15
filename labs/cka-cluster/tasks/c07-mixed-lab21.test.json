@@ -1,0 +1,38 @@
+{
+ "id": "c07-mixed-lab21",
+ "source": "items/c07-mixed.yaml lab21",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n mx-stack exec deploy/ledger -- cat /etc/ledger/mode",
+   "expect": "^audit$",
+   "label": "the ConfigMap is mounted as a file"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n mx-stack exec deploy/ledger -- printenv DB_PASSWORD",
+   "expect": "^hunter2$",
+   "label": "the Secret reaches the container as DB_PASSWORD"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n mx-stack get pvc ledger-data -o jsonpath={.status.phase}",
+   "expect": "^Bound$",
+   "label": "the claim is Bound"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n mx-stack get deploy ledger -o jsonpath={.spec.template.spec.volumes[*].persistentVolumeClaim.claimName}",
+   "expect": "^ledger-data$",
+   "label": "the Pod mounts the claim"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n mx-stack create configmap ledger-cfg --from-literal=mode=audit",
+   "k -n mx-stack create secret generic ledger-db --from-literal=password=hunter2",
+   "k -n mx-stack apply -f - <<'EOF2'\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: ledger-data\nspec:\n  accessModes: [ReadWriteOnce]\n  resources:\n    requests:\n      storage: 100Mi\n---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: ledger\nspec:\n  replicas: 1\n  selector:\n    matchLabels: {app: ledger}\n  template:\n    metadata:\n      labels: {app: ledger}\n    spec:\n      containers:\n      - name: ledger\n        image: nginx:1.27-alpine\n        env:\n        - name: DB_PASSWORD\n          valueFrom:\n            secretKeyRef:\n              name: ledger-db\n              key: password\n        volumeMounts:\n        - {name: cfg, mountPath: /etc/ledger}\n        - {name: data, mountPath: /var/lib/ledger}\n      volumes:\n      - name: cfg\n        configMap:\n          name: ledger-cfg\n      - name: data\n        persistentVolumeClaim:\n          claimName: ledger-data\nEOF2\n",
+   "k -n mx-stack rollout status deploy/ledger --timeout=120s"
+  ]
+ }
+}

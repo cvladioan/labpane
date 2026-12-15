@@ -4,15 +4,27 @@
  "checks": [
   {
    "node": "controlplane",
-   "command": "kubectl -n cfg-vault get secret db-conn -o jsonpath={.data.DB_USER}",
-   "expect": "^cmVwb3J0aW5n$",
-   "label": "DB_USER is stored as its own key"
+   "command": "kubectl -n cfg-vault get secret db-conn -o jsonpath='{.data.DB_USER} {.data.DB_PASS}'",
+   "expect": "^cmVwb3J0aW5n a2VzdHJlbC05Mi1sYW1w$",
+   "label": "each line of the env file is its own key"
   },
   {
    "node": "controlplane",
-   "command": "kubectl -n cfg-vault get secret db-conn -o jsonpath={.data.DB_PASS}",
-   "expect": "^a2VzdHJlbC05Mi1sYW1w$",
-   "label": "DB_PASS is stored as its own key"
+   "command": "kubectl exec dbclient -n cfg-vault -- cat /etc/db/DB_PASS",
+   "expect": "^kestrel-92-lamp$",
+   "label": "the Secret is mounted as files under /etc/db"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl exec dbclient -n cfg-vault -- printenv DB_USER",
+   "expect": "^reporting$",
+   "label": "DB_USER is an env var in the container"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n cfg-vault get pod dbclient -o jsonpath='{.spec.containers[0].volumeMounts[0].readOnly}'",
+   "expect": "^true$",
+   "label": "the mount is read-only"
   },
   {
    "node": "controlplane",
@@ -24,6 +36,8 @@
  "solution": {
   "controlplane": [
    "k -n cfg-vault create secret generic db-conn --from-env-file=/opt/cfglab/db.env",
+   "k -n cfg-vault apply -f - <<'YAML'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: dbclient\nspec:\n  containers:\n    - name: c\n      image: busybox:1.37\n      command: [\"sleep\", \"3600\"]\n      env:\n        - name: DB_USER\n          valueFrom:\n            secretKeyRef:\n              name: db-conn\n              key: DB_USER\n      volumeMounts:\n        - name: creds\n          mountPath: /etc/db\n          readOnly: true\n  volumes:\n    - name: creds\n      secret:\n        secretName: db-conn\nYAML\n",
+   "wait_pod cfg-vault dbclient",
    "k -n cfg-vault get secret db-conn -o jsonpath='{.data.DB_PASS}' | base64 -d > /opt/answers/db-pass.txt"
   ]
  }

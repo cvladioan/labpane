@@ -4,6 +4,18 @@ A Kubernetes cluster is a set of machines split into two roles. The **control pl
 
 Everything in Kubernetes is an object stored through one door, the API server. Components never call each other directly. They read and write objects through the API and react to changes. That single design choice explains most of what follows: to know what a component does, ask which objects it watches and which it writes.
 
+```text
+ CONTROL PLANE (cka-control-plane)                        NODE (cka-worker)
+ +-------------------------------------------+           +----------------------------+
+ | kube-scheduler --+                        |           | kubelet --> containerd     |
+ | controller-mgr --+--> kube-apiserver --> etcd         |    |          (CRI)        |
+ | kubectl ---------+     ^   (only door)   |           |    +--> CNI: Pod IPs       |
+ +-------------------------|-----------------+           | kube-proxy: Service rules  |
+                           +-------- watches / status ---+----------------------------+
+```
+
+Every arrow into the middle is a client of the API server; nothing talks to etcd except the API server.
+
 ### The components and their jobs
 
 Control plane:
@@ -45,7 +57,49 @@ Follow `kubectl apply -f deploy.yaml` for a Deployment of 2 replicas:
 6. The kubelet on each chosen node sees a Pod bound to it. Through the CRI it creates the sandbox (the CNI plugin assigns the IP), pulls the image, then creates and starts the containers. Events: `Pulling`, `Pulled`, `Created`, `Started`.
 7. The kubelet reports status back to the API server; the Pod becomes `Running` and Ready.
 
+```text
+kubectl --> authn --> authz --> mutating --> validation --> validating --> etcd
+            who?      may you?  admission    schema         admission      (persisted)
+                                                                              |
+   Deployment controller -> ReplicaSet controller -> Pods (no node) -> scheduler binds
+                                                                              |
+                          kubelet -> CRI (+ CNI) -> containers -> status written back
+```
+
 Read the failure position from the symptom. Pod absent: stop before step 4 (controller-manager). Pod `Pending` with no events: stop at step 5 (scheduler). Pod `Pending` with a `FailedScheduling` event: the scheduler ran but found no node. Pod bound but `ContainerCreating`: kubelet, runtime, CNI or image.
+
+### Worked example: new Pods stay Pending with no events
+
+The mechanism: a Pod that has no `spec.nodeName` and no events was never looked at by the scheduler. Pods that the scheduler rejected carry a `FailedScheduling` event, so silence points at the scheduler itself (or the controller that should have made the Pod, if there is no Pod at all). Ask the API first, then drop to the node.
+
+Task: after a change on the control plane, Pods in namespace `shop` stay Pending. Find and fix the cause.
+
+```bash
+k -n shop get pods
+ # NAME                   READY   STATUS    RESTARTS   AGE
+ # cart-6d9f7b8c5-4xk2p   0/1     Pending   0          3m
+k -n shop describe pod cart-6d9f7b8c5-4xk2p | grep -E '^Node:|^Events:'
+ # Node:             <none>
+ # Events:           <none>
+k -n kube-system get pods -l component=kube-scheduler
+ # NAME                               READY   STATUS             RESTARTS      AGE
+ # kube-scheduler-cka-control-plane   0/1     CrashLoopBackOff   6 (45s ago)   9m
+```
+
+Pending, no node, no events, and the scheduler Pod is crash looping: the scheduler is the culprit. Its log is on the node (if kubectl were down, `crictl` would be the only way):
+
+```bash
+ssh cka-control-plane
+crictl ps -a --name kube-scheduler        # newest container is Exited
+crictl logs $(crictl ps -a --name kube-scheduler -q | head -1) 2>&1 | tail -3
+ # Error: unknown flag: --leader-elct
+cp /etc/kubernetes/manifests/kube-scheduler.yaml /root/kube-scheduler.yaml.orig   # copy OUTSIDE the directory
+sed -i 's/--leader-elct/--leader-elect/' /etc/kubernetes/manifests/kube-scheduler.yaml
+```
+
+The kubelet notices the file change and recreates the Pod within seconds; nothing needs restarting. Verify with `k -n kube-system get pods -l component=kube-scheduler` (`1/1 Running`) and `k -n shop get pods` (the Pods now show a node). The scheduler is level-triggered, so the old Pending Pods are picked up without being recreated.
+
+A Deployment with **no Pods at all** has two usual causes. Either the controller-manager is down (no ReplicaSet appears), or the ReplicaSet exists but admission rejects every Pod it creates, for example because the Pod names a ServiceAccount that does not exist or a quota is exhausted. Then `k -n shop get rs` shows `DESIRED 2 CURRENT 0`, and the reason is in `k -n shop describe rs NAME` under `Events` as `FailedCreate`. Read the ReplicaSet's events before touching any component.
 
 ### Static Pods and the kubeadm file layout
 
@@ -66,7 +120,21 @@ spec:
     command: ["sleep", "3600"]
 ```
 
-Check with `ls /etc/kubernetes/manifests` on the node and `k get pod -n default` (the mirror is `probe-<node>`). Delete the file to remove the Pod.
+```bash
+ # on cka-worker, as root
+cat > /etc/kubernetes/manifests/probe.yaml <<'EOF'
+...the manifest above...
+EOF
+ # back on the control plane
+k get pod -n default
+ # NAME                READY   STATUS    RESTARTS   AGE
+ # probe-cka-worker    1/1     Running   0          12s
+k get pod probe-cka-worker -o jsonpath='{.metadata.ownerReferences[0].kind}'    # Node
+k delete pod probe-cka-worker                 # the API object returns within seconds
+rm /etc/kubernetes/manifests/probe.yaml       # on the worker: this really removes it
+```
+
+The `Node` owner reference and the `-cka-worker` suffix tell you it is a mirror Pod. Check on the node with `ls /etc/kubernetes/manifests`. If the Pod does not appear, `journalctl -u kubelet -n 20` shows the parse error, and a `staticPodPath` that differs from the directory you wrote to is the other usual reason: `grep staticPodPath /var/lib/kubelet/config.yaml`.
 
 Where kubeadm puts things:
 
@@ -103,6 +171,26 @@ k get --raw='/readyz?verbose'
 With the API server down, go to the node: `crictl ps -a`, `crictl logs ID`, `journalctl -u kubelet`, and read the manifests. Flags of a control plane component are in its manifest, for example `--service-cluster-ip-range` in `kube-apiserver.yaml` and `--data-dir` in `etcd.yaml`.
 
 A broken component is a mirror image of a symptom: scheduler down means new Pods `Pending` with no events; controller-manager down means Deployments create no ReplicaSets or Pods; CoreDNS with zero replicas means names fail but IPs work; a cordoned node means `SchedulingDisabled` and fewer places to land.
+
+### Worked example: every kubectl command is refused
+
+The mechanism: the API server is a static Pod. When its manifest is wrong, the kubelet starts a container that exits at once, or none at all. All other components then fail too, because they depend on the API, so start with the API server and work outwards. kubectl is useless until it is back; the node is not.
+
+```bash
+k get nodes
+ # The connection to the server 172.18.0.2:6443 was refused - did you specify the right host or port?
+ssh cka-control-plane
+crictl ps -a --name kube-apiserver
+ # CONTAINER      IMAGE          CREATED         STATE    NAME            ATTEMPT
+ # 8c1f0a2b7d3e4  registry.k8s.io/...  40 seconds ago  Exited   kube-apiserver  5
+crictl logs 8c1f0a2b7d3e4 2>&1 | tail -2
+ # Error: unable to load server certificate: open /etc/kubernetes/pki/apiserver.crtt: no such file or directory
+ls /etc/kubernetes/pki/apiserver.*
+ # /etc/kubernetes/pki/apiserver.crt  /etc/kubernetes/pki/apiserver.key ...
+sed -i 's#apiserver.crtt#apiserver.crt#' /etc/kubernetes/manifests/kube-apiserver.yaml
+```
+
+The kubelet needs up to a minute to restart the container (back-off). Verify: `k get --raw='/readyz'` prints `ok`, then `k -n kube-system get pods` shows every control plane Pod `Running`. If `crictl ps -a` lists no apiserver container at all, the manifest is not valid YAML or not a valid Pod: read `journalctl -u kubelet -n 30 --no-pager`. If the log instead mentions etcd or a connection to port 2379, check `etcd.yaml` next: `crictl ps -a --name etcd`. Compare any flag you suspect with the file it points to.
 
 ### Exam traps
 

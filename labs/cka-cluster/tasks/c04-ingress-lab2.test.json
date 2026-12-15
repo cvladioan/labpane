@@ -4,27 +4,35 @@
  "checks": [
   {
    "node": "controlplane",
-   "command": "kubectl -n ing-docs get ingress docs -o jsonpath={.spec.rules[0].http.paths[0].pathType}",
-   "expect": "^Prefix$",
-   "label": "the path uses pathType Prefix"
-  },
-  {
-   "node": "controlplane",
-   "command": "kubectl -n ing-docs get ingress docs -o jsonpath={.spec.rules[0].http.paths[0].path}",
-   "expect": "^/manual$",
-   "label": "the path is /manual"
+   "command": "kubectl -n ing-docs get ingress docs -o jsonpath={.spec.rules[0].http.paths[*].pathType}",
+   "expect": "^(Prefix Exact|Exact Prefix)$",
+   "label": "one Prefix path and one Exact path"
   },
   {
    "node": "controlplane",
    "command": "kubectl -n ing-docs exec client -- wget -qO- -T 3 --header \"Host: docs.example.com\" http://traefik.traefik.svc/manual/chapter-1.html",
    "expect": "^docs$",
-   "label": "a sub-path of /manual reaches the Service"
+   "label": "a sub-path of /manual reaches docs"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n ing-docs exec client -- wget -qO- -T 3 --header \"Host: docs.example.com\" http://traefik.traefik.svc/status",
+   "expect": "^status$",
+   "label": "/status reaches the status page"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n ing-docs exec client -- wget -qO- -T 3 --header \"Host: docs.example.com\" http://traefik.traefik.svc/status/extra",
+   "expect": "^status$",
+   "absent": true,
+   "label": "/status/extra does not reach the status page"
   }
  ],
  "solution": {
   "controlplane": [
-   "k -n ing-docs create ingress docs --class=traefik --rule=\"docs.example.com/manual*=docs:80\"",
-   "wait_for 60 kubectl -n ing-docs exec client -- wget -qO- -T 3 --header \"Host: docs.example.com\" http://traefik.traefik.svc/manual/chapter-1.html"
+   "k -n ing-docs create ingress docs --class=traefik --rule=\"docs.example.com/manual*=docs:80\" --rule=\"docs.example.com/status=status:80\"",
+   "wait_for 60 kubectl -n ing-docs exec client -- wget -qO- -T 3 --header \"Host: docs.example.com\" http://traefik.traefik.svc/manual/chapter-1.html",
+   "wait_for 60 kubectl -n ing-docs exec client -- wget -qO- -T 3 --header \"Host: docs.example.com\" http://traefik.traefik.svc/status"
   ]
  }
 }

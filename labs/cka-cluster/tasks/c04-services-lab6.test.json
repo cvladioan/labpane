@@ -10,21 +10,34 @@
   },
   {
    "node": "controlplane",
-   "command": "kubectl -n svc-l6 get endpointslices -l kubernetes.io/service-name=ring -o jsonpath={.items[*].endpoints[*].addresses[0]}",
-   "expect": "^10\\.244\\.\\d+\\.\\d+ 10\\.244\\.\\d+\\.\\d+$",
-   "label": "both Pods are endpoints"
+   "command": "kubectl -n svc-l6 exec client -- wget -qO- -T 3 http://ring-0.ring:8080/hostname",
+   "expect": "^ring-0$",
+   "label": "ring-0 has its own DNS name"
   },
   {
    "node": "controlplane",
-   "command": "kubectl -n svc-l6 exec client -- wget -qO- -T 3 http://ring:8080/hostname",
-   "expect": "^ring-",
-   "label": "a Pod answers on its own IP via the name"
+   "command": "kubectl -n svc-l6 exec client -- wget -qO- -T 3 http://ring-1.ring:8080/hostname",
+   "expect": "^ring-1$",
+   "label": "ring-1 has its own DNS name"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n svc-l6 get svc ring-api -o jsonpath={.spec.clusterIP}/{.spec.ports[0].port}/{.spec.ports[0].targetPort}",
+   "expect": "^10\\.96\\.\\d+\\.\\d+/80/8080$",
+   "label": "ring-api is a normal ClusterIP Service from 80 to 8080"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n svc-l6 exec client -- wget -qO- -T 3 http://ring-api/hostname",
+   "expect": "^ring-[01]$",
+   "label": "ring-api reaches one of the Pods"
   }
  ],
  "solution": {
   "controlplane": [
    "k -n svc-l6 create service clusterip ring --clusterip=None --tcp=8080:8080",
-   "wait_for 60 k -n svc-l6 exec client -- wget -qO- -T 3 http://ring:8080/hostname"
+   "k -n svc-l6 create service clusterip ring-api --tcp=80:8080",
+   "wait_for 60 k -n svc-l6 exec client -- wget -qO- -T 3 http://ring-1.ring:8080/hostname"
   ]
  }
 }

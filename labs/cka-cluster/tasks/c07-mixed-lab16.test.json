@@ -4,6 +4,12 @@
  "checks": [
   {
    "node": "controlplane",
+   "command": "kubectl -n mx-dns exec client -- wget -qO- -T 3 http://catalog.mx-dns.svc.cluster.local",
+   "expect": "Welcome to nginx",
+   "label": "the full name serves the nginx page"
+  },
+  {
+   "node": "controlplane",
    "command": "cat /opt/answers/mx-dns-ip.txt",
    "expect": "^10\\.96\\.0\\.10$",
    "label": "the DNS Service IP is recorded"
@@ -13,12 +19,20 @@
    "command": "cat /opt/answers/mx-dns-name.txt",
    "expect": "^catalog\\.mx-dns\\.svc\\.cluster\\.local$",
    "label": "the FQDN is recorded"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n mx-dns get deploy catalog -o jsonpath={.metadata.generation}",
+   "expect": "^1$",
+   "label": "the Deployment was not edited"
   }
  ],
  "solution": {
   "controlplane": [
+   "k -n mx-dns patch svc catalog --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/ports/0/targetPort\",\"value\":80}]'",
    "k -n kube-system get svc kube-dns -o jsonpath='{.spec.clusterIP}' > /opt/answers/mx-dns-ip.txt",
-   "echo catalog.mx-dns.svc.cluster.local > /opt/answers/mx-dns-name.txt"
+   "echo catalog.mx-dns.svc.cluster.local > /opt/answers/mx-dns-name.txt",
+   "wait_for 60 kubectl -n mx-dns exec client -- wget -qO- -T 3 http://catalog.mx-dns.svc.cluster.local"
   ]
  }
 }

@@ -1,0 +1,40 @@
+{
+ "id": "c03-kubeadm-lab14",
+ "source": "items/c03-kubeadm.yaml lab14",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n c03-svc get pod c03-web-cka-worker -o jsonpath={.metadata.ownerReferences[0].kind}/{.status.phase}",
+   "expect": "^Node/Running$",
+   "label": "c03-web is a running static Pod"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n c03-svc get endpointslices -l kubernetes.io/service-name=c03-web -o jsonpath={.items[*].endpoints[*].targetRef.name}",
+   "expect": "c03-web-cka-worker",
+   "label": "the Service has the static Pod as an endpoint"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n c03-svc get svc c03-web -o jsonpath={.spec.type}/{.spec.ports[0].port}",
+   "expect": "^ClusterIP/80$",
+   "label": "the Service is ClusterIP on port 80"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n c03-svc exec c03-client -- wget -qO- -T 3 http://c03-web",
+   "expect": "Welcome to nginx",
+   "label": "the client Pod reaches nginx through the Service"
+  }
+ ],
+ "solution": {
+  "worker": [
+   "cat > /etc/kubernetes/manifests/c03-web.yaml <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: c03-web\n  namespace: c03-svc\n  labels:\n    app: c03-web\nspec:\n  containers:\n  - name: nginx\n    image: nginx:1.28-alpine\n    ports:\n    - containerPort: 80\nEOF\n"
+  ],
+  "controlplane": [
+   "k -n c03-svc create service clusterip c03-web --tcp=80:80",
+   "timeout 120 bash -c 'until [ \"$(kubectl -n c03-svc get pod c03-web-cka-worker -o jsonpath={.status.phase})\" = Running ]; do sleep 2; done'\n",
+   "timeout 60 bash -c 'until kubectl -n c03-svc exec c03-client -- wget -qO- -T 3 http://c03-web >/dev/null; do sleep 2; done'"
+  ]
+ }
+}

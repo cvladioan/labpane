@@ -1615,113 +1615,170 @@ items:
 
   - id: l2
     type: lab
-    level: 2
+    level: 3
     shape: build
     concept: emptydir-memory
-    read: "Ephemeral volumes: emptyDir, hostPath, configMap, secret"
+    read: 'Ephemeral volumes: emptyDir, hostPath, configMap, secret'
     lab: cka-cluster
     start: controlplane
     prompt: |
-      In namespace `volmem`, create a Pod `cache` (image `busybox:1.37`, command `sleep 3600`) with a memory-backed emptyDir volume named `ramdisk`, limited to `64Mi`, mounted at `/cache`.
+      In namespace `volmem`, ConfigMap `cache-conf` (key `limits.conf`) exists. Create a Pod `cache` with two containers, both `busybox:1.37` with command `sleep 3600`:
+
+      - `main` mounts a memory-backed emptyDir volume `ramdisk`, limited to `64Mi`, at `/cache`, and mounts only the key `limits.conf` of the ConfigMap as the single file `/etc/cache/limits.conf` (the rest of `/etc/cache` must not be replaced by a volume mount of the whole directory).
+      - `watcher` mounts the same `ramdisk` volume read-only at `/watch`.
     setup:
       controlplane: |
         fresh_ns volmem
+        k -n volmem create configmap cache-conf --from-literal=limits.conf='max=64'
     solution:
       controlplane:
-        - |
-          k apply -f - <<'EOF'
-          apiVersion: v1
-          kind: Pod
-          metadata:
-            name: cache
-            namespace: volmem
-          spec:
-            containers:
-            - name: main
-              image: busybox:1.37
-              command: ["sleep", "3600"]
-              volumeMounts:
-              - name: ramdisk
-                mountPath: /cache
-            volumes:
+      - |
+        k apply -f - <<'EOF'
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: cache
+          namespace: volmem
+        spec:
+          containers:
+          - name: main
+            image: busybox:1.37
+            command: ["sleep", "3600"]
+            volumeMounts:
             - name: ramdisk
-              emptyDir:
-                medium: Memory
-                sizeLimit: 64Mi
-          EOF
-        - wait_for 90 k -n volmem exec cache -- cat /proc/mounts
+              mountPath: /cache
+            - name: conf
+              mountPath: /etc/cache/limits.conf
+              subPath: limits.conf
+          - name: watcher
+            image: busybox:1.37
+            command: ["sleep", "3600"]
+            volumeMounts:
+            - name: ramdisk
+              mountPath: /watch
+              readOnly: true
+          volumes:
+          - name: ramdisk
+            emptyDir:
+              medium: Memory
+              sizeLimit: 64Mi
+          - name: conf
+            configMap:
+              name: cache-conf
+        EOF
+      - wait_for 90 k -n volmem exec cache -c main -- cat /etc/cache/limits.conf
     checks:
-      - node: controlplane
-        command: kubectl -n volmem get pod cache -o jsonpath={.spec.volumes[0].emptyDir.medium}
-        expect: '^Memory$'
-        label: the emptyDir medium is Memory
-      - node: controlplane
-        command: kubectl -n volmem get pod cache -o jsonpath={.spec.volumes[0].emptyDir.sizeLimit}
-        expect: '^64Mi$'
-        label: the sizeLimit is 64Mi
-      - node: controlplane
-        command: kubectl -n volmem exec cache -- cat /proc/mounts
-        expect: 'tmpfs /cache tmpfs'
-        label: /cache is a tmpfs mount in the container
+    - node: controlplane
+      command: kubectl -n volmem get pod cache -o jsonpath='{.spec.volumes[?(@.name=="ramdisk")].emptyDir.medium} {.spec.volumes[?(@.name=="ramdisk")].emptyDir.sizeLimit}'
+      expect: ^Memory 64Mi$
+      label: ramdisk is a Memory emptyDir with sizeLimit 64Mi
+    - node: controlplane
+      command: kubectl -n volmem exec cache -c main -- cat /proc/mounts
+      expect: tmpfs /cache tmpfs
+      label: /cache is a tmpfs mount in main
+    - node: controlplane
+      command: kubectl -n volmem exec cache -c main -- cat /etc/cache/limits.conf
+      expect: ^max=64$
+      label: the ConfigMap key is mounted as a single file
+    - node: controlplane
+      command: kubectl -n volmem exec cache -c watcher -- cat /proc/mounts
+      expect: tmpfs /watch tmpfs ro[ ,]
+      label: watcher sees the same tmpfs read-only
     hints:
-      - emptyDir has the fields medium and sizeLimit.
-      - The medium that means RAM is spelled with a capital M.
-    explain: '`medium: Memory` mounts a tmpfs; its bytes are charged to the container memory, and `sizeLimit` caps them.'
+    - emptyDir has the fields medium and sizeLimit; the memory medium is spelled with a capital M.
+    - 'A file from a ConfigMap: mount the volume with `subPath: KEY` and a mountPath that ends in the file name.'
+    - Two containers can mount the same volume with different mountPath and readOnly settings.
+    explain: A tmpfs-backed emptyDir is shared like any volume; subPath mounts one key as a file without hiding the directory; readOnly on a mount restricts only that container.
 
   - id: l3
     type: lab
     level: 3
     shape: build
     concept: hostpath-create
-    read: "Ephemeral volumes: emptyDir, hostPath, configMap, secret"
+    read: 'Ephemeral volumes: emptyDir, hostPath, configMap, secret'
     lab: cka-cluster
     start: controlplane
     prompt: |
-      In namespace `volhost`, create a Pod `shipper` (image `busybox:1.37`) that mounts the hostPath directory `/var/labpane/volhost` at `/out`. The directory does not exist yet and the Pod must create it itself through the volume type. The container runs `sh -c 'echo shipped > /out/report.txt; sleep 3600'`.
+      In namespace `volhost`:
 
-      Done when `/var/labpane/volhost/report.txt` exists on the worker node with the content `shipped`.
+      1. Create a Pod `shipper` (image `busybox:1.37`) that mounts the hostPath directory `/var/labpane/volhost` at `/out`. The directory does not exist yet and the Pod must create it itself through the volume type. The container runs `sh -c 'echo shipped > /out/report.txt; sleep 3600'`.
+      2. When it is running, create a Pod `reader` (image `busybox:1.37`) that mounts the same host directory read-only at `/in` with a volume type that insists the directory already exists, and runs `sh -c 'cat /in/report.txt; sleep 3600'`.
+
+      Done when `/var/labpane/volhost/report.txt` on the worker node says `shipped` and the logs of `reader` show the same.
     setup:
-      controlplane: |
-        fresh_ns volhost
       worker: |
         rm -rf /var/labpane/volhost
+      controlplane: |
+        fresh_ns volhost
     solution:
       controlplane:
-        - |
-          k apply -f - <<'EOF'
-          apiVersion: v1
-          kind: Pod
-          metadata:
-            name: shipper
-            namespace: volhost
-          spec:
-            containers:
-            - name: main
-              image: busybox:1.37
-              command: ["sh", "-c", "echo shipped > /out/report.txt; sleep 3600"]
-              volumeMounts:
-              - name: out
-                mountPath: /out
-            volumes:
+      - |
+        k apply -f - <<'EOF'
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: shipper
+          namespace: volhost
+        spec:
+          containers:
+          - name: main
+            image: busybox:1.37
+            command: ["sh", "-c", "echo shipped > /out/report.txt; sleep 3600"]
+            volumeMounts:
             - name: out
-              hostPath:
-                path: /var/labpane/volhost
-                type: DirectoryOrCreate
-          EOF
-        - wait_for 90 k -n volhost exec shipper -- cat /out/report.txt
+              mountPath: /out
+          volumes:
+          - name: out
+            hostPath:
+              path: /var/labpane/volhost
+              type: DirectoryOrCreate
+        EOF
+      - wait_for 90 k -n volhost exec shipper -- cat /out/report.txt
+      - |
+        k apply -f - <<'EOF'
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: reader
+          namespace: volhost
+        spec:
+          containers:
+          - name: main
+            image: busybox:1.37
+            command: ["sh", "-c", "cat /in/report.txt; sleep 3600"]
+            volumeMounts:
+            - name: in
+              mountPath: /in
+              readOnly: true
+          volumes:
+          - name: in
+            hostPath:
+              path: /var/labpane/volhost
+              type: Directory
+        EOF
+      - wait_for 90 k -n volhost logs reader
     checks:
-      - node: controlplane
-        command: kubectl -n volhost get pod shipper -o jsonpath={.spec.volumes[0].hostPath.type}
-        expect: '^DirectoryOrCreate$'
-        label: the hostPath type creates the directory
-      - node: worker
-        command: cat /var/labpane/volhost/report.txt
-        expect: '^shipped$'
-        label: the file is on the worker node
+    - node: controlplane
+      command: kubectl -n volhost get pod shipper -o jsonpath={.spec.volumes[0].hostPath.type}
+      expect: ^DirectoryOrCreate$
+      label: shipper creates the directory through its hostPath type
+    - node: worker
+      command: cat /var/labpane/volhost/report.txt
+      expect: ^shipped$
+      label: the file is on the worker node
+    - node: controlplane
+      command: kubectl -n volhost get pod reader -o jsonpath={.spec.volumes[0].hostPath.type}
+      expect: ^Directory$
+      label: reader requires an existing directory
+    - node: controlplane
+      command: kubectl -n volhost logs reader
+      expect: ^shipped$
+      label: reader prints the shipped report
     hints:
-      - hostPath has a path and an optional type.
-      - Pick the type that creates a missing directory.
-    explain: '`DirectoryOrCreate` lets the kubelet create the path with mode 0755. The data lives on the node, so it stays after the Pod is gone.'
+    - hostPath has a path and an optional type; pick the type that creates a missing directory for the writer.
+    - 'For the reader, the type that fails if the path is missing is `Directory`; add `readOnly: true` on the mount.'
+    - Both Pods land on the worker, the only schedulable node, so they see the same directory.
+    explain: '`DirectoryOrCreate` lets the kubelet create the path; `Directory` only checks it. The data lives on the node, so a second Pod on that node reads what the first wrote.'
 
   - id: l4
     type: lab
@@ -2190,16 +2247,18 @@ items:
 
   - id: l9
     type: lab
-    level: 3
+    level: 4
     shape: build
     concept: change-reclaim
     read: Access modes and reclaim policies
     lab: cka-cluster
     start: controlplane
     prompt: |
-      In namespace `volkeep`, PVC `keepdata` is bound (through the default StorageClass) to a dynamically provisioned PV and Pod `keepwriter` uses it. The data must survive an accidental deletion of the claim.
+      In namespace `volkeep`, PVC `keepdata` is bound (through the default StorageClass) to a dynamically provisioned PV and Pod `keepwriter` uses it, writing the file `/data/entries`. The data must survive an accidental deletion of the claim.
 
-      Change the reclaim policy of the PV behind `keepdata` to `Retain`. Do not touch the claim or the Pod.
+      1. Change the reclaim policy of the PV behind `keepdata` to `Retain`.
+      2. Simulate the accident: delete Pod `keepwriter` and claim `keepdata`.
+      3. Bring the data back: make that same PV available again and bind a new claim `keepback` (1Gi, `ReadWriteOnce`, StorageClass `standard`) to it. Create Pod `keepreader` (`busybox:1.37`) that mounts `keepback` at `/data` and runs `sh -c 'cat /data/entries; sleep 3600'`.
     setup:
       controlplane: |
         for pv in $(k get pv -o jsonpath='{.items[?(@.spec.claimRef.namespace=="volkeep")].metadata.name}'); do k delete pv "$pv" --wait=false || true; done
@@ -2235,28 +2294,65 @@ items:
               claimName: keepdata
         EOF
         wait_for 50 k -n volkeep wait --for=condition=Ready pod/keepwriter --timeout=10s
-      worker: |
-        rm -rf /opt/local-path-provisioner/pvc-*_volkeep_*
     solution:
       controlplane:
-        - PV=$(k -n volkeep get pvc keepdata -o jsonpath={.spec.volumeName}); k patch pv "$PV" -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'
+      - |
+        PV=$(k -n volkeep get pvc keepdata -o jsonpath={.spec.volumeName})
+        k patch pv "$PV" -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'
+        k -n volkeep delete pod keepwriter --wait=true
+        k -n volkeep delete pvc keepdata --wait=true
+        k patch pv "$PV" --type=json -p='[{"op":"remove","path":"/spec/claimRef"}]'
+        k apply -f - <<EOF2
+        apiVersion: v1
+        kind: PersistentVolumeClaim
+        metadata:
+          name: keepback
+          namespace: volkeep
+        spec:
+          storageClassName: standard
+          volumeName: $PV
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: 1Gi
+        ---
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: keepreader
+          namespace: volkeep
+        spec:
+          containers:
+          - name: main
+            image: busybox:1.37
+            command: ["sh", "-c", "cat /data/entries; sleep 3600"]
+            volumeMounts:
+            - name: data
+              mountPath: /data
+          volumes:
+          - name: data
+            persistentVolumeClaim:
+              claimName: keepback
+        EOF2
+      - k -n volkeep wait --for=condition=Ready pod/keepreader --timeout=120s
     checks:
-      - node: controlplane
-        command: kubectl get pv --no-headers -o custom-columns=CLAIM:.spec.claimRef.name,POLICY:.spec.persistentVolumeReclaimPolicy
-        expect: '^keepdata\s+Retain$'
-        label: the PV bound to keepdata has policy Retain
-      - node: controlplane
-        command: kubectl -n volkeep get pvc keepdata -o jsonpath={.status.phase}
-        expect: '^Bound$'
-        label: the claim is still Bound
-      - node: controlplane
-        command: kubectl -n volkeep get pod keepwriter -o jsonpath={.status.phase}
-        expect: '^Running$'
-        label: the Pod keeps running
+    - node: controlplane
+      command: kubectl get pv --no-headers -o custom-columns=CLAIM:.spec.claimRef.name,POLICY:.spec.persistentVolumeReclaimPolicy
+      expect: ^keepback\s+Retain$
+      label: the PV bound to keepback has policy Retain
+    - node: controlplane
+      command: kubectl -n volkeep get pvc keepback -o jsonpath={.status.phase}
+      expect: ^Bound$
+      label: keepback is Bound
+    - node: controlplane
+      command: kubectl -n volkeep logs keepreader
+      expect: ^entry-1$
+      label: 'the data survived: keepreader prints entry-1'
     hints:
-      - kubectl get pvc shows the PV name in the VOLUME column.
-      - persistentVolumeReclaimPolicy is a field of the PV spec.
-    explain: Dynamic PVs inherit Delete from the class. Patching the PV to Retain means that deleting the claim leaves the volume and its data behind.
+    - kubectl get pvc shows the PV name in the VOLUME column; persistentVolumeReclaimPolicy is a field of the PV spec.
+    - Patch the policy to Retain before you delete the claim, otherwise the PV and its data go with it.
+    - A Released PV keeps spec.claimRef; remove it, then create a claim with `volumeName` set to that PV and the same class.
+    explain: Retain turns a deleted claim into a Released PV with its data. Removing claimRef makes it Available again, and a new claim naming it through volumeName binds to the old data.
 
   - id: l10
     type: lab
@@ -2679,3 +2775,188 @@ items:
       - The control plane picks the smallest PV that satisfies the claim.
     explain: Only the east PVs match the selector; of those, the smaller one (volask-c, 2Gi) is chosen, which also shows that the claim then holds the whole 2Gi.
 
+  # ---------------- Round 3: combined labs ----------------
+  - id: l15
+    type: lab
+    level: 4
+    shape: build
+    concept: combined-app
+    read: Using a claim and reading problems
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `volapp`, ConfigMap `portal-html` (key `index.html`) and Secret `portal-key` (key `token`) exist. Build the application:
+
+      1. PVC `portal-logs`: 200Mi, `ReadWriteOnce`, default StorageClass.
+      2. Deployment `portal` (1 replica, `nginx:1.28-alpine`) that mounts the ConfigMap as the directory `/usr/share/nginx/html`, the Secret read-only at `/etc/portal`, and the PVC at `/var/log/nginx`.
+
+      Wait until the Deployment is available. The page must be served from the ConfigMap and the token readable inside the container.
+    setup:
+      controlplane: |
+        fresh_ns volapp
+        k -n volapp create configmap portal-html --from-literal=index.html='portal v2'
+        k -n volapp create secret generic portal-key --from-literal=token=s3cret
+    solution:
+      controlplane:
+      - |
+        k apply -f - <<'EOF'
+        apiVersion: v1
+        kind: PersistentVolumeClaim
+        metadata:
+          name: portal-logs
+          namespace: volapp
+        spec:
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: 200Mi
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: portal
+          namespace: volapp
+        spec:
+          replicas: 1
+          selector:
+            matchLabels: {app: portal}
+          template:
+            metadata:
+              labels: {app: portal}
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.28-alpine
+                volumeMounts:
+                - {name: html, mountPath: /usr/share/nginx/html}
+                - {name: key, mountPath: /etc/portal, readOnly: true}
+                - {name: logs, mountPath: /var/log/nginx}
+              volumes:
+              - name: html
+                configMap: {name: portal-html}
+              - name: key
+                secret: {secretName: portal-key}
+              - name: logs
+                persistentVolumeClaim: {claimName: portal-logs}
+        EOF
+      - wait_rollout volapp deploy/portal
+    checks:
+    - node: controlplane
+      command: kubectl -n volapp get pvc portal-logs -o jsonpath={.status.phase}
+      expect: ^Bound$
+      label: the claim is Bound
+    - node: controlplane
+      command: kubectl -n volapp exec deploy/portal -- wget -qO- -T 3 http://127.0.0.1
+      expect: ^portal v2$
+      label: nginx serves the page from the ConfigMap
+    - node: controlplane
+      command: kubectl -n volapp exec deploy/portal -- cat /etc/portal/token
+      expect: ^s3cret$
+      label: the Secret token is readable
+    - node: controlplane
+      command: kubectl -n volapp get deploy portal -o jsonpath='{.spec.template.spec.containers[0].volumeMounts[?(@.mountPath=="/etc/portal")].readOnly}'
+      expect: ^true$
+      label: the Secret mount is read-only
+    - node: controlplane
+      command: kubectl -n volapp exec deploy/portal -- cat /proc/mounts
+      expect: ' /var/log/nginx '
+      label: the claim is mounted at /var/log/nginx
+    hints:
+    - 'The PVC has no class field to set: the default class applies. It binds when the Pod is scheduled.'
+    - Each volume needs a `volumes` entry and a `volumeMounts` entry with the same name.
+    - '`readOnly: true` goes on the volumeMount.'
+    explain: 'One Deployment pulls three volume kinds together: a ConfigMap as a directory, a Secret mounted read-only and a dynamically provisioned claim. The PVC stays Pending until the Pod is scheduled, which is normal for the default class.'
+
+  - id: l16
+    type: lab
+    level: 4
+    shape: build
+    concept: job-claim
+    read: Using a claim and reading problems
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `volseed`, prepare data once and read it later.
+
+      1. Create PVC `seed-data` (100Mi, `ReadWriteOnce`, default StorageClass).
+      2. Create Job `seeder` (`busybox:1.37`, restart policy `Never`) that mounts the claim at `/seed` and runs `sh -c 'echo seeded-by-job > /seed/ready'`. Wait for it to complete.
+      3. Create Pod `checker` (`busybox:1.37`) that mounts the same claim read-only at `/seed` and runs `sh -c 'cat /seed/ready; sleep 3600'`.
+    setup:
+      controlplane: |
+        fresh_ns volseed
+    solution:
+      controlplane:
+      - |
+        k apply -f - <<'EOF'
+        apiVersion: v1
+        kind: PersistentVolumeClaim
+        metadata:
+          name: seed-data
+          namespace: volseed
+        spec:
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: 100Mi
+        ---
+        apiVersion: batch/v1
+        kind: Job
+        metadata:
+          name: seeder
+          namespace: volseed
+        spec:
+          template:
+            spec:
+              restartPolicy: Never
+              containers:
+              - name: main
+                image: busybox:1.37
+                command: ["sh", "-c", "echo seeded-by-job > /seed/ready"]
+                volumeMounts:
+                - {name: seed, mountPath: /seed}
+              volumes:
+              - name: seed
+                persistentVolumeClaim: {claimName: seed-data}
+        EOF
+      - k -n volseed wait --for=condition=complete job/seeder --timeout=150s
+      - |
+        k apply -f - <<'EOF'
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: checker
+          namespace: volseed
+        spec:
+          containers:
+          - name: main
+            image: busybox:1.37
+            command: ["sh", "-c", "cat /seed/ready; sleep 3600"]
+            volumeMounts:
+            - {name: seed, mountPath: /seed, readOnly: true}
+          volumes:
+          - name: seed
+            persistentVolumeClaim: {claimName: seed-data}
+        EOF
+      - wait_for 90 k -n volseed logs checker
+    checks:
+    - node: controlplane
+      command: kubectl -n volseed get job seeder -o jsonpath={.status.succeeded}
+      expect: ^1$
+      label: the Job completed
+    - node: controlplane
+      command: kubectl -n volseed get pvc seed-data -o jsonpath={.status.phase}
+      expect: ^Bound$
+      label: the claim is Bound
+    - node: controlplane
+      command: kubectl -n volseed logs checker
+      expect: ^seeded-by-job$
+      label: checker reads what the Job wrote
+    - node: controlplane
+      command: kubectl -n volseed get pod checker -o jsonpath={.spec.containers[0].volumeMounts[0].readOnly}
+      expect: ^true$
+      label: checker mounts the claim read-only
+    hints:
+    - 'A Job''s Pod template needs `restartPolicy: Never` or `OnFailure`; its volumes work like any Pod''s.'
+    - The claim binds when the Job's Pod is scheduled; the data stays after the Pod finishes.
+    - 'Both Pods use the same claim; `readOnly: true` goes on the volumeMount of the reader.'
+    explain: A claim outlives the Pods that use it, so a Job can fill it and a different Pod can read it later. RWO is about nodes, and both Pods run on the same one.

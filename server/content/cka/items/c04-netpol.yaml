@@ -1884,17 +1884,40 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Namespace `np-fe` already has a default-deny ingress policy. Pod `api` (label `app=api`, Service `api`, port 80) must accept connections
-      from Pods labelled `role=frontend` only. Create a NetworkPolicy in `np-fe` that allows exactly that, on TCP port 80.
-      Leave the existing `default-deny` policy in place.
+      Namespace `np-fe` already has a default-deny ingress policy (`default-deny`, keep it). Pod `api` (label `app=api`, Service `api`) has two containers: the application on TCP port 80 and a metrics endpoint on TCP port 9100.
+      Using one new NetworkPolicy, allow Pods labelled `role=frontend` to reach port 80 only, and Pods labelled `role=monitor` to reach port 9100 only. Every other Pod stays blocked, and neither client may use the other's port.
     setup:
       controlplane: |
         fresh_ns np-fe
-        k -n np-fe run api --image=nginx:1.27-alpine --port=80 -l app=api
-        k -n np-fe expose pod api --port=80
-        k -n np-fe run fe --image=busybox:1.37 -l role=frontend -- sleep 3600
-        k -n np-fe run other --image=busybox:1.37 -l role=other -- sleep 3600
         k apply -f - <<'EOF'
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: api
+          namespace: np-fe
+          labels:
+            app: api
+        spec:
+          containers:
+          - name: app
+            image: registry.k8s.io/e2e-test-images/agnhost:2.53
+            args: ["netexec", "--http-port=80"]
+          - name: metrics
+            image: registry.k8s.io/e2e-test-images/agnhost:2.53
+            args: ["netexec", "--http-port=9100"]
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: api
+          namespace: np-fe
+        spec:
+          selector:
+            app: api
+          ports:
+          - {name: app, port: 80}
+          - {name: metrics, port: 9100}
+        ---
         apiVersion: networking.k8s.io/v1
         kind: NetworkPolicy
         metadata:
@@ -1904,8 +1927,12 @@ items:
           podSelector: {}
           policyTypes: [Ingress]
         EOF
+        k -n np-fe run fe --image=busybox:1.37 -l role=frontend -- sleep 3600
+        k -n np-fe run mon --image=busybox:1.37 -l role=monitor -- sleep 3600
+        k -n np-fe run other --image=busybox:1.37 -l role=other -- sleep 3600
         wait_pod np-fe api
         wait_pod np-fe fe
+        wait_pod np-fe mon
         wait_pod np-fe other
     solution:
       controlplane:
@@ -1914,7 +1941,7 @@ items:
           apiVersion: networking.k8s.io/v1
           kind: NetworkPolicy
           metadata:
-            name: allow-frontend
+            name: allow-api
             namespace: np-fe
           spec:
             podSelector:
@@ -1929,17 +1956,39 @@ items:
               ports:
               - protocol: TCP
                 port: 80
+            - from:
+              - podSelector:
+                  matchLabels:
+                    role: monitor
+              ports:
+              - protocol: TCP
+                port: 9100
           EOF
-        - wait_for 30 kubectl -n np-fe exec fe -- wget -qO- -T 2 http://api
-        - wait_for 30 bash -c '! kubectl -n np-fe exec other -- wget -qO- -T 2 http://api'
+        - wait_for 30 kubectl -n np-fe exec fe -- wget -qO- -T 2 http://api/hostname
+        - wait_for 30 bash -c '! kubectl -n np-fe exec fe -- wget -qO- -T 2 http://api:9100/hostname'
+        - wait_for 30 bash -c '! kubectl -n np-fe exec other -- wget -qO- -T 2 http://api/hostname'
     checks:
       - node: controlplane
-        command: kubectl -n np-fe exec fe -- wget -qO- -T 2 http://api
-        expect: 'Welcome to nginx'
-        label: the frontend Pod reaches api
+        command: kubectl -n np-fe exec fe -- wget -qO- -T 2 http://api/hostname
+        expect: '^api$'
+        label: the frontend reaches port 80
       - node: controlplane
-        command: kubectl -n np-fe exec other -- wget -qO- -T 2 http://api
-        expect: 'Welcome to nginx'
+        command: kubectl -n np-fe exec mon -- wget -qO- -T 2 http://api:9100/hostname
+        expect: '^api$'
+        label: the monitor reaches port 9100
+      - node: controlplane
+        command: kubectl -n np-fe exec fe -- wget -qO- -T 2 http://api:9100/hostname
+        expect: '^api$'
+        absent: true
+        label: the frontend cannot use the metrics port
+      - node: controlplane
+        command: kubectl -n np-fe exec mon -- wget -qO- -T 2 http://api/hostname
+        expect: '^api$'
+        absent: true
+        label: the monitor cannot use port 80
+      - node: controlplane
+        command: kubectl -n np-fe exec other -- wget -qO- -T 2 http://api/hostname
+        expect: '^api$'
         absent: true
         label: other Pods are still blocked
       - node: controlplane
@@ -1947,23 +1996,23 @@ items:
         expect: 'networkpolicy.networking.k8s.io/default-deny'
         label: default-deny is still there
     hints:
-      - The new policy selects the protected Pods (`app=api`), not the clients.
-      - '`from` holds a `podSelector` for `role=frontend`; it needs no namespaceSelector for the same namespace.'
-      - Test from `fe` and from `other` with `wget -qO- -T 2 http://api`.
-    explain: Allow policies add to the deny baseline. The selector under `spec` is the protected side; `from` names who may connect.
+      - The policy selects the protected Pod (`app=api`), not the clients.
+      - 'Pair each client selector with its own port: two `from` entries, each with its own `ports`. One entry with both clients and both ports would let everyone use everything.'
+      - Test each combination with `wget -qO- -T 2 http://api:PORT/hostname` from `fe`, `mon` and `other`.
+    explain: Rules are unions, but inside one rule `from` and `ports` are combined. Two separate rules keep each client tied to its own port.
 
   - id: lab3
     type: lab
-    level: 3
+    level: 4
     shape: build
     concept: cross-namespace
     read: 'Selecting peers: AND versus OR'
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Namespace `np-data` holds Pod `db` (label `app=db`, Service `db`, port 80) behind a default-deny ingress policy. Pods `client` in namespaces
-      `np-app` and `np-batch` both need the database today. Allow ingress to `db` from every Pod in namespace `np-app` and from nowhere else.
-      Select the namespace by its automatic name label, not by a label you add.
+      Namespace `np-data` holds Pod `db` (label `app=db`, Service `db`, port 80) behind a default-deny ingress policy. Pods `client` in namespaces `np-app` and `np-batch` both want the database.
+      Namespace `np-app` is locked down for egress as well: its policy `app-egress` allows only DNS lookups in `kube-system`. Let the `np-app` client reach `db` and keep every other Pod blocked, including the `np-batch` client.
+      Do it with policies in both namespaces, select namespaces by the automatic name label, and do not add labels to any namespace. Keep the existing policies.
     setup:
       controlplane: |
         fresh_ns np-data np-app np-batch
@@ -1980,6 +2029,28 @@ items:
         spec:
           podSelector: {}
           policyTypes: [Ingress]
+        ---
+        apiVersion: networking.k8s.io/v1
+        kind: NetworkPolicy
+        metadata:
+          name: app-egress
+          namespace: np-app
+        spec:
+          podSelector: {}
+          policyTypes: [Egress]
+          egress:
+          - to:
+            - namespaceSelector:
+                matchLabels:
+                  kubernetes.io/metadata.name: kube-system
+              podSelector:
+                matchLabels:
+                  k8s-app: kube-dns
+            ports:
+            - protocol: UDP
+              port: 53
+            - protocol: TCP
+              port: 53
         EOF
         wait_pod np-data db
         wait_pod np-app client
@@ -2003,6 +2074,26 @@ items:
               - namespaceSelector:
                   matchLabels:
                     kubernetes.io/metadata.name: np-app
+          ---
+          apiVersion: networking.k8s.io/v1
+          kind: NetworkPolicy
+          metadata:
+            name: app-to-db
+            namespace: np-app
+          spec:
+            podSelector: {}
+            policyTypes: [Egress]
+            egress:
+            - to:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: np-data
+                podSelector:
+                  matchLabels:
+                    app: db
+              ports:
+              - protocol: TCP
+                port: 80
           EOF
         - wait_for 30 kubectl -n np-app exec client -- wget -qO- -T 2 http://db.np-data
         - wait_for 30 bash -c '! kubectl -n np-batch exec client -- wget -qO- -T 2 http://db.np-data'
@@ -2010,25 +2101,29 @@ items:
       - node: controlplane
         command: kubectl -n np-app exec client -- wget -qO- -T 2 http://db.np-data
         expect: 'Welcome to nginx'
-        label: np-app can reach the database
+        label: np-app can reach the database by name
       - node: controlplane
         command: kubectl -n np-batch exec client -- wget -qO- -T 2 http://db.np-data
         expect: 'Welcome to nginx'
         absent: true
         label: np-batch is still blocked
       - node: controlplane
+        command: kubectl -n np-app get netpol app-egress -o name
+        expect: 'app-egress'
+        label: the DNS-only egress policy was kept
+      - node: controlplane
         command: kubectl get ns np-app -o jsonpath={.metadata.labels}
         expect: '^\{"kubernetes\.io/metadata\.name":"np-app","labpane/task":"1"\}$'
         label: np-app carries no added label
       - node: controlplane
-        command: kubectl get ns np-batch -o jsonpath={.metadata.labels}
-        expect: '^\{"kubernetes\.io/metadata\.name":"np-batch","labpane/task":"1"\}$'
-        label: np-batch carries no added label
+        command: kubectl get ns np-data -o jsonpath={.metadata.labels}
+        expect: '^\{"kubernetes\.io/metadata.name":"np-data","labpane/task":"1"\}$'
+        label: np-data carries no added label
     hints:
-      - The policy lives in `np-data`, the namespace of the protected Pod.
-      - A `namespaceSelector` alone admits every Pod of the matching namespaces.
-      - The automatic label is `kubernetes.io/metadata.name`.
-    explain: The policy belongs to the destination namespace and names the source namespace through its automatic label.
+      - Both ends of the connection need a rule when both sides are isolated.
+      - The ingress policy lives in `np-data`, the egress policy in `np-app`.
+      - The automatic label is `kubernetes.io/metadata.name`; combine it with a `podSelector` in the same item to name exactly the database.
+    explain: The connection passes only if the source namespace allows it to leave and the destination allows it to arrive. Each side is a separate policy in its own namespace.
 
   - id: lab4
     type: lab
@@ -2129,9 +2224,9 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Namespace `np-egr` has a default-deny policy for egress (`default-deny-egress`). Pod `client` (label `role=client`) must be able to fetch
-      `http://web` (Pod `web`, label `app=web`, port 80) by name, and nothing else: it must not reach Service `other`. Add the policy or policies
-      that make this work. Keep `default-deny-egress`.
+      Namespace `np-egr` is locked down in both directions by the policies `default-deny-egress` and `default-deny-ingress`. Pod `client` (label `role=client`) must be able to fetch
+      `http://web` (Pod `web`, label `app=web`, port 80) by name, and nothing else: it must not reach Service `other`, and `other` must stay unable to reach `web`.
+      Add the policy or policies that make this work, for both ends of the connection. Keep both existing policies.
     setup:
       controlplane: |
         fresh_ns np-egr
@@ -2152,6 +2247,15 @@ items:
         spec:
           podSelector: {}
           policyTypes: [Egress]
+        ---
+        apiVersion: networking.k8s.io/v1
+        kind: NetworkPolicy
+        metadata:
+          name: default-deny-ingress
+          namespace: np-egr
+        spec:
+          podSelector: {}
+          policyTypes: [Ingress]
         EOF
     solution:
       controlplane:
@@ -2187,6 +2291,25 @@ items:
               ports:
               - protocol: TCP
                 port: 80
+          ---
+          apiVersion: networking.k8s.io/v1
+          kind: NetworkPolicy
+          metadata:
+            name: web-from-client
+            namespace: np-egr
+          spec:
+            podSelector:
+              matchLabels:
+                app: web
+            policyTypes: [Ingress]
+            ingress:
+            - from:
+              - podSelector:
+                  matchLabels:
+                    role: client
+              ports:
+              - protocol: TCP
+                port: 80
           EOF
         - wait_for 30 kubectl -n np-egr exec client -- wget -qO- -T 2 http://web
     checks:
@@ -2203,11 +2326,21 @@ items:
         command: kubectl -n np-egr get netpol default-deny-egress -o name
         expect: 'default-deny-egress'
         label: the default-deny policy was kept
+      - node: controlplane
+        command: kubectl -n np-egr exec other -- wget -qO- -T 2 http://web
+        expect: 'Welcome to nginx'
+        absent: true
+        label: other still cannot reach web
+      - node: controlplane
+        command: kubectl -n np-egr get netpol default-deny-ingress -o name
+        expect: 'default-deny-ingress'
+        label: the default-deny ingress policy was kept
     hints:
-      - 'Two things are needed: name resolution and the connection to `web`.'
+      - 'A connection needs permission at both ends: egress on `client` and ingress on `web`.'
+      - 'Two things are needed on the client side: name resolution and the connection to `web`.'
       - CoreDNS Pods are labelled `k8s-app=kube-dns` and run in `kube-system`.
       - Put the namespace and Pod selector of the DNS rule in one item, and allow UDP and TCP 53.
-    explain: With egress isolated the client needs an explicit rule for DNS and one for the target. Both rules add to the baseline.
+    explain: With both directions isolated, the client needs egress rules for DNS and for the target, and the target needs an ingress rule for the client. Forgetting either end is the usual miss.
 
   - id: lab6
     type: lab
@@ -2328,16 +2461,15 @@ items:
 
   - id: lab7
     type: lab
-    level: 3
-    shape: build
+    level: 4
+    shape: fix
     concept: ipblock
     read: Ports, ranges and ipBlock
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Namespace `np-vault` runs Pod `vault` (label `app=vault`, Service `vault`, port 80), a Pod `ci` and a Pod `intruder`.
-      Create a NetworkPolicy `vault-in` in `np-vault` for the `vault` Pod whose only ingress rule is an `ipBlock`: allow the Pod CIDR `10.244.0.0/16`
-      except the single address of the `intruder` Pod (write it as a /32). `ci` must connect, `intruder` must not.
+      In namespace `np-vault`, Pod `vault` (label `app=vault`, Service `vault`, port 80) is protected by the policy `vault-in`. Its only rule is an `ipBlock`, written by someone who thought in Service addresses, and now Pod `ci` cannot connect.
+      Repair `vault-in` (same name, still a single `ipBlock` rule) so it allows the Pod CIDR `10.244.0.0/16` except the single address of the `intruder` Pod, written as a /32. `ci` must connect and `intruder` must not.
     setup:
       controlplane: |
         fresh_ns np-vault
@@ -2345,6 +2477,22 @@ items:
         k -n np-vault expose pod vault --port=80
         k -n np-vault run ci --image=busybox:1.37 -l role=ci -- sleep 3600
         k -n np-vault run intruder --image=busybox:1.37 -l role=intruder -- sleep 3600
+        k apply -f - <<'EOF'
+        apiVersion: networking.k8s.io/v1
+        kind: NetworkPolicy
+        metadata:
+          name: vault-in
+          namespace: np-vault
+        spec:
+          podSelector:
+            matchLabels:
+              app: vault
+          policyTypes: [Ingress]
+          ingress:
+          - from:
+            - ipBlock:
+                cidr: 10.96.0.0/12
+        EOF
         wait_pod np-vault vault
         wait_pod np-vault ci
         wait_pod np-vault intruder
@@ -2391,10 +2539,10 @@ items:
         expect: '^\d+\.\d+\.\d+\.\d+/32$'
         label: one /32 address is excluded
     hints:
+      - A policy sees the source address of the connection, and a Pod's address comes from the Pod CIDR, not the Service CIDR.
       - Find the intruder's address with `kubectl get pod -n np-vault -o wide`.
-      - An `ipBlock` item has `cidr` and `except`, and nothing else.
-      - The excluded address needs the `/32` suffix.
-    explain: '`ipBlock` matches source addresses. `except` carves one address out of the CIDR, so the intruder is excluded while other Pods keep access.'
+      - An `ipBlock` item has `cidr` and `except`, and nothing else; the excluded address needs the `/32` suffix.
+    explain: '`ipBlock` matches the source address of the connection. Pod traffic carries Pod IPs, so the Service CIDR matches nothing; the Pod CIDR with one `/32` exception admits `ci` and shuts out `intruder`.'
 
   - id: lab8
     type: lab
@@ -2514,9 +2662,10 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Namespace `np-prod` holds Pod `web` (label `app=web`, Service `web`, port 80) behind a default-deny ingress policy, plus Pods `admin`
+      Namespace `np-prod` holds Pod `web` (label `app=web`, Service `web`, port 80) behind the namespace policy `default-deny`, plus Pods `admin`
       (label `role=admin`) and `guest` (label `role=guest`). Namespace `np-obs` holds a Pod `probe`.
-      Allow ingress to `web` on TCP 80 from (a) every Pod in namespace `np-obs` and (b) Pods labelled `role=admin` in `np-prod`. `guest` must stay blocked.
+      The policy `default-deny` in `np-prod` isolates every Pod for ingress and egress. Allow ingress to `web` on TCP 80 from (a) every Pod in namespace `np-obs` and (b) Pods labelled `role=admin` in `np-prod`.
+      `admin` must also be able to fetch `http://web` by name, which needs egress from `admin`. `guest` must stay blocked. Keep `default-deny`.
     setup:
       controlplane: |
         fresh_ns np-prod np-obs
@@ -2533,7 +2682,7 @@ items:
           namespace: np-prod
         spec:
           podSelector: {}
-          policyTypes: [Ingress]
+          policyTypes: [Ingress, Egress]
         EOF
         wait_pod np-prod web
         wait_pod np-prod admin
@@ -2564,6 +2713,35 @@ items:
               ports:
               - protocol: TCP
                 port: 80
+          ---
+          apiVersion: networking.k8s.io/v1
+          kind: NetworkPolicy
+          metadata:
+            name: admin-out
+            namespace: np-prod
+          spec:
+            podSelector:
+              matchLabels:
+                role: admin
+            policyTypes: [Egress]
+            egress:
+            - to:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: kube-system
+                podSelector:
+                  matchLabels:
+                    k8s-app: kube-dns
+              ports:
+              - {protocol: UDP, port: 53}
+              - {protocol: TCP, port: 53}
+            - to:
+              - podSelector:
+                  matchLabels:
+                    app: web
+              ports:
+              - protocol: TCP
+                port: 80
           EOF
         - wait_for 30 kubectl -n np-obs exec probe -- wget -qO- -T 2 http://web.np-prod
         - wait_for 30 kubectl -n np-prod exec admin -- wget -qO- -T 2 http://web
@@ -2582,8 +2760,13 @@ items:
         expect: 'Welcome to nginx'
         absent: true
         label: the guest Pod is blocked
+      - node: controlplane
+        command: kubectl -n np-prod get netpol default-deny -o jsonpath={.spec.policyTypes}
+        expect: 'Egress'
+        label: default-deny was kept
     hints:
       - Two sources that are alternatives need two items in the `from` list.
+      - '`admin` is isolated for egress too: it needs a DNS rule and a rule to `web`.'
       - The `podSelector` item refers to the policy's own namespace, which is `np-prod`.
       - Do not put both selectors in one item here; that would be an AND.
     explain: 'Two list items form an OR, which is exactly what is wanted: a whole namespace, or labelled Pods of the local namespace.'
@@ -2763,8 +2946,8 @@ items:
     start: controlplane
     prompt: |
       In namespace `np-envs`, Pod `web` (label `app=web`, Service `web`, port 80) sits behind a default-deny ingress policy. Pods `c-prod`, `c-stage` and `c-dev`
-      carry the label `env=prod`, `env=stage` and `env=dev`. Create one policy that admits Pods whose `env` label is `prod` or `stage` using a single
-      `matchExpressions` requirement with operator `In`. `c-dev` must stay blocked.
+      carry the label `env=prod`, `env=stage` and `env=dev`; `c-canary` carries `env=prod` and `canary=true`. Create one policy that admits Pods whose `env` label is `prod` or `stage`
+      (operator `In`) and that do not have a `canary` label at all (operator `DoesNotExist`), both in the same Pod selector. `c-dev` and `c-canary` must stay blocked.
     setup:
       controlplane: |
         fresh_ns np-envs
@@ -2773,6 +2956,7 @@ items:
         k -n np-envs run c-prod --image=busybox:1.37 -l env=prod -- sleep 3600
         k -n np-envs run c-stage --image=busybox:1.37 -l env=stage -- sleep 3600
         k -n np-envs run c-dev --image=busybox:1.37 -l env=dev -- sleep 3600
+        k -n np-envs run c-canary --image=busybox:1.37 -l env=prod,canary=true -- sleep 3600
         k apply -f - <<'EOF'
         apiVersion: networking.k8s.io/v1
         kind: NetworkPolicy
@@ -2787,6 +2971,7 @@ items:
         wait_pod np-envs c-prod
         wait_pod np-envs c-stage
         wait_pod np-envs c-dev
+        wait_pod np-envs c-canary
     solution:
       controlplane:
         - |
@@ -2808,6 +2993,8 @@ items:
                   - key: env
                     operator: In
                     values: [prod, stage]
+                  - key: canary
+                    operator: DoesNotExist
           EOF
         - wait_for 30 kubectl -n np-envs exec c-prod -- wget -qO- -T 2 http://web
         - wait_for 30 kubectl -n np-envs exec c-stage -- wget -qO- -T 2 http://web
@@ -2827,6 +3014,11 @@ items:
         absent: true
         label: dev is blocked
       - node: controlplane
+        command: kubectl -n np-envs exec c-canary -- wget -qO- -T 2 http://web
+        expect: 'Welcome to nginx'
+        absent: true
+        label: the canary Pod is blocked although env=prod
+      - node: controlplane
         command: kubectl -n np-envs get netpol -o jsonpath={.items[*].spec.ingress[*].from[*].podSelector.matchExpressions[*].operator}
         expect: 'In'
         label: the rule uses matchExpressions with In
@@ -2834,7 +3026,8 @@ items:
       - '`matchExpressions` entries have `key`, `operator` and `values`.'
       - The selector goes under `podSelector` inside the `from` item.
       - The operator is spelled `In` with a capital I.
-    explain: '`matchExpressions` with `In` lets one selector cover several label values, which `matchLabels` cannot.'
+      - All requirements inside one selector are ANDed; `DoesNotExist` takes a key and no values.
+    explain: '`matchExpressions` with `In` lets one selector cover several label values, which `matchLabels` cannot, and `DoesNotExist` excludes Pods that carry a key. Requirements in one selector are ANDed.'
 
   - id: lab13
     type: lab
@@ -2932,3 +3125,406 @@ items:
       - The egress part needs two rules, or two items. DNS needs the `kube-system` namespace and the `k8s-app=kube-dns` Pods in ONE item.
       - 'Check each path from a real Pod: `client` to `app`, `app` to `db`, `app` to `other`, `stranger` to `app`.'
     explain: A single policy can isolate both directions of the same Pods. The connection `app` to `db` is also covered by the isolation of `db`, which is open here because no policy selects it.
+
+
+  - id: lab14
+    type: lab
+    level: 4
+    shape: build
+    concept: named-port
+    read: 'Selecting peers: AND versus OR'
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      Namespace `np-n14-shop` runs Pod `cart` (label `app=cart`, Service `cart` on port 80) whose container declares the port name `http` for container port 8080. Nothing is restricted yet.
+      Namespace `np-n14-edge` runs Pods `checkout` (label `role=checkout`) and `crawler` (label `role=crawler`). `np-n14-shop` also has a Pod `checkout` (label `role=checkout`).
+      Write the policies from scratch so that, in `np-n14-shop`, `cart` accepts connections only from Pods labelled `role=checkout` that run in namespace `np-n14-edge`, and only on the named port `http` (use the name, not the number). Isolate the namespace first, then open exactly that path. Do not label any namespace.
+    setup:
+      controlplane: |
+        fresh_ns np-n14-shop np-n14-edge
+        k apply -f - <<'EOF2'
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: cart
+          namespace: np-n14-shop
+          labels:
+            app: cart
+        spec:
+          containers:
+          - name: web
+            image: registry.k8s.io/e2e-test-images/agnhost:2.53
+            args: ["netexec", "--http-port=8080"]
+            ports:
+            - name: http
+              containerPort: 8080
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: cart
+          namespace: np-n14-shop
+        spec:
+          selector:
+            app: cart
+          ports:
+          - port: 80
+            targetPort: http
+        EOF2
+        k -n np-n14-shop run checkout --image=busybox:1.37 -l role=checkout -- sleep 3600
+        k -n np-n14-edge run checkout --image=busybox:1.37 -l role=checkout -- sleep 3600
+        k -n np-n14-edge run crawler --image=busybox:1.37 -l role=crawler -- sleep 3600
+        wait_pod np-n14-shop cart
+        wait_pod np-n14-shop checkout
+        wait_pod np-n14-edge checkout
+        wait_pod np-n14-edge crawler
+    solution:
+      controlplane:
+        - |
+          k apply -f - <<'EOF2'
+          apiVersion: networking.k8s.io/v1
+          kind: NetworkPolicy
+          metadata:
+            name: default-deny
+            namespace: np-n14-shop
+          spec:
+            podSelector: {}
+            policyTypes: [Ingress]
+          ---
+          apiVersion: networking.k8s.io/v1
+          kind: NetworkPolicy
+          metadata:
+            name: cart-from-edge
+            namespace: np-n14-shop
+          spec:
+            podSelector:
+              matchLabels:
+                app: cart
+            policyTypes: [Ingress]
+            ingress:
+            - from:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: np-n14-edge
+                podSelector:
+                  matchLabels:
+                    role: checkout
+              ports:
+              - protocol: TCP
+                port: http
+          EOF2
+        - wait_for 30 kubectl -n np-n14-edge exec checkout -- wget -qO- -T 2 http://cart.np-n14-shop/hostname
+        - wait_for 30 bash -c '! kubectl -n np-n14-edge exec crawler -- wget -qO- -T 2 http://cart.np-n14-shop/hostname'
+        - wait_for 30 bash -c '! kubectl -n np-n14-shop exec checkout -- wget -qO- -T 2 http://cart/hostname'
+    checks:
+      - node: controlplane
+        command: kubectl -n np-n14-edge exec checkout -- wget -qO- -T 2 http://cart.np-n14-shop/hostname
+        expect: '^cart$'
+        label: the edge checkout reaches cart
+      - node: controlplane
+        command: kubectl -n np-n14-edge exec crawler -- wget -qO- -T 2 http://cart.np-n14-shop/hostname
+        expect: '^cart$'
+        absent: true
+        label: the edge crawler is blocked
+      - node: controlplane
+        command: kubectl -n np-n14-shop exec checkout -- wget -qO- -T 2 http://cart/hostname
+        expect: '^cart$'
+        absent: true
+        label: a checkout-labelled Pod in the shop namespace is blocked
+      - node: controlplane
+        command: kubectl -n np-n14-shop get netpol -o jsonpath={.items[*].spec.ingress[*].ports[*].port}
+        expect: '(^|\s)http(\s|$)'
+        label: a rule names the port by name
+    hints:
+      - 'Two policies are needed: one that isolates every Pod of the namespace, and one that selects `app=cart` and allows the path.'
+      - Put `namespaceSelector` and `podSelector` in the same `from` item so both must match.
+      - 'The port entry accepts the container port name: `port: http`.'
+    explain: A single `from` item with both selectors means "that Pod label in that namespace". A named port keeps the policy valid even if the container port number changes.
+
+  - id: lab15
+    type: lab
+    level: 4
+    shape: build
+    concept: dns-egress
+    read: Default deny and DNS
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      Namespace `np-n15` has a default-deny egress policy (`deny-egress`, keep it) and Deployment `api` with Service `api` (port 80). The Pods of a nightly report must reach `api` by name and nothing else.
+      1. Create a NetworkPolicy `reporter-egress` for Pods labelled `app=reporter` that allows DNS to CoreDNS (`kube-system`, UDP and TCP 53) and the connection to the `api` Pods, which listen on TCP 8080.
+      2. Create a Job `report` that runs once with `busybox:1.37`, whose Pod template carries the label `app=reporter`, and that runs `wget -qO- -T 3 http://api/hostname`. It must complete (`backoffLimit: 0` is fine once the policy is in place).
+      A Pod `snoop` (label `app=snoop`) must stay unable to reach `api`.
+    setup:
+      controlplane: |
+        fresh_ns np-n15
+        k -n np-n15 create deployment api --image=registry.k8s.io/e2e-test-images/agnhost:2.53 --replicas=2 -- /agnhost netexec --http-port=8080
+        k -n np-n15 expose deployment api --port=80 --target-port=8080
+        k -n np-n15 run snoop --image=busybox:1.37 -l app=snoop -- sleep 3600
+        wait_rollout np-n15 deploy/api
+        wait_pod np-n15 snoop
+        k apply -f - <<'EOF2'
+        apiVersion: networking.k8s.io/v1
+        kind: NetworkPolicy
+        metadata:
+          name: deny-egress
+          namespace: np-n15
+        spec:
+          podSelector: {}
+          policyTypes: [Egress]
+        EOF2
+    solution:
+      controlplane:
+        - |
+          k apply -f - <<'EOF2'
+          apiVersion: networking.k8s.io/v1
+          kind: NetworkPolicy
+          metadata:
+            name: reporter-egress
+            namespace: np-n15
+          spec:
+            podSelector:
+              matchLabels:
+                app: reporter
+            policyTypes: [Egress]
+            egress:
+            - to:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: kube-system
+                podSelector:
+                  matchLabels:
+                    k8s-app: kube-dns
+              ports:
+              - protocol: UDP
+                port: 53
+              - protocol: TCP
+                port: 53
+            - to:
+              - podSelector:
+                  matchLabels:
+                    app: api
+              ports:
+              - protocol: TCP
+                port: 8080
+          EOF2
+        - |
+          k apply -f - <<'EOF2'
+          apiVersion: batch/v1
+          kind: Job
+          metadata:
+            name: report
+            namespace: np-n15
+          spec:
+            backoffLimit: 0
+            template:
+              metadata:
+                labels:
+                  app: reporter
+              spec:
+                restartPolicy: Never
+                containers:
+                - name: report
+                  image: busybox:1.37
+                  command: ["wget", "-qO-", "-T", "3", "http://api/hostname"]
+          EOF2
+        - k -n np-n15 wait --for=condition=complete job/report --timeout=90s
+    checks:
+      - node: controlplane
+        command: kubectl -n np-n15 get job report -o jsonpath={.status.succeeded}
+        expect: '^1$'
+        label: the Job completed
+      - node: controlplane
+        command: kubectl -n np-n15 logs job/report
+        expect: '^api-'
+        label: the Job log shows an api Pod name
+      - node: controlplane
+        command: kubectl -n np-n15 exec snoop -- wget -qO- -T 2 http://api/hostname
+        expect: '^api-'
+        absent: true
+        label: snoop is still blocked
+      - node: controlplane
+        command: kubectl -n np-n15 get netpol deny-egress -o name
+        expect: 'deny-egress'
+        label: the default-deny policy was kept
+    hints:
+      - The Pod template of the Job needs the label the policy selects.
+      - 'Policy rules apply after Service address translation: the allowed port is what the Pods listen on, not the Service port.'
+      - DNS needs namespace `kube-system` and `k8s-app=kube-dns` in one item, on port 53 for UDP and TCP.
+    explain: Egress policy sees the destination after the Service address is translated, so the rule names the container port. The Job is only a client that proves the whole chain, name lookup and connection, works under isolation.
+
+  - id: lab16
+    type: lab
+    level: 4
+    shape: build
+    concept: ingress-netpol
+    read: 'Selecting peers: AND versus OR'
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      Namespace `np-n16` publishes Service `web` (Pod `web`, label `app=web`, port 80) through the Ingress `site` (class `traefik`, host `site.example.com`). A default-deny ingress policy `lock` isolates the namespace and the site is down: requests through Traefik time out or fail.
+      Pod `probe` in namespace `np-n16-out` plays an outside client, and Pod `peer` runs next to `web` in `np-n16`.
+      Add one NetworkPolicy so that only the Traefik controller (namespace `traefik`) may reach `web`, on TCP 80. Requests through the Ingress must work again, while direct connections to `web` from `probe` and from `peer` stay blocked. Keep `lock` and the Ingress.
+    setup:
+      controlplane: |
+        fresh_ns np-n16 np-n16-out
+        k -n np-n16 run web --image=nginx:1.27-alpine --port=80 -l app=web
+        k -n np-n16 expose pod web --port=80
+        k -n np-n16 run peer --image=busybox:1.37 -l role=peer -- sleep 3600
+        k -n np-n16-out run probe --image=busybox:1.37 -l role=probe -- sleep 3600
+        k -n np-n16 create ingress site --class=traefik --rule="site.example.com/*=web:80"
+        wait_pod np-n16 web
+        wait_pod np-n16 peer
+        wait_pod np-n16-out probe
+        k apply -f - <<'EOF2'
+        apiVersion: networking.k8s.io/v1
+        kind: NetworkPolicy
+        metadata:
+          name: lock
+          namespace: np-n16
+        spec:
+          podSelector: {}
+          policyTypes: [Ingress]
+        EOF2
+    solution:
+      controlplane:
+        - |
+          k apply -f - <<'EOF2'
+          apiVersion: networking.k8s.io/v1
+          kind: NetworkPolicy
+          metadata:
+            name: web-from-traefik
+            namespace: np-n16
+          spec:
+            podSelector:
+              matchLabels:
+                app: web
+            policyTypes: [Ingress]
+            ingress:
+            - from:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: traefik
+              ports:
+              - protocol: TCP
+                port: 80
+          EOF2
+        - 'wait_for 60 kubectl -n np-n16-out exec probe -- wget -qO- -T 3 --header "Host: site.example.com" http://traefik.traefik.svc/'
+    checks:
+      - node: controlplane
+        command: 'kubectl -n np-n16-out exec probe -- wget -qO- -T 3 --header "Host: site.example.com" http://traefik.traefik.svc/'
+        expect: 'Welcome to nginx'
+        label: the site works through Traefik
+      - node: controlplane
+        command: kubectl -n np-n16-out exec probe -- wget -qO- -T 2 http://web.np-n16
+        expect: 'Welcome to nginx'
+        absent: true
+        label: probe cannot reach web directly
+      - node: controlplane
+        command: kubectl -n np-n16 exec peer -- wget -qO- -T 2 http://web
+        expect: 'Welcome to nginx'
+        absent: true
+        label: peer cannot reach web directly
+      - node: controlplane
+        command: kubectl -n np-n16 get netpol lock -o name
+        expect: 'networkpolicy.networking.k8s.io/lock'
+        label: lock is still there
+    hints:
+      - The Ingress controller is just another client Pod; find its namespace with `k get pods -A | grep traefik`.
+      - Every namespace has the label `kubernetes.io/metadata.name`, so no labelling is needed.
+      - The rule belongs in the namespace of the protected Pod, selecting `app=web`.
+    explain: An Ingress only describes routing; the controller Pods still connect to the backend like any client, so a default-deny namespace blocks them until a policy admits their namespace. Admitting the namespace, not every Pod, keeps direct access closed.
+
+  - id: lab17
+    type: lab
+    level: 4
+    shape: build
+    concept: egress-cross-namespace
+    read: Default deny and DNS
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      Namespace `np-n17-batch` holds Pod `batch` (label `role=batch`) and a policy `lock-out` that isolates all its Pods for egress. Namespace `np-n17-data` runs Pods `db` (label `app=db`) and `cache` (label `app=cache`), each behind a Service of the same name on port 80 (the Pods listen on 8080).
+      Add a policy in `np-n17-batch` so that `batch`, and only `batch`, may resolve names and reach the `db` Pods, on the Pod port, and nothing else. Then fetch `http://db.np-n17-data/hostname` from `batch` and save the output to `/opt/answers/np-n17-db.txt`. `cache` must stay unreachable from `batch`.
+    setup:
+      controlplane: |
+        rm -f /opt/answers/np-n17-db.txt
+        fresh_ns np-n17-batch np-n17-data
+        for n in db cache; do
+          k -n np-n17-data run $n --image=registry.k8s.io/e2e-test-images/agnhost:2.53 -l app=$n --port=8080 -- netexec --http-port=8080
+          k -n np-n17-data create service clusterip $n --tcp=80:8080
+        done
+        k -n np-n17-batch run batch --image=busybox:1.37 -l role=batch -- sleep 3600
+        wait_pod np-n17-data db
+        wait_pod np-n17-data cache
+        wait_pod np-n17-batch batch
+        k apply -f - <<'EOF2'
+        apiVersion: networking.k8s.io/v1
+        kind: NetworkPolicy
+        metadata:
+          name: lock-out
+          namespace: np-n17-batch
+        spec:
+          podSelector: {}
+          policyTypes: [Egress]
+        EOF2
+    solution:
+      controlplane:
+        - |
+          k apply -f - <<'EOF2'
+          apiVersion: networking.k8s.io/v1
+          kind: NetworkPolicy
+          metadata:
+            name: batch-out
+            namespace: np-n17-batch
+          spec:
+            podSelector:
+              matchLabels:
+                role: batch
+            policyTypes: [Egress]
+            egress:
+            - to:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: kube-system
+                podSelector:
+                  matchLabels:
+                    k8s-app: kube-dns
+              ports:
+              - {protocol: UDP, port: 53}
+              - {protocol: TCP, port: 53}
+            - to:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: np-n17-data
+                podSelector:
+                  matchLabels:
+                    app: db
+              ports:
+              - protocol: TCP
+                port: 8080
+          EOF2
+        - wait_for 60 k -n np-n17-batch exec batch -- wget -qO- -T 2 http://db.np-n17-data/hostname
+        - k -n np-n17-batch exec batch -- wget -qO- -T 2 http://db.np-n17-data/hostname > /opt/answers/np-n17-db.txt
+    checks:
+      - node: controlplane
+        command: kubectl -n np-n17-batch exec batch -- wget -qO- -T 2 http://db.np-n17-data/hostname
+        expect: '^db$'
+        label: batch reaches db by name
+      - node: controlplane
+        command: kubectl -n np-n17-batch exec batch -- wget -qO- -T 2 http://cache.np-n17-data/hostname
+        expect: '^cache$'
+        absent: true
+        label: batch cannot reach cache
+      - node: controlplane
+        command: cat /opt/answers/np-n17-db.txt
+        expect: '^db$'
+        label: the answer file holds the db response
+      - node: controlplane
+        command: kubectl -n np-n17-batch get netpol lock-out -o name
+        expect: 'lock-out'
+        label: lock-out was kept
+    hints:
+      - Egress needs two rules in the new policy, DNS and the db Pods.
+      - The destination is in another namespace, so the item needs `namespaceSelector` and `podSelector` together.
+      - The port is the Pod's 8080, not the Service's 80.
+    explain: An egress rule is checked against the Pod address after the Service has translated it, so the allowed port is 8080. Selecting the namespace and the `app=db` label together keeps `cache` closed.

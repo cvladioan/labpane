@@ -43,5 +43,6 @@ client() {
   wait_pod "$1" client
 }
 app ing-hosts alpha
+app ing-hosts alpha-api
 app ing-hosts beta
 client ing-hosts

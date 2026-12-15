@@ -5,25 +5,26 @@
   {
    "node": "controlplane",
    "command": "kubectl get pv --no-headers -o custom-columns=CLAIM:.spec.claimRef.name,POLICY:.spec.persistentVolumeReclaimPolicy",
-   "expect": "^keepdata\\s+Retain$",
-   "label": "the PV bound to keepdata has policy Retain"
+   "expect": "^keepback\\s+Retain$",
+   "label": "the PV bound to keepback has policy Retain"
   },
   {
    "node": "controlplane",
-   "command": "kubectl -n volkeep get pvc keepdata -o jsonpath={.status.phase}",
+   "command": "kubectl -n volkeep get pvc keepback -o jsonpath={.status.phase}",
    "expect": "^Bound$",
-   "label": "the claim is still Bound"
+   "label": "keepback is Bound"
   },
   {
    "node": "controlplane",
-   "command": "kubectl -n volkeep get pod keepwriter -o jsonpath={.status.phase}",
-   "expect": "^Running$",
-   "label": "the Pod keeps running"
+   "command": "kubectl -n volkeep logs keepreader",
+   "expect": "^entry-1$",
+   "label": "the data survived: keepreader prints entry-1"
   }
  ],
  "solution": {
   "controlplane": [
-   "PV=$(k -n volkeep get pvc keepdata -o jsonpath={.spec.volumeName}); k patch pv \"$PV\" -p '{\"spec\":{\"persistentVolumeReclaimPolicy\":\"Retain\"}}'"
+   "PV=$(k -n volkeep get pvc keepdata -o jsonpath={.spec.volumeName})\nk patch pv \"$PV\" -p '{\"spec\":{\"persistentVolumeReclaimPolicy\":\"Retain\"}}'\nk -n volkeep delete pod keepwriter --wait=true\nk -n volkeep delete pvc keepdata --wait=true\nk patch pv \"$PV\" --type=json -p='[{\"op\":\"remove\",\"path\":\"/spec/claimRef\"}]'\nk apply -f - <<EOF2\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: keepback\n  namespace: volkeep\nspec:\n  storageClassName: standard\n  volumeName: $PV\n  accessModes: [\"ReadWriteOnce\"]\n  resources:\n    requests:\n      storage: 1Gi\n---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: keepreader\n  namespace: volkeep\nspec:\n  containers:\n  - name: main\n    image: busybox:1.37\n    command: [\"sh\", \"-c\", \"cat /data/entries; sleep 3600\"]\n    volumeMounts:\n    - name: data\n      mountPath: /data\n  volumes:\n  - name: data\n    persistentVolumeClaim:\n      claimName: keepback\nEOF2\n",
+   "k -n volkeep wait --for=condition=Ready pod/keepreader --timeout=120s"
   ]
  }
 }

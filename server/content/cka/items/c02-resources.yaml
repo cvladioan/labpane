@@ -1678,7 +1678,10 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      In namespace `resl2`, create a Pod `ledger` running `nginx:1.27-alpine` whose QoS class is `Guaranteed`, with CPU `250m` and memory `128Mi` (requests and limits). Wait until it is Running.
+      In namespace `resl2`, create three Pods that each end up in a different QoS class. All use `nginx:1.27-alpine` and must be Running.
+      - `ledger`: class `Guaranteed`, CPU `250m` and memory `128Mi` (requests and limits)
+      - `batchjob`: class `Burstable`, with a CPU request of `100m` and nothing else (no memory request, no limits)
+      - `scratch`: class `BestEffort`
     setup:
       controlplane: |
         fresh_ns resl2
@@ -1698,25 +1701,45 @@ items:
               resources:
                 requests: {cpu: 250m, memory: 128Mi}
                 limits: {cpu: 250m, memory: 128Mi}
+          ---
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: batchjob
+            namespace: resl2
+          spec:
+            containers:
+            - name: web
+              image: nginx:1.27-alpine
+              resources:
+                requests: {cpu: 100m}
           YAML
+        - k -n resl2 run scratch --image=nginx:1.27-alpine
         - wait_pod resl2 ledger
+        - wait_pod resl2 batchjob
+        - wait_pod resl2 scratch
     checks:
       - node: controlplane
-        command: kubectl -n resl2 get pod ledger -o jsonpath={.status.qosClass}
-        expect: '^Guaranteed$'
-        label: ledger is Guaranteed
+        command: kubectl -n resl2 get pod ledger -o jsonpath={.status.qosClass}/{.spec.containers[0].resources.limits.cpu}/{.spec.containers[0].resources.limits.memory}
+        expect: '^Guaranteed/250m/128Mi$'
+        label: ledger is Guaranteed with 250m and 128Mi
       - node: controlplane
-        command: kubectl -n resl2 get pod ledger -o jsonpath={.spec.containers[0].image}/{.spec.containers[0].resources.limits.cpu}/{.spec.containers[0].resources.limits.memory}
-        expect: '^nginx:1\.27-alpine/250m/128Mi$'
-        label: image and limits are as requested
+        command: kubectl -n resl2 get pod batchjob -o jsonpath={.status.qosClass}/{.spec.containers[0].resources.requests.cpu}
+        expect: '^Burstable/100m$'
+        label: batchjob is Burstable with a 100m request
       - node: controlplane
-        command: kubectl -n resl2 get pod ledger -o jsonpath={.status.phase}
-        expect: '^Running$'
-        label: ledger is Running
+        command: kubectl -n resl2 get pod scratch -o jsonpath={.status.qosClass}
+        expect: '^BestEffort$'
+        label: scratch is BestEffort
+      - node: controlplane
+        command: kubectl -n resl2 get pods -o jsonpath='{.items[*].status.phase}'
+        expect: '^Running Running Running$'
+        label: all three Pods are Running
     hints:
-      - Generate a manifest with `kubectl run ledger --image=nginx:1.27-alpine --dry-run=client -o yaml` and add a resources block.
-      - For Guaranteed, request and limit must be equal for both CPU and memory.
-    explain: Equal requests and limits for CPU and memory on the only container give the Guaranteed class. Setting only the limits would also work.
+      - Guaranteed needs requests equal to limits for CPU and memory in every container.
+      - Any request or limit without meeting the Guaranteed rule gives Burstable; no resources at all gives BestEffort.
+      - '`kubectl run` creates a BestEffort Pod; for the others write a manifest.'
+    explain: The QoS class is derived from the resources you wrote, never set directly. It decides who is evicted first under node memory pressure, BestEffort before Burstable before Guaranteed.
 
   - id: lab3
     type: lab
@@ -1727,23 +1750,41 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      In namespace `resl3`, create a ResourceQuota named `budget` with exactly these hard values: `requests.cpu` 1, `requests.memory` 1Gi,
+      In namespace `resl3`, create a ResourceQuota `budget` with exactly these hard values: `requests.cpu` 1, `requests.memory` 1Gi,
       `limits.cpu` 2, `limits.memory` 2Gi and at most 6 `pods`.
+      Then create a Deployment `web` (`nginx:1.27-alpine`, 2 replicas) that the quota admits: each container requests `cpu=100m,memory=64Mi`
+      and is limited to `cpu=200m,memory=128Mi`. Both replicas must be Ready and counted in the quota.
     setup:
       controlplane: |
         fresh_ns resl3
     solution:
       controlplane:
         - k -n resl3 create quota budget --hard=requests.cpu=1,requests.memory=1Gi,limits.cpu=2,limits.memory=2Gi,pods=6
+        - k -n resl3 create deployment web --image=nginx:1.27-alpine --replicas=2
+        - k -n resl3 set resources deploy web --requests=cpu=100m,memory=64Mi --limits=cpu=200m,memory=128Mi
+        - k -n resl3 rollout status deploy/web --timeout=120s
     checks:
       - node: controlplane
-        command: kubectl -n resl3 get resourcequota budget -o jsonpath={.spec.hard}
-        expect: '^\{"limits\.cpu":"(2|2000m)","limits\.memory":"(2Gi|2048Mi)","pods":"6","requests\.cpu":"(1|1000m)","requests\.memory":"(1Gi|1024Mi)"\}$'
-        label: budget has exactly the requested hard values
+        command: "kubectl -n resl3 get resourcequota budget -o 'jsonpath={.spec.hard.requests\\.cpu}/{.spec.hard.requests\\.memory}/{.spec.hard.limits\\.cpu}/{.spec.hard.limits\\.memory}/{.spec.hard.pods}'"
+        expect: '^(1|1000m)/(1Gi|1024Mi)/(2|2000m)/(2Gi|2048Mi)/6$'
+        label: the quota has the five hard values
+      - node: controlplane
+        command: kubectl -n resl3 get deploy web -o jsonpath={.spec.template.spec.containers[0].resources.limits.cpu}/{.spec.template.spec.containers[0].resources.limits.memory}/{.spec.template.spec.containers[0].resources.requests.cpu}/{.spec.template.spec.containers[0].resources.requests.memory}
+        expect: '^200m/128Mi/100m/64Mi$'
+        label: the container states limits and requests
+      - node: controlplane
+        command: kubectl -n resl3 get deploy web -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both replicas are Ready
+      - node: controlplane
+        command: kubectl -n resl3 get resourcequota budget -o jsonpath={.status.used.pods}
+        expect: '^[23]$'
+        label: the quota counts the Pods
     hints:
-      - '`kubectl create quota NAME --hard=key=value,...` does it in one command.'
-      - Compute keys carry the `requests.` or `limits.` prefix.
-    explain: One imperative command. Read the result back with `kubectl describe quota -n resl3`.
+      - '`kubectl create quota NAME --hard=key=value,...` does it in one command; compute keys carry the `requests.` or `limits.` prefix.'
+      - Once the quota covers requests and limits, a Pod without them is refused; `kubectl describe rs` shows `FailedCreate`.
+      - '`kubectl set resources deploy web --requests=... --limits=...` fixes the Deployment.'
+    explain: A quota on compute keys makes every Pod state the matching requests and limits. Create the budget, then give the workload numbers that fit inside it, and read the usage back with `kubectl describe quota`.
 
   - id: lab4
     type: lab
@@ -1754,11 +1795,14 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      In namespace `resl4`, create a LimitRange `defaults` for containers: default request `cpu=100m,memory=64Mi` and default limit `cpu=250m,memory=128Mi`.
-      Then create a Pod `probe` (`busybox:1.37`, command `sleep 3600`, no resources in its manifest) and let it show the defaults.
+      In namespace `resl4`, create a LimitRange `defaults` for containers: default request `cpu=100m,memory=64Mi`, default limit `cpu=250m,memory=128Mi`,
+      and a maximum of `cpu=500m` per container. Then create a Pod `probe` (`busybox:1.37`, command `sleep 3600`, no resources in its manifest).
+      The Deployment `batch` (2 replicas) already runs without any resources: make its Pods pick up the defaults too, without editing the Deployment's Pod template.
     setup:
       controlplane: |
         fresh_ns resl4
+        k -n resl4 create deployment batch --image=nginx:1.27-alpine --replicas=2
+        wait_rollout resl4 deploy/batch
     solution:
       controlplane:
         - |
@@ -1773,26 +1817,34 @@ items:
             - type: Container
               defaultRequest: {cpu: 100m, memory: 64Mi}
               default: {cpu: 250m, memory: 128Mi}
+              max: {cpu: 500m}
           YAML
         - k -n resl4 run probe --image=busybox:1.37 --command -- sleep 3600
+        - k -n resl4 rollout restart deploy/batch
+        - k -n resl4 rollout status deploy/batch --timeout=120s
         - wait_pod resl4 probe
     checks:
       - node: controlplane
-        command: kubectl -n resl4 get limitrange defaults -o jsonpath={.spec.limits[0].type}
-        expect: '^Container$'
-        label: LimitRange defaults has a Container item
+        command: kubectl -n resl4 get limitrange defaults -o jsonpath={.spec.limits[0].type}/{.spec.limits[0].max.cpu}
+        expect: '^Container/500m$'
+        label: the LimitRange has type Container and max cpu 500m
       - node: controlplane
-        command: kubectl -n resl4 get pod probe -o jsonpath={.spec.containers[0].resources.limits.cpu}/{.spec.containers[0].resources.limits.memory}
-        expect: '^250m/128Mi$'
-        label: probe received the default limits
+        command: kubectl -n resl4 get pod probe -o jsonpath={.spec.containers[0].resources.limits.cpu}/{.spec.containers[0].resources.limits.memory}/{.spec.containers[0].resources.requests.cpu}/{.spec.containers[0].resources.requests.memory}
+        expect: '^250m/128Mi/100m/64Mi$'
+        label: probe received the defaults
       - node: controlplane
-        command: kubectl -n resl4 get pod probe -o jsonpath={.spec.containers[0].resources.requests.cpu}/{.spec.containers[0].resources.requests.memory}
-        expect: '^100m/64Mi$'
-        label: probe received the default requests
+        command: kubectl -n resl4 get pods -l app=batch -o jsonpath='{.items[*].spec.containers[0].resources.requests.cpu}'
+        expect: '^100m 100m$'
+        label: both batch Pods have the default request
+      - node: controlplane
+        command: kubectl -n resl4 get deploy batch -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: batch is Ready
     hints:
       - 'There is no imperative command for a LimitRange; write YAML with `type: Container`.'
-      - '`default` is the limit and `defaultRequest` is the request. Create the Pod after the LimitRange.'
-    explain: Defaults are injected at admission, so only Pods created after the LimitRange get them.
+      - '`default` is the limit and `defaultRequest` is the request; `max` is a ceiling.'
+      - Defaults are injected at admission, so existing Pods keep what they have until they are replaced.
+    explain: Defaults are applied when a Pod is created, so only new Pods get them. A rollout restart replaces the batch Pods without touching the Deployment's template.
 
   - id: lab5
     type: lab
@@ -2049,7 +2101,7 @@ items:
         k apply -f - <<'YAML'
         apiVersion: v1
         kind: Pod
-        metadata: {name: ledger, namespace: resl10}
+        metadata: {name: app-c, namespace: resl10}
         spec:
           containers:
           - name: c
@@ -2061,7 +2113,7 @@ items:
         ---
         apiVersion: v1
         kind: Pod
-        metadata: {name: worker, namespace: resl10}
+        metadata: {name: app-a, namespace: resl10}
         spec:
           containers:
           - name: c
@@ -2072,7 +2124,7 @@ items:
         ---
         apiVersion: v1
         kind: Pod
-        metadata: {name: metrics, namespace: resl10}
+        metadata: {name: app-d, namespace: resl10}
         spec:
           containers:
           - name: c
@@ -2083,7 +2135,7 @@ items:
         ---
         apiVersion: v1
         kind: Pod
-        metadata: {name: scratch, namespace: resl10}
+        metadata: {name: app-b, namespace: resl10}
         spec:
           containers:
           - name: c
@@ -2092,14 +2144,14 @@ items:
         ---
         apiVersion: v1
         kind: Pod
-        metadata: {name: tmp, namespace: resl10}
+        metadata: {name: app-e, namespace: resl10}
         spec:
           containers:
           - name: c
             image: busybox:1.37
             command: ["sleep", "3600"]
         YAML
-        wait_pod resl10 tmp
+        wait_pod resl10 app-e
     solution:
       controlplane:
         - |
@@ -2109,16 +2161,16 @@ items:
     checks:
       - node: controlplane
         command: cat /opt/answers/res-guaranteed.txt
-        expect: '^ledger$'
-        label: the Guaranteed Pod is ledger
+        expect: '^app-c$'
+        label: the Guaranteed Pod is app-c
       - node: controlplane
         command: cat /opt/answers/res-besteffort.txt
-        expect: '^scratch$'
-        label: scratch is listed as BestEffort
+        expect: '^app-b$'
+        label: app-b is listed as BestEffort
       - node: controlplane
         command: cat /opt/answers/res-besteffort.txt
-        expect: '^tmp$'
-        label: tmp is listed as BestEffort
+        expect: '^app-e$'
+        label: app-e is listed as BestEffort
       - node: controlplane
         command: grep -c . /opt/answers/res-besteffort.txt
         expect: '^2$'
@@ -2126,19 +2178,20 @@ items:
     hints:
       - '`kubectl get pods -o custom-columns=NAME:.metadata.name,QOS:.status.qosClass` shows all classes at once.'
       - 'Setting only limits can still give Guaranteed, but only when the limits cover both CPU and memory. A limit on CPU alone is Burstable.'
-    explain: Guaranteed needs every container fully specified with request equal to limit. `metrics` sets only a CPU limit and `worker` only requests, so both are Burstable.
+    explain: Guaranteed needs every container fully specified with request equal to limit. `app-d` sets only a CPU limit and `app-a` only requests, so both are Burstable.
 
   - id: lab11
     type: lab
     level: 3
-    shape: predict
+    shape: build
     concept: quota-read
     read: 'ResourceQuota: a budget per namespace'
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Namespace `resl11` has a ResourceQuota that caps the number of Pods. Write into `/opt/answers/res-room.txt` the number of additional Pods
-      that can still be created before the quota refuses them (just the number). Do not change anything in the namespace.
+      Namespace `resl11` has a ResourceQuota that caps the number of Pods, and the Deployment `fill` already uses part of it.
+      Write into `/opt/answers/res-room.txt` the number of additional Pods that can still be created (just the number). Then use all of that room:
+      create a Deployment `extra` (`nginx:1.27-alpine`) with exactly that many replicas, all Ready. Leave the quota and `fill` as they are.
     setup:
       controlplane: |
         mkdir -p /opt/answers
@@ -2151,18 +2204,29 @@ items:
     solution:
       controlplane:
         - echo 4 > /opt/answers/res-room.txt
+        - k -n resl11 create deployment extra --image=nginx:1.27-alpine --replicas=4
+        - wait_rollout resl11 deploy/extra
     checks:
       - node: controlplane
         command: cat /opt/answers/res-room.txt
-        expect: '^4$'
-        label: the answer file says 4
+        expect: '^\s*4\s*$'
+        label: the answer file holds the free room
+      - node: controlplane
+        command: kubectl -n resl11 get deploy extra -o jsonpath={.spec.replicas}/{.status.readyReplicas}
+        expect: '^4/4$'
+        label: extra runs 4 Ready replicas
       - node: controlplane
         command: kubectl -n resl11 get quota pods-cap -o jsonpath={.spec.hard.pods}/{.status.used.pods}
-        expect: '^10/6$'
-        label: the namespace was left unchanged
+        expect: '^10/10$'
+        label: the quota is full and unchanged
+      - node: controlplane
+        command: kubectl -n resl11 get deploy fill -o jsonpath={.spec.replicas}
+        expect: '^6$'
+        label: fill was left alone
     hints:
       - '`kubectl -n resl11 describe quota` shows Used and Hard side by side.'
-    explain: The quota counts the 6 running Pods against a hard value of 10, so 4 more fit.
+      - Room is Hard minus Used; the new Deployment must not ask for more than that.
+    explain: The quota counts 6 running Pods against a hard value of 10, so 4 more fit. Using exactly that many shows the learner read the numbers instead of guessing.
 
   - id: lab12
     type: lab
@@ -2267,3 +2331,168 @@ items:
       - A LimitRange with `defaultRequest` fills in requests at admission.
       - The ReplicaSet retries with a back-off. Scaling the Deployment nudges it.
     explain: A LimitRange default makes Pods that state nothing pass the quota's requests rule, without touching the owning team's template.
+  - id: lab14
+    type: lab
+    level: 4
+    shape: build
+    concept: quota-workload
+    read: 'ResourceQuota: a budget per namespace'
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      Namespace `resl14` has a ResourceQuota `team` that covers requests of CPU and storage, limits of memory and the number of claims.
+      Run an application in it:
+      - ConfigMap `app-conf` with `mode=prod` and Secret `app-secret` with `token=s3cr3t-9`
+      - PVC `app-data` (200Mi, ReadWriteOnce, default StorageClass)
+      - Deployment `app` (`nginx:1.27-alpine`, 1 replica) with env `MODE` from the ConfigMap, env `API_TOKEN` from the Secret, the claim mounted at `/data`,
+        and whatever resources the quota demands (CPU request `100m`, memory limit `128Mi`)
+      The Pod must be Ready and counted in the quota.
+    setup:
+      controlplane: |
+        fresh_ns resl14
+        k -n resl14 apply -f - <<'YAML'
+        apiVersion: v1
+        kind: ResourceQuota
+        metadata:
+          name: team
+        spec:
+          hard:
+            requests.cpu: 500m
+            limits.memory: 512Mi
+            requests.storage: 1Gi
+            persistentvolumeclaims: "2"
+        YAML
+    solution:
+      controlplane:
+        - k -n resl14 create configmap app-conf --from-literal=mode=prod
+        - k -n resl14 create secret generic app-secret --from-literal=token=s3cr3t-9
+        - |
+          kubectl apply -f - <<'YAML'
+          apiVersion: v1
+          kind: PersistentVolumeClaim
+          metadata:
+            name: app-data
+            namespace: resl14
+          spec:
+            accessModes: [ReadWriteOnce]
+            resources:
+              requests:
+                storage: 200Mi
+          ---
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: app
+            namespace: resl14
+          spec:
+            replicas: 1
+            selector:
+              matchLabels:
+                app: app
+            template:
+              metadata:
+                labels:
+                  app: app
+              spec:
+                containers:
+                - name: web
+                  image: nginx:1.27-alpine
+                  resources:
+                    requests: {cpu: 100m}
+                    limits: {memory: 128Mi}
+                  env:
+                  - name: MODE
+                    valueFrom:
+                      configMapKeyRef: {name: app-conf, key: mode}
+                  - name: API_TOKEN
+                    valueFrom:
+                      secretKeyRef: {name: app-secret, key: token}
+                  volumeMounts:
+                  - name: data
+                    mountPath: /data
+                volumes:
+                - name: data
+                  persistentVolumeClaim:
+                    claimName: app-data
+          YAML
+        - k -n resl14 rollout status deploy/app --timeout=120s
+    checks:
+      - node: controlplane
+        command: kubectl -n resl14 get deploy app -o jsonpath={.status.readyReplicas}
+        expect: '^1$'
+        label: app is Ready
+      - node: controlplane
+        command: kubectl exec deploy/app -n resl14 -- printenv MODE
+        expect: '^prod$'
+        label: MODE comes from the ConfigMap
+      - node: controlplane
+        command: kubectl exec deploy/app -n resl14 -- printenv API_TOKEN
+        expect: '^s3cr3t-9$'
+        label: API_TOKEN comes from the Secret
+      - node: controlplane
+        command: kubectl -n resl14 get pvc app-data -o jsonpath={.status.phase}/{.spec.resources.requests.storage}
+        expect: '^Bound/200Mi$'
+        label: the claim is Bound at 200Mi
+      - node: controlplane
+        command: kubectl -n resl14 get pods -l app=app -o jsonpath='{.items[0].spec.volumes[*].persistentVolumeClaim.claimName}'
+        expect: 'app-data'
+        label: the Pod mounts the claim
+    hints:
+      - '`kubectl describe resourcequota team -n resl14` tells you which fields every Pod must now state.'
+      - The claim is bound only when a Pod that uses it is scheduled (WaitForFirstConsumer), so create the Deployment even if the PVC shows Pending first.
+      - '`kubectl create configmap` and `kubectl create secret generic` build the two sources; the Deployment references them by name and key.'
+    explain: Four objects work together here, and the quota forces explicit requests and limits. Without the CPU request or the memory limit the ReplicaSet could not create the Pod.
+
+  - id: lab15
+    type: lab
+    level: 4
+    shape: build
+    concept: quota-rbac
+    read: 'ResourceQuota: a budget per namespace'
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `resl15` the ServiceAccount `auditor` must be able to read (`get`, `list`, `watch`) ResourceQuotas and LimitRanges in `resl15`, and nothing else:
+      no write access, no access to Pods, and no access in the namespace `resl15b`. Create a Role `quota-reader` and a RoleBinding `auditor-quota`.
+      Then, acting as that ServiceAccount (`--as`), read how many Pods the quota `team-cap` counts and write only the number to `/opt/answers/res-audit.txt`.
+    setup:
+      controlplane: |
+        rm -f /opt/answers/res-audit.txt
+        fresh_ns resl15 resl15b
+        k -n resl15 create serviceaccount auditor
+        k -n resl15 create quota team-cap --hard=pods=8,requests.cpu=2
+        k -n resl15b create quota other-cap --hard=pods=4
+        k -n resl15 create deployment web --image=nginx:1.27-alpine --replicas=3
+        wait_rollout resl15 deploy/web
+        wait_for 40 bash -c 'test "$(kubectl -n resl15 get quota team-cap -o jsonpath={.status.used.pods})" = 3'
+    solution:
+      controlplane:
+        - k -n resl15 create role quota-reader --verb=get,list,watch --resource=resourcequotas,limitranges
+        - k -n resl15 create rolebinding auditor-quota --role=quota-reader --serviceaccount=resl15:auditor
+        - kubectl --as=system:serviceaccount:resl15:auditor -n resl15 get resourcequota team-cap -o jsonpath={.status.used.pods} > /opt/answers/res-audit.txt
+    checks:
+      - node: controlplane
+        command: kubectl -n resl15 auth can-i list resourcequotas --as=system:serviceaccount:resl15:auditor
+        expect: '^yes$'
+        label: auditor can list quotas
+      - node: controlplane
+        command: kubectl -n resl15 auth can-i get limitranges --as=system:serviceaccount:resl15:auditor
+        expect: '^yes$'
+        label: auditor can read LimitRanges
+      - node: controlplane
+        command: kubectl -n resl15 auth can-i delete resourcequotas --as=system:serviceaccount:resl15:auditor
+        expect: '^no$'
+        label: auditor cannot change quotas
+      - node: controlplane
+        command: kubectl -n resl15b auth can-i get resourcequotas --as=system:serviceaccount:resl15:auditor
+        expect: '^no$'
+        label: the grant stays in resl15
+      - node: controlplane
+        command: cat /opt/answers/res-audit.txt
+        expect: '^\s*3\s*$'
+        label: the answer file holds the Pod count from the quota
+    hints:
+      - '`kubectl create role` takes `--verb` and `--resource` lists; a RoleBinding is namespaced, so the access cannot leak into another namespace.'
+      - Check your work with `kubectl auth can-i ... --as=system:serviceaccount:resl15:auditor` before reading the quota.
+      - The used count is `.status.used.pods` of the quota.
+    explain: A Role plus a RoleBinding scopes the access to one namespace. Impersonation with `--as` proves both the grant and its limits, and quota status is plain data under `status.used`.

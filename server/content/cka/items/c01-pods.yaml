@@ -1699,9 +1699,11 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Generate, but do not create, the manifest of a Pod `gen` in namespace `pods-gen` for the image `httpd:2.4-alpine`
-      with the label `app=gen` and the environment variable `LEVEL=debug`. Save it as `/opt/answers/pods-gen.yaml`.
-      No Pod may exist in `pods-gen` when you finish.
+      In namespace `pods-gen`, no Pod exists yet. Work from a generated manifest:
+
+      1. Generate, without creating anything, the manifest of a Pod `gen` for the image `httpd:2.4-alpine` with the label `app=gen`, the environment variable `LEVEL=debug` and `restartPolicy: Never`. Save it as `/opt/answers/pods-gen.yaml`.
+      2. Edit the saved file so that the container has a memory limit of `64Mi`.
+      3. Create the Pod from that file. It must be `Running`.
     setup:
       controlplane: |
         fresh_ns pods-gen
@@ -1709,29 +1711,32 @@ items:
         rm -f /opt/answers/pods-gen.yaml
     solution:
       controlplane:
-        - k -n pods-gen run gen --image=httpd:2.4-alpine --labels=app=gen --env=LEVEL=debug --dry-run=client -o yaml > /opt/answers/pods-gen.yaml
+        - k -n pods-gen run gen --image=httpd:2.4-alpine --labels=app=gen --env=LEVEL=debug --restart=Never --dry-run=client -o yaml > /opt/answers/pods-gen.yaml
+        - "sed -i 's/resources: {}/resources: {limits: {memory: 64Mi}}/' /opt/answers/pods-gen.yaml"
+        - k -n pods-gen apply -f /opt/answers/pods-gen.yaml
+        - k -n pods-gen wait --for=condition=Ready pod/gen --timeout=90s
     checks:
       - node: controlplane
-        command: 'grep -c "image: httpd:2.4-alpine" /opt/answers/pods-gen.yaml'
-        expect: '^1$'
-        label: the file contains the httpd image
+        command: kubectl -n pods-gen get pod gen -o jsonpath='{.spec.containers[0].image} {.metadata.labels.app} {.spec.restartPolicy}'
+        expect: '^httpd:2\.4-alpine gen Never$'
+        label: the Pod has the image, the label and restartPolicy Never
       - node: controlplane
-        command: 'grep -c "app: gen" /opt/answers/pods-gen.yaml'
-        expect: '^1$'
-        label: the file carries the label app=gen
+        command: kubectl -n pods-gen get pod gen -o jsonpath='{.spec.containers[0].env[0].name}={.spec.containers[0].env[0].value}'
+        expect: '^LEVEL=debug$'
+        label: LEVEL=debug is set
       - node: controlplane
-        command: 'grep -c "value: debug" /opt/answers/pods-gen.yaml'
-        expect: '^1$'
-        label: the file sets LEVEL=debug
+        command: kubectl -n pods-gen get pod gen -o jsonpath='{.spec.containers[0].resources.limits.memory} {.status.phase}'
+        expect: '^64Mi Running$'
+        label: the memory limit is 64Mi and the Pod is Running
       - node: controlplane
-        command: kubectl -n pods-gen get pods -o name
-        expect: 'pod/'
-        absent: true
-        label: no Pod was created
+        command: grep -c -F 64Mi /opt/answers/pods-gen.yaml
+        expect: '^[1-9]'
+        label: the saved file carries the limit too
     hints:
-      - '`--dry-run=client -o yaml` prints the object without sending it to the API server.'
-      - Redirect the output into the answer file.
-    explain: '`kubectl run` with `--dry-run=client -o yaml` writes a complete manifest. Redirecting it to a file gives you something to edit or apply later.'
+      - '`kubectl run` with `--dry-run=client -o yaml` prints the manifest; `--restart=Never` and `--env` are generator flags.'
+      - "The generated container has `resources: {}`. Replace it by a `limits` block with `memory`."
+      - '`kubectl apply -f` creates the Pod from the saved file.'
+    explain: Generate with `run --dry-run=client -o yaml`, then edit what flags cannot set (here the limit) and apply the file. That is the fastest exam path for anything beyond the flags.
 
   - id: lab4
     type: lab
@@ -2165,19 +2170,34 @@ items:
 
   - id: lab12
     type: lab
-    level: 2
+    level: 3
     shape: fix
     concept: label-edit
     read: Labels, selectors and annotations
     lab: cka-cluster
     start: controlplane
     prompt: |
-      In namespace `pods-meta`, Pod `cache` is labelled `app=cache`, `tier=back` and `stage=beta`. Change `stage` to `ga`,
-      remove the `tier` label, keep `app`, and add the annotation `contact=ops-oncall`.
+      In namespace `pods-meta`, Pod `cache` is labelled `app=cache`, `tier=back` and `stage=beta`, and the Service `cache` selects `app=cache,stage=ga`, so it has no endpoints.
+      Without recreating the Pod: change `stage` to `ga`, remove the `tier` label, keep `app`, and add the annotation `contact=ops-oncall`. Afterwards the Service must have the Pod as its endpoint. Check the result in the EndpointSlices of the Service.
     setup:
       controlplane: |
         fresh_ns pods-meta
-        k -n pods-meta run cache --image=redis:7-alpine --labels=app=cache,tier=back,stage=beta
+        k -n pods-meta run cache --image=redis:7-alpine --port=6379 --labels=app=cache,tier=back,stage=beta
+        k -n pods-meta annotate pod cache origin=setup
+        k -n pods-meta apply -f - <<'YAML'
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: cache
+        spec:
+          selector:
+            app: cache
+            stage: ga
+          ports:
+          - port: 6379
+            targetPort: 6379
+        YAML
+        wait_pod pods-meta cache
     solution:
       controlplane:
         - k -n pods-meta label pod cache stage=ga --overwrite
@@ -2185,26 +2205,26 @@ items:
         - k -n pods-meta annotate pod cache contact=ops-oncall
     checks:
       - node: controlplane
-        command: kubectl -n pods-meta get pod cache -o jsonpath={.metadata.labels.stage}
-        expect: '^ga$'
-        label: stage is ga
+        command: kubectl -n pods-meta get pod cache -o jsonpath='{.metadata.labels.app} {.metadata.labels.stage}'
+        expect: '^cache ga$'
+        label: app is kept and stage is ga
       - node: controlplane
-        command: kubectl -n pods-meta get pod cache -o jsonpath={.metadata.labels.tier}
-        expect: '.'
+        command: kubectl -n pods-meta get pod cache --show-labels
+        expect: 'tier='
         absent: true
         label: the tier label is gone
       - node: controlplane
-        command: kubectl -n pods-meta get pod cache -o jsonpath={.metadata.labels.app}
-        expect: '^cache$'
-        label: app=cache is still there
+        command: kubectl -n pods-meta get pod cache -o jsonpath='{.metadata.annotations.contact} {.metadata.annotations.origin}'
+        expect: '^ops-oncall setup$'
+        label: the contact annotation is set on the original Pod
       - node: controlplane
-        command: kubectl -n pods-meta get pod cache -o jsonpath={.metadata.annotations.contact}
-        expect: '^ops-oncall$'
-        label: the contact annotation is set
+        command: kubectl -n pods-meta get endpointslices -l kubernetes.io/service-name=cache -o jsonpath='{.items[*].endpoints[*].targetRef.name}'
+        expect: '^cache$'
+        label: the Service now has the Pod as endpoint
     hints:
-      - Changing an existing label needs `--overwrite`.
-      - A key followed by a dash removes the label.
-    explain: Three small edits on one object. Labels use `--overwrite` to change and `key-` to remove; annotations use `kubectl annotate`.
+      - '`kubectl label pod NAME key=value --overwrite` changes a value; `key-` removes a label.'
+      - The Service selects by labels, so fixing the labels is enough. The Pod does not restart.
+    explain: A Service follows labels live. Editing the Pod's labels moves it in or out of the Service without a restart, and the EndpointSlice shows the result.
 
   - id: lab13
     type: lab
@@ -2309,35 +2329,222 @@ items:
   - id: lab14
     type: lab
     level: 3
-    shape: build
+    shape: diagnose
     concept: temp-pod
     read: Inspecting and debugging containers
     lab: cka-cluster
     start: controlplane
     prompt: |
-      In namespace `pods-probe`, the Service `web` fronts an nginx Pod. From a throwaway Pod named `probe` (image `busybox:1.37`, `--restart=Never`) request `http://web` and save the reply into `/opt/answers/pods-web.txt` on this node.
+      In namespace `pods-probe`, Pod `web` runs nginx and a Service `web` on port 80 should front it, but nothing answers on `http://web`.
+      Find out why and repair the Service (the Pod stays as it is). Then, from a throwaway Pod named `probe` (image `busybox:1.37`, `--restart=Never`), request `http://web` and save the reply into `/opt/answers/pods-web.txt` on this node.
       The `probe` Pod must not exist afterwards.
     setup:
       controlplane: |
         fresh_ns pods-probe
         rm -f /opt/answers/pods-web.txt
-        k -n pods-probe run web --image=nginx:1.27-alpine --labels=app=web
-        k -n pods-probe expose pod web --port=80 --name=web
+        k -n pods-probe run web --image=nginx:1.27-alpine --port=80 --labels=app=web
+        k -n pods-probe annotate pod web origin=setup
+        k -n pods-probe apply -f - <<'YAML'
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: web
+        spec:
+          selector:
+            app: webs
+          ports:
+          - port: 80
+            targetPort: 80
+        YAML
         wait_pod pods-probe web
     solution:
       controlplane:
-        - k -n pods-probe run probe --rm -i --image=busybox:1.37 --restart=Never -- wget -qO- http://web > /opt/answers/pods-web.txt
+        - k -n pods-probe patch svc web -p '{"spec":{"selector":{"app":"web"}}}'
+        - sleep 4
+        - k -n pods-probe run probe --rm -i --image=busybox:1.37 --restart=Never -- wget -qO- -T 5 http://web > /opt/answers/pods-web.txt
     checks:
       - node: controlplane
-        command: grep -c 'Welcome to nginx' /opt/answers/pods-web.txt
+        command: kubectl -n pods-probe get endpointslices -l kubernetes.io/service-name=web -o jsonpath='{.items[*].endpoints[*].targetRef.name}'
+        expect: '^web$'
+        label: the Service has the Pod as endpoint
+      - node: controlplane
+        command: grep -c "Welcome to nginx" /opt/answers/pods-web.txt
         expect: '^[1-9]'
         label: the file holds the nginx welcome page
       - node: controlplane
-        command: kubectl -n pods-probe get pods -o name
-        expect: 'probe'
-        absent: true
+        command: kubectl -n pods-probe get pods -o jsonpath='{.items[*].metadata.name}'
+        expect: '^web$'
         label: the probe Pod is gone
+      - node: controlplane
+        command: kubectl -n pods-probe get pod web -o jsonpath='{.metadata.annotations.origin} {.status.containerStatuses[0].restartCount}'
+        expect: '^setup 0$'
+        label: the web Pod was left alone
     hints:
+      - 'Compare `kubectl -n pods-probe get endpointslices` for the Service with the labels of the Pod.'
+      - 'The Service selector is wrong; `kubectl patch` or `kubectl set selector` fixes it.'
       - '`kubectl run NAME --rm -i --image=IMG --restart=Never -- COMMAND` removes the Pod when the command ends.'
-      - 'Use `wget -qO- http://web` as the command and redirect the output of kubectl into the file.'
-    explain: 'The throwaway Pod runs inside the cluster, so the Service name resolves. `--rm` cleans it up; the shell redirect keeps the answer.'
+    explain: A Service whose selector matches no Pod has no endpoints, so the name resolves but nothing answers. After repairing the selector, a throwaway Pod with `--rm -i` tests it from inside the cluster, and the shell redirect keeps the answer.
+
+  - id: lab15
+    type: lab
+    level: 4
+    shape: fix
+    concept: label-traffic-switch
+    read: Labels, selectors and annotations
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `pods-shift`, Service `shop` (port 80) selects `app=shop,track=stable` and currently reaches Pod `blue`. Pod `green` carries the new version and is labelled `track=canary`.
+      Switch the traffic to `green` using labels only: `green` becomes `stable`, `blue` becomes `canary`. Neither Pod may be recreated and the Service must not change.
+      Then, from a throwaway Pod `check` (`busybox:1.37`, `--restart=Never`), request `http://shop` and save the reply to `/opt/answers/pods-shop.txt`. The `check` Pod must be gone afterwards.
+    setup:
+      controlplane: |
+        fresh_ns pods-shift
+        rm -f /opt/answers/pods-shop.txt
+        k -n pods-shift apply -f - <<'YAML'
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: blue
+          labels:
+            app: shop
+            track: stable
+          annotations:
+            origin: setup
+        spec:
+          containers:
+          - name: web
+            image: busybox:1.37
+            command: ["sh", "-c", "mkdir -p /www; echo blue > /www/index.html; exec httpd -f -p 80 -h /www"]
+        YAML
+        k -n pods-shift apply -f - <<'YAML'
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: green
+          labels:
+            app: shop
+            track: canary
+          annotations:
+            origin: setup
+        spec:
+          containers:
+          - name: web
+            image: busybox:1.37
+            command: ["sh", "-c", "mkdir -p /www; echo green > /www/index.html; exec httpd -f -p 80 -h /www"]
+        YAML
+        k -n pods-shift apply -f - <<'YAML'
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: shop
+        spec:
+          selector:
+            app: shop
+            track: stable
+          ports:
+          - port: 80
+            targetPort: 80
+        YAML
+        wait_pod pods-shift blue
+        wait_pod pods-shift green
+    solution:
+      controlplane:
+        - k -n pods-shift label pod blue track=canary --overwrite
+        - k -n pods-shift label pod green track=stable --overwrite
+        - sleep 4
+        - k -n pods-shift run check --rm -i --image=busybox:1.37 --restart=Never -- wget -qO- -T 5 http://shop > /opt/answers/pods-shop.txt
+    checks:
+      - node: controlplane
+        command: kubectl -n pods-shift get endpointslices -l kubernetes.io/service-name=shop -o jsonpath='{.items[*].endpoints[*].targetRef.name}'
+        expect: '^green$'
+        label: only green is behind the Service
+      - node: controlplane
+        command: kubectl -n pods-shift get pods blue green -o jsonpath='{.items[*].metadata.labels.track}'
+        expect: '^canary stable$'
+        label: blue is canary and green is stable
+      - node: controlplane
+        command: cat /opt/answers/pods-shop.txt
+        expect: '^green$'
+        label: the saved reply comes from green
+      - node: controlplane
+        command: kubectl -n pods-shift get pods blue green -o jsonpath='{.items[*].metadata.annotations.origin}'
+        expect: '^setup setup$'
+        label: neither Pod was recreated
+      - node: controlplane
+        command: kubectl -n pods-shift get pods -o jsonpath='{.items[*].metadata.name}'
+        expect: '^blue green$'
+        label: the check Pod is gone
+    hints:
+      - The Service selects on two labels, so changing one label on each Pod is enough.
+      - '`kubectl label pod NAME key=value --overwrite` changes an existing label.'
+      - Use `--rm -i --restart=Never` on `kubectl run` so the check Pod removes itself.
+    explain: A Service routes by labels, so moving the `track` label moves traffic between running Pods without touching the Service. The throwaway Pod proves the switch from inside the cluster.
+
+  - id: lab16
+    type: lab
+    level: 4
+    shape: build
+    concept: shared-volume-service
+    read: Shared network and volumes
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `pods-feed`, build a small feed: one Pod `feed` with two containers sharing an `emptyDir` volume.
+      Container `gen` (`busybox:1.37`) appends the output of `date` to `/data/feed.log` every 2 seconds. Container `serve` (`nginx:1.27-alpine`) serves that directory, so that `/feed.log` is available over HTTP on port 80.
+      Add a ClusterIP Service `feed` on port 80 for the Pod. Pod `client` already exists: `wget -qO- -T 3 http://feed/feed.log` run in it must print date lines.
+    setup:
+      controlplane: |
+        fresh_ns pods-feed
+        k -n pods-feed run client --image=busybox:1.37 -- sleep 3600
+        wait_pod pods-feed client
+    solution:
+      controlplane:
+        - |
+          k -n pods-feed apply -f - <<'YAML'
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: feed
+            labels:
+              app: feed
+          spec:
+            volumes:
+            - name: data
+              emptyDir: {}
+            containers:
+            - name: gen
+              image: busybox:1.37
+              command: ["sh", "-c", "while true; do date >> /data/feed.log; sleep 2; done"]
+              volumeMounts:
+              - {name: data, mountPath: /data}
+            - name: serve
+              image: nginx:1.27-alpine
+              volumeMounts:
+              - {name: data, mountPath: /usr/share/nginx/html}
+          YAML
+        - k -n pods-feed expose pod feed --port=80 --name=feed
+        - k -n pods-feed wait --for=condition=Ready pod/feed --timeout=90s
+        - wait_for 60 k -n pods-feed exec client -- wget -qO- -T 3 http://feed/feed.log
+    checks:
+      - node: controlplane
+        command: kubectl -n pods-feed get pod feed -o jsonpath='{.status.containerStatuses[*].ready}'
+        expect: '^true true$'
+        label: both containers of feed are ready
+      - node: controlplane
+        command: kubectl -n pods-feed get endpointslices -l kubernetes.io/service-name=feed -o jsonpath='{.items[*].endpoints[*].targetRef.name}'
+        expect: '^feed$'
+        label: the Service feed has the Pod as endpoint
+      - node: controlplane
+        command: kubectl -n pods-feed exec client -- wget -qO- -T 3 http://feed/feed.log
+        expect: 'UTC 20\d\d'
+        label: the client reads date lines through the Service
+      - node: controlplane
+        command: kubectl -n pods-feed get pod feed -o jsonpath='{.spec.volumes[*].emptyDir}'
+        expect: '^\{\}$'
+        label: the containers share an emptyDir
+    hints:
+      - Declare the volume once under `spec.volumes` and mount it in both containers, at different paths if you like.
+      - nginx serves `/usr/share/nginx/html` by default; mount the shared volume there.
+      - '`kubectl expose pod feed --port=80` builds the Service from the Pod labels (add a label when you create the Pod, `run` does it for you).'
+    explain: Two containers in one Pod exchange files through an emptyDir, and a Service in front of the Pod makes the result reachable by name. The client proves the whole chain.

@@ -1,0 +1,40 @@
+{
+ "id": "c06-monitoring-lab17",
+ "source": "items/c06-monitoring.yaml lab17",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n mon-store get pod journal -o jsonpath={.status.phase}",
+   "expect": "^Running$",
+   "label": "the journal Pod runs"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n mon-store get pvc journal-data -o jsonpath={.status.phase}-{.spec.resources.requests.storage}",
+   "expect": "^Bound-1Gi$",
+   "label": "journal-data is bound and 1Gi"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n mon-store get pvc journal-data -o jsonpath={.spec.storageClassName}",
+   "expect": "^fast-ssd$",
+   "absent": true,
+   "label": "the claim no longer asks for the missing class"
+  },
+  {
+   "node": "controlplane",
+   "command": "cat /opt/answers/mon-store-event.txt",
+   "expect": "^fast-ssd$",
+   "label": "the file names the missing StorageClass"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "kubectl -n mon-store get pvc journal-data -o jsonpath='{.spec.storageClassName}' > /opt/answers/mon-store-event.txt",
+   "kubectl -n mon-store delete pod journal --wait=true",
+   "kubectl -n mon-store delete pvc journal-data",
+   "kubectl -n mon-store apply -f - <<'EOF'\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: journal-data\nspec:\n  accessModes: [ReadWriteOnce]\n  resources:\n    requests:\n      storage: 1Gi\n---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: journal\nspec:\n  containers:\n  - name: app\n    image: busybox:1.37\n    command: [\"sh\", \"-c\", \"while true; do date >> /data/log; sleep 5; done\"]\n    volumeMounts:\n    - name: data\n      mountPath: /data\n  volumes:\n  - name: data\n    persistentVolumeClaim:\n      claimName: journal-data\nEOF\n",
+   "kubectl -n mon-store wait --for=condition=Ready pod/journal --timeout=120s"
+  ]
+ }
+}

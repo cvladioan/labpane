@@ -4,27 +4,35 @@
  "checks": [
   {
    "node": "controlplane",
-   "command": "kubectl -n ctl-lab8 get pdb cart-pdb -o jsonpath={.spec.minAvailable}",
-   "expect": "^2$",
-   "label": "minAvailable is 2"
+   "command": "kubectl -n ctl-lab8 get pdb cart-pdb -o jsonpath='{.spec.minAvailable} {.spec.selector.matchLabels.app}'",
+   "expect": "^2 cart$",
+   "label": "cart-pdb keeps 2 cart Pods available"
   },
   {
    "node": "controlplane",
-   "command": "kubectl -n ctl-lab8 get pdb cart-pdb -o jsonpath={.spec.selector.matchLabels.app}",
-   "expect": "^cart$",
-   "label": "the budget selects the cart Pods"
+   "command": "kubectl -n ctl-lab8 get pdb ledger-pdb -o jsonpath='{.spec.maxUnavailable} {.spec.selector.matchLabels.app}'",
+   "expect": "^1 ledger$",
+   "label": "ledger-pdb allows 1 unavailable ledger Pod"
   },
   {
    "node": "controlplane",
-   "command": "kubectl -n ctl-lab8 get pdb cart-pdb -o jsonpath={.status.disruptionsAllowed}",
-   "expect": "^1$",
-   "label": "one disruption is allowed"
+   "command": "kubectl -n ctl-lab8 get pdb cart-pdb ledger-pdb -o jsonpath='{.items[*].status.disruptionsAllowed}'",
+   "expect": "^1 1$",
+   "label": "both budgets show one allowed disruption"
+  },
+  {
+   "node": "controlplane",
+   "command": "cat /opt/answers/ctl-blocking-pdb.txt",
+   "expect": "^solo-pdb\\s*$",
+   "label": "the blocking PDB is named in the file"
   }
  ],
  "solution": {
   "controlplane": [
    "kubectl -n ctl-lab8 create pdb cart-pdb --selector=app=cart --min-available=2",
-   "timeout 60 bash -c 'until [ \"$(kubectl -n ctl-lab8 get pdb cart-pdb -o jsonpath={.status.disruptionsAllowed})\" = 1 ]; do sleep 1; done'"
+   "kubectl -n ctl-lab8 create pdb ledger-pdb --selector=app=ledger --max-unavailable=1",
+   "timeout 60 bash -c 'until [ \"$(kubectl -n ctl-lab8 get pdb cart-pdb -o jsonpath={.status.disruptionsAllowed})\" = 1 ] && [ \"$(kubectl -n ctl-lab8 get pdb ledger-pdb -o jsonpath={.status.disruptionsAllowed})\" = 1 ]; do sleep 1; done'",
+   "echo solo-pdb > /opt/answers/ctl-blocking-pdb.txt"
   ]
  }
 }

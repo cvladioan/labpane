@@ -820,15 +820,15 @@ items:
       apiVersion: policy/v1
       kind: PodDisruptionBudget
       metadata:
-        name: queue-pdb
-        namespace: jobs
+        name: ingest-pdb
+        namespace: data
       spec:
         minAvailable: 4
         selector:
           matchLabels:
-            app: queue
+            app: ingest
       ```
-      The `queue` Deployment has 6 replicas and all are healthy. What number does ALLOWED DISRUPTIONS show?
+      The `ingest` Deployment has 6 replicas and all are healthy. What number does ALLOWED DISRUPTIONS show?
     kind: number
     answer:
       - '2'
@@ -1704,6 +1704,7 @@ items:
       - kubeadm must be the new version before its plan is meaningful. Copy the binary from /opt/upgrade/v1.37.4 over the one on your PATH.
       - '`kubeadm upgrade plan` only reads the cluster. Redirect with `> file 2>&1` to keep both streams.'
       - Do not run apply here. The plan output is the deliverable.
+      - A good plan output names kubeadm v1.37.4 against the cluster at v1.37.0 and lists the component versions.
     explain: The real procedure is kubeadm first, then plan, then apply on the first control plane. Plan is read-only, so it is the safe part to rehearse when the target images are not available.
 
   - id: e2
@@ -1715,7 +1716,7 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Upgrade the worker node `cka-worker` to **v1.37.4** following the production procedure for a worker. This task changes the worker's binaries permanently (the rebuild button resets them). The control plane stays at its current patch version in this lab, because the control plane images for v1.37.4 are not available offline; in production you would upgrade the control plane first.
+      Upgrade the worker node `cka-worker` to **v1.37.4** following the production procedure for a worker. This task changes the worker's binaries permanently (the rebuild button resets them). The control plane stays at its current patch version in this lab, because the control plane images for v1.37.4 are not available offline; in production you would upgrade the control plane first. Do not copy this order: a kubelet newer than the API server breaks the skew rule from the lesson, and it works here only because both are patch releases of the same minor.
 
       The binaries are in `/opt/upgrade/v1.37.4/`; there is no apt repository, so replace the installed `kubeadm` and `kubelet` on the worker with them in place of the package steps. Drain the worker from `controlplane` first (DaemonSets ignored, emptyDir data may be deleted), do the node work over `ssh` on the worker, and make the node schedulable again at the end.
 
@@ -1928,42 +1929,51 @@ items:
   - id: e6
     type: lab
     level: 3
-    shape: build
+    shape: diagnose
     concept: cordon-taint
     read: Cordon, drain and uncordon
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Cordon `cka-worker`, then read from the Node object the key of the taint that the cordon added, and write only that key into `/opt/answers/upg-cordon-taint.txt`. When you are done, `cka-worker` must be schedulable again and carry no unschedulable taint.
+      Maintenance window rehearsal in namespace `upg-window`. The Deployment `window` has 1 replica. Cordon `cka-worker`, scale `window` to 3 replicas, and look at what happens to the new Pods. Write two facts to files: the key of the taint that the cordon added to the Node into `/opt/answers/upg-cordon-taint.txt`, and the number of `window` Pods that are `Pending` into `/opt/answers/upg-pending.txt` (number only). Then end the window: uncordon the node and wait until all 3 replicas are ready.
     setup:
       controlplane: |
-        rm -f /opt/answers/upg-cordon-taint.txt
+        fresh_ns upg-window
+        rm -f /opt/answers/upg-cordon-taint.txt /opt/answers/upg-pending.txt
+        k -n upg-window create deployment window --image=nginx:1.27-alpine --replicas=1
+        wait_rollout upg-window deploy/window
     solution:
       controlplane:
         - kubectl cordon cka-worker
+        - kubectl -n upg-window scale deploy window --replicas=3
         - wait_for 60 bash -c 'kubectl get node cka-worker -o jsonpath={.spec.taints[*].key} | grep -q unschedulable'
+        - wait_for 60 bash -c '[ "$(kubectl -n upg-window get pods --field-selector status.phase=Pending --no-headers | wc -l)" = 2 ]'
         - kubectl get node cka-worker -o jsonpath='{.spec.taints[0].key}' > /opt/answers/upg-cordon-taint.txt
+        - kubectl -n upg-window get pods --field-selector status.phase=Pending --no-headers | wc -l > /opt/answers/upg-pending.txt
         - kubectl uncordon cka-worker
+        - wait_rollout upg-window deploy/window
     checks:
       - node: controlplane
         command: cat /opt/answers/upg-cordon-taint.txt
         expect: '^node\.kubernetes\.io/unschedulable$'
         label: the answer file holds the taint key
       - node: controlplane
+        command: cat /opt/answers/upg-pending.txt
+        expect: '^\s*2\s*$'
+        label: two Pods were Pending while the node was cordoned
+      - node: controlplane
         command: kubectl get node cka-worker -o jsonpath={.spec.unschedulable}
         expect: 'true'
         absent: true
         label: cka-worker is schedulable again
       - node: controlplane
-        command: kubectl get node cka-worker -o jsonpath={.spec.taints[*].key}
-        expect: 'unschedulable'
-        absent: true
-        label: the unschedulable taint is gone
+        command: kubectl -n upg-window get deploy window -o jsonpath='{.status.readyReplicas}/{.spec.replicas}'
+        expect: '^3/3$'
+        label: all three replicas are ready
     hints:
-      - kubectl describe node or -o jsonpath on .spec.taints shows the taint.
-      - The taint appears a second or two after the cordon.
-    explain: Cordoning sets spec.unschedulable and the node lifecycle controller adds node.kubernetes.io/unschedulable:NoSchedule. Uncordon removes both.
-
+      - kubectl describe node shows the taints; the cordon adds one with effect NoSchedule.
+      - The control plane node keeps its own taint, so with the worker cordoned nothing can host the new Pods.
+    explain: A cordon sets spec.unschedulable and adds the node.kubernetes.io/unschedulable taint. Running Pods stay, new ones wait in Pending, and uncordoning lets the scheduler place them.
   - id: e7
     type: lab
     level: 3
@@ -1973,16 +1983,22 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Deployment `cache` in namespace `upg-pdb2` has 4 replicas labelled `app=cache`. Before a maintenance window, protect it: create a PodDisruptionBudget named `cache-pdb` in that namespace that allows at most 1 of these Pods to be unavailable at a time (either `maxUnavailable: 1` or an equivalent `minAvailable` is fine).
+      Namespace `upg-pdb2` is about to be drained. Deployment `cache` has 4 replicas labelled `app=cache` and no budget yet: create a PodDisruptionBudget `cache-pdb` that allows at most 1 of these Pods to be unavailable (`maxUnavailable: 1` or an equivalent `minAvailable` is fine). Deployment `search` (1 replica, `app=search`) already has a budget `search-pdb` with `minAvailable: 1`, which would block every drain of its node. Change that budget so one disruption is allowed, without deleting the budget or the Deployment.
     setup:
       controlplane: |
         fresh_ns upg-pdb2
         k -n upg-pdb2 create deployment cache --image=nginx:1.27-alpine --replicas=4
+        k -n upg-pdb2 create deployment search --image=nginx:1.27-alpine --replicas=1
+        k -n upg-pdb2 create pdb search-pdb --selector=app=search --min-available=1
         wait_rollout upg-pdb2 deploy/cache
+        wait_rollout upg-pdb2 deploy/search
     solution:
       controlplane:
         - kubectl -n upg-pdb2 create pdb cache-pdb --selector=app=cache --max-unavailable=1
+        - kubectl -n upg-pdb2 delete pdb search-pdb
+        - kubectl -n upg-pdb2 create pdb search-pdb --selector=app=search --max-unavailable=1
         - wait_for 60 bash -c '[ "$(kubectl -n upg-pdb2 get pdb cache-pdb -o jsonpath={.status.disruptionsAllowed})" = 1 ]'
+        - wait_for 60 bash -c '[ "$(kubectl -n upg-pdb2 get pdb search-pdb -o jsonpath={.status.disruptionsAllowed})" = 1 ]'
     checks:
       - node: controlplane
         command: kubectl -n upg-pdb2 get pdb cache-pdb -o jsonpath={.spec.selector.matchLabels.app}
@@ -1991,28 +2007,33 @@ items:
       - node: controlplane
         command: kubectl -n upg-pdb2 get pdb cache-pdb -o jsonpath={.status.disruptionsAllowed}
         expect: '^1$'
-        label: the budget currently allows 1 disruption
+        label: cache-pdb currently allows 1 disruption
+      - node: controlplane
+        command: kubectl -n upg-pdb2 get pdb search-pdb -o jsonpath={.status.disruptionsAllowed}
+        expect: '^1$'
+        label: search-pdb now allows 1 disruption
+      - node: controlplane
+        command: kubectl -n upg-pdb2 get deploy search -o jsonpath={.status.readyReplicas}
+        expect: '^1$'
+        label: search is still running
     hints:
       - kubectl create pdb has flags for the selector and for one of minAvailable or maxUnavailable.
-      - kubectl get pdb shows ALLOWED DISRUPTIONS once the controller has counted the Pods.
-    explain: A PDB with maxUnavailable 1 over 4 healthy Pods shows 1 allowed disruption, so drains evict these Pods one at a time.
-
+      - A PDB spec can be changed in place with patch, but minAvailable and maxUnavailable cannot both be set; deleting and recreating the budget is also fine.
+    explain: A single-replica workload with minAvailable 1 can never be drained. Allowing one unavailable Pod trades a short outage of that Pod for a drain that finishes, which is a decision to make before the window, not during it.
   - id: e8
     type: lab
     level: 3
-    shape: build
+    shape: diagnose
     concept: skew-answers
     read: Version skew rules
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Write `/opt/answers/upg-skew.txt` with exactly three lines:
-      1. the API server version, exactly as `kubectl version` prints it after `Server Version:` (for example `v1.37.0`)
-      2. the kubelet version of node `cka-control-plane`, as `kubectl get nodes` shows it
-      3. the oldest minor version of kubelet that is supported against this API server, written like `1.30` (minor only, no leading `v`)
+      Write `/opt/answers/upg-skew.txt` with exactly four lines. 1: the API server version exactly as `kubectl version` prints it after `Server Version:`. 2: the kubelet version of node `cka-control-plane` as `kubectl get nodes` shows it. 3: the oldest kubelet minor supported against this API server, written like `1.30`. 4: `unsupported=` followed by the names of the nodes in `/opt/answers/upg-inventory.txt` (an inventory of another site with this same API server version) whose kubelet breaks the skew rule, separated by commas, in file order.
     setup:
       controlplane: |
         rm -f /opt/answers/upg-skew.txt
+        printf 'node-a v1.34.6\nnode-b v1.37.0\nnode-c v1.33.9\nnode-d v1.38.0\nnode-e v1.36.2\n' > /opt/answers/upg-inventory.txt
     solution:
       controlplane:
         - |
@@ -2021,6 +2042,7 @@ items:
             kubectl get node cka-control-plane -o jsonpath='{.status.nodeInfo.kubeletVersion}'
             echo
             echo 1.34
+            echo unsupported=node-c,node-d
           } > /opt/answers/upg-skew.txt
     checks:
       - node: controlplane
@@ -2032,14 +2054,17 @@ items:
         expect: '^1$'
         label: line 3 names the oldest supported kubelet minor, 1.34
       - node: controlplane
+        command: grep -c '^unsupported=node-c,node-d$' /opt/answers/upg-skew.txt
+        expect: '^1$'
+        label: line 4 lists node-c (too old) and node-d (newer than the API server)
+      - node: controlplane
         command: grep -c '' /opt/answers/upg-skew.txt
-        expect: '^3$'
-        label: the file has exactly three lines
+        expect: '^4$'
+        label: the file has exactly four lines
     hints:
-      - kubectl version prints a Server Version line.
-      - A kubelet may be up to three minors older than the API server.
-    explain: The server and kubelet versions are two different facts. The oldest allowed kubelet is three minors below the API server, so 1.34 against v1.37.
-
+      - kubectl version prints the client and the server; the node VERSION column is the kubelet.
+      - A kubelet may be at most three minors older than the API server and never newer.
+    explain: With the API server at v1.37, kubelets from v1.34 to v1.37 are allowed. node-c at v1.33 is four minors behind and node-d at v1.38 is ahead of the API server, so both break the rule.
   - id: e9
     type: lab
     level: 3
@@ -2179,3 +2204,90 @@ items:
       - The repository path carries the minor version of the release you are moving to.
       - Only the first control plane runs apply; every other node runs a different kubeadm subcommand.
     explain: The new minor needs its own repository, apply targets a full version on the first control plane only, and every other node uses upgrade node.
+
+  - id: e12
+    type: lab
+    level: 4
+    shape: build
+    concept: drain-rbac
+    read: Cordon, drain and uncordon
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      The platform team wants a ServiceAccount `drainer` in namespace `upg-ops` that can run maintenance windows with `kubectl cordon`, `uncordon` and `drain`, and nothing more. Create the ServiceAccount, a ClusterRole `upg-drainer` and a ClusterRoleBinding `upg-drainer` for it. The role must allow: get, list and patch on `nodes`; get, list and watch on `pods` and on `daemonsets` (group `apps`); create on `pods/eviction`; and delete on `pods` (for drains that use `--force`). It must not allow deleting nodes, reading Secrets or changing Deployments.
+    setup:
+      controlplane: |
+        fresh_ns upg-ops
+    solution:
+      controlplane:
+        - k -n upg-ops create serviceaccount drainer
+        - |
+          k create clusterrole upg-drainer --verb=get,list,patch --resource=nodes
+          k patch clusterrole upg-drainer --type json -p '[{"op":"add","path":"/rules/-","value":{"apiGroups":[""],"resources":["pods"],"verbs":["get","list","watch","delete"]}},{"op":"add","path":"/rules/-","value":{"apiGroups":[""],"resources":["pods/eviction"],"verbs":["create"]}},{"op":"add","path":"/rules/-","value":{"apiGroups":["apps"],"resources":["daemonsets"],"verbs":["get","list","watch"]}}]'
+        - k create clusterrolebinding upg-drainer --clusterrole=upg-drainer --serviceaccount=upg-ops:drainer
+    checks:
+      - node: controlplane
+        command: kubectl auth can-i patch nodes --as=system:serviceaccount:upg-ops:drainer
+        expect: '^yes$'
+        label: drainer can cordon nodes
+      - node: controlplane
+        command: kubectl auth can-i create pods/eviction -n upg-ops --as=system:serviceaccount:upg-ops:drainer
+        expect: '^yes$'
+        label: drainer can evict Pods
+      - node: controlplane
+        command: kubectl auth can-i list daemonsets.apps -n upg-ops --as=system:serviceaccount:upg-ops:drainer
+        expect: '^yes$'
+        label: drainer can list DaemonSets
+      - node: controlplane
+        command: kubectl auth can-i delete nodes --as=system:serviceaccount:upg-ops:drainer
+        expect: '^no$'
+        label: drainer cannot delete nodes
+      - node: controlplane
+        command: kubectl auth can-i get secrets -n upg-ops --as=system:serviceaccount:upg-ops:drainer
+        expect: '^no$'
+        label: drainer cannot read Secrets
+      - node: controlplane
+        command: kubectl auth can-i update deployments.apps -n upg-ops --as=system:serviceaccount:upg-ops:drainer
+        expect: '^no$'
+        label: drainer cannot change Deployments
+    hints:
+      - Nodes are cluster-scoped, so the role and the binding must be cluster-wide.
+      - Eviction is a subresource, written pods/eviction in the resources list.
+    explain: A drain reads Pods and DaemonSets, cordons the node with a patch and creates evictions. A least-privilege maintenance role grants exactly those verbs, which is the RBAC half of an upgrade runbook.
+
+  - id: e13
+    type: lab
+    level: 3
+    shape: build
+    concept: pre-upgrade-checklist
+    read: Upgrading the first control plane
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      Run the safe pre-flight of a control plane upgrade. 1) Take an etcd snapshot to `/opt/backup/upg-pre.db` (create the directory if needed). 2) Save the output of `kubeadm certs check-expiration` to `/opt/answers/upg-certs.txt`. 3) Save the node list with versions (`kubectl get nodes -o wide`) to `/opt/answers/upg-nodes.txt`. Do not change anything in the cluster. The checks look for a valid snapshot and for the apiserver certificate and both nodes in the saved output.
+    setup:
+      controlplane: |
+        rm -f /opt/backup/upg-pre.db /opt/answers/upg-certs.txt /opt/answers/upg-nodes.txt
+    solution:
+      controlplane:
+        - mkdir -p /opt/backup
+        - ETCDCTL_API=3 etcdctl snapshot save /opt/backup/upg-pre.db --endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/server.crt --key=/etc/kubernetes/pki/etcd/server.key
+        - kubeadm certs check-expiration > /opt/answers/upg-certs.txt 2>&1
+        - kubectl get nodes -o wide > /opt/answers/upg-nodes.txt
+    checks:
+      - node: controlplane
+        command: etcdutl snapshot status /opt/backup/upg-pre.db -w json
+        expect: '"revision":[0-9]+'
+        label: the snapshot is a valid etcd snapshot
+      - node: controlplane
+        command: grep -c -E '^apiserver ' /opt/answers/upg-certs.txt
+        expect: '^1$'
+        label: the certificate report lists the apiserver certificate
+      - node: controlplane
+        command: grep -c -E '^cka-(control-plane|worker) ' /opt/answers/upg-nodes.txt
+        expect: '^2$'
+        label: the node list names both nodes
+    hints:
+      - The etcd client flags come from the etcd manifest; the snapshot directory may not exist.
+      - kubeadm certs check-expiration prints one row per certificate; redirect it to the file.
+    explain: Before any upgrade you want a way back (snapshot), an idea of certificate lifetimes (an upgrade renews the ones kubeadm manages) and the starting versions of every node.

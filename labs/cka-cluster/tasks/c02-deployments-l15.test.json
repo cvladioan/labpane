@@ -1,0 +1,40 @@
+{
+ "id": "c02-deployments-l15",
+ "source": "items/c02-deployments.yaml l15",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n stack get deploy ledger -o jsonpath='{.spec.strategy.type} {.spec.template.spec.containers[0].image} {.status.readyReplicas} {.status.updatedReplicas}'",
+   "expect": "^Recreate nginx:1\\.28-alpine 1 1$",
+   "label": "ledger is on 1.28 with the Recreate strategy and one Ready Pod"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n stack get pvc ledger-data -o jsonpath='{.status.phase} {.spec.accessModes[0]}'",
+   "expect": "^Bound ReadWriteOnce$",
+   "label": "the claim is Bound and ReadWriteOnce"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n stack exec deploy/ledger -c nginx -- printenv LOG_LEVEL API_KEY",
+   "expect": "^info\\s+k-7731$",
+   "label": "both sources arrive as environment variables"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n stack exec deploy/ledger -c nginx -- ls -d /data",
+   "expect": "^/data$",
+   "label": "the volume is mounted at /data"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n stack create configmap ledger-cfg --from-literal=LOG_LEVEL=info",
+   "k -n stack create secret generic ledger-sec --from-literal=API_KEY=k-7731",
+   "kubectl apply -f - <<'YAML'\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: ledger-data\n  namespace: stack\nspec:\n  accessModes: [\"ReadWriteOnce\"]\n  resources:\n    requests:\n      storage: 100Mi\n---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: ledger\n  namespace: stack\nspec:\n  replicas: 1\n  strategy:\n    type: Recreate\n  selector:\n    matchLabels:\n      app: ledger\n  template:\n    metadata:\n      labels:\n        app: ledger\n    spec:\n      containers:\n      - name: nginx\n        image: nginx:1.27-alpine\n        envFrom:\n        - configMapRef:\n            name: ledger-cfg\n        - secretRef:\n            name: ledger-sec\n        volumeMounts:\n        - name: data\n          mountPath: /data\n      volumes:\n      - name: data\n        persistentVolumeClaim:\n          claimName: ledger-data\nYAML\n",
+   "k -n stack rollout status deploy/ledger --timeout=120s",
+   "k -n stack set image deploy/ledger nginx=nginx:1.28-alpine",
+   "k -n stack rollout status deploy/ledger --timeout=120s"
+  ]
+ }
+}

@@ -16,15 +16,21 @@
   },
   {
    "node": "controlplane",
-   "command": "kubectl -n gw-redir get httproute legacy -o jsonpath='{.status.parents[*].conditions[?(@.type==\"Accepted\")].status}'",
-   "expect": "^True$",
-   "label": "route legacy is Accepted"
+   "command": "kubectl -n gw-redir get httproute legacy site -o jsonpath='{.items[*].status.parents[*].conditions[?(@.type==\"Accepted\")].status}'",
+   "expect": "^True True$",
+   "label": "both routes are Accepted"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n gw-redir exec client -- wget -qO- -T 3 --header \"Host: new.redir.test\" http://traefik.traefik.svc/",
+   "expect": "^site uri=/",
+   "label": "the new host answers from Service site"
   }
  ],
  "solution": {
   "controlplane": [
-   "k -n gw-redir apply -f - <<'EOF'\napiVersion: gateway.networking.k8s.io/v1\nkind: HTTPRoute\nmetadata:\n  name: legacy\nspec:\n  parentRefs:\n  - name: edge\n  hostnames: [old.redir.test]\n  rules:\n  - filters:\n    - type: RequestRedirect\n      requestRedirect:\n        hostname: new.redir.test\n        statusCode: 301\nEOF\n",
-   "kubectl -n gw-redir wait --for=jsonpath='{.status.parents[0].conditions[?(@.type==\"Accepted\")].status}'=True httproute/legacy --timeout=60s"
+   "k -n gw-redir apply -f - <<'EOF'\napiVersion: gateway.networking.k8s.io/v1\nkind: HTTPRoute\nmetadata:\n  name: legacy\nspec:\n  parentRefs:\n  - name: edge\n  hostnames: [old.redir.test]\n  rules:\n  - filters:\n    - type: RequestRedirect\n      requestRedirect:\n        hostname: new.redir.test\n        statusCode: 301\n---\napiVersion: gateway.networking.k8s.io/v1\nkind: HTTPRoute\nmetadata:\n  name: site\nspec:\n  parentRefs:\n  - name: edge\n  hostnames: [new.redir.test]\n  rules:\n  - backendRefs:\n    - name: site\n      port: 80\nEOF\n",
+   "wait_for 60 kubectl -n gw-redir exec client -- wget -qO- -T 3 --header 'Host: new.redir.test' http://traefik.traefik.svc/"
   ]
  }
 }

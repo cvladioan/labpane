@@ -43,5 +43,6 @@ client() {
   wait_pod "$1" client
 }
 app ing-default portal
+app ing-default assets
 app ing-default holding
 client ing-default

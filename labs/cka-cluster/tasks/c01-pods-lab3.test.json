@@ -4,33 +4,35 @@
  "checks": [
   {
    "node": "controlplane",
-   "command": "grep -c \"image: httpd:2.4-alpine\" /opt/answers/pods-gen.yaml",
-   "expect": "^1$",
-   "label": "the file contains the httpd image"
+   "command": "kubectl -n pods-gen get pod gen -o jsonpath='{.spec.containers[0].image} {.metadata.labels.app} {.spec.restartPolicy}'",
+   "expect": "^httpd:2\\.4-alpine gen Never$",
+   "label": "the Pod has the image, the label and restartPolicy Never"
   },
   {
    "node": "controlplane",
-   "command": "grep -c \"app: gen\" /opt/answers/pods-gen.yaml",
-   "expect": "^1$",
-   "label": "the file carries the label app=gen"
+   "command": "kubectl -n pods-gen get pod gen -o jsonpath='{.spec.containers[0].env[0].name}={.spec.containers[0].env[0].value}'",
+   "expect": "^LEVEL=debug$",
+   "label": "LEVEL=debug is set"
   },
   {
    "node": "controlplane",
-   "command": "grep -c \"value: debug\" /opt/answers/pods-gen.yaml",
-   "expect": "^1$",
-   "label": "the file sets LEVEL=debug"
+   "command": "kubectl -n pods-gen get pod gen -o jsonpath='{.spec.containers[0].resources.limits.memory} {.status.phase}'",
+   "expect": "^64Mi Running$",
+   "label": "the memory limit is 64Mi and the Pod is Running"
   },
   {
    "node": "controlplane",
-   "command": "kubectl -n pods-gen get pods -o name",
-   "expect": "pod/",
-   "absent": true,
-   "label": "no Pod was created"
+   "command": "grep -c -F 64Mi /opt/answers/pods-gen.yaml",
+   "expect": "^[1-9]",
+   "label": "the saved file carries the limit too"
   }
  ],
  "solution": {
   "controlplane": [
-   "k -n pods-gen run gen --image=httpd:2.4-alpine --labels=app=gen --env=LEVEL=debug --dry-run=client -o yaml > /opt/answers/pods-gen.yaml"
+   "k -n pods-gen run gen --image=httpd:2.4-alpine --labels=app=gen --env=LEVEL=debug --restart=Never --dry-run=client -o yaml > /opt/answers/pods-gen.yaml",
+   "sed -i 's/resources: {}/resources: {limits: {memory: 64Mi}}/' /opt/answers/pods-gen.yaml",
+   "k -n pods-gen apply -f /opt/answers/pods-gen.yaml",
+   "k -n pods-gen wait --for=condition=Ready pod/gen --timeout=90s"
   ]
  }
 }

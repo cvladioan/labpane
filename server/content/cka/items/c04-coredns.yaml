@@ -2189,21 +2189,19 @@ items:
     explain: CoreDNS creates SRV records only for named ports, as _name._protocol.service.namespace.svc.cluster.local.
   - id: lab10
     type: lab
-    level: 2
+    level: 3
     shape: build
     concept: cross-namespace
     read: Search domains and ndots
     lab: cka-cluster
     start: controlplane
-    prompt: |-
+    prompt: |
       Service `catalog` lives in namespace `dns-xns-data`. The Pod `client` runs in namespace `dns-xns-app`.
 
-      From `client`, fetch the front page of `catalog` with `wget` using the shortest DNS name that works from that namespace, in the form `service.namespace`. Save:
-
-      - the page body to `/opt/answers/dns-catalog.txt`
-      - the name you used to `/opt/answers/dns-catalog-name.txt`
+      1. From `client`, fetch the front page of `catalog` with `wget` using the shortest DNS name that works from that namespace, in the form `service.namespace`. Save the page body to `/opt/answers/dns-catalog.txt` and the name you used to `/opt/answers/dns-catalog-name.txt`.
+      2. The developers in `dns-xns-app` want the bare name `catalog` to work for their Pods too. Create a Service `catalog` in `dns-xns-app` that makes `http://catalog` reach the data namespace's Service (no copy of the Deployment).
     setup:
-      controlplane: |-
+      controlplane: |
         fresh_ns dns-xns-app dns-xns-data
         rm -f /opt/answers/dns-catalog.txt /opt/answers/dns-catalog-name.txt
         k -n dns-xns-data create deployment catalog --image=httpd:2.4-alpine
@@ -2215,6 +2213,8 @@ items:
       controlplane:
       - echo catalog.dns-xns-data > /opt/answers/dns-catalog-name.txt
       - kubectl -n dns-xns-app exec client -- wget -qO- http://catalog.dns-xns-data > /opt/answers/dns-catalog.txt
+      - k -n dns-xns-app create service externalname catalog --external-name=catalog.dns-xns-data.svc.cluster.local
+      - wait_for 60 kubectl -n dns-xns-app exec client -- wget -qO- -T 3 http://catalog
     checks:
     - node: controlplane
       command: cat /opt/answers/dns-catalog.txt
@@ -2224,32 +2224,67 @@ items:
       command: cat /opt/answers/dns-catalog-name.txt
       expect: ^catalog\.dns-xns-data$
       label: the name used is service.namespace
+    - node: controlplane
+      command: kubectl -n dns-xns-app get svc catalog -o jsonpath={.spec.type}
+      expect: ^ExternalName$
+      label: catalog in dns-xns-app is an ExternalName Service
+    - node: controlplane
+      command: kubectl -n dns-xns-app exec client -- wget -qO- -T 3 http://catalog
+      expect: It works!
+      label: the bare name reaches the data Service
     hints:
-    - From another namespace the bare Service name does not work.
-    - 'Append the Service''s namespace: service.namespace.'
-    - kubectl exec client -n dns-xns-app -- wget -qO- URL prints the body; redirect it in your own shell.
-    explain: The search list tries the Pod's namespace first, then svc.cluster.local, so catalog.dns-xns-data completes to catalog.dns-xns-data.svc.cluster.local.
+    - 'From another namespace the bare Service name does not work; append the namespace: service.namespace.'
+    - '`kubectl exec client -n dns-xns-app -- wget -qO- URL` prints the body; redirect it in your own shell.'
+    - An ExternalName Service answers a CNAME. `kubectl create service externalname --help` shows the flag.
+    explain: The search list tries the Pod's namespace first, then svc.cluster.local, so catalog.dns-xns-data completes to the full name. An ExternalName Service in your own namespace is a CNAME alias that makes the short name work.
+
   - id: lab11
     type: lab
-    level: 2
+    level: 3
     shape: fix
     concept: dns-policy
     read: Pod DNS policy and dnsConfig
     lab: cka-cluster
     start: controlplane
-    prompt: |-
-      In namespace `dns-policy`, the Pod `nodeish` (image `busybox:1.37`, command `sleep 3600`) must resolve names the way its node does, without any cluster DNS settings.
+    prompt: |
+      Namespace `dns-policy` has two problems.
 
-      Recreate it under the same name with the matching DNS policy. It must be Running when you finish.
+      1. The Pod `nodeish` (image `busybox:1.37`, command `sleep 3600`) must resolve names the way its node does, without any cluster DNS settings. Recreate it under the same name with the matching DNS policy; it must be Running.
+      2. The Pods of Deployment `reporter` cannot resolve the Service `queue` in the same namespace by its short name. Fix the Deployment (do not delete it) so that `nslookup queue` works inside its Pods.
     setup:
-      controlplane: |-
+      controlplane: |
         fresh_ns dns-policy
+        k -n dns-policy create deployment queue --image=httpd:2.4-alpine
+        k -n dns-policy expose deployment queue --port=80
+        k -n dns-policy apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: reporter
+        spec:
+          replicas: 1
+          selector:
+            matchLabels: {app: reporter}
+          template:
+            metadata:
+              labels: {app: reporter}
+            spec:
+              dnsPolicy: Default
+              containers:
+              - name: main
+                image: busybox:1.37
+                command: ["sleep", "3600"]
+        YAML
         k -n dns-policy run nodeish --image=busybox:1.37 -- sleep 3600
+        wait_rollout dns-policy deploy/queue
+        wait_rollout dns-policy deploy/reporter
         wait_pod dns-policy nodeish
     solution:
       controlplane:
-      - kubectl -n dns-policy delete pod nodeish --wait=true
-      - |-
+      - |
+        kubectl -n dns-policy patch deployment reporter -p '{"spec":{"template":{"spec":{"dnsPolicy":"ClusterFirst"}}}}'
+        kubectl -n dns-policy rollout status deployment reporter --timeout=90s
+        kubectl -n dns-policy delete pod nodeish --wait=true
         kubectl apply -f - <<'EOF'
         apiVersion: v1
         kind: Pod
@@ -2263,41 +2298,53 @@ items:
             image: busybox:1.37
             command: ["sleep", "3600"]
         EOF
-      - kubectl -n dns-policy wait pod/nodeish --for=condition=Ready --timeout=90s
+        kubectl -n dns-policy wait pod/nodeish --for=condition=Ready --timeout=90s
     checks:
     - node: controlplane
       command: kubectl -n dns-policy get pod nodeish -o jsonpath={.spec.dnsPolicy}
       expect: ^Default$
-      label: dnsPolicy is Default
-    - node: controlplane
-      command: kubectl -n dns-policy exec nodeish -- cat /etc/resolv.conf
-      expect: ^nameserver\s+\S+
-      label: the Pod has a nameserver line
+      label: nodeish uses dnsPolicy Default
     - node: controlplane
       command: kubectl -n dns-policy exec nodeish -- cat /etc/resolv.conf
       expect: 10\.96\.0\.10
-      label: the cluster DNS address is not used
+      label: the cluster DNS address is not used by nodeish
       absent: true
+    - node: controlplane
+      command: kubectl -n dns-policy get deploy reporter -o jsonpath={.spec.template.spec.dnsPolicy}
+      expect: ^(ClusterFirst)?$
+      label: reporter no longer uses the node resolver
+    - node: controlplane
+      command: kubectl -n dns-policy exec deploy/reporter -- nslookup queue
+      expect: Name:\s+queue\.dns-policy\.svc\.cluster\.local
+      label: reporter resolves the Service queue by its short name
     hints:
-    - The policy called Default is not what Pods get by default.
-    - dnsPolicy cannot be changed on a running Pod.
-    - 'Delete the Pod and create it again with spec.dnsPolicy: Default.'
-    explain: dnsPolicy Default copies the node's resolver file, so the Pod no longer asks CoreDNS and cluster names stop resolving.
+    - The policy called Default is not what Pods get by default; it copies the node's resolver file.
+    - dnsPolicy cannot be changed on a running Pod, but it can be changed in a Deployment's Pod template.
+    - 'Use ClusterFirst (or remove the field) for reporter; delete and recreate nodeish with `dnsPolicy: Default`.'
+    explain: 'Default copies the node''s resolver, so cluster names stop resolving: right for nodeish, wrong for reporter. Patching a Deployment''s template rolls new Pods; a bare Pod must be recreated.'
+
   - id: lab12
     type: lab
-    level: 2
+    level: 3
     shape: build
     concept: scale-coredns
     read: Debugging DNS from inside a Pod
     lab: cka-cluster
     start: controlplane
-    prompt: The cluster DNS runs with two replicas. Run three replicas of the CoreDNS Deployment in namespace `kube-system` and wait until all three are ready.
+    prompt: |
+      The cluster DNS runs with two replicas. Run three replicas of the CoreDNS Deployment in namespace `kube-system` and wait until all three are ready.
+
+      Then confirm that the `kube-dns` Service really has three ready endpoints behind it, and write that number (and nothing else) to `/opt/answers/dns-endpoints.txt`.
     setup:
-      controlplane: k -n kube-system rollout status deploy/coredns --timeout=60s
+      controlplane: |
+        rm -f /opt/answers/dns-endpoints.txt
+        k -n kube-system rollout status deploy/coredns --timeout=60s
     solution:
       controlplane:
       - kubectl -n kube-system scale deployment coredns --replicas=3
       - kubectl -n kube-system rollout status deployment coredns --timeout=120s
+      - wait_for 60 sh -c 'test "$(kubectl -n kube-system get endpointslices -l kubernetes.io/service-name=kube-dns -o jsonpath={.items[*].endpoints[*].addresses[0]} | wc -w)" = 3'
+      - kubectl -n kube-system get endpointslices -l kubernetes.io/service-name=kube-dns -o jsonpath='{.items[*].endpoints[*].addresses[0]}' | wc -w > /opt/answers/dns-endpoints.txt
     checks:
     - node: controlplane
       command: kubectl -n kube-system get deploy coredns -o jsonpath={.spec.replicas}
@@ -2307,11 +2354,20 @@ items:
       command: kubectl -n kube-system get deploy coredns -o jsonpath={.status.readyReplicas}
       expect: ^3$
       label: three replicas are ready
+    - node: controlplane
+      command: kubectl -n kube-system get endpointslices -l kubernetes.io/service-name=kube-dns -o jsonpath='{.items[*].endpoints[*].conditions.ready}'
+      expect: ^true true true$
+      label: the kube-dns Service has three ready endpoints
+    - node: controlplane
+      command: cat /opt/answers/dns-endpoints.txt
+      expect: ^\s*3\s*$
+      label: the file holds the endpoint count
     hints:
-    - CoreDNS is an ordinary Deployment in kube-system.
-    - kubectl scale changes spec.replicas.
-    - kubectl rollout status waits for readiness.
-    explain: The kube-dns Service spreads queries over all ready CoreDNS Pods, so more replicas add capacity and resilience.
+    - CoreDNS is an ordinary Deployment in kube-system; kubectl scale changes spec.replicas.
+    - The Service kube-dns is backed by EndpointSlices labeled kubernetes.io/service-name=kube-dns.
+    - Count the addresses with jsonpath over `.items[*].endpoints[*]`; Endpoints objects are deprecated.
+    explain: The kube-dns Service spreads queries over all ready CoreDNS Pods, so more replicas add capacity. The EndpointSlices are where you confirm the Pods are really behind the Service.
+
   - id: lab13
     type: lab
     level: 3
@@ -2350,3 +2406,141 @@ items:
     - A template change rolls the Pods, which then read the new settings.
     explain: dnsConfig options in the Pod template replace the generated ndots:5. The template change starts a normal rolling update.
 
+  # ---------------- Round 3: combined labs ----------------
+  - id: lab14
+    type: lab
+    level: 4
+    shape: build
+    concept: netpol-dns
+    read: Debugging DNS from inside a Pod
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      Namespace `dns-egress` runs Deployments `api` and `other` (both with a Service on port 80) and a Pod `client` labeled `app=client`. A NetworkPolicy `lockdown` denies all egress from every Pod in the namespace, so `client` cannot even resolve names.
+
+      Without changing or deleting `lockdown`, add a NetworkPolicy `client-egress` that lets `client` (and only `client`) send:
+
+      - DNS queries (UDP and TCP port 53) to the CoreDNS Pods in `kube-system`;
+      - TCP port 80 to the Pods labeled `app=api` in the same namespace.
+
+      Afterwards `wget http://api` from `client` must work, and `http://other` must stay blocked.
+    setup:
+      controlplane: |
+        fresh_ns dns-egress
+        k -n dns-egress create deployment api --image=httpd:2.4-alpine
+        k -n dns-egress expose deployment api --port=80
+        k -n dns-egress create deployment other --image=httpd:2.4-alpine
+        k -n dns-egress expose deployment other --port=80
+        k -n dns-egress run client --image=busybox:1.37 --labels=app=client -- sleep 3600
+        wait_rollout dns-egress deploy/api
+        wait_rollout dns-egress deploy/other
+        wait_pod dns-egress client
+        k -n dns-egress apply -f - <<'YAML'
+        apiVersion: networking.k8s.io/v1
+        kind: NetworkPolicy
+        metadata:
+          name: lockdown
+        spec:
+          podSelector: {}
+          policyTypes: [Egress]
+        YAML
+    solution:
+      controlplane:
+      - |
+        k -n dns-egress apply -f - <<'EOF'
+        apiVersion: networking.k8s.io/v1
+        kind: NetworkPolicy
+        metadata:
+          name: client-egress
+        spec:
+          podSelector:
+            matchLabels: {app: client}
+          policyTypes: [Egress]
+          egress:
+          - to:
+            - namespaceSelector:
+                matchLabels: {kubernetes.io/metadata.name: kube-system}
+              podSelector:
+                matchLabels: {k8s-app: kube-dns}
+            ports:
+            - {protocol: UDP, port: 53}
+            - {protocol: TCP, port: 53}
+          - to:
+            - podSelector:
+                matchLabels: {app: api}
+            ports:
+            - {protocol: TCP, port: 80}
+        EOF
+      - wait_for 60 kubectl -n dns-egress exec client -- wget -qO- -T 3 http://api
+    checks:
+    - node: controlplane
+      command: kubectl -n dns-egress exec client -- wget -qO- -T 3 http://api
+      expect: It works!
+      label: client reaches api by name
+    - node: controlplane
+      command: kubectl -n dns-egress exec client -- wget -qO- -T 3 http://other
+      expect: It works!
+      label: client cannot reach other
+      absent: true
+    - node: controlplane
+      command: kubectl -n dns-egress get networkpolicy lockdown -o jsonpath={.spec.policyTypes}
+      expect: Egress
+      label: the lockdown policy is untouched
+    - node: controlplane
+      command: kubectl -n dns-egress get networkpolicy client-egress -o jsonpath={.spec.podSelector.matchLabels.app}
+      expect: ^client$
+      label: client-egress selects only the client Pod
+    hints:
+    - 'A deny-all egress policy blocks DNS too: you need an egress rule for port 53 to CoreDNS.'
+    - kube-system carries the label `kubernetes.io/metadata.name=kube-system`; the CoreDNS Pods carry `k8s-app=kube-dns`.
+    - 'Policies are additive: your new policy only has to allow, the old one keeps denying everything else.'
+    explain: Egress policies are additive allow lists. Name resolution needs UDP/TCP 53 to CoreDNS (namespace and Pod selector together), then one rule to the API Pods; `other` stays blocked because nothing allows it.
+
+  - id: lab15
+    type: lab
+    level: 4
+    shape: build
+    concept: srv-helm
+    read: Which names exist
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      Namespace `dns-helm` has a busybox Pod `probe`.
+
+      1. Install the local chart `/opt/charts/webapp` as Helm release `docs` in `dns-helm` with Service port 8081 (value `service.port`).
+      2. From `probe`, look up the SRV record for the Service's named port: `_http._tcp.docs.dns-helm.svc.cluster.local`. Write the port number it reports (and nothing else) to `/opt/answers/dns-helm-port.txt`.
+    setup:
+      controlplane: |
+        fresh_ns dns-helm
+        rm -f /opt/answers/dns-helm-port.txt
+        k -n dns-helm run probe --image=busybox:1.37 -- sleep 3600
+        wait_pod dns-helm probe
+    solution:
+      controlplane:
+      - |
+        helm -n dns-helm install docs /opt/charts/webapp --set service.port=8081
+        wait_rollout dns-helm deploy/docs
+        wait_for 60 kubectl -n dns-helm exec probe -- nslookup -type=SRV _http._tcp.docs.dns-helm.svc.cluster.local
+        kubectl -n dns-helm get svc docs -o jsonpath={.spec.ports[0].port} > /opt/answers/dns-helm-port.txt
+    checks:
+    - node: controlplane
+      command: kubectl -n dns-helm get secret -l owner=helm,name=docs,status=deployed -o name
+      expect: release
+      label: release docs is deployed in dns-helm
+    - node: controlplane
+      command: kubectl -n dns-helm get svc docs -o jsonpath={.spec.ports[0].port}
+      expect: ^8081$
+      label: the Service listens on 8081
+    - node: controlplane
+      command: cat /opt/answers/dns-helm-port.txt
+      expect: ^\s*8081\s*$
+      label: the file holds the SRV port
+    - node: controlplane
+      command: kubectl -n dns-helm exec probe -- nslookup docs.dns-helm.svc.cluster.local
+      expect: Name:\s+docs\.dns-helm\.svc\.cluster\.local
+      label: the Service name resolves from probe
+    hints:
+    - '`helm install NAME CHART --set service.port=8081` sets the port.'
+    - '`nslookup -type=SRV NAME` in busybox asks for the SRV record; the chart''s port is named `http`.'
+    - Read the port out of the SRV answer, not out of your own command line.
+    explain: An SRV record exists only for a named Service port, and the chart names its port `http`, hence `_http._tcp`. The record carries the port number and the target name.

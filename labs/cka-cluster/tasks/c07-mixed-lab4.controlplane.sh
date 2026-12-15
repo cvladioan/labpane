@@ -1,9 +1,9 @@
 # items/c07-mixed.yaml lab4
 fresh_ns mx-logs
-rm -f /opt/answers/mx-fatal.txt
+rm -f /opt/answers/mx-fatal.txt /opt/answers/mx-info.txt
 for p in a b c; do
-  msg="INFO started"
-  if [ "$p" = b ]; then msg="FATAL disk full"; fi
+  extra=""
+  if [ "$p" = b ]; then extra="echo 'FATAL disk full';"; fi
   k apply -f - <<EOF2
 apiVersion: v1
 kind: Pod
@@ -17,7 +17,7 @@ spec:
   containers:
   - name: main
     image: busybox:1.37
-    command: ["sh", "-c", "echo '$msg'; sleep 3600"]
+    command: ["sh", "-c", "for i in \$(seq 15); do echo 'INFO tick'; done; $extra sleep 3600"]
 EOF2
 done
 wait_pod mx-logs fleet-a

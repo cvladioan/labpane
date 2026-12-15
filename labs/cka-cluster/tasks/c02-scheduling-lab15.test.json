@@ -10,22 +10,31 @@
   },
   {
    "node": "controlplane",
-   "command": "kubectl -n sch-lab15 get deploy edge -o jsonpath={.spec.replicas}/{.status.readyReplicas}",
-   "expect": "^4/2$",
-   "label": "4 replicas wanted and only the original 2 are Ready"
+   "command": "kubectl -n sch-lab15 get deploy edge -o jsonpath={.status.readyReplicas}",
+   "expect": "^2$",
+   "label": "both edge replicas are Ready"
   },
   {
    "node": "controlplane",
-   "command": "kubectl -n sch-lab15 get pods -l app=edge --field-selector status.phase=Pending -o name",
+   "command": "kubectl -n sch-lab15 get pods -l app=edge -o jsonpath={.items[*].spec.nodeName}",
+   "expect": "^cka-control-plane( cka-control-plane)*$",
+   "label": "edge runs on the control plane"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n sch-lab15 get pods --field-selector spec.nodeName=cka-worker -o name",
    "expect": "^pod/",
-   "label": "the new Pods are Pending"
+   "absent": true,
+   "label": "nothing of edge is left on the worker"
   }
  ],
  "solution": {
   "controlplane": [
-   "kubectl cordon cka-worker",
-   "kubectl -n sch-lab15 scale deploy edge --replicas=4",
-   "sleep 10"
+   "k -n sch-lab15 patch deploy edge -p '{\"spec\":{\"template\":{\"spec\":{\"tolerations\":[{\"key\":\"node-role.kubernetes.io/control-plane\",\"operator\":\"Exists\",\"effect\":\"NoSchedule\"}]}}}}'\n",
+   "k -n sch-lab15 rollout status deploy/edge --timeout=90s",
+   "kubectl drain cka-worker --ignore-daemonsets --delete-emptydir-data --force --timeout=150s",
+   "k -n sch-lab15 rollout status deploy/edge --timeout=90s",
+   "wait_for 90 bash -c '[ \"$(kubectl -n sch-lab15 get pods -l app=edge --field-selector spec.nodeName=cka-control-plane -o name | wc -l)\" = 2 ]'"
   ]
  }
 }

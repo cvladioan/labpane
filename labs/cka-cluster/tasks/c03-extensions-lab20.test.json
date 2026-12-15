@@ -1,0 +1,42 @@
+{
+ "id": "c03-extensions-lab20",
+ "source": "items/c03-extensions.yaml lab20",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl get validatingadmissionpolicy c03-lab20-keep-cap -o jsonpath={.spec.validations[0].expression}",
+   "expect": "keepDays\\s*(<=\\s*60|<\\s*61)|(60\\s*>=|61\\s*>)\\s*object\\.spec\\.keepDays",
+   "label": "the policy caps keepDays at 60"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl get validatingadmissionpolicy c03-lab20-keep-cap -o jsonpath={.spec.matchConstraints.resourceRules[*].resources[*]}",
+   "expect": "backups",
+   "label": "the policy matches Backups"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl get validatingadmissionpolicy c03-lab20-keep-cap -o jsonpath={.spec.validations[0].message}",
+   "expect": "^keepDays must not exceed 60$",
+   "label": "the rejection message is set"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl get validatingadmissionpolicybinding c03-lab20-keep-cap-binding -o jsonpath={.spec.policyName}-{.spec.validationActions[*]}-{.spec.matchResources.namespaceSelector.matchLabels.c03lab20}",
+   "expect": "^c03-lab20-keep-cap-Deny-guarded$",
+   "label": "the binding denies through the policy in guarded namespaces"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n c03-lab20 get backups.lab20.c03.example.com nightly -o jsonpath={.spec.keepDays}",
+   "expect": "^14$",
+   "label": "the Backup nightly exists with keepDays 14"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k apply -f - <<'YAML'\napiVersion: admissionregistration.k8s.io/v1\nkind: ValidatingAdmissionPolicy\nmetadata:\n  name: c03-lab20-keep-cap\nspec:\n  failurePolicy: Fail\n  matchConstraints:\n    resourceRules:\n    - apiGroups: [lab20.c03.example.com]\n      apiVersions: [v1]\n      operations: [CREATE, UPDATE]\n      resources: [backups]\n  validations:\n  - expression: \"object.spec.keepDays <= 60\"\n    message: \"keepDays must not exceed 60\"\n---\napiVersion: admissionregistration.k8s.io/v1\nkind: ValidatingAdmissionPolicyBinding\nmetadata:\n  name: c03-lab20-keep-cap-binding\nspec:\n  policyName: c03-lab20-keep-cap\n  validationActions: [Deny]\n  matchResources:\n    namespaceSelector:\n      matchLabels:\n        c03lab20: guarded\nYAML\n",
+   "k apply -f - <<'CR'\napiVersion: lab20.c03.example.com/v1\nkind: Backup\nmetadata:\n  name: nightly\n  namespace: c03-lab20\nspec:\n  target: orders-db\n  keepDays: 14\nCR\n"
+  ]
+ }
+}

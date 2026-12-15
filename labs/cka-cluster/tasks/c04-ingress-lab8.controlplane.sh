@@ -44,6 +44,8 @@ client() {
 }
 app ing-addpath web
 app ing-addpath admin
+app ing-addpath stats 9102
+k -n ing-addpath patch svc stats --type=json -p '[{"op":"add","path":"/spec/ports/0/name","value":"prom"}]'
 client ing-addpath
 k -n ing-addpath create ingress portal --class=traefik --rule="intra.example.com/*=web:80"
 k -n ing-addpath annotate ingress portal ticket=t-880

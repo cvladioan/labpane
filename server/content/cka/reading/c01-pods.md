@@ -22,6 +22,16 @@ spec:
 
 Only `name` and `image` per container are required. `ports` is documentation: a container listens on whatever port its process opens, whether or not it is listed. Containers need a name that is unique inside the Pod; you use that name later with `-c`.
 
+```text
+ Pod "hello"  (one IP, one network namespace, one node)
+ +-------------------------------------------------------+
+ |  initContainers (in order, each exits 0)  -->  containers (start together)  |
+ |   [prepare] -> [shipper*]                      [web] [reader]               |
+ |                       * native sidecar keeps running                        |
+ |  volumes: emptyDir "shared"  mounted by name in several containers          |
+ +-------------------------------------------------------+
+```
+
 A bare Pod is not self-healing: if its node dies, nobody recreates it. On the exam you still create bare Pods constantly as quick tests. Do not write the YAML from scratch, generate it:
 
 ```bash
@@ -65,6 +75,32 @@ With `kubectl run`, everything after `--` becomes `args`; add `--command` to mak
 ```bash
 k run w --image=busybox:1.37 --env=GREETING=hi --command -- sleep 3600
 ```
+
+Worked example. Task: in namespace `demo`, create Pod `greeter` (image `busybox:1.37`) that prints `hello from <its own Pod name>` once and then keeps sleeping, with the env var `GREETING=hello`.
+
+```bash
+k -n demo run greeter --image=busybox:1.37 --env=GREETING=hello --dry-run=client -o yaml \
+  --command -- sh -c 'echo $GREETING from $POD_NAME; sleep 3600' > greeter.yaml
+```
+
+The flags cannot express `fieldRef`, so add under the container, next to the generated `env` entry:
+
+```yaml
+    - name: POD_NAME
+      valueFrom:
+        fieldRef:
+          fieldPath: metadata.name
+```
+
+```bash
+k apply -f greeter.yaml
+k -n demo logs greeter
+ # hello from greeter
+k -n demo get pod greeter
+ # NAME      READY   STATUS    RESTARTS   AGE
+ # greeter   1/1     Running   0          9s
+```
+
 
 ### Phases, container states and restartPolicy
 
@@ -155,6 +191,25 @@ spec:
     emptyDir: {}
 ```
 
+```text
+ start:   prepare (runs, exits 0) --> shipper (starts, keeps running) --> app starts
+ running: shipper + app run side by side; shipper restarts on its own if it dies
+ stop:    app stops first, then shipper
+```
+
+Worked example. Task: Pod `site` in `demo` must wait for an init container that writes `/work/index.html`, serve that file with nginx, and a sidecar must tail an access log. Reading the Pod while it starts:
+
+```bash
+k -n demo get pod site -w
+ # NAME   READY   STATUS     RESTARTS   AGE
+ # site   0/2     Init:0/2   0          2s
+ # site   0/2     Init:1/2   0          4s      # init 1 done, the sidecar is starting
+ # site   2/2     Running    0          7s      # sidecar counts in READY
+k -n demo logs site -c prepare                 # logs of the finished init container
+k -n demo exec site -c app -- cat /usr/share/nginx/html/index.html
+```
+
+`READY 2/2` means one app container plus the sidecar; a plain init container never counts in READY. 
 An ordinary init container that never exits (a `tail -f`, a `sleep infinity`) blocks the Pod in `Init:0/N` forever. The fix is not a longer wait: either it should finish, or it should be a sidecar with `restartPolicy: Always`.
 
 ### Inspecting and debugging containers
@@ -171,6 +226,22 @@ k get pod web -o jsonpath='{.status.containerStatuses[*].restartCount}'
 ```
 
 The classic one-off test is a throwaway Pod: `k run tmp --rm -it --image=busybox:1.37 --restart=Never -n demo -- wget -qO- http://web` prints the answer and deletes the Pod. Note the `--` in both `run` and `exec`: everything after it is the command to run in the container, not a kubectl flag.
+
+Worked example. Task: Pod `batch` in `demo` shows `CrashLoopBackOff`. Find the cause from outside:
+
+```bash
+k -n demo get pod batch
+ # NAME    READY   STATUS             RESTARTS      AGE
+ # batch   0/1     CrashLoopBackOff   4 (32s ago)   2m
+k -n demo describe pod batch | grep -A6 'Last State'
+ #     Last State:     Terminated
+ #       Reason:       Error
+ #       Exit Code:    2
+k -n demo logs batch --previous
+ # sh: can't open '/scripts/run.sh': No such file or directory
+```
+
+Exit code 2 plus the previous log says the command ran and failed on a missing file: a wrong path or a missing volume mount, not an image problem (that would be `ImagePullBackOff`). Fix it in the manifest, delete the Pod and recreate (the command cannot be changed in place), then check that `RESTARTS` stays at 0. An exit code of 137 with reason `OOMKilled` would point at memory limits instead.
 
 Without `-c`, `logs` and `exec` pick the first container (or the one named in the annotation `kubectl.kubernetes.io/default-container`) and print `Defaulted container "app" out of: app, shipper (init)`. Init containers are reached with `-c` as well.
 

@@ -1,0 +1,39 @@
+{
+ "id": "c06-control-plane-l15",
+ "source": "items/c06-control-plane.yaml l15",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl auth can-i get pods/log -n kube-system --as=system:serviceaccount:cp-obs:log-reader",
+   "expect": "^yes$",
+   "label": "the account can read Pod logs in kube-system"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl auth can-i delete pods -n kube-system --as=system:serviceaccount:cp-obs:log-reader",
+   "expect": "^no$",
+   "label": "the account cannot delete Pods"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl auth can-i get pods -n default --as=system:serviceaccount:cp-obs:log-reader",
+   "expect": "^no$",
+   "label": "the grant does not reach other namespaces"
+  },
+  {
+   "node": "controlplane",
+   "command": "wc -l /opt/answers/obs-sched-tail.txt",
+   "expect": "^2 ",
+   "label": "two log lines were saved"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "kubectl -n cp-obs create serviceaccount log-reader",
+   "kubectl -n kube-system create role cp-pod-logs --verb=get,list --resource=pods",
+   "kubectl -n kube-system patch role cp-pod-logs --type=json -p '[{\"op\":\"add\",\"path\":\"/rules/-\",\"value\":{\"apiGroups\":[\"\"],\"resources\":[\"pods/log\"],\"verbs\":[\"get\"]}}]'\n",
+   "kubectl -n kube-system create rolebinding log-reader-bind --role=cp-pod-logs --serviceaccount=cp-obs:log-reader",
+   "kubectl -n kube-system logs kube-scheduler-cka-control-plane --tail=2 --as=system:serviceaccount:cp-obs:log-reader > /opt/answers/obs-sched-tail.txt"
+  ]
+ }
+}

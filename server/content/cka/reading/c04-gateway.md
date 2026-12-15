@@ -8,6 +8,12 @@ Ingress packs everything into one object: which controller, which listener, whic
 
 The analogy people use: GatewayClass is to Gateway what StorageClass is to PersistentVolumeClaim. Routes and Gateways are separate objects with separate RBAC, so a developer can change routing without touching the listener, and an operator can restrict who may attach.
 
+```
+GatewayClass traefik (cluster)  <--  Gateway edge (infra): listener http :8000
+                                          ^
+                      HTTPRoute shop (parentRefs: edge) --> Service cart :80 --> Pods
+```
+
 In the lab cluster the class is `traefik` with `controllerName: traefik.io/gateway-controller`. The standard channel (v1 APIs) gives you GatewayClass, Gateway, HTTPRoute, GRPCRoute and ReferenceGrant. Check what is installed with `k api-resources --api-group=gateway.networking.k8s.io`.
 
 ### GatewayClass and Gateway
@@ -200,6 +206,17 @@ spec:
 An Ingress converts almost mechanically: `ingressClassName` becomes the Gateway's `gatewayClassName`; `rules[].host` becomes route `hostnames`; each path becomes a match (`pathType: Prefix` becomes `PathPrefix`, `Exact` stays `Exact`); the backend `service.name` and `port.number` become a `backendRef`; the `tls` block moves to an HTTPS listener on the Gateway. Controller **annotations have no direct equivalent**: rewrites and redirects become filters, anything else needs implementation-specific features (Traefik's own annotations map to its Middleware CRDs, not to standard filters). The `ingress2gateway` tool reads existing Ingresses and prints Gateway and HTTPRoute YAML to review and apply; it is a starting point, not a finished answer. Switch traffic only after the route is Accepted, then delete the Ingress.
 
 Also on the exam: **GRPCRoute** (standard channel) routes gRPC by service and method name with the same parentRefs and backendRefs shape. **TLSRoute** routes TLS connections by SNI hostname without parsing HTTP, for passthrough listeners; see which route kinds the cluster has with `k api-resources`.
+
+Worked example, a route that does not work. The client gets 404 for `shop.example.test`. Read the status first (the reason is `NoMatchingListenerHostname`, so the route hostname is outside the listener's `*.example.test`):
+
+```bash
+k get httproute shop -n infra -o jsonpath='{.status.parents[0].conditions[?(@.type=="Accepted")].reason}'   # NoMatchingListenerHostname
+k get gateway edge -n infra -o jsonpath='{.spec.listeners[*].hostname}'   # compare with the route hostnames
+k patch httproute shop -n infra --type=merge -p '{"spec":{"hostnames":["shop.example.test"]}}'
+k exec client -- wget -qO- -T 3 --header 'Host: shop.example.test' http://traefik.traefik.svc/cart
+```
+
+The reason string tells you which gate failed, so you change one field, not three.
 
 ### Exam traps
 

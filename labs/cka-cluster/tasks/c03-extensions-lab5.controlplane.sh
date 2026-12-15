@@ -1,5 +1,7 @@
 # items/c03-extensions.yaml lab5
 rm -f /opt/answers/lab5-resources.txt
+k delete clusterrolebinding c03-lab5-zone-viewer --ignore-not-found
+k delete clusterrole c03-lab5-zone-viewer --ignore-not-found
 for r in racks rigs zones; do k delete crd $r.lab5.c03.example.com --ignore-not-found; done
 k delete crd beacons.other5.c03.example.com --ignore-not-found
 mk() {

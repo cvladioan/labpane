@@ -30,3 +30,14 @@ spec:
 CRD
 k wait --for=condition=Established crd/tickets.lab6.c03.example.com --timeout=60s
 wait_for 30 k -n c03-lab6 get tickets.lab6.c03.example.com
+mkdir -p /root/lab6
+cat > /root/lab6/scanner.yaml <<'EOF'
+apiVersion: lab6.c03.example.com/v1
+kind: Ticket
+metadata:
+  name: scanner-down
+  namespace: c03-lab6
+spec:
+  summary: Scanner offline since Monday
+  priority: critical
+EOF

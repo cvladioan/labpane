@@ -1,0 +1,38 @@
+{
+ "id": "c04-netpol-lab15",
+ "source": "items/c04-netpol.yaml lab15",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-n15 get job report -o jsonpath={.status.succeeded}",
+   "expect": "^1$",
+   "label": "the Job completed"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-n15 logs job/report",
+   "expect": "^api-",
+   "label": "the Job log shows an api Pod name"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-n15 exec snoop -- wget -qO- -T 2 http://api/hostname",
+   "expect": "^api-",
+   "absent": true,
+   "label": "snoop is still blocked"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-n15 get netpol deny-egress -o name",
+   "expect": "deny-egress",
+   "label": "the default-deny policy was kept"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k apply -f - <<'EOF2'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: reporter-egress\n  namespace: np-n15\nspec:\n  podSelector:\n    matchLabels:\n      app: reporter\n  policyTypes: [Egress]\n  egress:\n  - to:\n    - namespaceSelector:\n        matchLabels:\n          kubernetes.io/metadata.name: kube-system\n      podSelector:\n        matchLabels:\n          k8s-app: kube-dns\n    ports:\n    - protocol: UDP\n      port: 53\n    - protocol: TCP\n      port: 53\n  - to:\n    - podSelector:\n        matchLabels:\n          app: api\n    ports:\n    - protocol: TCP\n      port: 8080\nEOF2\n",
+   "k apply -f - <<'EOF2'\napiVersion: batch/v1\nkind: Job\nmetadata:\n  name: report\n  namespace: np-n15\nspec:\n  backoffLimit: 0\n  template:\n    metadata:\n      labels:\n        app: reporter\n    spec:\n      restartPolicy: Never\n      containers:\n      - name: report\n        image: busybox:1.37\n        command: [\"wget\", \"-qO-\", \"-T\", \"3\", \"http://api/hostname\"]\nEOF2\n",
+   "k -n np-n15 wait --for=condition=complete job/report --timeout=90s"
+  ]
+ }
+}

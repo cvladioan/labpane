@@ -1,0 +1,38 @@
+{
+ "id": "c03-kubeadm-lab15",
+ "source": "items/c03-kubeadm.yaml lab15",
+ "checks": [
+  {
+   "node": "worker",
+   "command": "grep -c '/healthz' /etc/kubernetes/manifests/c03-guard.yaml",
+   "expect": "^0$",
+   "label": "the failing probe path is gone from the manifest"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n c03-probe get pod c03-guard-cka-worker -o jsonpath={.spec.containers[0].livenessProbe}",
+   "expect": "initialDelaySeconds|periodSeconds",
+   "label": "a liveness probe is still configured"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n c03-probe get pod c03-guard-cka-worker -o jsonpath={.spec.containers[0].resources.limits.memory}",
+   "expect": "^64Mi$",
+   "label": "the memory limit is 64Mi"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n c03-probe get pod c03-guard-cka-worker -o jsonpath={.status.containerStatuses[0].ready}/{.status.containerStatuses[0].restartCount}",
+   "expect": "^true/0$",
+   "label": "the Pod is Ready with no restarts"
+  }
+ ],
+ "solution": {
+  "worker": [
+   "cat > /etc/kubernetes/manifests/c03-guard.yaml <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: c03-guard\n  namespace: c03-probe\nspec:\n  containers:\n  - name: web\n    image: nginx:1.27-alpine\n    resources:\n      limits:\n        memory: 64Mi\n    livenessProbe:\n      httpGet:\n        path: /\n        port: 80\n      initialDelaySeconds: 2\n      periodSeconds: 3\n      failureThreshold: 1\nEOF\n"
+  ],
+  "controlplane": [
+   "timeout 120 bash -c 'until [ \"$(kubectl -n c03-probe get pod c03-guard-cka-worker -o jsonpath={.spec.containers[0].resources.limits.memory}/{.status.containerStatuses[0].ready})\" = 64Mi/true ]; do sleep 2; done'\n"
+  ]
+ }
+}

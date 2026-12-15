@@ -4,27 +4,35 @@
  "checks": [
   {
    "node": "controlplane",
-   "command": "kubectl -n resl4 get limitrange defaults -o jsonpath={.spec.limits[0].type}",
-   "expect": "^Container$",
-   "label": "LimitRange defaults has a Container item"
+   "command": "kubectl -n resl4 get limitrange defaults -o jsonpath={.spec.limits[0].type}/{.spec.limits[0].max.cpu}",
+   "expect": "^Container/500m$",
+   "label": "the LimitRange has type Container and max cpu 500m"
   },
   {
    "node": "controlplane",
-   "command": "kubectl -n resl4 get pod probe -o jsonpath={.spec.containers[0].resources.limits.cpu}/{.spec.containers[0].resources.limits.memory}",
-   "expect": "^250m/128Mi$",
-   "label": "probe received the default limits"
+   "command": "kubectl -n resl4 get pod probe -o jsonpath={.spec.containers[0].resources.limits.cpu}/{.spec.containers[0].resources.limits.memory}/{.spec.containers[0].resources.requests.cpu}/{.spec.containers[0].resources.requests.memory}",
+   "expect": "^250m/128Mi/100m/64Mi$",
+   "label": "probe received the defaults"
   },
   {
    "node": "controlplane",
-   "command": "kubectl -n resl4 get pod probe -o jsonpath={.spec.containers[0].resources.requests.cpu}/{.spec.containers[0].resources.requests.memory}",
-   "expect": "^100m/64Mi$",
-   "label": "probe received the default requests"
+   "command": "kubectl -n resl4 get pods -l app=batch -o jsonpath='{.items[*].spec.containers[0].resources.requests.cpu}'",
+   "expect": "^100m 100m$",
+   "label": "both batch Pods have the default request"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n resl4 get deploy batch -o jsonpath={.status.readyReplicas}",
+   "expect": "^2$",
+   "label": "batch is Ready"
   }
  ],
  "solution": {
   "controlplane": [
-   "kubectl apply -f - <<'YAML'\napiVersion: v1\nkind: LimitRange\nmetadata:\n  name: defaults\n  namespace: resl4\nspec:\n  limits:\n  - type: Container\n    defaultRequest: {cpu: 100m, memory: 64Mi}\n    default: {cpu: 250m, memory: 128Mi}\nYAML\n",
+   "kubectl apply -f - <<'YAML'\napiVersion: v1\nkind: LimitRange\nmetadata:\n  name: defaults\n  namespace: resl4\nspec:\n  limits:\n  - type: Container\n    defaultRequest: {cpu: 100m, memory: 64Mi}\n    default: {cpu: 250m, memory: 128Mi}\n    max: {cpu: 500m}\nYAML\n",
    "k -n resl4 run probe --image=busybox:1.37 --command -- sleep 3600",
+   "k -n resl4 rollout restart deploy/batch",
+   "k -n resl4 rollout status deploy/batch --timeout=120s",
    "wait_pod resl4 probe"
   ]
  }

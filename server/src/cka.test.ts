@@ -64,7 +64,7 @@ test('CKA course loads: every module has a lesson, ~100 steps and cluster tasks 
   const c = loadCourse('cka')!;
   assert.equal(c.title, 'CKA');
   const mods = c.chapters.flatMap((ch) => ch.modules);
-  assert.equal(mods.length, 32);
+  assert.equal(mods.length, 33);
   for (const m of mods) {
     assert.ok(m.reading && m.reading.length > 3000, `${m.id} lesson`);
     assert.ok(m.items.length >= 95, `${m.id}: ${m.items.length} items`);

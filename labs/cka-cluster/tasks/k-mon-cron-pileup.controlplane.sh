@@ -5,7 +5,8 @@ case "$a" in *m) am=${a%m};; *) am=$((a*1000));; esac
 q=$(kubectl describe node cka-worker | awk '/^  cpu /{print $2}')
 case "$q" in *m) qm=${q%m};; *) qm=$((q*1000));; esac
 m=$((am-qm))
-r=$((m*30/100))
+[ "$m" -ge 600 ] || { echo "not enough free CPU on cka-worker"; exit 1; }
+r=$((m*30/100)); [ "$r" -ge 100 ] || r=100
 b=$((m*45/100))
 cat <<EOF2 | kubectl apply -f -
 apiVersion: batch/v1

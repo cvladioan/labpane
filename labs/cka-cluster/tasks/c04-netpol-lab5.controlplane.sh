@@ -17,4 +17,13 @@ metadata:
 spec:
   podSelector: {}
   policyTypes: [Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: np-egr
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
 EOF

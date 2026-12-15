@@ -4,33 +4,35 @@
  "checks": [
   {
    "node": "controlplane",
-   "command": "kubectl -n ctl-lab7 get deploy api -o jsonpath={.spec.template.spec.containers[0].readinessProbe.httpGet.path}",
-   "expect": "^/$",
-   "label": "readiness probe checks /"
+   "command": "kubectl -n ctl-lab7 get deploy api -o jsonpath='{.spec.template.spec.containers[0].readinessProbe.httpGet.path} {.spec.template.spec.containers[0].readinessProbe.periodSeconds}'",
+   "expect": "^/ 5$",
+   "label": "readiness probe checks / every 5 seconds"
   },
   {
    "node": "controlplane",
-   "command": "kubectl -n ctl-lab7 get deploy api -o jsonpath={.spec.template.spec.containers[0].readinessProbe.periodSeconds}",
-   "expect": "^5$",
-   "label": "readiness period is 5"
+   "command": "kubectl -n ctl-lab7 get deploy api -o jsonpath='{.spec.template.spec.containers[0].livenessProbe.tcpSocket.port} {.spec.template.spec.containers[0].livenessProbe.initialDelaySeconds}'",
+   "expect": "^80 5$",
+   "label": "liveness probe uses tcpSocket 80 with delay 5"
   },
   {
    "node": "controlplane",
-   "command": "kubectl -n ctl-lab7 get deploy api -o jsonpath={.spec.template.spec.containers[0].livenessProbe.tcpSocket.port}",
-   "expect": "^80$",
-   "label": "liveness probe uses tcpSocket on 80"
+   "command": "kubectl -n ctl-lab7 get endpointslices -l kubernetes.io/service-name=api -o jsonpath='{.items[*].endpoints[*].conditions.ready}'",
+   "expect": "^true true$",
+   "label": "both Pods are ready endpoints of the Service"
   },
   {
    "node": "controlplane",
-   "command": "kubectl -n ctl-lab7 rollout status deploy/api --timeout=90s",
-   "expect": "successfully rolled out",
-   "label": "the rollout finished"
+   "command": "kubectl -n ctl-lab7 exec tester -- wget -qO- -T 3 http://api",
+   "expect": "Welcome to nginx",
+   "label": "the Service answers from the tester Pod"
   }
  ],
  "solution": {
   "controlplane": [
    "kubectl -n ctl-lab7 patch deploy api --type=json -p '[{\"op\":\"add\",\"path\":\"/spec/template/spec/containers/0/readinessProbe\",\"value\":{\"httpGet\":{\"path\":\"/\",\"port\":80},\"periodSeconds\":5}},{\"op\":\"add\",\"path\":\"/spec/template/spec/containers/0/livenessProbe\",\"value\":{\"tcpSocket\":{\"port\":80},\"initialDelaySeconds\":5}}]'\n",
-   "kubectl -n ctl-lab7 rollout status deploy/api --timeout=120s"
+   "kubectl -n ctl-lab7 rollout status deploy/api --timeout=120s",
+   "kubectl -n ctl-lab7 patch svc api -p '{\"spec\":{\"selector\":{\"app\":\"api\"}}}'",
+   "wait_for 60 kubectl -n ctl-lab7 exec tester -- wget -qO- -T 3 http://api"
   ]
  }
 }

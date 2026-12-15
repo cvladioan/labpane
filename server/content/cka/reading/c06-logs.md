@@ -42,6 +42,17 @@ k logs mixer -c app --previous          # the instance before the last restart (
 
 `kubectl describe pod` shows `Last State: Terminated`, the reason (`Error`, `OOMKilled`) and the exit code. A code of 137 means the process was killed with SIGKILL, often by the OOM killer, and then the log may simply stop mid-flow with no error line.
 
+**Worked example.** A Pod `billing-6d8f` in `shop` shows `CrashLoopBackOff`. Plain `k logs` is empty because the current instance has only just started. So:
+
+```bash
+k -n shop describe pod billing-6d8f | grep -A6 'Last State'   # Terminated, Error, Exit Code: 1
+k -n shop logs billing-6d8f -p --tail=20                       # last words of the dead instance
+```
+
+The output ends with `FATAL: cannot open /etc/billing/app.conf: no such file or directory`.
+
+The answer names a missing file, so the next stop is the volume and ConfigMap mounts in the Pod spec, not more logging.
+
 ### Many Pods at once: selectors, workloads and prefixes
 
 To follow a whole application, select Pods by label:
@@ -56,6 +67,8 @@ k logs -l app=checkout -c app --since=5m
 Two defaults catch people. With `-l`, `--tail` becomes **10 lines per Pod**, while a single named Pod shows all lines. When counting or searching, add `--tail=-1`. And following a selector opens one stream per Pod and is capped by `--max-log-requests`, default 5, so a bigger set needs a higher value.
 
 For counting on the exam, pipe into standard tools: `k logs -l app=checkout --tail=-1 | grep -c ERROR`. `--prefix` is what lets you say which Pod a line came from, for example `k logs -l app=shard --prefix --tail=-1 | grep FATAL`.
+
+**Worked example.** One of four `shard` Pods in `data` is throwing `FATAL` lines and you must name it. `k -n data logs -l app=shard --prefix --tail=-1 | grep FATAL` prints `[pod/shard-2/db] FATAL: disk full`, so the Pod is `shard-2` and the container `db`. Without `--prefix` you would only see the message, without `--tail=-1` possibly nothing.
 
 ### Logs on the node
 
@@ -121,6 +134,18 @@ A sidecar declared as an init container with `restartPolicy: Always` (a native s
 `kubectl attach POD -c app` connects to the main process of a running container and shows its output as it comes. It does not start a new process, which is the difference from `exec`. Add `-i -t` only if the Pod was created with `stdin: true` and `tty: true`.
 
 Minimal images ("distroless") have no shell, so you cannot `exec` into them. `kubectl logs` still works. To look around the filesystem, add an ephemeral container: `k debug -it POD --image=busybox:1.37 --target=app`. The `--target` flag shares the process namespace with the app container. For a look at the node's own files, `k debug node/NAME -it --image=busybox:1.37` mounts the node filesystem at `/host`.
+
+### Which tool when?
+
+```text
+Pod exists, API server answers  ->  k describe pod / k get events   (why it is not running)
+                                    k logs [-c C] [-p]              (what the app said)
+API server down or Pod is static -> ls /var/log/pods | grep NAME ; crictl ps -a ; crictl logs ID
+kubelet or containerd misbehaves -> journalctl -u kubelet|containerd -n 50 --no-pager
+No shell in the image            -> k debug -it POD --image=busybox:1.37 --target=C
+```
+
+Work down this list only as far as the symptom forces you. Most exam tickets end at the first two lines.
 
 ### Exam traps
 

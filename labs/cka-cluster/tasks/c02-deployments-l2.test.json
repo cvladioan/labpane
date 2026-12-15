@@ -4,27 +4,36 @@
  "checks": [
   {
    "node": "controlplane",
-   "command": "kubectl -n retail get deploy cart -o jsonpath={.spec.replicas}",
-   "expect": "^5$",
-   "label": "cart is set to 5 replicas"
+   "command": "kubectl -n retail get deploy cart -o jsonpath='{.status.readyReplicas} {.metadata.annotations.deployment\\.kubernetes\\.io/revision}'",
+   "expect": "^5 1$",
+   "label": "5 Pods Ready and no new revision was created"
   },
   {
    "node": "controlplane",
-   "command": "kubectl -n retail get deploy cart -o jsonpath={.status.readyReplicas}",
-   "expect": "^5$",
-   "label": "5 Pods are Ready"
+   "command": "kubectl -n retail get endpointslices -l kubernetes.io/service-name=cart -o jsonpath='{.items[*].endpoints[*].addresses[0]}'",
+   "expect": "^(\\S+ ){4}\\S+$",
+   "label": "Service cart has 5 endpoint addresses"
   },
   {
    "node": "controlplane",
-   "command": "kubectl -n retail get deploy cart -o jsonpath='{.metadata.annotations.deployment\\.kubernetes\\.io/revision}'",
-   "expect": "^1$",
-   "label": "no new revision was created"
+   "command": "kubectl -n retail exec deploy/cart -- wget -qO- -T 3 http://cart",
+   "expect": "Welcome to nginx",
+   "label": "the Service answers from inside the namespace"
+  },
+  {
+   "node": "controlplane",
+   "command": "cat /opt/answers/cart-endpoints.txt",
+   "expect": "^\\s*5\\s*$",
+   "label": "the answer file holds 5"
   }
  ],
  "solution": {
   "controlplane": [
    "k -n retail scale deploy cart --replicas=5",
-   "k -n retail rollout status deploy/cart --timeout=90s"
+   "k -n retail rollout status deploy/cart --timeout=90s",
+   "k -n retail expose deploy cart --port=80 --target-port=80",
+   "wait_for 60 bash -c '[ \"$(kubectl -n retail get endpointslices -l kubernetes.io/service-name=cart -o jsonpath={.items[*].endpoints[*].addresses[0]} | wc -w)\" = 5 ]'",
+   "k -n retail get endpointslices -l kubernetes.io/service-name=cart -o jsonpath='{.items[*].endpoints[*].addresses[0]}' | wc -w > /opt/answers/cart-endpoints.txt"
   ]
  }
 }

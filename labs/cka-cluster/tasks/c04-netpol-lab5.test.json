@@ -20,11 +20,24 @@
    "command": "kubectl -n np-egr get netpol default-deny-egress -o name",
    "expect": "default-deny-egress",
    "label": "the default-deny policy was kept"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-egr exec other -- wget -qO- -T 2 http://web",
+   "expect": "Welcome to nginx",
+   "absent": true,
+   "label": "other still cannot reach web"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n np-egr get netpol default-deny-ingress -o name",
+   "expect": "default-deny-ingress",
+   "label": "the default-deny ingress policy was kept"
   }
  ],
  "solution": {
   "controlplane": [
-   "k apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: client-egress\n  namespace: np-egr\nspec:\n  podSelector:\n    matchLabels:\n      role: client\n  policyTypes: [Egress]\n  egress:\n  - to:\n    - namespaceSelector:\n        matchLabels:\n          kubernetes.io/metadata.name: kube-system\n      podSelector:\n        matchLabels:\n          k8s-app: kube-dns\n    ports:\n    - protocol: UDP\n      port: 53\n    - protocol: TCP\n      port: 53\n  - to:\n    - podSelector:\n        matchLabels:\n          app: web\n    ports:\n    - protocol: TCP\n      port: 80\nEOF\n",
+   "k apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: client-egress\n  namespace: np-egr\nspec:\n  podSelector:\n    matchLabels:\n      role: client\n  policyTypes: [Egress]\n  egress:\n  - to:\n    - namespaceSelector:\n        matchLabels:\n          kubernetes.io/metadata.name: kube-system\n      podSelector:\n        matchLabels:\n          k8s-app: kube-dns\n    ports:\n    - protocol: UDP\n      port: 53\n    - protocol: TCP\n      port: 53\n  - to:\n    - podSelector:\n        matchLabels:\n          app: web\n    ports:\n    - protocol: TCP\n      port: 80\n---\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: web-from-client\n  namespace: np-egr\nspec:\n  podSelector:\n    matchLabels:\n      app: web\n  policyTypes: [Ingress]\n  ingress:\n  - from:\n    - podSelector:\n        matchLabels:\n          role: client\n    ports:\n    - protocol: TCP\n      port: 80\nEOF\n",
    "wait_for 30 kubectl -n np-egr exec client -- wget -qO- -T 2 http://web"
   ]
  }

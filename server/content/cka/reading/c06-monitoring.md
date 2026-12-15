@@ -11,6 +11,13 @@ Two consequences matter in practice. First, there is no history: you see "now", 
 
 CPU is reported in **millicores** (`250m` = a quarter of a core). Memory is the **working set** (memory in use that cannot be dropped cheaply), shown in `Mi`. It is not the sum of requests and not the limit.
 
+```
+container runtime --> kubelet --(every 15s)--> metrics-server --> APIService metrics.k8s.io --> kubectl top, HPA
+                                               (latest sample only, no history)
+```
+
+Worked example. A task says: "Write the name of the Pod in namespace `shop` that uses the most memory to `/opt/answers/heavy.txt`." You run `k top pod -n shop --sort-by=memory --no-headers | awk 'NR==1{print $1}' > /opt/answers/heavy.txt`, then `cat` the file. If `top` answers `Metrics not available`, the Pods are young: wait a minute and repeat.
+
 ### kubectl top for nodes, Pods and containers
 
 ```bash
@@ -92,6 +99,8 @@ Allocated resources:
 ```
 
 The percentages are requests or limits divided by allocatable. Requests can never pass 100% for a normal node; limits can, because limits may be over-committed.
+
+Worked example. A Pod requests `cpu: 1500m` and stays `Pending`, while `k top node` shows the worker at 5% CPU. `k describe node cka-worker` shows `Allocatable cpu: 2` and `Allocated cpu 1200m`. Free for the scheduler is 2000m minus 1200m = 800m, so the 1500m request cannot fit, however idle the node looks. The fix is a smaller request or removing another Pod, and the proof is the Pod landing on a node and getting an IP.
 
 ### Events: the cluster's short-term diary
 

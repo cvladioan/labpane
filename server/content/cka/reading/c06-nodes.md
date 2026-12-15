@@ -8,6 +8,14 @@ So `NotReady` in `kubectl get nodes` means one of two things: the kubelet is rep
 
 The standard conditions are `Ready`, `MemoryPressure`, `DiskPressure` and `PIDPressure`. A healthy node shows `Ready=True` and the three pressure conditions `False`. A CNI or cloud controller may also add `NetworkUnavailable`.
 
+```
+kubelet --(Lease every 10s, status patch on change)--> API server <--watches-- node lifecycle controller
+                                                                                  |
+   silent > 50s  -->  Ready=Unknown  -->  taints unreachable:NoSchedule + NoExecute  -->  Pods evicted after 300s
+```
+
+Worked example. `k get nodes` shows `cka-worker   NotReady`. `k describe node cka-worker` ends with `Kubelet stopped posting node status` (Ready is `Unknown`), so the API cannot help any more. You `ssh cka-worker`, run `systemctl status kubelet` and see `activating (auto-restart)`. `journalctl -u kubelet -n 30` shows `failed to load Kubelet config file /var/lib/kubelet/confg.yaml: no such file`. The drop-in has a one-letter typo in `--config`. You fix it, run `systemctl daemon-reload && systemctl restart kubelet`, and after about 20 seconds `k get nodes` shows `Ready`. Symptom, then service state, then first journal error, then the file named in it: that is the whole method.
+
 ### Read the node first
 
 Always start from the API: it costs nothing and often names the problem.
@@ -105,6 +113,8 @@ kubectl taint node cka-worker maintenance-
 ```
 
 A cordoned node keeps its Pods; only new ones avoid it. A node left cordoned or tainted after maintenance shows up as Pods stuck `Pending` with an event such as `0/2 nodes are available: 1 node(s) were unschedulable, 1 node(s) had untolerated taint ...` (a cordon reads `unschedulable`, a custom taint reads `had untolerated taint`). The control-plane node carries its own `NoSchedule` taint, so on a two-node cluster everything lands on the worker.
+
+Worked example. A new Pod stays `Pending`; its event says `0/2 nodes are available: 1 node(s) were unschedulable, 1 node(s) had untolerated taint {node-role.kubernetes.io/control-plane: }`. The worker is cordoned, and the control plane is tainted by design. `k uncordon cka-worker` fixes it, and the Pod is scheduled a few seconds later. No SSH was needed, because the node was healthy; it was told not to take work.
 
 ### Exam traps
 

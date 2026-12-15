@@ -124,11 +124,11 @@ items:
     shape: recall
     concept: units
     read: Where the numbers come from
-    prompt: A Pod shows `250m` in the CPU column of `kubectl top`. How many cores is that? Give the decimal number.
+    prompt: 'A container''s spec asks for `cpu: 1500m`. How many cores does the scheduler reserve for it? Give the decimal number.'
     kind: number
     answer:
-      - 0.25
-    explain: '`250m` means 250 millicores, which is 0.25 of a core. A bare `2` would mean two full cores.'
+      - 1.5
+    explain: '`1500m` means 1500 millicores, which is 1.5 cores. A bare `2` would mean two full cores.'
 
   - id: a10
     type: mcq
@@ -1139,6 +1139,7 @@ items:
       Namespace `mon-cpu` runs three Deployments: `thumbs`, `mailer` and `cache`. One of their Pods uses clearly more CPU than the others.
       Find the Pod with the highest CPU usage and write its Pod name (only the name, one line) to `/opt/answers/mon-cpu-top.txt`.
       The Pods were just started, so metrics can take up to a minute to appear.
+      Then rein in that Deployment: give it a CPU request of `100m` and lower its CPU limit to `150m`, and wait until the rollout is done. Leave the other two Deployments alone.
     setup:
       controlplane: |
         fresh_ns mon-cpu
@@ -1181,6 +1182,8 @@ items:
         - |
           wait_for 120 bash -c 'kubectl top pod -n mon-cpu --no-headers | grep -E "^thumbs-[a-z0-9-]+ +[1-9][0-9]{2}m" >/dev/null'
         - kubectl top pod -n mon-cpu --no-headers --sort-by=cpu | awk 'NR==1{print $1}' > /opt/answers/mon-cpu-top.txt
+        - kubectl -n mon-cpu set resources deploy thumbs --requests=cpu=100m --limits=cpu=150m
+        - kubectl -n mon-cpu rollout status deploy/thumbs --timeout=120s
     checks:
       - node: controlplane
         command: cat /opt/answers/mon-cpu-top.txt
@@ -1190,6 +1193,14 @@ items:
         command: kubectl -n mon-cpu get deploy thumbs -o jsonpath={.status.readyReplicas}
         expect: '^1$'
         label: the workloads were left running
+      - node: controlplane
+        command: kubectl -n mon-cpu get deploy thumbs -o jsonpath={.spec.template.spec.containers[0].resources.limits.cpu}-{.spec.template.spec.containers[0].resources.requests.cpu}
+        expect: '^150m-100m$'
+        label: thumbs has request 100m and limit 150m
+      - node: controlplane
+        command: kubectl -n mon-cpu get deploy mailer -o jsonpath={.spec.template.spec.containers[0].resources.limits.cpu}
+        expect: '^80m$'
+        label: mailer is untouched
     hints:
       - '`kubectl top pod -n mon-cpu --sort-by=cpu` puts the heaviest Pod first.'
       - Add `--no-headers` so the first line is a Pod and not the column titles.
@@ -1322,7 +1333,8 @@ items:
     start: controlplane
     prompt: |
       In namespace `mon-multi`, the Deployment `pipeline` runs one Pod with three containers named `gateway`, `indexer` and `exporter`. The Pod as a whole shows high CPU.
-      Find which container is responsible and write only its container name to `/opt/answers/mon-multi-container.txt`.
+      1. Find which container is responsible and write only its container name to `/opt/answers/mon-multi-container.txt`.
+      2. Lower the CPU limit of that container, and only that container, to `100m`. The other two containers must keep running without limits, and the Deployment must roll out.
     setup:
       controlplane: |
         fresh_ns mon-multi
@@ -1364,20 +1376,30 @@ items:
         - |
           wait_for 120 bash -c 'kubectl top pod -n mon-multi --containers --no-headers | grep -E " indexer +[1-9][0-9]{2}m" >/dev/null'
         - kubectl top pod -n mon-multi --containers --no-headers | sort -k3 -nr | awk 'NR==1{print $2}' > /opt/answers/mon-multi-container.txt
+        - kubectl -n mon-multi set resources deploy pipeline -c indexer --limits=cpu=100m
+        - kubectl -n mon-multi rollout status deploy/pipeline --timeout=120s
     checks:
       - node: controlplane
         command: cat /opt/answers/mon-multi-container.txt
         expect: '^indexer$'
         label: the answer file names the busy container
       - node: controlplane
+        command: kubectl -n mon-multi get deploy pipeline -o jsonpath='{.spec.template.spec.containers[?(@.name=="indexer")].resources.limits.cpu}'
+        expect: '^100m$'
+        label: indexer is capped at 100m
+      - node: controlplane
+        command: kubectl -n mon-multi get deploy pipeline -o jsonpath='{.spec.template.spec.containers[?(@.name=="gateway")].resources}'
+        expect: '^(\{\})?$'
+        label: gateway still has no resources
+      - node: controlplane
         command: kubectl -n mon-multi get deploy pipeline -o jsonpath={.status.readyReplicas}
         expect: '^1$'
-        label: the Deployment is still running
+        label: the Deployment is running with the new template
     hints:
       - Plain `top pod` sums the containers. There is a flag that splits them.
-      - '`kubectl top pod -n mon-multi --containers` shows POD and NAME columns.'
-      - The answer is the NAME of the container, not of the Pod.
-    explain: '`--containers` lists one row per container, so the indexer row with ~200m stands out.'
+      - '`kubectl top pod -n mon-multi --containers` shows POD and NAME columns; the answer is the NAME of the container.'
+      - '`kubectl set resources deploy pipeline -c indexer --limits=cpu=100m` touches one container only.'
+    explain: '`--containers` lists one row per container, so the indexer row near 200m stands out. `set resources -c NAME` then limits only that container and rolls the Pod.'
 
   - id: lab5
     type: lab
@@ -1609,9 +1631,11 @@ items:
       Write the **allocatable** CPU and the **allocatable** memory of the node `cka-worker` to two files, exactly as `kubectl` stores them in the node's status (no unit conversion):
       - `/opt/answers/mon-alloc-cpu.txt`
       - `/opt/answers/mon-alloc-mem.txt`
+      Then, in namespace `mon-alloc`, create a Pod `sized` (`nginx:1.27-alpine`) with requests `cpu: 100m`, `memory: 64Mi` and limits `cpu: 200m`, `memory: 128Mi`, wait until it runs, and write its QoS class (as the API reports it) to `/opt/answers/mon-qos.txt`.
     setup:
       controlplane: |
-        rm -f /opt/answers/mon-alloc-cpu.txt /opt/answers/mon-alloc-mem.txt
+        rm -f /opt/answers/mon-alloc-cpu.txt /opt/answers/mon-alloc-mem.txt /opt/answers/mon-qos.txt
+        fresh_ns mon-alloc
         mkdir -p /var/lib/labpane-expect
         kubectl get node cka-worker -o jsonpath='{.status.allocatable.cpu}' > /var/lib/labpane-expect/mon-alloc-cpu
         kubectl get node cka-worker -o jsonpath='{.status.allocatable.memory}' > /var/lib/labpane-expect/mon-alloc-mem
@@ -1619,6 +1643,22 @@ items:
       controlplane:
         - kubectl get node cka-worker -o jsonpath='{.status.allocatable.cpu}' > /opt/answers/mon-alloc-cpu.txt
         - kubectl get node cka-worker -o jsonpath='{.status.allocatable.memory}' > /opt/answers/mon-alloc-mem.txt
+        - |
+          kubectl -n mon-alloc apply -f - <<'EOF'
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: sized
+          spec:
+            containers:
+            - name: web
+              image: nginx:1.27-alpine
+              resources:
+                requests: {cpu: 100m, memory: 64Mi}
+                limits: {cpu: 200m, memory: 128Mi}
+          EOF
+        - kubectl -n mon-alloc wait --for=condition=Ready pod/sized --timeout=90s
+        - kubectl -n mon-alloc get pod sized -o jsonpath='{.status.qosClass}' > /opt/answers/mon-qos.txt
     checks:
       - node: controlplane
         command: grep -c -x -F -f /var/lib/labpane-expect/mon-alloc-cpu /opt/answers/mon-alloc-cpu.txt
@@ -1628,10 +1668,19 @@ items:
         command: grep -c -x -F -f /var/lib/labpane-expect/mon-alloc-mem /opt/answers/mon-alloc-mem.txt
         expect: '^1$'
         label: the memory file holds the allocatable memory of cka-worker
+      - node: controlplane
+        command: kubectl -n mon-alloc get pod sized -o jsonpath={.status.phase}
+        expect: '^Running$'
+        label: the sized Pod runs
+      - node: controlplane
+        command: cat /opt/answers/mon-qos.txt
+        expect: '^Burstable$'
+        label: the QoS class file says Burstable
     hints:
       - Allocatable lives under `.status.allocatable` of the Node object, next to `capacity`.
       - 'Use `kubectl get node cka-worker -o jsonpath=''{.status.allocatable.cpu}''`.'
       - Redirect each value into its own file.
+      - Requests lower than limits make a Pod Burstable; the class is in the Pod status.
     explain: '`status.allocatable.cpu` and `status.allocatable.memory` are the amounts the scheduler can hand out. `describe node` shows the same values under Allocatable.'
 
   - id: lab9
@@ -1644,7 +1693,8 @@ items:
     start: controlplane
     prompt: |
       Workers of a batch platform run in the namespaces `mon-all-a` and `mon-all-b` and carry the label `tier=worker`. Other Pods exist there too, and one unlabelled Pod is busier than any worker.
-      Find the labelled worker Pod with the highest CPU usage across both namespaces and write it as `namespace/podname` to `/opt/answers/mon-all-top.txt`.
+      1. Find the labelled worker Pod with the highest CPU usage across both namespaces and write it as `namespace/podname` to `/opt/answers/mon-all-top.txt`.
+      2. Cap the container of that worker's Deployment at a CPU limit of `100m`. Leave every other Deployment, including the unlabelled busy one, unchanged.
     setup:
       controlplane: |
         fresh_ns mon-all-a mon-all-b
@@ -1688,20 +1738,34 @@ items:
         - |
           wait_for 150 bash -c 'kubectl top pod -A -l tier=worker --no-headers | grep -E "^mon-all-b +encoder-[a-z0-9-]+ +[1-9][0-9]{2}m" >/dev/null'
         - kubectl top pod -A -l tier=worker --no-headers --sort-by=cpu | awk 'NR==1{print $1"/"$2}' > /opt/answers/mon-all-top.txt
+        - kubectl -n mon-all-b set resources deploy encoder --limits=cpu=100m
+        - kubectl -n mon-all-b rollout status deploy/encoder --timeout=120s
     checks:
       - node: controlplane
         command: cat /opt/answers/mon-all-top.txt
         expect: '^mon-all-b/encoder-[a-z0-9]+-[a-z0-9]+$'
         label: the answer is namespace/pod of the busiest worker
       - node: controlplane
-        command: kubectl get pods -A -l tier=worker -o name
-        expect: 'pod/resizer-'
-        label: the worker Pods were left in place
+        command: kubectl -n mon-all-b get deploy encoder -o jsonpath={.spec.template.spec.containers[0].resources.limits.cpu}
+        expect: '^100m$'
+        label: encoder is capped at 100m
+      - node: controlplane
+        command: kubectl -n mon-all-a get deploy scraper -o jsonpath={.spec.template.spec.containers[0].resources.limits.cpu}
+        expect: '^280m$'
+        label: the unlabelled scraper was left alone
+      - node: controlplane
+        command: kubectl -n mon-all-a get deploy resizer -o jsonpath={.spec.template.spec.containers[0].resources.limits.cpu}
+        expect: '^90m$'
+        label: resizer was left alone
+      - node: controlplane
+        command: kubectl -n mon-all-b get deploy encoder -o jsonpath={.status.readyReplicas}
+        expect: '^1$'
+        label: encoder is running again after the change
     hints:
-      - Use `-A` to span namespaces and `-l` to select the workers.
-      - With `-A` the namespace is column 1 and the Pod name is column 2.
-      - The unlabelled Pod must not appear in your result.
-    explain: '`k top pod -A -l tier=worker --sort-by=cpu --no-headers` ranks only labelled Pods, then awk joins columns 1 and 2.'
+      - Use `-A` to span namespaces and `-l` to select the workers; with `-A` the namespace is column 1 and the Pod name column 2.
+      - The Pod name starts with its Deployment name. The unlabelled Pod must not influence your answer.
+      - '`kubectl set resources deploy NAME --limits=cpu=100m` changes the template and rolls the Pod.'
+    explain: '`k top pod -A -l tier=worker --sort-by=cpu --no-headers` ranks only labelled Pods and awk joins columns 1 and 2. Then `set resources` caps exactly that Deployment, which rolls its Pod.'
 
   - id: lab10
     type: lab
@@ -1845,13 +1909,15 @@ items:
   - id: lab12
     type: lab
     level: 3
-    shape: build
+    shape: diagnose
     concept: events-filter
     read: 'Events: the cluster''s short-term diary'
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Namespace `mon-warn` contains a Pod `cfgmiss` that does not start. Save only the **Warning** events of that namespace, as `kubectl get events` prints them, to `/opt/answers/mon-warn.txt`. The file must not contain any Normal events.
+      Namespace `mon-warn` contains a Pod `cfgmiss` that does not start.
+      1. Save only the **Warning** events of that namespace, as `kubectl get events` prints them (header line included), to `/opt/answers/mon-warn.txt`. The file must not contain any Normal events.
+      2. Fix the cause without editing or recreating the Pod: the container reads the variable `MODE` from a ConfigMap, and the Pod must end up `Running` with `MODE` set to `batch`.
     setup:
       controlplane: |
         fresh_ns mon-warn
@@ -1862,6 +1928,8 @@ items:
         metadata:
           name: cfgmiss
           namespace: mon-warn
+          annotations:
+            ticket: t-8841
         spec:
           containers:
           - name: main
@@ -1878,6 +1946,8 @@ items:
     solution:
       controlplane:
         - kubectl get events -n mon-warn --field-selector type=Warning > /opt/answers/mon-warn.txt
+        - kubectl -n mon-warn create configmap app-settings --from-literal=mode=batch
+        - kubectl -n mon-warn wait --for=condition=Ready pod/cfgmiss --timeout=120s
     checks:
       - node: controlplane
         command: grep -c Warning /opt/answers/mon-warn.txt
@@ -1891,11 +1961,145 @@ items:
         command: head -n 1 /opt/answers/mon-warn.txt
         expect: '^LAST SEEN'
         label: the output keeps the kubectl header line
+      - node: controlplane
+        command: kubectl -n mon-warn get pod cfgmiss -o jsonpath={.status.phase}
+        expect: '^Running$'
+        label: cfgmiss is Running
+      - node: controlplane
+        command: kubectl -n mon-warn exec cfgmiss -- printenv MODE
+        expect: '^batch$'
+        label: the container sees MODE=batch
+      - node: controlplane
+        command: kubectl -n mon-warn get pod cfgmiss -o jsonpath={.metadata.annotations.ticket}
+        expect: '^t-8841$'
+        label: the original Pod was kept
     hints:
-      - Events have a `type` field.
-      - '`--field-selector type=Warning` filters on the server side.'
-      - Redirect the whole output, header included, into the file.
-    explain: '`kubectl get events -n mon-warn --field-selector type=Warning` returns only the Warning rows; here `Failed` explains the missing ConfigMap.'
+      - Events have a `type` field, and `--field-selector type=Warning` filters on the server side.
+      - The Warning names the missing ConfigMap and the key the Pod asks for.
+      - Create the ConfigMap with `kubectl create configmap`; the kubelet retries by itself, so the Pod needs no change.
+    explain: 'The Warning (`Failed`, `configmap "app-settings" not found`) names the missing object. Saving it with `--field-selector type=Warning` and then creating `app-settings` with `mode=batch` lets the kubelet start the container without touching the Pod.'
+
+  - id: lab14
+    type: lab
+    level: 4
+    shape: build
+    concept: hpa-metrics
+    read: Where the numbers come from
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `mon-hpa`, the Deployment `spin` (one replica, requests `cpu: 100m`, limit `200m`) keeps a busy loop running. Nobody scales it yet.
+      Make it scale on its own: create a HorizontalPodAutoscaler named `spin` for that Deployment with 1 to 3 replicas that targets 50 percent average CPU utilization. The HPA must be able to read its metrics (it must not report `<unknown>`) and must have asked for more than one replica when you are done. Do not edit the Deployment.
+    setup:
+      controlplane: |
+        fresh_ns mon-hpa
+        cat <<'EOF2' | kubectl apply -f -
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: spin
+          namespace: mon-hpa
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: spin
+          template:
+            metadata:
+              labels:
+                app: spin
+            spec:
+              terminationGracePeriodSeconds: 3
+              containers:
+              - name: main
+                image: busybox:1.37
+                command: ["sh", "-c", "while true; do :; done"]
+                resources:
+                  requests:
+                    cpu: 100m
+                  limits:
+                    cpu: 200m
+        EOF2
+        wait_rollout mon-hpa deploy/spin
+    solution:
+      controlplane:
+        - kubectl -n mon-hpa autoscale deploy spin --name=spin --min=1 --max=3 --cpu-percent=50
+        - |
+          wait_for 240 bash -c 'kubectl -n mon-hpa get hpa spin -o jsonpath={.status.desiredReplicas} | grep -qE "^[23]$"'
+    checks:
+      - node: controlplane
+        command: kubectl -n mon-hpa get hpa spin -o jsonpath={.spec.scaleTargetRef.name}
+        expect: '^spin$'
+        label: the HPA targets Deployment spin
+      - node: controlplane
+        command: kubectl -n mon-hpa get hpa spin -o jsonpath={.spec.minReplicas}-{.spec.maxReplicas}
+        expect: '^1-3$'
+        label: the HPA range is 1 to 3
+      - node: controlplane
+        command: kubectl -n mon-hpa get hpa spin -o jsonpath={.spec.metrics[0].resource.target.averageUtilization}
+        expect: '^50$'
+        label: the CPU target is 50 percent
+      - node: controlplane
+        command: kubectl -n mon-hpa get hpa spin -o jsonpath={.status.desiredReplicas}
+        expect: '^[23]$'
+        label: the HPA reads metrics and asks for more replicas
+    hints:
+      - '`kubectl autoscale` creates the HPA imperatively; the Deployment already has a CPU request, which the percentage is based on.'
+      - The HPA reads the Metrics API, so allow a minute or two before the first values appear.
+      - '`kubectl -n mon-hpa describe hpa spin` shows conditions such as `ScalingActive` and the reason when metrics are missing.'
+    explain: 'The HPA computes utilization as usage divided by the request, so the busy loop (about 200m of 100m) reads far above 50 percent and the controller raises the desired replicas toward the maximum of 3. It works only because metrics-server serves the Metrics API.'
+
+  - id: lab15
+    type: lab
+    level: 4
+    shape: build
+    concept: metrics-rbac
+    read: Where the numbers come from
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      Namespace `mon-rbac` runs the Deployment `agent`, and a ServiceAccount `capacity-bot` exists there with no permissions. A reporting job running as `capacity-bot` must be able to read Pod usage in that namespace only.
+      1. Create a Role `metrics-reader` in `mon-rbac` that allows `get` and `list` on `pods` in the API group `metrics.k8s.io` and on `pods` in the core group, and nothing else. Bind it to `capacity-bot` with a RoleBinding named `capacity-bot-metrics`.
+      2. Prove it works end to end: run `kubectl top pod` for `mon-rbac` as that ServiceAccount (impersonation) and save the output without a header line to `/opt/answers/mon-rbac-top.txt`.
+    setup:
+      controlplane: |
+        fresh_ns mon-rbac
+        rm -f /opt/answers/mon-rbac-top.txt
+        k -n mon-rbac create serviceaccount capacity-bot
+        k -n mon-rbac create deployment agent --image=busybox:1.37 --replicas=1 -- sleep 36000
+        wait_rollout mon-rbac deploy/agent
+    solution:
+      controlplane:
+        - kubectl -n mon-rbac create role metrics-reader --verb=get,list --resource=pods.metrics.k8s.io --resource=pods
+        - kubectl -n mon-rbac create rolebinding capacity-bot-metrics --role=metrics-reader --serviceaccount=mon-rbac:capacity-bot
+        - |
+          wait_for 180 bash -c 'kubectl top pod -n mon-rbac --as=system:serviceaccount:mon-rbac:capacity-bot --no-headers > /opt/answers/mon-rbac-top.txt && grep -q . /opt/answers/mon-rbac-top.txt'
+    checks:
+      - node: controlplane
+        command: kubectl auth can-i list pods.metrics.k8s.io -n mon-rbac --as system:serviceaccount:mon-rbac:capacity-bot
+        expect: '^yes$'
+        label: the account can list Pod metrics in mon-rbac
+      - node: controlplane
+        command: kubectl auth can-i delete pods -n mon-rbac --as system:serviceaccount:mon-rbac:capacity-bot
+        expect: '^no$'
+        label: the account cannot delete Pods
+      - node: controlplane
+        command: kubectl auth can-i list pods.metrics.k8s.io -n default --as system:serviceaccount:mon-rbac:capacity-bot
+        expect: '^no$'
+        label: the permission does not reach other namespaces
+      - node: controlplane
+        command: kubectl -n mon-rbac get rolebinding capacity-bot-metrics -o jsonpath={.subjects[0].name}
+        expect: '^capacity-bot$'
+        label: the RoleBinding names capacity-bot
+      - node: controlplane
+        command: cat /opt/answers/mon-rbac-top.txt
+        expect: '^agent-[a-z0-9]+-[a-z0-9]+ +\d+m +\d+Mi'
+        label: the saved output is the usage of the agent Pod without a header
+    hints:
+      - 'Metrics are an aggregated API: the resource is `pods` in the group `metrics.k8s.io`, written `pods.metrics.k8s.io` for `--resource`.'
+      - Use a Role and RoleBinding (namespaced), not a ClusterRole, so other namespaces stay closed.
+      - '`kubectl auth can-i ... --as system:serviceaccount:mon-rbac:capacity-bot` tests the result before you run `top`.'
+    explain: 'Pod metrics live in the group `metrics.k8s.io`, so a Role needs a rule for `pods.metrics.k8s.io` with get and list. Impersonating the ServiceAccount with `--as` proves the grant works and that it stops at the namespace.'
 
   - id: lab13
     type: lab
@@ -2431,7 +2635,7 @@ items:
       - '355'
     explain: 'Plain `top pod` adds the containers of a Pod together: 95m + 260m = 355m.'
 
-  - id: e7
+  - id: e6
     type: short
     level: 3
     shape: predict
@@ -2448,7 +2652,7 @@ items:
       - '40'
     explain: 2400Mi of 6000Mi allocatable is 40%.
 
-  - id: e8
+  - id: e7
     type: short
     level: 2
     shape: build
@@ -2461,7 +2665,7 @@ items:
       - kubectl get node cka-worker -o jsonpath={.status.allocatable.pods}
     explain: Besides cpu and memory, `status.allocatable` also holds `pods`, `ephemeral-storage` and hugepages.
 
-  - id: e9
+  - id: e8
     type: multi
     level: 3
     shape: recall
@@ -2481,7 +2685,7 @@ items:
       - NodeInfo describes software versions; it says nothing about capacity left.
     explain: Free room for scheduling is allocatable minus summed requests, and describe prints both.
 
-  - id: e10
+  - id: e9
     type: short
     level: 2
     shape: recall
@@ -2493,7 +2697,7 @@ items:
       - involvedObject
     explain: The event's `involvedObject` field points at the Pod; `involvedObject.name` and `involvedObject.kind` are usable in field selectors.
 
-  - id: e11
+  - id: e10
     type: short
     level: 3
     shape: fix
@@ -2511,7 +2715,7 @@ items:
       - memory
     explain: 'The message says it all: the only valid values are `cpu` and `memory`.'
 
-  - id: e12
+  - id: e11
     type: free
     level: 4
     shape: justify
@@ -2521,3 +2725,178 @@ items:
     rubric: |
       A good answer says metrics-server serves only the latest CPU and memory of nodes and Pods through the Metrics API, with no history, no alerting and no application metrics; it feeds `kubectl top` and the HPA. Prometheus scrapes many endpoints, stores time series, supports queries, alert rules and dashboards (with exporters such as kube-state-metrics and node-exporter). `top` is enough for a quick live check, finding the current heaviest Pod, or autoscaling on CPU and memory, but not for questions about the past or for alerts.
 
+  - id: lab16
+    type: lab
+    level: 4
+    shape: fix
+    concept: quota-events
+    read: "Events: the cluster's short-term diary"
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `mon-quota` the Deployment `render` should run 3 replicas but only one Pod exists. Do not change the ResourceQuota `render-quota`. Find the reason in the events and change the Deployment so that all 3 Pods are Ready.
+      Write the Warning event reason that told you the cause (one word) into `/opt/answers/mon-quota-reason.txt`.
+    setup:
+      controlplane: |
+        fresh_ns mon-quota
+        rm -f /opt/answers/mon-quota-reason.txt
+        k -n mon-quota apply -f - <<'YAML'
+        apiVersion: v1
+        kind: ResourceQuota
+        metadata:
+          name: render-quota
+        spec:
+          hard:
+            requests.cpu: 500m
+            requests.memory: 512Mi
+            limits.cpu: "1"
+            limits.memory: 1Gi
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: render
+        spec:
+          replicas: 3
+          selector:
+            matchLabels:
+              app: render
+          template:
+            metadata:
+              labels:
+                app: render
+            spec:
+              containers:
+              - name: web
+                image: nginx:1.27-alpine
+                resources:
+                  requests: {cpu: 300m, memory: 64Mi}
+                  limits: {cpu: 300m, memory: 128Mi}
+        YAML
+        wait_for 60 bash -c 'kubectl -n mon-quota get events --field-selector reason=FailedCreate -o name | grep -q .'
+    solution:
+      controlplane:
+        - echo FailedCreate > /opt/answers/mon-quota-reason.txt
+        - kubectl -n mon-quota set resources deploy render --requests=cpu=100m --limits=cpu=200m
+        - kubectl -n mon-quota rollout status deploy/render --timeout=150s
+    checks:
+      - node: controlplane
+        command: kubectl -n mon-quota get deploy render -o jsonpath={.status.readyReplicas}
+        expect: '^3$'
+        label: all three Pods are Ready
+      - node: controlplane
+        command: kubectl -n mon-quota get resourcequota render-quota -o jsonpath={.spec.hard.requests\.cpu}
+        expect: '^500m$'
+        label: the quota is unchanged
+      - node: controlplane
+        command: cat /opt/answers/mon-quota-reason.txt
+        expect: '^FailedCreate$'
+        label: the file names the event reason
+    hints:
+      - 'The ReplicaSet, not the Pod, reports the problem: look at `kubectl -n mon-quota get events`.'
+      - '`kubectl describe resourcequota render-quota` shows used against hard.'
+      - Three Pods must fit into the quota together; shrink each request.
+    explain: 'The ReplicaSet controller could not create Pods beyond the quota and recorded `FailedCreate` events on the ReplicaSet. With the quota fixed, each Pod must request less: 3 x 100m fits into 500m, and the limits 3 x 200m fit into 1 CPU.'
+
+  - id: lab17
+    type: lab
+    level: 4
+    shape: fix
+    concept: events-storage
+    read: "Events: the cluster's short-term diary"
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `mon-store` the Pod `journal` stays Pending. Read its events, then repair it without changing the image: the Pod must run and keep writing to a volume that is a PVC named `journal-data` of 1Gi (`ReadWriteOnce`) on a StorageClass that exists. Before you change anything, write the name of the StorageClass the claim asked for into `/opt/answers/mon-store-event.txt`.
+    setup:
+      controlplane: |
+        fresh_ns mon-store
+        rm -f /opt/answers/mon-store-event.txt
+        k -n mon-store apply -f - <<'YAML'
+        apiVersion: v1
+        kind: PersistentVolumeClaim
+        metadata:
+          name: journal-data
+        spec:
+          storageClassName: fast-ssd
+          accessModes: [ReadWriteOnce]
+          resources:
+            requests:
+              storage: 1Gi
+        ---
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: journal
+        spec:
+          containers:
+          - name: app
+            image: busybox:1.37
+            command: ["sh", "-c", "while true; do date >> /data/log; sleep 5; done"]
+            volumeMounts:
+            - name: data
+              mountPath: /data
+          volumes:
+          - name: data
+            persistentVolumeClaim:
+              claimName: journal-data
+        YAML
+        wait_for 60 kubectl -n mon-store get pod journal
+    solution:
+      controlplane:
+        - kubectl -n mon-store get pvc journal-data -o jsonpath='{.spec.storageClassName}' > /opt/answers/mon-store-event.txt
+        - kubectl -n mon-store delete pod journal --wait=true
+        - kubectl -n mon-store delete pvc journal-data
+        - |
+          kubectl -n mon-store apply -f - <<'EOF'
+          apiVersion: v1
+          kind: PersistentVolumeClaim
+          metadata:
+            name: journal-data
+          spec:
+            accessModes: [ReadWriteOnce]
+            resources:
+              requests:
+                storage: 1Gi
+          ---
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: journal
+          spec:
+            containers:
+            - name: app
+              image: busybox:1.37
+              command: ["sh", "-c", "while true; do date >> /data/log; sleep 5; done"]
+              volumeMounts:
+              - name: data
+                mountPath: /data
+            volumes:
+            - name: data
+              persistentVolumeClaim:
+                claimName: journal-data
+          EOF
+        - kubectl -n mon-store wait --for=condition=Ready pod/journal --timeout=120s
+    checks:
+      - node: controlplane
+        command: kubectl -n mon-store get pod journal -o jsonpath={.status.phase}
+        expect: '^Running$'
+        label: the journal Pod runs
+      - node: controlplane
+        command: kubectl -n mon-store get pvc journal-data -o jsonpath={.status.phase}-{.spec.resources.requests.storage}
+        expect: '^Bound-1Gi$'
+        label: journal-data is bound and 1Gi
+      - node: controlplane
+        command: kubectl -n mon-store get pvc journal-data -o jsonpath={.spec.storageClassName}
+        expect: '^fast-ssd$'
+        absent: true
+        label: the claim no longer asks for the missing class
+      - node: controlplane
+        command: cat /opt/answers/mon-store-event.txt
+        expect: '^fast-ssd$'
+        label: the file names the missing StorageClass
+    hints:
+      - '`kubectl -n mon-store describe pod journal` and `describe pvc journal-data` both carry events.'
+      - A claim cannot change its StorageClass once created; it has to be replaced.
+      - '`kubectl get storageclass` lists the classes that exist; the default is used when the field is omitted.'
+    explain: 'The claim named a StorageClass that does not exist, so it never provisioned and the Pod stayed Pending. The class of a claim is immutable: delete the Pod and the claim and create them again without the bad class, so the default class provisions the volume.'

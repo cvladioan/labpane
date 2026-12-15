@@ -41,3 +41,11 @@ spec:
         emptyDir: {}
 EOF2
 wait_rollout ctl-drain deploy/scratch
+# the incident only exists when at least one Pod sits on the worker
+for try in 1 2 3 4 5; do
+  on=$(k -n ctl-drain get pods -o jsonpath='{.items[*].spec.nodeName}')
+  [[ "$on" == *cka-worker* ]] && break
+  k -n ctl-drain delete pods -l app=scratch --wait=true >/dev/null
+  wait_rollout ctl-drain deploy/scratch
+done
+[[ "$on" == *cka-worker* ]]

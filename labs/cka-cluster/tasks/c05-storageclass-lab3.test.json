@@ -16,15 +16,18 @@
   },
   {
    "node": "controlplane",
-   "command": "kubectl -n scl-dyn exec writer -- cat /data/status",
+   "command": "kubectl -n scl-dyn logs reader",
    "expect": "^provisioned$",
-   "label": "the Pod wrote to the provisioned volume"
+   "label": "reader sees what writer stored"
   }
  ],
  "solution": {
   "controlplane": [
    "kubectl apply -n scl-dyn -f - <<'EOF2'\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: data\nspec:\n  accessModes: [ReadWriteOnce]\n  resources:\n    requests:\n      storage: 1Gi\n---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: writer\nspec:\n  containers:\n  - name: writer\n    image: busybox:1.37\n    command: [\"sh\", \"-c\", \"echo provisioned > /data/status; sleep 3600\"]\n    volumeMounts:\n    - name: data\n      mountPath: /data\n  volumes:\n  - name: data\n    persistentVolumeClaim:\n      claimName: data\nEOF2\n",
-   "kubectl -n scl-dyn wait --for=condition=Ready pod/writer --timeout=180s"
+   "kubectl -n scl-dyn wait --for=condition=Ready pod/writer --timeout=180s",
+   "kubectl -n scl-dyn delete pod writer --wait=true",
+   "kubectl apply -n scl-dyn -f - <<'EOF2'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: reader\nspec:\n  containers:\n  - name: reader\n    image: busybox:1.37\n    command: [\"sh\", \"-c\", \"cat /data/status; sleep 3600\"]\n    volumeMounts:\n    - name: data\n      mountPath: /data\n  volumes:\n  - name: data\n    persistentVolumeClaim:\n      claimName: data\nEOF2\n",
+   "kubectl -n scl-dyn wait --for=condition=Ready pod/reader --timeout=120s"
   ]
  }
 }

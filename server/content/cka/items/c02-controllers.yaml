@@ -1238,59 +1238,72 @@ items:
   - id: lab1
     type: lab
     level: 3
-    shape: build
+    shape: diagnose
     concept: ds-tolerations
     read: DaemonSets
     lab: cka-cluster
     start: controlplane
     prompt: |
-      In namespace `ctl-lab1`, create a DaemonSet `node-agent` with one container named `agent` using image `busybox:1.37` and
-      command `sh -c 'while true; do sleep 3600; done'`. Exactly one Pod must run on every node of the cluster, the control plane node included.
+      In namespace `ctl-lab1`, the DaemonSet `node-agent` (container `agent`, image `busybox:1.37`) is meant to run one Pod on every node of the
+      cluster, the control plane node included, and to print `level=` followed by the value of the key `level` of the ConfigMap `agent-conf`.
+      Today it shows `DESIRED 1` and its Pod is not Ready. Make it healthy on both nodes, with `agent-conf` holding `level=debug`.
+      Do not change the image or the command of the DaemonSet.
     setup:
       controlplane: |
         fresh_ns ctl-lab1
+        k -n ctl-lab1 apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: DaemonSet
+        metadata:
+          name: node-agent
+        spec:
+          selector:
+            matchLabels:
+              app: node-agent
+          template:
+            metadata:
+              labels:
+                app: node-agent
+            spec:
+              containers:
+              - name: agent
+                image: busybox:1.37
+                command: ["sh", "-c", "echo level=$LEVEL; sleep 3600"]
+                env:
+                - name: LEVEL
+                  valueFrom:
+                    configMapKeyRef:
+                      name: agent-conf
+                      key: level
+        YAML
     solution:
       controlplane:
+        - k -n ctl-lab1 create configmap agent-conf --from-literal=level=debug
         - |
-          kubectl apply -f - <<'EOF'
-          apiVersion: apps/v1
-          kind: DaemonSet
-          metadata:
-            name: node-agent
-            namespace: ctl-lab1
-          spec:
-            selector:
-              matchLabels:
-                app: node-agent
-            template:
-              metadata:
-                labels:
-                  app: node-agent
-              spec:
-                tolerations:
-                - key: node-role.kubernetes.io/control-plane
-                  operator: Exists
-                  effect: NoSchedule
-                containers:
-                - name: agent
-                  image: busybox:1.37
-                  command: ["sh", "-c", "while true; do sleep 3600; done"]
-          EOF
-        - kubectl -n ctl-lab1 rollout status ds/node-agent --timeout=90s
+          k -n ctl-lab1 patch ds node-agent -p '{"spec":{"template":{"spec":{"tolerations":[{"key":"node-role.kubernetes.io/control-plane","operator":"Exists","effect":"NoSchedule"}]}}}}'
+        - k -n ctl-lab1 rollout status ds/node-agent --timeout=120s
     checks:
       - node: controlplane
-        command: kubectl -n ctl-lab1 get ds node-agent -o jsonpath={.status.desiredNumberScheduled}
-        expect: '^2$'
-        label: the DaemonSet targets both nodes
+        command: kubectl -n ctl-lab1 get ds node-agent -o jsonpath={.status.desiredNumberScheduled}/{.status.numberReady}
+        expect: '^2/2$'
+        label: the DaemonSet targets both nodes and both Pods are Ready
       - node: controlplane
-        command: kubectl -n ctl-lab1 get ds node-agent -o jsonpath={.status.numberReady}
-        expect: '^2$'
-        label: both Pods are Ready
+        command: kubectl -n ctl-lab1 get pods -l app=node-agent -o jsonpath='{.items[*].spec.nodeName}'
+        expect: '^(cka-control-plane cka-worker|cka-worker cka-control-plane)$'
+        label: one Pod per node
+      - node: controlplane
+        command: kubectl -n ctl-lab1 get configmap agent-conf -o jsonpath={.data.level}
+        expect: '^debug$'
+        label: agent-conf holds level=debug
+      - node: controlplane
+        command: kubectl -n ctl-lab1 logs -l app=node-agent --tail=1
+        expect: '^level=debug$'
+        label: the agents print the value from the ConfigMap
     hints:
-      - There is no create command for DaemonSets; write the manifest.
-      - The control plane node carries a NoSchedule taint.
-      - Add a toleration for node-role.kubernetes.io/control-plane with operator Exists.
-    explain: A DaemonSet only reaches the control plane node if its Pods tolerate the control plane taint.
+      - '`kubectl get ds` and `kubectl describe pod` tell you two different things are wrong, one per node.'
+      - The Pod on the worker waits for a ConfigMap that does not exist yet; the control plane has no Pod at all because of its taint.
+      - Create the ConfigMap, then add a toleration for `node-role.kubernetes.io/control-plane` (operator Exists) to the Pod template.
+    explain: Two independent faults hid behind one symptom. The worker Pod could not start without its ConfigMap (`CreateContainerConfigError`), and the control plane needed a toleration before the DaemonSet counted it at all.
 
   - id: lab2
     type: lab
@@ -1387,11 +1400,15 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      In namespace `ctl-lab3`, create a Job `pi-batch` with image `busybox:1.37` and command `sh -c 'echo calculated'` that needs
-      4 successful completions, running at most 2 Pods at a time. Make sure the Pods are never restarted in place. Wait until the Job has completed.
+      In namespace `ctl-lab3` the ConfigMap `batch-conf` holds the key `rounds`. Create a Job `pi-batch` (image `busybox:1.37`, command
+      `sh -c 'echo rounds=$ROUNDS'`) that gets `ROUNDS` from that key and needs 4 successful completions, running at most 2 Pods at a time.
+      Containers must never be restarted in place, the Job gives up after 2 retries, and it removes itself 3600 seconds after it finishes.
+      Wait until the Job has completed, then write the number of Pods the Job created into `/opt/answers/ctl-pi-pods.txt`.
     setup:
       controlplane: |
+        rm -f /opt/answers/ctl-pi-pods.txt
         fresh_ns ctl-lab3
+        k -n ctl-lab3 create configmap batch-conf --from-literal=rounds=7
     solution:
       controlplane:
         - |
@@ -1404,24 +1421,29 @@ items:
           spec:
             completions: 4
             parallelism: 2
+            backoffLimit: 2
+            ttlSecondsAfterFinished: 3600
             template:
               spec:
                 restartPolicy: Never
                 containers:
                 - name: calc
                   image: busybox:1.37
-                  command: ["sh", "-c", "echo calculated"]
+                  command: ["sh", "-c", "echo rounds=$ROUNDS"]
+                  env:
+                  - name: ROUNDS
+                    valueFrom:
+                      configMapKeyRef:
+                        name: batch-conf
+                        key: rounds
           EOF
-        - kubectl -n ctl-lab3 wait --for=condition=complete job/pi-batch --timeout=120s
+        - kubectl -n ctl-lab3 wait --for=condition=complete job/pi-batch --timeout=150s
+        - kubectl -n ctl-lab3 get pods -l job-name=pi-batch --no-headers | wc -l > /opt/answers/ctl-pi-pods.txt
     checks:
       - node: controlplane
-        command: kubectl -n ctl-lab3 get job pi-batch -o jsonpath={.spec.completions}
-        expect: '^4$'
-        label: completions is 4
-      - node: controlplane
-        command: kubectl -n ctl-lab3 get job pi-batch -o jsonpath={.spec.parallelism}
-        expect: '^2$'
-        label: parallelism is 2
+        command: kubectl -n ctl-lab3 get job pi-batch -o jsonpath='{.spec.completions} {.spec.parallelism} {.spec.backoffLimit} {.spec.ttlSecondsAfterFinished}'
+        expect: '^4 2 2 3600$'
+        label: completions, parallelism, backoffLimit and TTL are set
       - node: controlplane
         command: kubectl -n ctl-lab3 get job pi-batch -o jsonpath={.spec.template.spec.restartPolicy}
         expect: '^Never$'
@@ -1430,74 +1452,65 @@ items:
         command: kubectl -n ctl-lab3 get job pi-batch -o jsonpath={.status.succeeded}
         expect: '^4$'
         label: four Pods succeeded
+      - node: controlplane
+        command: kubectl -n ctl-lab3 logs -l job-name=pi-batch --tail=1
+        expect: '^rounds=7$'
+        label: ROUNDS comes from the ConfigMap
+      - node: controlplane
+        command: cat /opt/answers/ctl-pi-pods.txt
+        expect: '^\s*4\s*$'
+        label: the answer file holds the Pod count
     hints:
       - kubectl create job cannot set completions; generate YAML with --dry-run=client -o yaml and edit it.
-      - completions and parallelism are fields of spec, not of the Pod template.
-      - restartPolicy Never goes under spec.template.spec.
-    explain: completions counts needed successes, parallelism caps concurrent Pods, and restartPolicy must be Never or OnFailure.
+      - completions, parallelism, backoffLimit and ttlSecondsAfterFinished are fields of the Job spec; restartPolicy goes under spec.template.spec.
+      - The Pods of a Job carry the label job-name=pi-batch.
+    explain: completions counts needed successes, parallelism caps concurrent Pods, backoffLimit bounds retries and ttlSecondsAfterFinished cleans up. With restartPolicy Never every attempt is a new Pod, so a clean run leaves exactly 4.
 
   - id: lab4
     type: lab
     level: 3
-    shape: build
+    shape: fix
     concept: cronjob-fields
     read: Jobs and CronJobs
     lab: cka-cluster
     start: controlplane
     prompt: |
-      In namespace `ctl-lab4`, create a CronJob `sweeper` using image `busybox:1.37` and command `date`. It runs every 10 minutes
-      (`*/10 * * * *`), must never start a run while the previous one is still active, keeps only the last 1 successful and the last 2 failed Jobs,
-      and a run may start at most 120 seconds late.
+      In namespace `ctl-lab4` the CronJob `sweeper` runs `date` hourly and lets runs overlap. Change that same CronJob in place (do not delete it):
+      it must run every 10 minutes (`*/10 * * * *`) in the time zone `Europe/Berlin`, never start a run while the previous one is still active,
+      keep only the last 1 successful and the last 2 failed Jobs, and let a run start at most 120 seconds late.
+      Then run its template once right now as a Job named `sweeper-now` and wait until that Job has succeeded.
     setup:
       controlplane: |
         fresh_ns ctl-lab4
+        k -n ctl-lab4 create cronjob sweeper --image=busybox:1.37 --schedule='0 * * * *' -- date
+        k -n ctl-lab4 annotate cronjob sweeper labpane/keep=original
     solution:
       controlplane:
         - |
-          kubectl apply -f - <<'EOF'
-          apiVersion: batch/v1
-          kind: CronJob
-          metadata:
-            name: sweeper
-            namespace: ctl-lab4
-          spec:
-            schedule: "*/10 * * * *"
-            concurrencyPolicy: Forbid
-            successfulJobsHistoryLimit: 1
-            failedJobsHistoryLimit: 2
-            startingDeadlineSeconds: 120
-            jobTemplate:
-              spec:
-                template:
-                  spec:
-                    restartPolicy: OnFailure
-                    containers:
-                    - name: sweeper
-                      image: busybox:1.37
-                      command: ["date"]
-          EOF
+          k -n ctl-lab4 patch cronjob sweeper -p '{"spec":{"schedule":"*/10 * * * *","timeZone":"Europe/Berlin","concurrencyPolicy":"Forbid","successfulJobsHistoryLimit":1,"failedJobsHistoryLimit":2,"startingDeadlineSeconds":120}}'
+        - k -n ctl-lab4 create job sweeper-now --from=cronjob/sweeper
+        - k -n ctl-lab4 wait --for=condition=complete job/sweeper-now --timeout=120s
     checks:
       - node: controlplane
-        command: kubectl -n ctl-lab4 get cronjob sweeper -o jsonpath={.spec.schedule}
-        expect: '^\*/10 \* \* \* \*$'
-        label: schedule is every 10 minutes
+        command: kubectl -n ctl-lab4 get cronjob sweeper -o jsonpath='{.spec.schedule} {.spec.timeZone}'
+        expect: '^\*/10 \* \* \* \* Europe/Berlin$'
+        label: schedule and time zone are set
       - node: controlplane
-        command: kubectl -n ctl-lab4 get cronjob sweeper -o jsonpath={.spec.concurrencyPolicy}
-        expect: '^Forbid$'
-        label: overlapping runs are forbidden
+        command: kubectl -n ctl-lab4 get cronjob sweeper -o jsonpath='{.spec.concurrencyPolicy} {.spec.successfulJobsHistoryLimit} {.spec.failedJobsHistoryLimit} {.spec.startingDeadlineSeconds}'
+        expect: '^Forbid 1 2 120$'
+        label: Forbid, history limits 1 and 2, deadline 120
       - node: controlplane
-        command: kubectl -n ctl-lab4 get cronjob sweeper -o jsonpath='{.spec.successfulJobsHistoryLimit} {.spec.failedJobsHistoryLimit}'
-        expect: '^1 2$'
-        label: history limits are 1 and 2
+        command: kubectl -n ctl-lab4 get cronjob sweeper -o jsonpath={.metadata.annotations.labpane/keep}
+        expect: '^original$'
+        label: it is the original CronJob, not a new one
       - node: controlplane
-        command: kubectl -n ctl-lab4 get cronjob sweeper -o jsonpath={.spec.startingDeadlineSeconds}
-        expect: '^120$'
-        label: startingDeadlineSeconds is 120
+        command: kubectl -n ctl-lab4 get job sweeper-now -o jsonpath='{.status.succeeded} {.metadata.ownerReferences[0].name}'
+        expect: '^1 sweeper$'
+        label: sweeper-now succeeded and was made from the CronJob
     hints:
-      - kubectl create cronjob gives you a base to patch or a YAML to edit.
-      - concurrencyPolicy, the history limits and startingDeadlineSeconds are fields of the CronJob spec.
-      - The Pod template needs restartPolicy Never or OnFailure.
-    explain: These are the CronJob level knobs that keep a schedule safe and tidy.
+      - kubectl patch (or edit) changes the existing object; the fields concurrencyPolicy, the history limits, startingDeadlineSeconds and timeZone sit directly under spec.
+      - '`kubectl create job NAME --from=cronjob/CRON` starts a run without touching the schedule.'
+    explain: The CronJob level knobs keep a schedule safe and tidy, and `create job --from` is the exam shortcut to test a template without waiting for the next tick.
 
   - id: lab5
     type: lab
@@ -1508,17 +1521,43 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      In namespace `ctl-lab5` the CronJob `backup` is suspended on purpose and must stay suspended. Run its job template once right now as a Job named
-      `backup-now` and wait until it has succeeded.
+      In namespace `ctl-lab5` the CronJob `backup` is suspended on purpose and must stay suspended. It reads its target from the ConfigMap `backup-conf`.
+      Run its job template once right now as a Job named `backup-now`, wait until it has succeeded, and save the output of that run (the log line
+      of its Pod) to `/opt/answers/ctl-backup.txt` on the control plane node.
     setup:
       controlplane: |
+        rm -f /opt/answers/ctl-backup.txt
         fresh_ns ctl-lab5
-        k -n ctl-lab5 create cronjob backup --image=busybox:1.37 --schedule='0 3 * * *' -- sh -c 'echo backing up'
-        k -n ctl-lab5 patch cronjob backup -p '{"spec":{"suspend":true}}'
+        k -n ctl-lab5 create configmap backup-conf --from-literal=target=nightly-vol
+        k -n ctl-lab5 apply -f - <<'YAML'
+        apiVersion: batch/v1
+        kind: CronJob
+        metadata:
+          name: backup
+        spec:
+          schedule: "0 3 * * *"
+          suspend: true
+          jobTemplate:
+            spec:
+              template:
+                spec:
+                  restartPolicy: Never
+                  containers:
+                  - name: backup
+                    image: busybox:1.37
+                    command: ["sh", "-c", "echo backing up $TARGET"]
+                    env:
+                    - name: TARGET
+                      valueFrom:
+                        configMapKeyRef:
+                          name: backup-conf
+                          key: target
+        YAML
     solution:
       controlplane:
         - kubectl -n ctl-lab5 create job backup-now --from=cronjob/backup
         - kubectl -n ctl-lab5 wait --for=condition=complete job/backup-now --timeout=120s
+        - kubectl -n ctl-lab5 logs job/backup-now > /opt/answers/ctl-backup.txt
     checks:
       - node: controlplane
         command: kubectl -n ctl-lab5 get job backup-now -o jsonpath={.status.succeeded}
@@ -1532,55 +1571,77 @@ items:
         command: kubectl -n ctl-lab5 get cronjob backup -o jsonpath={.spec.suspend}
         expect: '^true$'
         label: the CronJob is still suspended
+      - node: controlplane
+        command: cat /opt/answers/ctl-backup.txt
+        expect: '^backing up nightly-vol\s*$'
+        label: the answer file holds the Job output
     hints:
       - You do not need to touch the schedule or the suspend flag.
-      - kubectl create job has a --from option.
-      - The source is written cronjob/backup.
-    explain: '`kubectl create job NAME --from=cronjob/CRON` runs the template immediately without changing the CronJob.'
+      - kubectl create job has a --from option; the source is written cronjob/backup.
+      - kubectl logs accepts job/NAME, so you do not need the Pod name.
+    explain: '`kubectl create job NAME --from=cronjob/CRON` runs the template immediately without changing the CronJob. `kubectl logs job/NAME` reads the Pod behind it.'
 
   - id: lab7
     type: lab
     level: 3
-    shape: build
+    shape: fix
     concept: probe-config
     read: Probes
     lab: cka-cluster
     start: controlplane
     prompt: |
-      In namespace `ctl-lab7`, Deployment `api` (container `nginx`) has no probes. Add a readiness probe (httpGet path `/`, port 80, period 5 seconds)
-      and a liveness probe (tcpSocket port 80, initial delay 5 seconds) to that container, and wait for the rollout to finish.
+      In namespace `ctl-lab7`, Deployment `api` (container `nginx`, 2 replicas) has no probes and its Service `api` (port 80) answers nothing.
+      Add a readiness probe (httpGet path `/`, port 80, period 5 seconds) and a liveness probe (tcpSocket port 80, initial delay 5 seconds) to that container,
+      wait for the rollout, and repair the Service so that both Pods are its ready endpoints and `wget http://api` works from the Pod `tester`.
+      Do not recreate the Deployment or change its labels.
     setup:
       controlplane: |
         fresh_ns ctl-lab7
         k -n ctl-lab7 create deployment api --image=nginx:1.27-alpine --replicas=2
+        k -n ctl-lab7 run tester --image=busybox:1.37 -- sleep 3600
+        k -n ctl-lab7 apply -f - <<'YAML'
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: api
+        spec:
+          selector:
+            app: api-v2
+          ports:
+          - port: 80
+            targetPort: 80
+        YAML
         wait_rollout ctl-lab7 deploy/api
+        wait_pod ctl-lab7 tester
     solution:
       controlplane:
         - |
           kubectl -n ctl-lab7 patch deploy api --type=json -p '[{"op":"add","path":"/spec/template/spec/containers/0/readinessProbe","value":{"httpGet":{"path":"/","port":80},"periodSeconds":5}},{"op":"add","path":"/spec/template/spec/containers/0/livenessProbe","value":{"tcpSocket":{"port":80},"initialDelaySeconds":5}}]'
         - kubectl -n ctl-lab7 rollout status deploy/api --timeout=120s
+        - kubectl -n ctl-lab7 patch svc api -p '{"spec":{"selector":{"app":"api"}}}'
+        - wait_for 60 kubectl -n ctl-lab7 exec tester -- wget -qO- -T 3 http://api
     checks:
       - node: controlplane
-        command: kubectl -n ctl-lab7 get deploy api -o jsonpath={.spec.template.spec.containers[0].readinessProbe.httpGet.path}
-        expect: '^/$'
-        label: readiness probe checks /
+        command: kubectl -n ctl-lab7 get deploy api -o jsonpath='{.spec.template.spec.containers[0].readinessProbe.httpGet.path} {.spec.template.spec.containers[0].readinessProbe.periodSeconds}'
+        expect: '^/ 5$'
+        label: readiness probe checks / every 5 seconds
       - node: controlplane
-        command: kubectl -n ctl-lab7 get deploy api -o jsonpath={.spec.template.spec.containers[0].readinessProbe.periodSeconds}
-        expect: '^5$'
-        label: readiness period is 5
+        command: kubectl -n ctl-lab7 get deploy api -o jsonpath='{.spec.template.spec.containers[0].livenessProbe.tcpSocket.port} {.spec.template.spec.containers[0].livenessProbe.initialDelaySeconds}'
+        expect: '^80 5$'
+        label: liveness probe uses tcpSocket 80 with delay 5
       - node: controlplane
-        command: kubectl -n ctl-lab7 get deploy api -o jsonpath={.spec.template.spec.containers[0].livenessProbe.tcpSocket.port}
-        expect: '^80$'
-        label: liveness probe uses tcpSocket on 80
+        command: kubectl -n ctl-lab7 get endpointslices -l kubernetes.io/service-name=api -o jsonpath='{.items[*].endpoints[*].conditions.ready}'
+        expect: '^true true$'
+        label: both Pods are ready endpoints of the Service
       - node: controlplane
-        command: kubectl -n ctl-lab7 rollout status deploy/api --timeout=90s
-        expect: 'successfully rolled out'
-        label: the rollout finished
+        command: kubectl -n ctl-lab7 exec tester -- wget -qO- -T 3 http://api
+        expect: 'Welcome to nginx'
+        label: the Service answers from the tester Pod
     hints:
       - Probes are fields of the container, inside spec.template.spec.containers.
-      - A JSON patch with op add, or kubectl edit style YAML, both work; there is no kubectl set probe in recent versions.
-      - A probe uses exactly one handler.
-    explain: Both probes live under the container. The Pod template changed, so a rollout replaces the Pods.
+      - A JSON patch with op add works; there is no kubectl set probe in recent versions.
+      - Compare the Service selector with the Pod labels (kubectl get pods --show-labels), and look at the EndpointSlice.
+    explain: Both probes live under the container, and a changed Pod template triggers a rollout. The Service had its own fault, a selector that matched no Pods, so it had no endpoints until the selector was corrected.
 
   - id: lab8
     type: lab
@@ -1591,95 +1652,123 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      In namespace `ctl-lab8`, Deployment `cart` runs 3 replicas labelled `app=cart`. Create a PodDisruptionBudget `cart-pdb` that
-      guarantees at least 2 of those Pods stay available during voluntary disruptions.
+      Namespace `ctl-lab8` runs three Deployments: `cart` (3 replicas, label `app=cart`), `ledger` (2 replicas, label `app=ledger`) and `solo` (1 replica,
+      label `app=solo`, already protected by the PDB `solo-pdb`). Do the following, without scaling anything:
+
+      1. Create a PodDisruptionBudget `cart-pdb` that guarantees at least 2 `cart` Pods stay available.
+      2. Create a PodDisruptionBudget `ledger-pdb` that lets at most 1 `ledger` Pod be unavailable.
+      3. Write the name of the one existing PDB that currently allows 0 disruptions into `/opt/answers/ctl-blocking-pdb.txt`.
     setup:
       controlplane: |
+        rm -f /opt/answers/ctl-blocking-pdb.txt
         fresh_ns ctl-lab8
         k -n ctl-lab8 create deployment cart --image=nginx:1.27-alpine --replicas=3
+        k -n ctl-lab8 create deployment ledger --image=nginx:1.27-alpine --replicas=2
+        k -n ctl-lab8 create deployment solo --image=nginx:1.27-alpine --replicas=1
         wait_rollout ctl-lab8 deploy/cart
+        wait_rollout ctl-lab8 deploy/ledger
+        wait_rollout ctl-lab8 deploy/solo
+        k -n ctl-lab8 create pdb solo-pdb --selector=app=solo --min-available=1
     solution:
       controlplane:
         - kubectl -n ctl-lab8 create pdb cart-pdb --selector=app=cart --min-available=2
-        - timeout 60 bash -c 'until [ "$(kubectl -n ctl-lab8 get pdb cart-pdb -o jsonpath={.status.disruptionsAllowed})" = 1 ]; do sleep 1; done'
+        - kubectl -n ctl-lab8 create pdb ledger-pdb --selector=app=ledger --max-unavailable=1
+        - timeout 60 bash -c 'until [ "$(kubectl -n ctl-lab8 get pdb cart-pdb -o jsonpath={.status.disruptionsAllowed})" = 1 ] && [ "$(kubectl -n ctl-lab8 get pdb ledger-pdb -o jsonpath={.status.disruptionsAllowed})" = 1 ]; do sleep 1; done'
+        - echo solo-pdb > /opt/answers/ctl-blocking-pdb.txt
     checks:
       - node: controlplane
-        command: kubectl -n ctl-lab8 get pdb cart-pdb -o jsonpath={.spec.minAvailable}
-        expect: '^2$'
-        label: minAvailable is 2
+        command: kubectl -n ctl-lab8 get pdb cart-pdb -o jsonpath='{.spec.minAvailable} {.spec.selector.matchLabels.app}'
+        expect: '^2 cart$'
+        label: cart-pdb keeps 2 cart Pods available
       - node: controlplane
-        command: kubectl -n ctl-lab8 get pdb cart-pdb -o jsonpath={.spec.selector.matchLabels.app}
-        expect: '^cart$'
-        label: the budget selects the cart Pods
+        command: kubectl -n ctl-lab8 get pdb ledger-pdb -o jsonpath='{.spec.maxUnavailable} {.spec.selector.matchLabels.app}'
+        expect: '^1 ledger$'
+        label: ledger-pdb allows 1 unavailable ledger Pod
       - node: controlplane
-        command: kubectl -n ctl-lab8 get pdb cart-pdb -o jsonpath={.status.disruptionsAllowed}
-        expect: '^1$'
-        label: one disruption is allowed
+        command: kubectl -n ctl-lab8 get pdb cart-pdb ledger-pdb -o jsonpath='{.items[*].status.disruptionsAllowed}'
+        expect: '^1 1$'
+        label: both budgets show one allowed disruption
+      - node: controlplane
+        command: cat /opt/answers/ctl-blocking-pdb.txt
+        expect: '^solo-pdb\s*$'
+        label: the blocking PDB is named in the file
     hints:
-      - kubectl create pdb has flags for the selector and the budget.
-      - The selector must match the Pods' labels, app=cart.
-      - kubectl get pdb shows ALLOWED DISRUPTIONS.
-    explain: With 3 healthy Pods and minAvailable 2, one Pod may be evicted at a time.
+      - kubectl create pdb has --selector, --min-available and --max-unavailable.
+      - kubectl get pdb shows ALLOWED DISRUPTIONS for each budget.
+      - A single Pod with minAvailable 1 can never be evicted.
+    explain: With 3 healthy Pods and minAvailable 2, or 2 Pods and maxUnavailable 1, one eviction is allowed. A lone Pod with minAvailable 1 allows none, so it would stall a drain.
 
   - id: lab12
     type: lab
     level: 3
-    shape: build
+    shape: fix
     concept: ds-node-selector
     read: DaemonSets
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Give the node `cka-worker` the label `labpane/disk=ssd`. Then, in namespace `ctl-lab12`, create a DaemonSet `ssd-agent`
-      (container `agent`, image `busybox:1.37`, command `sh -c 'sleep 3600'`) that selects nodes by that label (a `nodeSelector` or node affinity is fine) and therefore runs only on `cka-worker`.
+      In namespace `ctl-lab12`, the DaemonSet `ssd-agent` shows `DESIRED 0`: it selects nodes with the label `labpane/disk=ssd` and no node has it yet.
+      Make it run exactly one Pod, on `cka-worker`. At the same time the agent must change its environment variable `MODE` from `slow` to `fast`.
+      The DaemonSet uses the `OnDelete` update strategy and that must stay. At the end the running Pod itself must carry `MODE=fast`.
     setup:
       controlplane: |
         fresh_ns ctl-lab12
+        k -n ctl-lab12 apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: DaemonSet
+        metadata:
+          name: ssd-agent
+        spec:
+          selector:
+            matchLabels:
+              app: ssd-agent
+          updateStrategy:
+            type: OnDelete
+          template:
+            metadata:
+              labels:
+                app: ssd-agent
+            spec:
+              nodeSelector:
+                labpane/disk: ssd
+              containers:
+              - name: agent
+                image: busybox:1.37
+                command: ["sh", "-c", "sleep 3600"]
+                env:
+                - name: MODE
+                  value: slow
+        YAML
     solution:
       controlplane:
         - kubectl label node cka-worker labpane/disk=ssd --overwrite
         - |
-          kubectl apply -f - <<'EOF'
-          apiVersion: apps/v1
-          kind: DaemonSet
-          metadata:
-            name: ssd-agent
-            namespace: ctl-lab12
-          spec:
-            selector:
-              matchLabels:
-                app: ssd-agent
-            template:
-              metadata:
-                labels:
-                  app: ssd-agent
-              spec:
-                nodeSelector:
-                  labpane/disk: ssd
-                containers:
-                - name: agent
-                  image: busybox:1.37
-                  command: ["sh", "-c", "sleep 3600"]
-          EOF
-        - kubectl -n ctl-lab12 rollout status ds/ssd-agent --timeout=90s
+          kubectl -n ctl-lab12 patch ds ssd-agent --type=json -p '[{"op":"replace","path":"/spec/template/spec/containers/0/env/0/value","value":"fast"}]'
+        - wait_for 60 bash -c '[ -n "$(kubectl -n ctl-lab12 get pods -l app=ssd-agent -o name)" ]'
+        - kubectl -n ctl-lab12 delete pod -l app=ssd-agent --wait=true
+        - wait_for 60 bash -c '[ "$(kubectl -n ctl-lab12 get ds ssd-agent -o jsonpath={.status.numberReady})" = 1 ] && [ "$(kubectl -n ctl-lab12 get ds ssd-agent -o jsonpath={.status.updatedNumberScheduled})" = 1 ]'
     checks:
       - node: controlplane
         command: kubectl get node cka-worker -o jsonpath={.metadata.labels.labpane/disk}
         expect: '^ssd$'
         label: the worker carries the label
       - node: controlplane
-        command: kubectl -n ctl-lab12 get ds ssd-agent -o jsonpath={.status.numberReady}
-        expect: '^1$'
-        label: one Pod is Ready
+        command: kubectl -n ctl-lab12 get ds ssd-agent -o jsonpath='{.spec.updateStrategy.type} {.status.desiredNumberScheduled} {.status.numberReady}'
+        expect: '^OnDelete 1 1$'
+        label: OnDelete kept and one Pod Ready
       - node: controlplane
-        command: kubectl -n ctl-lab12 get ds ssd-agent -o jsonpath={.status.desiredNumberScheduled}
+        command: kubectl -n ctl-lab12 get pods -l app=ssd-agent -o jsonpath='{.items[*].spec.containers[0].env[0].value}'
+        expect: '^fast$'
+        label: the running Pod has MODE=fast
+      - node: controlplane
+        command: kubectl -n ctl-lab12 get ds ssd-agent -o jsonpath={.status.updatedNumberScheduled}
         expect: '^1$'
-        label: the DaemonSet targets exactly one node
+        label: the Pod matches the current template
     hints:
-      - kubectl label node NODE key=value adds a label.
-      - nodeSelector goes into the Pod template spec of the DaemonSet.
-      - Without a matching node the DaemonSet would show DESIRED 0.
-    explain: A nodeSelector in the DaemonSet template limits it to the labelled nodes.
+      - kubectl get ds shows why DESIRED is 0; the node needs the label.
+      - With OnDelete a template change does not touch Pods that already run.
+      - A Pod that you delete is recreated from the current template.
+    explain: A nodeSelector decides which nodes qualify. With OnDelete a changed template only reaches a node after its old Pod is deleted, whichever order you did the two steps in.
 
   # ---------------- Level 4: troubleshoot ----------------
   - id: d1
@@ -2384,3 +2473,443 @@ items:
       - The claims are named data-ledger-1 and data-ledger-2.
       - A claim in use is protected; it is removed once its Pod is gone.
     explain: Scale-down retains claims by default. Remove the ones you no longer need by hand.
+
+  - id: lab15
+    type: lab
+    level: 3
+    shape: build
+    concept: job-config-storage
+    read: Jobs and CronJobs
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `ctl-lab15`, build a one-shot report run from these parts:
+
+      - a ConfigMap `report-conf` with the key `title` set to `Q3`
+      - a Secret `report-key` with the key `token` set to `s3cr3t`
+      - a PersistentVolumeClaim `report-out` (`ReadWriteOnce`, `50Mi`, default StorageClass)
+      - a Job `report` (image `busybox:1.37`, `restartPolicy: Never`) whose container gets the title as the environment variable `TITLE`, mounts the Secret at `/etc/report`
+        (so the token is the file `/etc/report/token`) and mounts the claim at `/out`, and runs
+        `sh -c 'echo "$TITLE:$(cat /etc/report/token)" | tee /out/report.txt'`
+
+      Wait until the Job has completed.
+    setup:
+      controlplane: |
+        fresh_ns ctl-lab15
+    solution:
+      controlplane:
+        - kubectl -n ctl-lab15 create configmap report-conf --from-literal=title=Q3
+        - kubectl -n ctl-lab15 create secret generic report-key --from-literal=token=s3cr3t
+        - |
+          kubectl -n ctl-lab15 apply -f - <<'EOF'
+          apiVersion: v1
+          kind: PersistentVolumeClaim
+          metadata:
+            name: report-out
+          spec:
+            accessModes: ["ReadWriteOnce"]
+            resources:
+              requests:
+                storage: 50Mi
+          ---
+          apiVersion: batch/v1
+          kind: Job
+          metadata:
+            name: report
+          spec:
+            template:
+              spec:
+                restartPolicy: Never
+                containers:
+                - name: report
+                  image: busybox:1.37
+                  command: ["sh", "-c", "echo \"$TITLE:$(cat /etc/report/token)\" | tee /out/report.txt"]
+                  env:
+                  - name: TITLE
+                    valueFrom:
+                      configMapKeyRef:
+                        name: report-conf
+                        key: title
+                  volumeMounts:
+                  - name: key
+                    mountPath: /etc/report
+                  - name: out
+                    mountPath: /out
+                volumes:
+                - name: key
+                  secret:
+                    secretName: report-key
+                - name: out
+                  persistentVolumeClaim:
+                    claimName: report-out
+          EOF
+        - kubectl -n ctl-lab15 wait --for=condition=complete job/report --timeout=120s
+    checks:
+      - node: controlplane
+        command: kubectl -n ctl-lab15 get job report -o jsonpath={.status.succeeded}
+        expect: '^1$'
+        label: the Job completed
+      - node: controlplane
+        command: kubectl -n ctl-lab15 logs job/report
+        expect: '^Q3:s3cr3t\s*$'
+        label: the run printed title and token
+      - node: controlplane
+        command: kubectl -n ctl-lab15 get pvc report-out -o jsonpath='{.status.phase} {.spec.resources.requests.storage}'
+        expect: '^Bound 50Mi$'
+        label: the claim is Bound with 50Mi
+      - node: controlplane
+        command: kubectl -n ctl-lab15 get job report -o jsonpath='{.spec.template.spec.volumes[*].persistentVolumeClaim.claimName} {.spec.template.spec.volumes[*].secret.secretName}'
+        expect: '^report-out report-key$'
+        label: the Job mounts the claim and the Secret
+    hints:
+      - kubectl create configmap and kubectl create secret generic accept --from-literal.
+      - The default StorageClass binds a claim only when a Pod uses it, so a Pending claim before the Job is normal.
+      - Env from a ConfigMap key is configMapKeyRef; a Secret mounted as a volume shows each key as a file.
+    explain: Four objects have to line up by name. The claim stays Pending until the Job's Pod is scheduled (WaitForFirstConsumer), then it binds and the Pod can write.
+
+  - id: lab16
+    type: lab
+    level: 3
+    shape: build
+    concept: cronjob-rbac
+    read: Jobs and CronJobs
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `ctl-lab16`, the CronJob `janitor` currently runs with the default ServiceAccount. Its Pods are meant to list and delete Pods in this namespace and nothing else.
+
+      1. Create the ServiceAccount `janitor`.
+      2. Create a Role `pod-janitor` that allows `get`, `list` and `delete` on `pods`, and bind it to that ServiceAccount with a RoleBinding `janitor-binding`.
+      3. Make the existing CronJob `janitor` use the new ServiceAccount. Do not delete the CronJob and do not change its schedule.
+    setup:
+      controlplane: |
+        fresh_ns ctl-lab16
+        k -n ctl-lab16 create cronjob janitor --image=busybox:1.37 --schedule='*/30 * * * *' -- sh -c 'echo sweeping'
+    solution:
+      controlplane:
+        - kubectl -n ctl-lab16 create serviceaccount janitor
+        - kubectl -n ctl-lab16 create role pod-janitor --verb=get,list,delete --resource=pods
+        - kubectl -n ctl-lab16 create rolebinding janitor-binding --role=pod-janitor --serviceaccount=ctl-lab16:janitor
+        - kubectl -n ctl-lab16 patch cronjob janitor --type=merge -p '{"spec":{"jobTemplate":{"spec":{"template":{"spec":{"serviceAccountName":"janitor"}}}}}}'
+    checks:
+      - node: controlplane
+        command: kubectl -n ctl-lab16 get cronjob janitor -o jsonpath='{.spec.jobTemplate.spec.template.spec.serviceAccountName} {.spec.schedule}'
+        expect: '^janitor \*/30 \* \* \* \*$'
+        label: the CronJob runs as janitor on its old schedule
+      - node: controlplane
+        command: kubectl -n ctl-lab16 auth can-i delete pods --as=system:serviceaccount:ctl-lab16:janitor
+        expect: '^yes$'
+        label: janitor can delete Pods here
+      - node: controlplane
+        command: kubectl -n ctl-lab16 auth can-i list pods --as=system:serviceaccount:ctl-lab16:janitor
+        expect: '^yes$'
+        label: janitor can list Pods here
+      - node: controlplane
+        command: kubectl -n ctl-lab16 auth can-i get secrets --as=system:serviceaccount:ctl-lab16:janitor
+        expect: '^no$'
+        label: janitor cannot read Secrets
+      - node: controlplane
+        command: kubectl -n kube-system auth can-i delete pods --as=system:serviceaccount:ctl-lab16:janitor
+        expect: '^no$'
+        label: the grant stays inside the namespace
+    hints:
+      - kubectl create role takes --verb and --resource; kubectl create rolebinding takes --role and --serviceaccount NAMESPACE:NAME.
+      - The ServiceAccount of a CronJob's Pods is set in the job template, under spec.jobTemplate.spec.template.spec.
+      - Test your work with kubectl auth can-i --as=system:serviceaccount:NAMESPACE:NAME.
+    explain: A CronJob's Pods get their identity from serviceAccountName in the nested Pod template. The Role and RoleBinding give that identity only the verbs it needs, and only in its own namespace.
+
+  - id: lab17
+    type: lab
+    level: 4
+    shape: fix
+    concept: sts-dns-policy
+    read: StatefulSets
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `ctl-lab17`, StatefulSet `web` (2 replicas, `serviceName: webhead`) is running, but nobody can reach `web-0.webhead` yet.
+      Two client Pods exist: `client` (label `role=client`) and `stranger` (label `role=other`).
+
+      1. Create the headless Service `webhead` (port 80) for the Pods of `web`, so that the per-Pod names resolve.
+      2. Create a NetworkPolicy `web-only-clients` for the `web` Pods that allows ingress on TCP 80 only from Pods labelled `role=client` in the same namespace.
+
+      Do not touch the StatefulSet or the client Pods. At the end `client` reaches `web-0.webhead` and `stranger` does not.
+    setup:
+      controlplane: |
+        fresh_ns ctl-lab17
+        k -n ctl-lab17 apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: StatefulSet
+        metadata:
+          name: web
+        spec:
+          serviceName: webhead
+          replicas: 2
+          selector:
+            matchLabels:
+              app: web
+          template:
+            metadata:
+              labels:
+                app: web
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+                ports:
+                - containerPort: 80
+        YAML
+        k -n ctl-lab17 run client --image=busybox:1.37 --labels=role=client -- sleep 3600
+        k -n ctl-lab17 run stranger --image=busybox:1.37 --labels=role=other -- sleep 3600
+        wait_rollout ctl-lab17 sts/web
+        wait_pod ctl-lab17 client
+        wait_pod ctl-lab17 stranger
+    solution:
+      controlplane:
+        - |
+          kubectl -n ctl-lab17 apply -f - <<'EOF'
+          apiVersion: v1
+          kind: Service
+          metadata:
+            name: webhead
+          spec:
+            clusterIP: None
+            selector:
+              app: web
+            ports:
+            - port: 80
+          ---
+          apiVersion: networking.k8s.io/v1
+          kind: NetworkPolicy
+          metadata:
+            name: web-only-clients
+          spec:
+            podSelector:
+              matchLabels:
+                app: web
+            policyTypes: ["Ingress"]
+            ingress:
+            - from:
+              - podSelector:
+                  matchLabels:
+                    role: client
+              ports:
+              - protocol: TCP
+                port: 80
+          EOF
+        - wait_for 90 kubectl -n ctl-lab17 exec client -- wget -qO- -T 3 http://web-0.webhead
+    checks:
+      - node: controlplane
+        command: kubectl -n ctl-lab17 exec client -- nslookup web-1.webhead.ctl-lab17.svc.cluster.local
+        expect: 'Name:\s+web-1\.webhead\.ctl-lab17\.svc\.cluster\.local'
+        label: the per-Pod name resolves
+      - node: controlplane
+        command: kubectl -n ctl-lab17 exec client -- wget -qO- -T 3 http://web-0.webhead
+        expect: 'Welcome to nginx'
+        label: client reaches web-0
+      - node: controlplane
+        command: kubectl -n ctl-lab17 exec stranger -- wget -qO- -T 3 http://web-0.webhead
+        expect: 'Welcome to nginx'
+        absent: true
+        label: stranger is blocked
+      - node: controlplane
+        command: kubectl -n ctl-lab17 get svc webhead -o jsonpath={.spec.clusterIP}
+        expect: '^None$'
+        label: the Service is headless
+    hints:
+      - A headless Service has clusterIP None and a selector that matches the StatefulSet's Pod labels.
+      - kindnet enforces NetworkPolicy; a policy that selects the web Pods denies every ingress that it does not list.
+      - The from entry needs a podSelector for role=client; add the port 80 rule beside it.
+    explain: Per-Pod DNS names exist only when the StatefulSet's serviceName points to a headless Service that selects its Pods. The NetworkPolicy then narrows who may connect to those Pods.
+  - id: lab18
+    type: lab
+    level: 3
+    shape: build
+    concept: cronjob-volume
+    read: Jobs and CronJobs
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `ctl-lab18` the PVC `export-data`, the ConfigMap `export-conf` (key `fname`) and a Pod `reader` that mounts the claim at `/data` already exist.
+      Create a CronJob `exporter` (image `busybox:1.37`) on the schedule `*/30 * * * *` that never lets two runs overlap. Each run mounts `export-data` at `/data`
+      and executes `sh -c 'echo exported > /data/$FNAME'`, where `FNAME` comes from the key `fname`. Run the template once now as the Job `exporter-now`,
+      wait until it has succeeded, and make sure the file is visible from the `reader` Pod.
+    setup:
+      controlplane: |
+        fresh_ns ctl-lab18
+        k -n ctl-lab18 create configmap export-conf --from-literal=fname=daily.txt
+        k -n ctl-lab18 apply -f - <<'YAML'
+        apiVersion: v1
+        kind: PersistentVolumeClaim
+        metadata:
+          name: export-data
+        spec:
+          accessModes: [ReadWriteOnce]
+          resources:
+            requests:
+              storage: 50Mi
+        ---
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: reader
+        spec:
+          containers:
+          - name: reader
+            image: busybox:1.37
+            command: ["sleep", "3600"]
+            volumeMounts:
+            - name: d
+              mountPath: /data
+          volumes:
+          - name: d
+            persistentVolumeClaim:
+              claimName: export-data
+        YAML
+        wait_pod ctl-lab18 reader
+    solution:
+      controlplane:
+        - |
+          kubectl apply -f - <<'EOF'
+          apiVersion: batch/v1
+          kind: CronJob
+          metadata:
+            name: exporter
+            namespace: ctl-lab18
+          spec:
+            schedule: "*/30 * * * *"
+            concurrencyPolicy: Forbid
+            jobTemplate:
+              spec:
+                template:
+                  spec:
+                    restartPolicy: Never
+                    containers:
+                    - name: export
+                      image: busybox:1.37
+                      command: ["sh", "-c", "echo exported > /data/$FNAME"]
+                      env:
+                      - name: FNAME
+                        valueFrom:
+                          configMapKeyRef:
+                            name: export-conf
+                            key: fname
+                      volumeMounts:
+                      - name: d
+                        mountPath: /data
+                    volumes:
+                    - name: d
+                      persistentVolumeClaim:
+                        claimName: export-data
+          EOF
+        - kubectl -n ctl-lab18 create job exporter-now --from=cronjob/exporter
+        - kubectl -n ctl-lab18 wait --for=condition=complete job/exporter-now --timeout=120s
+    checks:
+      - node: controlplane
+        command: kubectl exec reader -n ctl-lab18 -- cat /data/daily.txt
+        expect: '^exported$'
+        label: the file written by the Job is visible in the reader Pod
+      - node: controlplane
+        command: kubectl -n ctl-lab18 get cronjob exporter -o jsonpath='{.spec.schedule} {.spec.concurrencyPolicy}'
+        expect: '^\*/30 \* \* \* \* Forbid$'
+        label: schedule and concurrencyPolicy are right
+      - node: controlplane
+        command: kubectl -n ctl-lab18 get job exporter-now -o jsonpath='{.status.succeeded} {.metadata.ownerReferences[0].name}'
+        expect: '^1 exporter$'
+        label: exporter-now succeeded from the CronJob template
+      - node: controlplane
+        command: kubectl -n ctl-lab18 get cronjob exporter -o jsonpath={.spec.jobTemplate.spec.template.spec.containers[0]}
+        expect: 'export-conf'
+        label: the container takes its file name from export-conf
+    hints:
+      - The claim is ReadWriteOnce and bound to the node where `reader` runs, so the Job Pod follows it there; you do not need to pin anything.
+      - '`env` with `valueFrom.configMapKeyRef` (or `envFrom`) feeds the variable; the volume goes under the Pod template of the jobTemplate.'
+      - '`kubectl create job --from=cronjob/exporter` runs the template immediately.'
+    explain: A CronJob template is a Pod template like any other. Config, volume and the manual `--from` run all hang off the same jobTemplate, and the local volume keeps both Pods on one node.
+
+  - id: lab19
+    type: lab
+    level: 4
+    shape: fix
+    concept: startup-probe
+    read: Probes
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `ctl-lab19`, Deployment `legacy` (container `web`, 2 replicas) starts slowly: nginx only comes up about 25 seconds after the container starts.
+      Its liveness probe kills the Pods before that, so they restart over and over and the Service `legacy` has no ready endpoints.
+      Fix the Deployment without changing the liveness probe at all: the application has to be reachable through the Service
+      (`wget http://legacy` from inside a Pod works), with both endpoints ready and no container restarts.
+    setup:
+      controlplane: |
+        fresh_ns ctl-lab19
+        k -n ctl-lab19 apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: legacy
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: legacy
+          template:
+            metadata:
+              labels:
+                app: legacy
+            spec:
+              containers:
+              - name: web
+                image: nginx:1.27-alpine
+                command: ["sh", "-c", "sleep 25; exec nginx -g 'daemon off;'"]
+                ports:
+                - containerPort: 80
+                livenessProbe:
+                  httpGet:
+                    path: /
+                    port: 80
+                  initialDelaySeconds: 3
+                  periodSeconds: 3
+                  failureThreshold: 2
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: legacy
+        spec:
+          selector:
+            app: legacy
+          ports:
+          - port: 80
+        YAML
+    solution:
+      controlplane:
+        - |
+          k -n ctl-lab19 patch deploy legacy -p '{"spec":{"template":{"spec":{"containers":[{"name":"web","startupProbe":{"httpGet":{"path":"/","port":80},"periodSeconds":3,"failureThreshold":20}}]}}}}'
+        - k -n ctl-lab19 rollout status deploy/legacy --timeout=170s
+    checks:
+      - node: controlplane
+        command: kubectl -n ctl-lab19 get endpointslices -l kubernetes.io/service-name=legacy -o jsonpath='{.items[*].endpoints[*].conditions.ready}'
+        expect: '^true true$'
+        label: the Service has two ready endpoints
+      - node: controlplane
+        command: kubectl -n ctl-lab19 get deploy legacy -o jsonpath='{.spec.template.spec.containers[0].livenessProbe.initialDelaySeconds} {.spec.template.spec.containers[0].livenessProbe.periodSeconds} {.spec.template.spec.containers[0].livenessProbe.failureThreshold}'
+        expect: '^3 3 2$'
+        label: the liveness probe is untouched
+      - node: controlplane
+        command: kubectl -n ctl-lab19 get deploy legacy -o jsonpath={.spec.template.spec.containers[0].startupProbe.httpGet.port}
+        expect: '^80$'
+        label: a startup probe protects the slow start
+      - node: controlplane
+        command: kubectl exec deploy/legacy -n ctl-lab19 -- wget -qO- -T 3 http://legacy
+        expect: 'Welcome to nginx'
+        label: the application answers through the Service
+      - node: controlplane
+        command: kubectl -n ctl-lab19 get pods -l app=legacy -o jsonpath='{.items[*].status.containerStatuses[0].restartCount}'
+        expect: '^0 0$'
+        label: no container restarts
+    hints:
+      - '`kubectl describe pod` shows `Liveness probe failed` followed by `Container web failed liveness probe, will be restarted`.'
+      - A startup probe holds the other probes back until it succeeds once. Give it a long budget (periodSeconds times failureThreshold above 25 seconds).
+      - Raising the liveness delay would also work, but the task forbids touching that probe.
+    explain: While a startup probe has not succeeded, liveness and readiness probes do not run. That gives a slow application a generous start budget without weakening the fast liveness check it needs later.

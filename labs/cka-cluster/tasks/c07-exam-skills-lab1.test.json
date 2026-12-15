@@ -19,6 +19,18 @@
    "command": "kubectl -n spd-gen get deploy landing -o jsonpath={.spec.template.spec.containers[0].image}",
    "expect": "^nginx:1\\.28-alpine$",
    "label": "landing runs nginx:1.28-alpine"
+  },
+  {
+   "node": "controlplane",
+   "command": "grep -c 'kind: Service' /opt/answers/spd-landing-svc.yaml",
+   "expect": "^1$",
+   "label": "the Service manifest was saved"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n spd-gen get endpointslices -l kubernetes.io/service-name=landing -o jsonpath={.items[*].endpoints[*].addresses[*]}",
+   "expect": "^\\d+\\.\\d+\\.\\d+\\.\\d+ \\d+\\.\\d+\\.\\d+\\.\\d+ \\d+\\.\\d+\\.\\d+\\.\\d+$",
+   "label": "the Service has three endpoints"
   }
  ],
  "solution": {
@@ -26,7 +38,10 @@
    "k create deployment landing --image=nginx:1.28-alpine --replicas=2 --dry-run=client -o yaml > /opt/answers/spd-landing.yaml",
    "sed -i 's/replicas: 2/replicas: 3/' /opt/answers/spd-landing.yaml",
    "k -n spd-gen apply -f /opt/answers/spd-landing.yaml",
-   "k -n spd-gen rollout status deploy/landing --timeout=120s"
+   "k -n spd-gen expose deployment landing --port=80 --dry-run=client -o yaml > /opt/answers/spd-landing-svc.yaml",
+   "k -n spd-gen apply -f /opt/answers/spd-landing-svc.yaml",
+   "k -n spd-gen rollout status deploy/landing --timeout=120s",
+   "wait_for 60 sh -c \"k -n spd-gen get endpointslices -l kubernetes.io/service-name=landing -o jsonpath='{.items[*].endpoints[*].addresses[*]}' | wc -w | grep -qx 3\""
   ]
  }
 }

@@ -1,0 +1,59 @@
+# Certificates, users and Pod security
+Where do kubeadm certificates live on a control plane node? :: `/etc/kubernetes/pki` (etcd's in `etcd/`), kubeconfigs with embedded certs in `/etc/kubernetes/*.conf`
+How many CAs does kubeadm create, and which? :: Three: cluster (`ca`), `etcd/ca` and `front-proxy-ca`
+Which file pair signs ServiceAccount tokens? :: `sa.key` signs, `sa.pub` verifies; not certificates, never renewed by kubeadm
+Default lifetime of kubeadm leaf certificates vs CAs? :: Leaves one year, CAs ten years
+Show expiry of all kubeadm certificates :: `kubeadm certs check-expiration`
+Renew every leaf certificate :: `kubeadm certs renew all` (then restart the static Pods)
+Renew only the API server certificate :: `kubeadm certs renew apiserver`
+What must you do after renewing certificates? :: Restart the control plane static Pods and refresh `~/.kube/config` from `admin.conf`
+Does `kubeadm certs renew` renew the CAs? :: No, only leaf certificates and embedded kubeconfigs; externally managed ones are skipped
+Print subject, issuer and validity of a certificate :: `openssl x509 -in FILE -noout -subject -issuer -dates`
+Print only the expiry line :: `openssl x509 -in FILE -noout -enddate`
+Print the SAN list :: `openssl x509 -in FILE -noout -ext subjectAltName`
+Will this certificate expire within 30 days? :: `openssl x509 -in FILE -noout -checkend 2592000` (exit code 1 if yes)
+Why do clients get "x509: certificate is valid for X, not Y"? :: The name or IP they dialed is not in the serving certificate's SANs
+Which CA signs `apiserver-etcd-client.crt`? :: The etcd CA, not the cluster CA
+Where does the kubelet keep its client certificate? :: `/var/lib/kubelet/pki/kubelet-client-current.pem`, rotated by the kubelet itself
+Make a key and a CSR for user kai in group dev :: `openssl genrsa -out kai.key 2048` then `openssl req -new -key kai.key -out kai.csr -subj "/CN=kai/O=dev"`
+What do CN and O of a client certificate become? :: CN is the user name, each O is a group
+Which signerName gives a user login certificate? :: `kubernetes.io/kube-apiserver-client` with `usages: ["client auth"]`
+Field that asks for a shorter certificate lifetime :: `spec.expirationSeconds` (minimum 600)
+Is there a `kubectl create csr`? :: No, write the CertificateSigningRequest manifest with `request: <base64 -w0 kai.csr>`
+Approve or refuse a request :: `kubectl certificate approve NAME` or `kubectl certificate deny NAME`
+Extract the issued certificate :: `kubectl get csr NAME -o jsonpath='{.status.certificate}' | base64 -d > NAME.crt`
+Who signs approved CSRs? :: kube-controller-manager, with the cluster CA key
+An approved CSR has no certificate; what is likely? :: Wrong or unserved `signerName` (nothing signs a custom name); it is immutable, so delete and recreate
+After approving a CSR the user still gets 403; why? :: Authentication works, but no Role/RoleBinding grants the user or group anything
+Add a user to a kubeconfig with embedded files :: `kubectl config set-credentials kai --client-certificate=kai.crt --client-key=kai.key --embed-certs=true`
+Build the context that joins cluster, user and namespace :: `kubectl config set-context kai@lab --cluster=lab --user=kai --namespace=web`
+Switch the active context :: `kubectl config use-context kai@lab`
+Change the namespace of the active context :: `kubectl config set-context --current --namespace=web`
+Merge several kubeconfigs into one file :: `KUBECONFIG=a:b kubectl config view --flatten > merged` (first file to set a name wins)
+Who am I to the API server? :: `kubectl auth whoami`
+Print a token for a ServiceAccount :: `kubectl -n NS create token SA --duration=2h --audience=URL` (minimum 10m)
+Pod field that overrides the ServiceAccount's token mount :: `spec.automountServiceAccountToken: false` (Pod value wins)
+Projected token with custom audience in a Pod :: `volumes[].projected.sources[].serviceAccountToken` with `path`, `audience`, `expirationSeconds`
+Long-lived token Secret for a ServiceAccount :: Secret `type: kubernetes.io/service-account-token` plus annotation `kubernetes.io/service-account.name`
+Which securityContext fields exist only at Pod level? :: `fsGroup` (and a few others such as `supplementalGroups`, `sysctls`)
+Which securityContext fields exist only on a container? :: `readOnlyRootFilesystem`, `allowPrivilegeEscalation`, `capabilities`, `privileged`
+Pod and container both set runAsUser :: The container value wins for that container
+What does `runAsNonRoot: true` do? :: Refuses to start the container if its user is UID 0; it never picks a user, set a numeric `runAsUser`
+Drop everything, keep only port binding :: `capabilities: {drop: ["ALL"], add: ["NET_BIND_SERVICE"]}`
+How to give a read-only root file system a writable path? :: Mount an `emptyDir` at that path (for example `/tmp`)
+Check a container's identity at runtime :: `kubectl exec POD -- id`
+The three Pod Security levels :: `privileged` (no limits), `baseline` (no known escalations), `restricted` (hardened)
+The three Pod Security modes :: `enforce` rejects, `audit` records, `warn` prints a warning
+Label that enforces restricted in namespace web :: `kubectl label ns web pod-security.kubernetes.io/enforce=restricted`
+Default Pod Security level without labels :: `privileged`
+Pin a standard to a release :: `pod-security.kubernetes.io/enforce-version=v1.37`
+Preview which Pods a stricter label would break :: `kubectl label --dry-run=server --overwrite ns web pod-security.kubernetes.io/enforce=restricted`
+Does a new PSA label evict running Pods? :: No; it judges only create and update requests, existing Pods are just reported
+Why does a Deployment show no Pods under enforce? :: The ReplicaSet gets `FailedCreate` events naming the violated fields; `describe rs`
+What does restricted require? :: runAsNonRoot, no privilege escalation, seccomp RuntimeDefault/Localhost, drop ALL capabilities, no hostPath/host namespaces
+Which flag adds admission plugins on the API server? :: `--enable-admission-plugins=A,B` in `/etc/kubernetes/manifests/kube-apiserver.yaml`; `--disable-admission-plugins` removes defaults
+Does `--enable-admission-plugins` replace the defaults? :: No, it adds to them
+What does NodeRestriction do? :: Limits a kubelet to its own Node object and Pods bound to its node
+What do LimitRanger and ResourceQuota do? :: LimitRanger applies default requests/limits and min/max; ResourceQuota rejects objects over the namespace quota
+Order of admission steps :: Mutating, schema validation, validating; any rejection fails the request; reads skip admission
+API server will not start after a plugin edit; what to look at? :: `crictl logs` of the exited container for "unknown admission plugin", then fix the manifest

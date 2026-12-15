@@ -1260,34 +1260,54 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      The kubeconfig `/root/kctl-work.kubeconfig` has one context and no default namespace. Namespace `kctl-work` contains a Pod.
+      The kubeconfig `/root/kctl-work.kubeconfig` has one context and no default namespace. Namespace `kctl-work` runs Deployment `desk` (2 replicas, label `app=desk`) and a lone Pod `hello`. Use that kubeconfig for everything below and never type `-n`.
 
-      1. In that kubeconfig, make `kctl-work` the default namespace of the active context.
-      2. Using that kubeconfig and no `-n` flag, write the Pods of the default namespace in `kind/name` form (one per line) to `/opt/answers/kctl-work-pods.txt`.
+      1. Make `kctl-work` the default namespace of the active context.
+      2. Scale `desk` to 3 replicas and wait until all three are Ready.
+      3. Write the Pods of `desk` only, in `kind/name` form, one per line, to `/opt/answers/kctl-work-pods.txt`.
+
+      Nothing may change in namespace `default`.
     setup:
       controlplane: |
         fresh_ns kctl-work
+        k -n kctl-work create deployment desk --image=nginx:1.27-alpine --replicas=2
         k -n kctl-work run hello --image=nginx:1.27-alpine
+        wait_rollout kctl-work deploy/desk
         wait_pod kctl-work hello
         cp /etc/kubernetes/admin.conf /root/kctl-work.kubeconfig
         rm -f /opt/answers/kctl-work-pods.txt
     solution:
       controlplane:
         - kubectl --kubeconfig /root/kctl-work.kubeconfig config set-context --current --namespace=kctl-work
-        - kubectl --kubeconfig /root/kctl-work.kubeconfig get pods -o name > /opt/answers/kctl-work-pods.txt
+        - kubectl --kubeconfig /root/kctl-work.kubeconfig scale deployment desk --replicas=3
+        - kubectl --kubeconfig /root/kctl-work.kubeconfig rollout status deploy/desk --timeout=120s
+        - kubectl --kubeconfig /root/kctl-work.kubeconfig get pods -l app=desk -o name > /opt/answers/kctl-work-pods.txt
     checks:
       - node: controlplane
         command: kubectl --kubeconfig /root/kctl-work.kubeconfig config view --minify -o jsonpath='{.contexts[0].context.namespace}'
         expect: '^kctl-work$'
-        label: the active context of the file defaults to kctl-work
+        label: the context's default namespace is kctl-work
       - node: controlplane
-        command: cat /opt/answers/kctl-work-pods.txt
-        expect: '^pod/hello$'
-        label: the answer file lists pod/hello
+        command: kubectl -n kctl-work get deploy desk -o jsonpath='{.spec.replicas} {.status.readyReplicas}'
+        expect: '^3 3$'
+        label: desk runs 3 ready replicas
+      - node: controlplane
+        command: grep -c -E '^pod/desk-[a-z0-9]+-[a-z0-9]+$' /opt/answers/kctl-work-pods.txt
+        expect: '^3$'
+        label: the file lists the three desk Pods
+      - node: controlplane
+        command: grep -c hello /opt/answers/kctl-work-pods.txt
+        expect: '^0$'
+        label: the lone Pod is not listed
+      - node: controlplane
+        command: kubectl -n default get deploy -o name
+        expect: 'desk'
+        absent: true
+        label: nothing was created in default
     hints:
-      - 'set-context --current edits the active context; --kubeconfig selects the file.'
-      - 'kubectl get pods -o name prints kind/name lines.'
-    explain: 'Once the context has a default namespace, every later command in that file lands there without -n.'
+      - '`kubectl config set-context --current --namespace=...` edits the active context of the file you point at with --kubeconfig.'
+      - 'Select the Pods of one Deployment with its label: `-l app=desk`.'
+    explain: With the default namespace set, every later command of that kubeconfig lands in `kctl-work`. A label selector separates the Pods of one Deployment from a neighbor, and `-o name` gives the `kind/name` form.
 
   - id: lab5
     type: lab
@@ -1298,30 +1318,47 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Namespace `kctl-jp` has several Deployments. Write one line per Deployment, in the form `NAME=IMAGE` where IMAGE is the image of its first container, to `/opt/answers/kctl-images.txt`. Keep the order in which `kubectl get deploy` lists them. No header and no extra lines.
+      Namespace `kctl-jp` has five Deployments. Three of them still run `nginx:1.27-alpine`.
+      1. Before changing anything, write the names of the Deployments whose first container uses `nginx:1.27-alpine`, one per line in the order `kubectl get deploy` lists them, to `/opt/answers/kctl-stale.txt`.
+      2. Move exactly those Deployments to `nginx:1.28-alpine` and wait until they are rolled out. The other two stay untouched.
+      3. Write one line per Deployment, `NAME=IMAGE` (image of the first container), in listing order and with no header, to `/opt/answers/kctl-images.txt`.
     setup:
       controlplane: |
         fresh_ns kctl-jp
         k -n kctl-jp create deployment gamma --image=redis:7-alpine
         k -n kctl-jp create deployment alpha --image=nginx:1.27-alpine --replicas=2
         k -n kctl-jp create deployment beta --image=httpd:2.4-alpine
-        rm -f /opt/answers/kctl-images.txt
+        k -n kctl-jp create deployment delta --image=nginx:1.27-alpine
+        k -n kctl-jp create deployment epsilon --image=nginx:1.27-alpine
+        rm -f /opt/answers/kctl-stale.txt /opt/answers/kctl-images.txt
     solution:
       controlplane:
+        - k -n kctl-jp get deploy -o jsonpath='{range .items[?(@.spec.template.spec.containers[0].image=="nginx:1.27-alpine")]}{.metadata.name}{"\n"}{end}' > /opt/answers/kctl-stale.txt
+        - for d in $(cat /opt/answers/kctl-stale.txt); do k -n kctl-jp set image deploy/$d nginx=nginx:1.28-alpine; done
+        - for d in $(cat /opt/answers/kctl-stale.txt); do k -n kctl-jp rollout status deploy/$d --timeout=120s; done
         - k -n kctl-jp get deploy -o jsonpath='{range .items[*]}{.metadata.name}={.spec.template.spec.containers[0].image}{"\n"}{end}' > /opt/answers/kctl-images.txt
     checks:
       - node: controlplane
-        command: cat /opt/answers/kctl-images.txt
-        expect: '^alpha=nginx:1\.27-alpine\nbeta=httpd:2\.4-alpine\ngamma=redis:7-alpine$'
-        label: the three lines are correct and in order
+        command: cat /opt/answers/kctl-stale.txt
+        expect: '^alpha\ndelta\nepsilon$'
+        label: the three stale Deployments were recorded first
       - node: controlplane
-        command: wc -l /opt/answers/kctl-images.txt
-        expect: '^3 '
-        label: the file has exactly three lines
+        command: kubectl -n kctl-jp get deploy -o jsonpath='{.items[*].spec.template.spec.containers[0].image}'
+        expect: '^nginx:1\.28-alpine httpd:2\.4-alpine nginx:1\.28-alpine nginx:1\.28-alpine redis:7-alpine$'
+        label: only the three nginx Deployments moved to 1.28
+      - node: controlplane
+        command: kubectl -n kctl-jp get deploy -o jsonpath='{.items[*].status.readyReplicas}'
+        expect: '^2 1 1 1 1$'
+        label: all Deployments are ready after the rollout
+      - node: controlplane
+        command: cat /opt/answers/kctl-images.txt
+        expect: '^alpha=nginx:1\.28-alpine\nbeta=httpd:2\.4-alpine\ndelta=nginx:1\.28-alpine\nepsilon=nginx:1\.28-alpine\ngamma=redis:7-alpine$'
+        label: the report shows the new images in order
     hints:
-      - 'jsonpath has a range ... end construct that repeats a template per list item.'
-      - 'Put a literal newline expression inside the range so each item gets its own line.'
-    explain: '`{range .items[*]}...{"\n"}{end}` is the standard pattern for one line per object.'
+      - 'jsonpath can filter list items: `{range .items[?(@.spec.template.spec.containers[0].image=="IMAGE")]}`.'
+      - The container of a Deployment created from an image is named after the image (here `nginx`), which `kubectl set image` needs.
+      - Put a newline expression inside the range so each item gets its own line.
+    explain: A filtered `range` selects objects by a field value, a shell loop applies one imperative change to each of them, and the same pattern without a filter produces the final report.
 
   - id: lab6
     type: lab
@@ -1332,26 +1369,45 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Namespace `kctl-sort` has three Deployments. Save to `/opt/answers/kctl-bysize.txt` a table with a header row and two columns, `NAME` and `REPLICAS` (the desired replica count), sorted by replica count from smallest to largest.
+      Namespace `kctl-sort` has three Deployments of different sizes.
+      1. Save a table with a header row and two columns, `NAME` and `REPLICAS` (the desired replica count), sorted by replica count from smallest to largest, to `/opt/answers/kctl-bysize.txt`.
+      2. Scale the smallest Deployment to 4 replicas and wait until they are ready.
+      3. Save the same table again, taken after the change, to `/opt/answers/kctl-after.txt`.
     setup:
       controlplane: |
         fresh_ns kctl-sort
         k -n kctl-sort create deployment trio --image=nginx:1.27-alpine --replicas=3
         k -n kctl-sort create deployment tiny --image=nginx:1.27-alpine --replicas=1
         k -n kctl-sort create deployment pair --image=nginx:1.27-alpine --replicas=2
-        rm -f /opt/answers/kctl-bysize.txt
+        rm -f /opt/answers/kctl-bysize.txt /opt/answers/kctl-after.txt
     solution:
       controlplane:
         - k -n kctl-sort get deploy --sort-by=.spec.replicas -o custom-columns=NAME:.metadata.name,REPLICAS:.spec.replicas > /opt/answers/kctl-bysize.txt
+        - k -n kctl-sort scale deploy tiny --replicas=4
+        - k -n kctl-sort rollout status deploy/tiny --timeout=120s
+        - k -n kctl-sort get deploy --sort-by=.spec.replicas -o custom-columns=NAME:.metadata.name,REPLICAS:.spec.replicas > /opt/answers/kctl-after.txt
     checks:
       - node: controlplane
         command: cat /opt/answers/kctl-bysize.txt
         expect: '^NAME +REPLICAS *\ntiny +1 *\npair +2 *\ntrio +3 *$'
-        label: the table is sorted by replicas with the right headers
+        label: the first table is sorted by replicas with the right headers
+      - node: controlplane
+        command: kubectl -n kctl-sort get deploy tiny -o jsonpath='{.spec.replicas} {.status.readyReplicas}'
+        expect: '^4 4$'
+        label: tiny runs 4 ready replicas
+      - node: controlplane
+        command: kubectl -n kctl-sort get deploy pair trio -o jsonpath='{.items[*].spec.replicas}'
+        expect: '^2 3$'
+        label: the other two Deployments are unchanged
+      - node: controlplane
+        command: cat /opt/answers/kctl-after.txt
+        expect: '^NAME +REPLICAS *\npair +2 *\ntrio +3 *\ntiny +4 *$'
+        label: the second table shows the new order
     hints:
       - 'custom-columns takes HEADER:path pairs separated by commas.'
       - '--sort-by takes a path such as .spec.replicas and works with get.'
-    explain: 'The default order is alphabetical (pair, tiny, trio); only --sort-by gives the numeric order.'
+      - Take the second table after the scale, not before.
+    explain: 'The default order is alphabetical (pair, tiny, trio); only --sort-by gives the numeric order. Taking the table before and after a change is a common way to prove an edit.'
 
   - id: lab7
     type: lab
@@ -1401,45 +1457,54 @@ items:
 
   - id: lab8
     type: lab
-    level: 3
-    shape: build
+    level: 4
+    shape: diagnose
     concept: field-selector
     read: 'Selecting: labels, fields and output formats'
     lab: cka-cluster
     start: controlplane
     prompt: |
-      In namespace `kctl-fs`, some Pods are not running. Write the bare names of every Pod whose phase is not `Running`, one per line, to `/opt/answers/kctl-notrunning.txt`. Use a field selector rather than reading the table by eye.
+      In namespace `kctl-fs`, Deployment `ingest` (2 replicas) and two standalone Pods, `fs-ok-1` and `fs-ok-2`, belong to one pipeline, and some Pods are not running.
+      1. With a field selector, write the bare names of every Pod whose phase is not `Running`, one per line, to `/opt/answers/kctl-notrunning.txt`.
+      2. Repair the cause without deleting the Deployment, so that every Pod of `ingest` is Running afterwards.
     setup:
       controlplane: |
         fresh_ns kctl-fs
         k -n kctl-fs run fs-ok-1 --image=nginx:1.27-alpine
         k -n kctl-fs run fs-ok-2 --image=nginx:1.27-alpine
-        k -n kctl-fs run fs-stuck-1 --image=nginx:1.27-alpine --overrides='{"spec":{"nodeSelector":{"kctl-none":"x"}}}'
-        k -n kctl-fs run fs-stuck-2 --image=nginx:1.27-alpine --overrides='{"spec":{"nodeSelector":{"kctl-none":"x"}}}'
+        k -n kctl-fs create deployment ingest --image=nginx:1.27-alpine-slim --replicas=2
         wait_pod kctl-fs fs-ok-1
         wait_pod kctl-fs fs-ok-2
+        wait_for 60 k -n kctl-fs get pods -l app=ingest -o jsonpath='{.items[1].metadata.name}'
+        sleep 5
         rm -f /opt/answers/kctl-notrunning.txt
     solution:
       controlplane:
         - k -n kctl-fs get pods --field-selector=status.phase!=Running --no-headers -o custom-columns=NAME:.metadata.name > /opt/answers/kctl-notrunning.txt
+        - k -n kctl-fs set image deploy/ingest nginx=nginx:1.27-alpine
+        - k -n kctl-fs rollout status deploy/ingest --timeout=120s
     checks:
       - node: controlplane
-        command: cat /opt/answers/kctl-notrunning.txt
-        expect: '^fs-stuck-1$'
-        label: fs-stuck-1 is listed
+        command: grep -c -E '^ingest-[a-z0-9]+-[a-z0-9]+$' /opt/answers/kctl-notrunning.txt
+        expect: '^2$'
+        label: the two broken ingest Pods are listed
       - node: controlplane
-        command: cat /opt/answers/kctl-notrunning.txt
-        expect: '^fs-stuck-2$'
-        label: fs-stuck-2 is listed
-      - node: controlplane
-        command: cat /opt/answers/kctl-notrunning.txt
-        expect: 'fs-ok'
-        absent: true
+        command: grep -c fs-ok /opt/answers/kctl-notrunning.txt
+        expect: '^0$'
         label: running Pods are not listed
+      - node: controlplane
+        command: kubectl -n kctl-fs get deploy ingest -o jsonpath='{.spec.template.spec.containers[0].image} {.status.readyReplicas}'
+        expect: '^nginx:1\.27-alpine 2$'
+        label: ingest runs a valid image with 2 ready replicas
+      - node: controlplane
+        command: kubectl -n kctl-fs get pods --field-selector=status.phase!=Running -o name
+        expect: 'pod/'
+        absent: true
+        label: every Pod in the namespace is Running
     hints:
-      - 'status.phase is a supported field selector for Pods.'
-      - 'Field selectors accept != as well as =.'
-    explain: '`--field-selector=status.phase!=Running` keeps Pending, Succeeded, Failed and Unknown Pods.'
+      - '`--field-selector=status.phase!=Running` works on `get pods`; add `--no-headers -o custom-columns=NAME:.metadata.name` for bare names.'
+      - 'Describe one of the listed Pods and read its events for the reason it never started.'
+    explain: A field selector filters on the server, so the list is exact even with many Pods. The listed Pods stay Pending because the image tag does not exist; fixing the template of the Deployment replaces them.
 
   - id: lab9
     type: lab
@@ -1450,13 +1515,20 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Write one line per node to `/opt/answers/kctl-nodes.txt`, in the form `NODENAME INTERNAL-IP` (a single space between them). Use jsonpath; the node name comes first and the InternalIP address second.
+      1. Write one line per node to `/opt/answers/kctl-nodes.txt`, in the form `NODENAME INTERNAL-IP` (a single space between them). Use jsonpath; the node name comes first and the InternalIP address second.
+      2. In namespace `kctl-node`, create Deployment `beacon` (1 replica, `busybox:1.37`, running `sleep 3600`) that runs on node `cka-worker` and has an environment variable `NODE_IP` holding that node's InternalIP. Read the address from the cluster instead of typing it from memory.
+      The Pod of `beacon` must be Running.
     setup:
       controlplane: |
+        fresh_ns kctl-node
         rm -f /opt/answers/kctl-nodes.txt
     solution:
       controlplane:
         - k get nodes -o jsonpath='{range .items[*]}{.metadata.name} {.status.addresses[?(@.type=="InternalIP")].address}{"\n"}{end}' > /opt/answers/kctl-nodes.txt
+        - k -n kctl-node create deployment beacon --image=busybox:1.37 --replicas=1 -- sleep 3600
+        - k -n kctl-node patch deploy beacon -p '{"spec":{"template":{"spec":{"nodeSelector":{"kubernetes.io/hostname":"cka-worker"}}}}}'
+        - IP=$(k get node cka-worker -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}'); k -n kctl-node set env deploy/beacon NODE_IP=$IP
+        - k -n kctl-node rollout status deploy/beacon --timeout=120s
     checks:
       - node: controlplane
         command: cat /opt/answers/kctl-nodes.txt
@@ -1466,10 +1538,23 @@ items:
         command: cat /opt/answers/kctl-nodes.txt
         expect: '^cka-worker \d+\.\d+\.\d+\.\d+'
         label: the worker line has its IPv4 address
+      - node: controlplane
+        command: kubectl -n kctl-node get pods -l app=beacon -o jsonpath='{.items[*].spec.nodeName} {.items[*].status.phase}'
+        expect: '^cka-worker Running$'
+        label: the beacon Pod runs on the worker
+      - node: controlplane
+        command: kubectl -n kctl-node get deploy beacon -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="NODE_IP")].value}'
+        expect: '^\d+\.\d+\.\d+\.\d+$'
+        label: NODE_IP holds an IPv4 address
+      - node: controlplane
+        command: kubectl -n kctl-node get deploy beacon -o jsonpath='{.spec.template.spec.containers[0].command}'
+        expect: 'sleep'
+        label: beacon sleeps as asked
     hints:
       - 'Addresses are a list of objects with type and address fields.'
       - 'A filter such as [?(@.type=="InternalIP")] selects one element of the list.'
-    explain: 'range plus a filter gives a compact node inventory in one command.'
+      - 'Pin the Pod with a nodeSelector on `kubernetes.io/hostname`; `kubectl set env` adds the variable.'
+    explain: 'range plus a filter gives a compact node inventory in one command, and the same filter feeds a value straight into a workload so nothing is typed by hand.'
 
   - id: lab10
     type: lab
@@ -1530,24 +1615,29 @@ items:
 
   - id: lab12
     type: lab
-    level: 3
+    level: 4
     shape: build
     concept: api-resources
     read: 'Finding fields: explain and api-resources'
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Use `kubectl api-resources` (or `kubectl explain`) to produce two answer files:
-
+      Use `kubectl api-resources` and `kubectl explain` instead of the browser.
       1. `/opt/answers/kctl-storage-scoped.txt`: every cluster-scoped resource type of the API group `storage.k8s.io`, in `-o name` form, one per line.
-      2. `/opt/answers/kctl-ingress-version.txt`: the apiVersion that an Ingress manifest uses on this cluster, and nothing else.
+      2. `/opt/answers/kctl-pdb-version.txt`: the apiVersion a PodDisruptionBudget manifest uses on this cluster, and nothing else.
+      3. In namespace `kctl-api`, Deployment `web` (3 replicas, label `app=web`) is running. Create a PodDisruptionBudget `web-pdb` that selects those Pods and allows at most one of them to be voluntarily disrupted at a time. Afterwards the budget must show one allowed disruption.
     setup:
       controlplane: |
-        rm -f /opt/answers/kctl-storage-scoped.txt /opt/answers/kctl-ingress-version.txt
+        rm -f /opt/answers/kctl-storage-scoped.txt /opt/answers/kctl-pdb-version.txt
+        fresh_ns kctl-api
+        k -n kctl-api create deployment web --image=nginx:1.27-alpine --replicas=3
+        wait_rollout kctl-api deploy/web
     solution:
       controlplane:
         - k api-resources --api-group=storage.k8s.io --namespaced=false -o name > /opt/answers/kctl-storage-scoped.txt
-        - echo networking.k8s.io/v1 > /opt/answers/kctl-ingress-version.txt
+        - echo policy/v1 > /opt/answers/kctl-pdb-version.txt
+        - k -n kctl-api create pdb web-pdb --selector=app=web --max-unavailable=1
+        - sleep 5
     checks:
       - node: controlplane
         command: cat /opt/answers/kctl-storage-scoped.txt
@@ -1561,15 +1651,24 @@ items:
         command: cat /opt/answers/kctl-storage-scoped.txt
         expect: 'csistoragecapacities'
         absent: true
-        label: namespaced types are not listed
+        label: namespaced types are left out
       - node: controlplane
-        command: cat /opt/answers/kctl-ingress-version.txt
-        expect: '^networking\.k8s\.io/v1$'
-        label: the Ingress apiVersion is networking.k8s.io/v1
+        command: cat /opt/answers/kctl-pdb-version.txt
+        expect: '^policy/v1$'
+        label: the PodDisruptionBudget apiVersion is recorded
+      - node: controlplane
+        command: kubectl -n kctl-api get pdb web-pdb -o jsonpath='{.spec.maxUnavailable} {.spec.selector.matchLabels.app}'
+        expect: '^1 web$'
+        label: web-pdb selects web and sets maxUnavailable 1
+      - node: controlplane
+        command: kubectl -n kctl-api get pdb web-pdb -o jsonpath={.status.disruptionsAllowed}
+        expect: '^1$'
+        label: one disruption is allowed
     hints:
-      - 'api-resources has --api-group, --namespaced and -o name.'
-      - 'The APIVERSION column gives the exact string for a manifest.'
-    explain: 'api-resources answers scope, group and apiVersion questions without a browser.'
+      - '`kubectl api-resources --api-group=... --namespaced=false -o name` prints exactly the list in part 1.'
+      - '`kubectl explain pdb.spec` lists the fields; `maxUnavailable` and `minAvailable` are alternatives.'
+      - 'The imperative form is `kubectl create pdb NAME --selector=... --max-unavailable=...`.'
+    explain: 'The cluster documents its own API, so apiVersion and field names come from `api-resources` and `explain`. A budget with `maxUnavailable: 1` on three ready Pods reports one allowed disruption.'
 
   # ---------------- Level 4: troubleshoot ----------------
   - id: d1
@@ -2137,3 +2236,102 @@ items:
     answer:
       - kubectl create service nodeport cart-np --tcp=80:8080 --node-port=30090 -n shop
     explain: '`create service nodeport` is the imperative form that accepts `--node-port`; `expose` has no such flag. Its selector is `app=cart-np`, which you may need to patch.'
+
+  - id: lab15
+    type: lab
+    level: 3
+    shape: build
+    concept: config-env
+    read: 'Also on the exam: everyday commands'
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `kctl-cfg`, build a small application with imperative commands only:
+      - ConfigMap `app-cfg` with `MODE=prod` and `LEVEL=info`.
+      - Secret `app-secret` (generic) with `DB_PASS=s3cr3t`.
+      - Deployment `portal` with 2 replicas of `nginx:1.27-alpine` whose containers get every key of both objects as environment variables of the same name.
+      - ClusterIP Service `portal` on port 80 in front of the Deployment.
+      Wait until the Deployment is rolled out.
+    setup:
+      controlplane: |
+        fresh_ns kctl-cfg
+    solution:
+      controlplane:
+        - k -n kctl-cfg create configmap app-cfg --from-literal=MODE=prod --from-literal=LEVEL=info
+        - k -n kctl-cfg create secret generic app-secret --from-literal=DB_PASS=s3cr3t
+        - k -n kctl-cfg create deployment portal --image=nginx:1.27-alpine --replicas=2
+        - k -n kctl-cfg set env deploy/portal --from=configmap/app-cfg
+        - k -n kctl-cfg set env deploy/portal --from=secret/app-secret
+        - k -n kctl-cfg expose deploy portal --port=80
+        - k -n kctl-cfg rollout status deploy/portal --timeout=120s
+    checks:
+      - node: controlplane
+        command: kubectl -n kctl-cfg exec deploy/portal -- printenv MODE LEVEL DB_PASS
+        expect: '^prod\ninfo\ns3cr3t$'
+        label: the Pods see MODE, LEVEL and DB_PASS
+      - node: controlplane
+        command: kubectl -n kctl-cfg get deploy portal -o jsonpath='{.status.readyReplicas}'
+        expect: '^2$'
+        label: two replicas are ready
+      - node: controlplane
+        command: kubectl -n kctl-cfg get endpointslices -l kubernetes.io/service-name=portal -o jsonpath='{.items[*].endpoints[*].addresses[*]}'
+        expect: '^\d+\.\d+\.\d+\.\d+ \d+\.\d+\.\d+\.\d+$'
+        label: the Service has two endpoints
+      - node: controlplane
+        command: kubectl -n kctl-cfg exec deploy/portal -- wget -qO- -T 3 http://portal
+        expect: 'Welcome to nginx'
+        label: the Service answers from inside the namespace
+    hints:
+      - '`kubectl create configmap` and `kubectl create secret generic` both take repeated `--from-literal`.'
+      - '`kubectl set env deployment/NAME --from=configmap/NAME` imports every key; the same works with `secret/NAME`.'
+    explain: One `set env --from` per source copies all keys into the container environment. Because the Pod template changes, a new rollout follows, and `expose` copies the Deployment's selector into the Service.
+
+  - id: lab16
+    type: lab
+    level: 4
+    shape: build
+    concept: rbac-sa
+    read: 'Also on the exam: everyday commands'
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `kctl-rbac`, Deployment `reporter` runs with the default ServiceAccount. The reporting team needs it to read Pods, and only that.
+      Create ServiceAccount `reader` and give it, in this namespace only, the right to `get` and `list` Pods (Role `pod-reader`, RoleBinding `reader-bind`). Make the Deployment run as `reader` and wait until it has rolled out. A second ServiceAccount, `intern`, already exists in the namespace and must stay without any permission.
+    setup:
+      controlplane: |
+        fresh_ns kctl-rbac
+        k -n kctl-rbac create serviceaccount intern
+        k -n kctl-rbac create deployment reporter --image=nginx:1.27-alpine --replicas=2
+        wait_rollout kctl-rbac deploy/reporter
+    solution:
+      controlplane:
+        - k -n kctl-rbac create serviceaccount reader
+        - k -n kctl-rbac create role pod-reader --verb=get,list --resource=pods
+        - k -n kctl-rbac create rolebinding reader-bind --role=pod-reader --serviceaccount=kctl-rbac:reader
+        - k -n kctl-rbac set serviceaccount deploy/reporter reader
+        - k -n kctl-rbac rollout status deploy/reporter --timeout=120s
+    checks:
+      - node: controlplane
+        command: kubectl -n kctl-rbac auth can-i list pods --as=system:serviceaccount:kctl-rbac:reader
+        expect: '^yes$'
+        label: reader can list Pods
+      - node: controlplane
+        command: kubectl -n kctl-rbac auth can-i delete pods --as=system:serviceaccount:kctl-rbac:reader
+        expect: '^no$'
+        label: reader cannot delete Pods
+      - node: controlplane
+        command: kubectl -n kube-system auth can-i list pods --as=system:serviceaccount:kctl-rbac:reader
+        expect: '^no$'
+        label: the grant does not reach other namespaces
+      - node: controlplane
+        command: kubectl -n kctl-rbac auth can-i list pods --as=system:serviceaccount:kctl-rbac:intern
+        expect: '^no$'
+        label: intern stays without permission
+      - node: controlplane
+        command: kubectl -n kctl-rbac get deploy reporter -o jsonpath='{.spec.template.spec.serviceAccountName} {.status.readyReplicas}'
+        expect: '^reader 2$'
+        label: reporter runs as reader with 2 ready replicas
+    hints:
+      - '`kubectl create role` needs --verb and --resource; `kubectl create rolebinding` needs --role and --serviceaccount NAMESPACE:NAME.'
+      - '`kubectl set serviceaccount deployment/NAME SA` edits the Pod template and triggers a rollout.'
+    explain: A Role lists verbs on resources, a RoleBinding attaches it to a subject, and `auth can-i --as` proves both what is allowed and what stays denied. The Pods only pick up the new identity after a rollout.

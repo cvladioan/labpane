@@ -1,44 +1,39 @@
 # items/c04-pod-network.yaml d4
-mkdir -p /opt/answers
-rm -f /opt/answers/c04-hostnet.txt
-fresh_ns net-hostid
-k -n net-hostid apply -f - <<EOF
-apiVersion: v1
-kind: Pod
+fresh_ns net-meter
+k -n net-meter apply -f - <<'EOF'
+apiVersion: apps/v1
+kind: Deployment
 metadata:
-  name: meter-a
+  name: meter
+  annotations:
+    ticket: t-7633
 spec:
-  nodeName: cka-worker
-  containers:
-  - {name: c, image: "busybox:1.37", command: ["sleep", "3600"]}
+  replicas: 2
+  selector:
+    matchLabels:
+      app: meter
+  template:
+    metadata:
+      labels:
+        app: meter
+    spec:
+      containers:
+      - name: web
+        image: nginx:1.27-alpine
 ---
 apiVersion: v1
-kind: Pod
+kind: Service
 metadata:
-  name: meter-b
+  name: meter
+  annotations:
+    ticket: t-7633
 spec:
-  nodeName: cka-worker
-  hostNetwork: true
-  containers:
-  - {name: c, image: "busybox:1.37", command: ["sleep", "3600"]}
----
-apiVersion: v1
-kind: Pod
-metadata:
-  name: meter-c
-spec:
-  nodeName: cka-worker
-  containers:
-  - {name: c, image: "busybox:1.37", command: ["sleep", "3600"]}
----
-apiVersion: v1
-kind: Pod
-metadata:
-  name: meter-d
-spec:
-  nodeName: cka-worker
-  hostNetwork: true
-  containers:
-  - {name: c, image: "busybox:1.37", command: ["sleep", "3600"]}
+  selector:
+    app: meters
+  ports:
+  - port: 80
+    targetPort: 80
 EOF
-k -n net-hostid wait --for=condition=Ready pod --all --timeout=90s
+k -n net-meter run meter-probe --image=busybox:1.37 -- sleep 3600
+wait_rollout net-meter deploy/meter
+k -n net-meter wait --for=condition=Ready pod/meter-probe --timeout=90s

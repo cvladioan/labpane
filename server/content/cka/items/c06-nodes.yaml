@@ -1689,31 +1689,38 @@ items:
   - id: lab8
     type: lab
     level: 3
-    shape: fix
+    shape: diagnose
     concept: cordon
     read: Pressure, cordons and taints
     lab: cka-cluster
     start: controlplane
     prompt: |
       In namespace `shop` the Deployment `cart` was scaled to 4 replicas but only 2 Pods run; the other 2 stay Pending.
-      Both nodes are `Ready`. Get all 4 replicas ready without editing the Deployment and without removing the control plane's taint.
+      Both nodes are `Ready`. Find every reason the worker refuses new Pods and undo it, so that all 4 replicas become ready. Do not edit the Deployment and do not remove the control plane's taint.
     setup:
       controlplane: |
         fresh_ns shop
         k -n shop create deployment cart --image=nginx:1.27-alpine --replicas=2
         wait_rollout shop deploy/cart
         k cordon cka-worker
+        k taint node cka-worker dedicated=batch:NoSchedule
         k -n shop scale deploy cart --replicas=4
     solution:
       controlplane:
         - kubectl uncordon cka-worker
+        - kubectl taint node cka-worker dedicated=batch:NoSchedule-
         - kubectl -n shop rollout status deploy/cart --timeout=120s
     checks:
       - node: controlplane
         command: kubectl get node cka-worker -o jsonpath={.spec.unschedulable}
         expect: 'true'
         absent: true
-        label: cka-worker accepts Pods again
+        label: cka-worker is no longer cordoned
+      - node: controlplane
+        command: kubectl get node cka-worker -o jsonpath={.spec.taints[*].key}
+        expect: 'dedicated'
+        absent: true
+        label: the dedicated taint is gone
       - node: controlplane
         command: kubectl -n shop get deploy cart -o jsonpath={.status.readyReplicas}
         expect: '^4$'
@@ -1724,9 +1731,10 @@ items:
         absent: true
         label: the Deployment was not changed to tolerate anything
     hints:
-      - kubectl get nodes shows an extra word in the STATUS column.
-      - kubectl describe pod on a Pending Pod gives the scheduler's reason.
-    explain: A leftover cordon plus the control plane's NoSchedule taint left no schedulable node. Uncordon the worker and the scheduler places the Pending Pods.
+      - '`kubectl get nodes` shows an extra word in the STATUS column.'
+      - '`kubectl describe node cka-worker` lists Taints near the top, and `describe pod` on a Pending Pod shows the scheduler''s reasons.'
+      - Fixing only one of the two causes leaves the Pods Pending.
+    explain: 'The worker is cordoned and also carries a NoSchedule taint, and the control plane has its own NoSchedule taint, so no node was schedulable. Uncordon the worker and remove the taint with the trailing-minus form; fixing only one leaves the Pods Pending.'
 
   - id: lab9
     type: lab
@@ -1737,14 +1745,33 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Write the container runtime version that the node `cka-worker` reports in its status (the full string, for example `containerd://x.y.z`) into the file `/opt/answers/worker-runtime.txt`. The file must contain only that string.
+      Use what the node reports about itself.
+      1. Write the container runtime version of `cka-worker` (the full string, for example `containerd://x.y.z`) into `/opt/answers/worker-runtime.txt`. The file must contain only that string.
+      2. Label the node `cka-worker` with `runtime=` followed by the runtime name from that string (the part before `://`).
+      3. In namespace `nodes-info`, create a Pod `where-am-i` running `nginx:1.27-alpine` that is placed on the worker only through a `nodeSelector` on that label. It must be Running.
     setup:
       controlplane: |
         mkdir -p /opt/answers
         rm -f /opt/answers/worker-runtime.txt
+        fresh_ns nodes-info
     solution:
       controlplane:
         - kubectl get node cka-worker -o jsonpath='{.status.nodeInfo.containerRuntimeVersion}' > /opt/answers/worker-runtime.txt
+        - kubectl label node cka-worker runtime=containerd
+        - |
+          kubectl -n nodes-info apply -f - <<'EOF'
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: where-am-i
+          spec:
+            nodeSelector:
+              runtime: containerd
+            containers:
+            - name: web
+              image: nginx:1.27-alpine
+          EOF
+        - kubectl -n nodes-info wait --for=condition=Ready pod/where-am-i --timeout=120s
     checks:
       - node: controlplane
         command: cat /opt/answers/worker-runtime.txt
@@ -1754,10 +1781,23 @@ items:
         command: wc -l /opt/answers/worker-runtime.txt
         expect: '^[01] '
         label: only one line in the file
+      - node: controlplane
+        command: kubectl get node cka-worker -o jsonpath={.metadata.labels.runtime}
+        expect: '^containerd$'
+        label: the worker carries runtime=containerd
+      - node: controlplane
+        command: kubectl -n nodes-info get pod where-am-i -o jsonpath={.spec.nodeSelector.runtime}
+        expect: '^containerd$'
+        label: the Pod selects the node by the label
+      - node: controlplane
+        command: kubectl -n nodes-info get pod where-am-i -o jsonpath={.spec.nodeName}-{.status.phase}
+        expect: '^cka-worker-Running$'
+        label: the Pod runs on cka-worker
     hints:
-      - The field lives under status.nodeInfo.
-      - Use -o jsonpath and redirect to the file.
-    explain: "`status.nodeInfo` holds kubelet version, kernel, OS image and runtime version of every node."
+      - The runtime version lives under status.nodeInfo; use -o jsonpath and redirect to the file.
+      - '`kubectl label node NAME key=value` adds the label; `--show-labels` lets you check it.'
+      - A nodeSelector under the Pod spec matches node labels exactly.
+    explain: '`status.nodeInfo` holds kubelet version, kernel, OS image and runtime version of every node. A label on the node plus a `nodeSelector` on the Pod is the simplest placement rule, and the Pod stays Pending if the label is missing.'
 
   - id: lab10
     type: lab
@@ -1768,15 +1808,37 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Write into `/opt/answers/worker-ok.txt` the type of every condition of node `cka-worker` whose status is currently `False`, one type per line, nothing else.
-      (On a healthy node these are the pressure conditions.)
+      Prepare a short health note for `cka-worker`, using only kubectl.
+      1. Write into `/opt/answers/worker-ok.txt` the type of every condition of the node whose status is currently `False`, one type per line, nothing else. (On a healthy node these are the pressure conditions.)
+      2. Write into `/opt/answers/worker-pods.txt` the names of the Pods in namespace `kube-system` that run on `cka-worker`, one per line (a `pod/` prefix is fine).
+      3. In namespace `nodes-health`, create a Pod `cp-probe` with `busybox:1.37` and `sleep 3600` that must run on the control plane node `cka-control-plane`. Do not remove or change the node's taint.
     setup:
       controlplane: |
         mkdir -p /opt/answers
-        rm -f /opt/answers/worker-ok.txt
+        rm -f /opt/answers/worker-ok.txt /opt/answers/worker-pods.txt
+        fresh_ns nodes-health
     solution:
       controlplane:
         - kubectl get node cka-worker -o jsonpath='{range .status.conditions[?(@.status=="False")]}{.type}{"\n"}{end}' > /opt/answers/worker-ok.txt
+        - kubectl -n kube-system get pods --field-selector spec.nodeName=cka-worker -o name > /opt/answers/worker-pods.txt
+        - |
+          kubectl -n nodes-health apply -f - <<'EOF'
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: cp-probe
+          spec:
+            nodeName: cka-control-plane
+            tolerations:
+            - key: node-role.kubernetes.io/control-plane
+              operator: Exists
+              effect: NoSchedule
+            containers:
+            - name: probe
+              image: busybox:1.37
+              command: ["sleep", "3600"]
+          EOF
+        - kubectl -n nodes-health wait --for=condition=Ready pod/cp-probe --timeout=90s
     checks:
       - node: controlplane
         command: cat /opt/answers/worker-ok.txt
@@ -1787,10 +1849,28 @@ items:
         expect: '^Ready$'
         absent: true
         label: Ready is not listed because it is True
+      - node: controlplane
+        command: cat /opt/answers/worker-pods.txt
+        expect: '^(?=[\s\S]*^(pod/)?kube-proxy-)(?=[\s\S]*^(pod/)?kindnet-)'
+        label: kube-proxy and kindnet, which run on every node, are listed
+      - node: controlplane
+        command: cat /opt/answers/worker-pods.txt
+        expect: 'etcd-|kube-apiserver-|kube-scheduler-'
+        absent: true
+        label: control plane Pods are not listed
+      - node: controlplane
+        command: kubectl -n nodes-health get pod cp-probe -o jsonpath={.spec.nodeName}-{.status.phase}
+        expect: '^cka-control-plane-Running$'
+        label: cp-probe runs on the control plane node
+      - node: controlplane
+        command: kubectl get node cka-control-plane -o jsonpath={.spec.taints[*].key}
+        expect: 'node-role.kubernetes.io/control-plane'
+        label: the control plane taint is still there
     hints:
-      - A jsonpath filter expression can select list entries by status.
-      - range ... end prints one line per entry.
-    explain: A jsonpath filter on the conditions list turns the node status into a clean list.
+      - A jsonpath filter expression can select list entries by status; `range ... end` prints one line per entry.
+      - '`kubectl get pods --field-selector spec.nodeName=NODE` filters by node on the server side.'
+      - The control plane carries a NoSchedule taint, so the Pod needs a matching toleration, and something must send it to that node.
+    explain: 'A jsonpath filter on the conditions list turns the node status into a clean list, and the field selector `spec.nodeName` answers "what runs on this node" without reading every Pod.'
 
   - id: lab11
     type: lab
@@ -1881,22 +1961,36 @@ items:
     lab: cka-cluster
     start: worker
     prompt: |
-      On `cka-worker`, use the container runtime tooling (not kubectl) to find the running `kube-proxy` container. Write its full container ID, and nothing else, into the file `/tmp/kube-proxy-cid.txt` on the worker.
+      On `cka-worker`, use the container runtime tooling (not kubectl) to collect three facts about the Pod `kube-proxy` that runs there:
+      1. Write the full ID of its running `kube-proxy` container, and nothing else, into `/tmp/kube-proxy-cid.txt`.
+      2. Write the ID of the Pod sandbox that contains it (the sandbox whose name starts with `kube-proxy`, state Ready), and nothing else, into `/tmp/kube-proxy-sandbox.txt`.
+      3. Write the last 3 log lines of that container into `/tmp/kube-proxy-tail.txt`.
     setup:
       worker: |
-        rm -f /tmp/kube-proxy-cid.txt
+        rm -f /tmp/kube-proxy-cid.txt /tmp/kube-proxy-sandbox.txt /tmp/kube-proxy-tail.txt
     solution:
       worker:
         - crictl ps --name kube-proxy -q > /tmp/kube-proxy-cid.txt
+        - crictl pods --name kube-proxy --state Ready -q > /tmp/kube-proxy-sandbox.txt
+        - crictl logs --tail 3 "$(cat /tmp/kube-proxy-cid.txt)" > /tmp/kube-proxy-tail.txt 2>&1
     checks:
       - node: worker
         command: cat /tmp/kube-proxy-cid.txt
         expect: '^[0-9a-f]{64}$'
         label: file holds one full 64 character container ID
+      - node: worker
+        command: cat /tmp/kube-proxy-sandbox.txt
+        expect: '^[0-9a-f]{64}$'
+        label: file holds one full sandbox ID
+      - node: worker
+        command: wc -l /tmp/kube-proxy-tail.txt
+        expect: '^3 '
+        label: the tail file has exactly three lines
     hints:
-      - crictl ps can filter by container name.
-      - The -q flag prints IDs only.
-    explain: "`crictl ps --name NAME -q` prints just the IDs of running containers with that name."
+      - crictl ps can filter by container name; crictl pods filters sandboxes by name and state.
+      - The -q flag prints IDs only. Container IDs and sandbox IDs are different strings.
+      - '`crictl logs --tail N ID` prints the last N lines.'
+    explain: "`crictl ps` lists containers and `crictl pods` lists the sandboxes around them; each has its own ID. `crictl logs --tail 3 ID` reads container output even when the API server is gone."
 
   - id: lab14
     type: lab
@@ -1985,3 +2079,313 @@ items:
       - Eviction thresholds are a map named evictionHard in the kubelet configuration file.
       - Edit /var/lib/kubelet/config.yaml on the worker, then restart the kubelet.
     explain: A too-strict `evictionHard` memory threshold makes the kubelet believe memory is short. Remove the entry from `config.yaml` and restart the kubelet; the condition and taint clear on their own.
+
+  - id: lab16
+    type: lab
+    level: 4
+    shape: build
+    concept: drain
+    read: Pressure, cordons and taints
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      The worker `cka-worker` needs maintenance. In namespace `maint` the Deployment `web` (2 replicas, protected by the PodDisruptionBudget `web-pdb` with `minAvailable: 1`) mostly runs there, and a bare Pod `scratch` with an emptyDir also lives on it.
+      Empty the worker of workloads that can be moved and leave it cordoned: no Pod except DaemonSet Pods may remain on `cka-worker`, both `web` replicas must be ready again on the other node, and the PodDisruptionBudget must stay as it is. Do not edit the Deployment.
+    setup:
+      controlplane: |
+        fresh_ns maint
+        k -n maint apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: web
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: web
+          template:
+            metadata:
+              labels:
+                app: web
+            spec:
+              tolerations:
+              - key: node-role.kubernetes.io/control-plane
+                operator: Exists
+                effect: NoSchedule
+              affinity:
+                nodeAffinity:
+                  preferredDuringSchedulingIgnoredDuringExecution:
+                  - weight: 100
+                    preference:
+                      matchExpressions:
+                      - key: kubernetes.io/hostname
+                        operator: In
+                        values: [cka-worker]
+              containers:
+              - name: web
+                image: nginx:1.27-alpine
+                volumeMounts:
+                - name: cache
+                  mountPath: /cache
+              volumes:
+              - name: cache
+                emptyDir: {}
+        ---
+        apiVersion: policy/v1
+        kind: PodDisruptionBudget
+        metadata:
+          name: web-pdb
+        spec:
+          minAvailable: 1
+          selector:
+            matchLabels:
+              app: web
+        ---
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: scratch
+        spec:
+          nodeName: cka-worker
+          containers:
+          - name: main
+            image: busybox:1.37
+            command: ["sh", "-c", "sleep 36000"]
+        YAML
+        wait_rollout maint deploy/web
+        wait_pod maint scratch
+    solution:
+      controlplane:
+        - kubectl drain cka-worker --ignore-daemonsets --delete-emptydir-data --force --timeout=150s
+        - kubectl -n maint rollout status deploy/web --timeout=120s
+    checks:
+      - node: controlplane
+        command: kubectl get node cka-worker -o jsonpath={.spec.unschedulable}
+        expect: '^true$'
+        label: cka-worker is cordoned
+      - node: controlplane
+        command: kubectl -n maint get pods -l app=web -o jsonpath={.items[*].spec.nodeName}
+        expect: '^cka-control-plane( cka-control-plane)*$'
+        label: every web Pod runs on the control plane node
+      - node: controlplane
+        command: kubectl -n maint get deploy web -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both web replicas are ready
+      - node: controlplane
+        command: kubectl -n maint get pods -o name
+        expect: 'pod/scratch$'
+        absent: true
+        label: the bare Pod was evicted
+      - node: controlplane
+        command: kubectl -n maint get pdb web-pdb -o jsonpath={.spec.minAvailable}
+        expect: '^1$'
+        label: the PodDisruptionBudget is unchanged
+    hints:
+      - '`kubectl drain` cordons the node and evicts its Pods, but it refuses some Pods unless you say so.'
+      - The error message names the flag for DaemonSet Pods, for emptyDir data and for Pods without a controller.
+      - Evictions respect the PodDisruptionBudget, so the replicas move one at a time.
+    explain: 'Drain needs `--ignore-daemonsets` (kindnet and kube-proxy), `--delete-emptydir-data` (the cache volume) and `--force` (the bare Pod has no controller to recreate it). The Deployment tolerates the control plane taint, so the evicted replicas land there, one at a time because of the budget.'
+
+  - id: lab17
+    type: lab
+    level: 4
+    shape: fix
+    concept: node-labels
+    read: Read the node first
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `nodes-ssd` the Deployment `cache` (one replica) is Pending. It asks for nodes with the label `disk=ssd` and mounts the PVC `cache-data`, which is also not bound.
+      Make the Deployment run without editing it or the claim: the data disk is the one in `cka-worker`. When it works, write the name of the node the Pod runs on to `/opt/answers/ssd-node.txt`.
+    setup:
+      controlplane: |
+        fresh_ns nodes-ssd
+        rm -f /opt/answers/ssd-node.txt
+        k -n nodes-ssd apply -f - <<'YAML'
+        apiVersion: v1
+        kind: PersistentVolumeClaim
+        metadata:
+          name: cache-data
+        spec:
+          accessModes: [ReadWriteOnce]
+          resources:
+            requests:
+              storage: 1Gi
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: cache
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: cache
+          template:
+            metadata:
+              labels:
+                app: cache
+            spec:
+              nodeSelector:
+                disk: ssd
+              containers:
+              - name: redis
+                image: redis:7-alpine
+                volumeMounts:
+                - name: data
+                  mountPath: /data
+              volumes:
+              - name: data
+                persistentVolumeClaim:
+                  claimName: cache-data
+        YAML
+    solution:
+      controlplane:
+        - kubectl label node cka-worker disk=ssd
+        - kubectl -n nodes-ssd rollout status deploy/cache --timeout=150s
+        - kubectl -n nodes-ssd get pods -l app=cache -o jsonpath='{.items[0].spec.nodeName}' > /opt/answers/ssd-node.txt
+    checks:
+      - node: controlplane
+        command: kubectl get node cka-worker -o jsonpath={.metadata.labels.disk}
+        expect: '^ssd$'
+        label: cka-worker carries disk=ssd
+      - node: controlplane
+        command: kubectl -n nodes-ssd get pvc cache-data -o jsonpath={.status.phase}
+        expect: '^Bound$'
+        label: the claim is bound
+      - node: controlplane
+        command: kubectl -n nodes-ssd get deploy cache -o jsonpath={.status.readyReplicas}
+        expect: '^1$'
+        label: the cache Pod is ready
+      - node: controlplane
+        command: cat /opt/answers/ssd-node.txt
+        expect: '^cka-worker$'
+        label: the file names the node that runs the Pod
+      - node: controlplane
+        command: kubectl -n nodes-ssd get deploy cache -o jsonpath={.spec.template.spec.nodeSelector.disk}
+        expect: '^ssd$'
+        label: the Deployment still selects disk=ssd
+    hints:
+      - '`kubectl describe pod` on the Pending Pod says which scheduling rule no node satisfies.'
+      - The claim uses the default StorageClass, which waits for the first consumer, so it binds only after the Pod is placed.
+      - Put the label on the node instead of changing the Deployment.
+    explain: 'No node matched the nodeSelector, so the Pod was never placed, and the WaitForFirstConsumer claim stayed unbound until a Pod needed it. Labelling the worker solves both: the Pod schedules there and the volume is provisioned on that node.'
+
+  - id: lab18
+    type: lab
+    level: 3
+    shape: build
+    concept: node-rbac
+    read: Read the node first
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      A node-reporting script will run as the ServiceAccount `node-auditor` in namespace `nodes-audit` (create it). It must be able to `get`, `list` and `watch` Nodes, and nothing else: it must not be able to patch or delete Nodes, and it must not read Secrets. Use a ClusterRole named `node-reader` and a ClusterRoleBinding named `node-auditor-view`.
+      Then label the worker `audit=done` as your own proof of completion.
+    setup:
+      controlplane: |
+        fresh_ns nodes-audit
+        k delete clusterrole node-reader --ignore-not-found
+        k delete clusterrolebinding node-auditor-view --ignore-not-found
+    solution:
+      controlplane:
+        - kubectl -n nodes-audit create serviceaccount node-auditor
+        - kubectl create clusterrole node-reader --verb=get,list,watch --resource=nodes
+        - kubectl create clusterrolebinding node-auditor-view --clusterrole=node-reader --serviceaccount=nodes-audit:node-auditor
+        - kubectl label node cka-worker audit=done
+    checks:
+      - node: controlplane
+        command: kubectl auth can-i list nodes --as=system:serviceaccount:nodes-audit:node-auditor
+        expect: '^yes$'
+        label: the account can list nodes
+      - node: controlplane
+        command: kubectl auth can-i watch nodes --as=system:serviceaccount:nodes-audit:node-auditor
+        expect: '^yes$'
+        label: the account can watch nodes
+      - node: controlplane
+        command: kubectl auth can-i patch nodes --as=system:serviceaccount:nodes-audit:node-auditor
+        expect: '^no$'
+        label: the account cannot patch nodes
+      - node: controlplane
+        command: kubectl auth can-i get secrets -A --as=system:serviceaccount:nodes-audit:node-auditor
+        expect: '^no$'
+        label: the account cannot read secrets
+      - node: controlplane
+        command: kubectl get node cka-worker -o jsonpath={.metadata.labels.audit}
+        expect: '^done$'
+        label: the worker carries audit=done
+    hints:
+      - Nodes are cluster-scoped, so a Role in a namespace cannot grant access to them.
+      - '`kubectl create clusterrolebinding --serviceaccount=NAMESPACE:NAME` binds a ServiceAccount.'
+      - '`kubectl auth can-i VERB RESOURCE --as=system:serviceaccount:NS:NAME` proves it.'
+    explain: 'Nodes are not namespaced, so the grant needs a ClusterRole and a ClusterRoleBinding. Listing only the three read verbs keeps the account read-only, and `can-i --as` shows the effective result.'
+
+  - id: lab19
+    type: lab
+    level: 4
+    shape: fix
+    concept: node-taint-config
+    read: Pressure, cordons and taints
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      Ops tainted `cka-worker` with `maint=true:NoSchedule` for a maintenance window that must stay in force. In namespace `nodes-rep` the Deployment `reports` (2 replicas, `nginx:1.27-alpine`) is not available. Make both Pods Ready without removing the taint and without changing the Deployment's image. The application reads the environment variable `DB_PASS` from the key `password` of a Secret `reports-db`, which was never created: create it with the value `s3cret`.
+    setup:
+      controlplane: |
+        fresh_ns nodes-rep
+        k taint node cka-worker maint=true:NoSchedule --overwrite
+        k -n nodes-rep apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: reports
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: reports
+          template:
+            metadata:
+              labels:
+                app: reports
+            spec:
+              nodeSelector:
+                kubernetes.io/hostname: cka-worker
+              containers:
+              - name: web
+                image: nginx:1.27-alpine
+                env:
+                - name: DB_PASS
+                  valueFrom:
+                    secretKeyRef:
+                      name: reports-db
+                      key: password
+        YAML
+    solution:
+      controlplane:
+        - kubectl -n nodes-rep patch deploy reports --type=json -p '[{"op":"add","path":"/spec/template/spec/tolerations","value":[{"key":"maint","operator":"Equal","value":"true","effect":"NoSchedule"}]}]'
+        - kubectl -n nodes-rep create secret generic reports-db --from-literal=password=s3cret
+        - kubectl -n nodes-rep rollout status deploy/reports --timeout=120s
+    checks:
+      - node: controlplane
+        command: kubectl -n nodes-rep get deploy reports -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both Pods are Ready
+      - node: controlplane
+        command: kubectl get node cka-worker -o jsonpath={.spec.taints[*].key}
+        expect: 'maint'
+        label: the maintenance taint is still on the worker
+      - node: controlplane
+        command: kubectl -n nodes-rep get secret reports-db -o jsonpath={.data.password}
+        expect: '^czNjcmV0$'
+        label: the Secret holds s3cret
+      - node: controlplane
+        command: kubectl -n nodes-rep get deploy reports -o jsonpath={.spec.template.spec.containers[0].image}
+        expect: '^nginx:1\.27-alpine$'
+        label: the image is unchanged
+    hints:
+      - '`describe pod` explains the Pending state first; once that is solved a second, different status appears.'
+      - A toleration lets Pods onto a tainted node; it does not remove the taint.
+      - A missing Secret key shows as CreateContainerConfigError.
+    explain: 'Two faults hide behind each other: the taint keeps the Pods Pending, and once they are placed the missing Secret blocks the container. A toleration in the Pod template and the Secret fix both while the taint stays.'

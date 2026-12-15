@@ -12,6 +12,6 @@ spec:
     image: nginx:1.27-alpine
     resources:
       requests:
-        cpu: "64"
+        memory: 700Gi
 YAML
 wait_for 40 bash -c 'kubectl -n sch-lab14 describe pod bulk | grep -q FailedScheduling'

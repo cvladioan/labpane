@@ -4,15 +4,9 @@
  "checks": [
   {
    "node": "controlplane",
-   "command": "kubectl -n ctl-lab3 get job pi-batch -o jsonpath={.spec.completions}",
-   "expect": "^4$",
-   "label": "completions is 4"
-  },
-  {
-   "node": "controlplane",
-   "command": "kubectl -n ctl-lab3 get job pi-batch -o jsonpath={.spec.parallelism}",
-   "expect": "^2$",
-   "label": "parallelism is 2"
+   "command": "kubectl -n ctl-lab3 get job pi-batch -o jsonpath='{.spec.completions} {.spec.parallelism} {.spec.backoffLimit} {.spec.ttlSecondsAfterFinished}'",
+   "expect": "^4 2 2 3600$",
+   "label": "completions, parallelism, backoffLimit and TTL are set"
   },
   {
    "node": "controlplane",
@@ -25,12 +19,25 @@
    "command": "kubectl -n ctl-lab3 get job pi-batch -o jsonpath={.status.succeeded}",
    "expect": "^4$",
    "label": "four Pods succeeded"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n ctl-lab3 logs -l job-name=pi-batch --tail=1",
+   "expect": "^rounds=7$",
+   "label": "ROUNDS comes from the ConfigMap"
+  },
+  {
+   "node": "controlplane",
+   "command": "cat /opt/answers/ctl-pi-pods.txt",
+   "expect": "^\\s*4\\s*$",
+   "label": "the answer file holds the Pod count"
   }
  ],
  "solution": {
   "controlplane": [
-   "kubectl apply -f - <<'EOF'\napiVersion: batch/v1\nkind: Job\nmetadata:\n  name: pi-batch\n  namespace: ctl-lab3\nspec:\n  completions: 4\n  parallelism: 2\n  template:\n    spec:\n      restartPolicy: Never\n      containers:\n      - name: calc\n        image: busybox:1.37\n        command: [\"sh\", \"-c\", \"echo calculated\"]\nEOF\n",
-   "kubectl -n ctl-lab3 wait --for=condition=complete job/pi-batch --timeout=120s"
+   "kubectl apply -f - <<'EOF'\napiVersion: batch/v1\nkind: Job\nmetadata:\n  name: pi-batch\n  namespace: ctl-lab3\nspec:\n  completions: 4\n  parallelism: 2\n  backoffLimit: 2\n  ttlSecondsAfterFinished: 3600\n  template:\n    spec:\n      restartPolicy: Never\n      containers:\n      - name: calc\n        image: busybox:1.37\n        command: [\"sh\", \"-c\", \"echo rounds=$ROUNDS\"]\n        env:\n        - name: ROUNDS\n          valueFrom:\n            configMapKeyRef:\n              name: batch-conf\n              key: rounds\nEOF\n",
+   "kubectl -n ctl-lab3 wait --for=condition=complete job/pi-batch --timeout=150s",
+   "kubectl -n ctl-lab3 get pods -l job-name=pi-batch --no-headers | wc -l > /opt/answers/ctl-pi-pods.txt"
   ]
  }
 }

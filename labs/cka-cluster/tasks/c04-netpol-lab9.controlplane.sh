@@ -13,7 +13,7 @@ metadata:
   namespace: np-prod
 spec:
   podSelector: {}
-  policyTypes: [Ingress]
+  policyTypes: [Ingress, Egress]
 EOF
 wait_pod np-prod web
 wait_pod np-prod admin

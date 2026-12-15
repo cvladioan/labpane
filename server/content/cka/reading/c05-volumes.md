@@ -109,6 +109,12 @@ The control plane matches a PVC to an Available PV when **all** of these hold:
 4. `volumeMode` is equal (`Filesystem` is the default, `Block` hands over a raw device with `volumeDevices` and `devicePath`).
 5. If the PVC has a `selector`, the PV labels satisfy it. If it has `volumeName`, only that PV qualifies.
 
+```
+PVC shop/orders-data  --binds 1:1-->  PV orders-pv  -->  /srv/orders on the node
+```
+
+Worked example with the PV and PVC above: apply both, then `k -n shop get pvc orders-data` must show `Bound` with VOLUME `orders-pv`. Mount the claim in a Pod, write a file in the mount, delete the Pod and start another on the same claim: the file is still there. If the claim stays Pending, compare class, modes, size and volumeMode with `k get pv`.
+
 Binding is one-to-one. A claim that finds nothing stays **Pending** and retries as PVs appear. PV phases: **Available** (free), **Bound**, **Released** (its claim was deleted, but the PV still remembers it) and **Failed** (automatic reclamation failed). PVC phases: Pending, Bound, Lost.
 
 To reserve a PV for one claim, put the claim's name and namespace in the PV's `spec.claimRef`; to pick a PV from the claim side use `spec.volumeName`. Most PVC fields cannot be changed after creation: a wrong class or access mode means delete and recreate (only `resources.requests` may grow, and only when the class allows expansion; `volumeAttributesClassName`, which selects a driver-defined set of volume attributes, can also be changed on a live claim).

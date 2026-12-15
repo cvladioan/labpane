@@ -1,0 +1,41 @@
+{
+ "id": "c04-services-lab17",
+ "source": "items/c04-services.yaml lab17",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n svc-l17 exec client -- wget -qO- -T 3 http://notes",
+   "expect": "^notes v2$",
+   "label": "the Service returns the ConfigMap page"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n svc-l17 exec deploy/notes -- printenv API_TOKEN",
+   "expect": "^s3cr3t$",
+   "label": "API_TOKEN holds the Secret value in the Pod"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n svc-l17 get deploy notes -o jsonpath={.status.readyReplicas}",
+   "expect": "^2$",
+   "label": "both replicas are Ready"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n svc-l17 get endpointslices -l kubernetes.io/service-name=notes -o jsonpath={.items[*].endpoints[*].addresses[0]}",
+   "expect": "^10\\.244\\.\\d+\\.\\d+ 10\\.244\\.\\d+\\.\\d+$",
+   "label": "the Service has two endpoints"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "printf 'notes v2' > /tmp/svc-l17-index.html",
+   "k -n svc-l17 create configmap notes-page --from-file=index.html=/tmp/svc-l17-index.html",
+   "k -n svc-l17 create secret generic notes-auth --from-literal=token=s3cr3t",
+   "k apply -f - <<'YAML'\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: notes\n  namespace: svc-l17\nspec:\n  replicas: 2\n  selector:\n    matchLabels:\n      app: notes\n  template:\n    metadata:\n      labels:\n        app: notes\n    spec:\n      containers:\n      - name: web\n        image: nginx:1.27-alpine\n        env:\n        - name: API_TOKEN\n          valueFrom:\n            secretKeyRef:\n              name: notes-auth\n              key: token\n        volumeMounts:\n        - name: page\n          mountPath: /usr/share/nginx/html\n      volumes:\n      - name: page\n        configMap:\n          name: notes-page\nYAML\n",
+   "k -n svc-l17 expose deployment notes --port=80",
+   "wait_rollout svc-l17 deploy/notes",
+   "wait_for 60 k -n svc-l17 exec client -- wget -qO- -T 3 http://notes"
+  ]
+ }
+}

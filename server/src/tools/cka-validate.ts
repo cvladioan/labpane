@@ -75,6 +75,7 @@ function checkChecks(where: string, checks: any, errors: string[]) {
       }
     }
     if (!c?.label) errors.push(`${where}: check needs a label`);
+    if (c?.points !== undefined && (!Number.isInteger(c.points) || c.points < 1 || c.points > 5)) errors.push(`${where}: check points must be 1-5`);
     if (c?.node === 'worker' && /^kubectl\b/.test(c?.command ?? '') && !/--kubeconfig/.test(c.command)) errors.push(`${where}: kubectl on worker has no admin kubeconfig; run it on controlplane`);
   }
 }
@@ -106,10 +107,12 @@ function validate(mod: { id: string; title: string }) {
   else {
     const md = readFileSync(rf, 'utf8');
     words = md.split(/\s+/).filter(Boolean).length;
-    headings = new Set([...md.matchAll(/^### (.+)$/gm)].map((m) => m[1].trim()));
-    if (/^#{1,2} /m.test(md)) errors.push('reading: use ### headings only');
+    // Comments and shell prompts inside code fences are not headings.
+    const prose = md.replace(/^(```|~~~)[\s\S]*?^\1[^\n]*$/gm, '');
+    headings = new Set([...prose.matchAll(/^### (.+)$/gm)].map((m) => m[1].trim()));
+    if (/^#{1,2} /m.test(prose)) errors.push('reading: use ### headings only');
     if (words < 1000) errors.push(`reading: ${words} words (min 1,200)`);
-    else if (words < 1200 || words > 2300) warns.push(`reading: ${words} words (aim 1,200-2,000)`);
+    else if (words < 1200 || words > 2600) warns.push(`reading: ${words} words (aim 1,200-2,600)`);
     if (headings.size < 5) errors.push(`reading: ${headings.size} sections (5-9)`);
     if (![...headings].some((h) => /exam traps/i.test(h))) errors.push('reading: no "Exam traps" section');
     if (![...headings].some((h) => /do it fast/i.test(h))) errors.push('reading: no "Do it fast" section');
@@ -293,11 +296,63 @@ function validate(mod: { id: string; title: string }) {
   if (errors.length) failed++;
 }
 
+/** Hands-on mock exams: 17 coexisting tasks set up after one heal, graded once at the end. */
+const SHARED_CHANGE = /\b(cordon|uncordon|drain)\b|\b(k|kubectl)\s+(taint|label)\s+(node|nodes|no)\b|systemctl\s+(stop|restart|disable|mask)\s+(kubelet|containerd)|\/etc\/kubernetes\/manifests\/(kube-|etcd)|-n kube-system\s+(delete|edit|patch|scale|set|apply)|\/var\/lib\/kubelet\/config\.yaml\s*$|containerd\/config\.toml|storageclass\.kubernetes\.io\/is-default-class/m;
+const DOMAINS = ['storage', 'troubleshooting', 'workloads', 'cluster', 'networking'];
+function validateExams() {
+  const dir = path.join(root, 'exams');
+  if (!existsSync(dir)) return console.log('no exams yet');
+  const seenTitles = new Set<string>();
+  for (const f of readdirSync(dir).filter((x) => x.endsWith('.yaml')).sort()) {
+    const errors: string[] = [];
+    const doc = load(path.join(dir, f), errors);
+    const id = f.replace(/\.yaml$/, '');
+    if (!doc) { console.log(`✗ exams/${f}: cannot read`); for (const e of errors) console.log('   ERROR ' + e); failed++; continue; }
+    if (doc.exam !== id) errors.push(`exam must be ${id}`);
+    if (!/^e\d+$/.test(id)) errors.push('exam id must be eN');
+    if (!doc.title) errors.push('needs title');
+    if (doc.minutes !== 120) errors.push('minutes must be 120');
+    const tasks: any[] = doc.tasks ?? [];
+    if (tasks.length !== 17) errors.push(`${tasks.length} tasks (need 17)`);
+    let sum = 0;
+    const byDomain: Record<string, number> = {};
+    tasks.forEach((t, i) => {
+      const w = `${id} ${t.id}`;
+      if (t.id !== `t${i + 1}`) errors.push(`${w}: ids must be t1..t17 in order`);
+      if (!DOMAINS.includes(t.domain)) errors.push(`${w}: domain must be one of ${DOMAINS.join('/')}`);
+      byDomain[t.domain] = (byDomain[t.domain] ?? 0) + (t.weight ?? 0);
+      if (!Number.isInteger(t.weight) || t.weight < 2 || t.weight > 13) errors.push(`${w}: weight 2-13`);
+      sum += t.weight ?? 0;
+      for (const k of ['title', 'task', 'explain']) if (typeof t[k] !== 'string' || !t[k].trim()) errors.push(`${w}: needs ${k}`);
+      if (seenTitles.has(t.title)) errors.push(`${w}: title repeats another exam task`);
+      seenTitles.add(t.title);
+      checkScripts(w, t.setup, t.solution, errors);
+      checkChecks(w, t.checks, errors);
+      if (Array.isArray(t.checks) && t.checks.length > 8) errors.push(`${w}: at most 8 checks`);
+      const prefix = `${id}-${t.id}-`;
+      const text = [...Object.values(t.setup ?? {}), ...Object.values(t.solution ?? {}).flat()].join('\n');
+      const m = text.match(SHARED_CHANGE);
+      if (m) errors.push(`${w}: changes something shared (${m[0].trim()}): exam tasks must coexist`);
+      for (const ns of text.matchAll(/fresh_ns\s+([\w.-]+)/g)) if (!ns[1].startsWith(prefix)) errors.push(`${w}: namespace ${ns[1]} must start with ${prefix}`);
+      for (const ns of text.matchAll(/(?:\s-n\s+|--namespace[= ]|namespace:\s+)([a-z0-9][\w.-]*)/g))
+        if (!ns[1].startsWith(prefix) && !['default', 'kube-system', 'kube-public', 'traefik'].includes(ns[1])) errors.push(`${w}: namespace ${ns[1]} must start with ${prefix}`);
+      for (const a of text.matchAll(/\/opt\/answers\/([\w.-]+)/g)) if (!a[1].startsWith(prefix)) errors.push(`${w}: answer file ${a[1]} must start with ${prefix}`);
+    });
+    if (sum !== 100) errors.push(`weights sum to ${sum} (need 100)`);
+    const want: Record<string, [number, number]> = { troubleshooting: [24, 36], cluster: [19, 31], networking: [14, 26], workloads: [10, 20], storage: [6, 14] };
+    for (const [d, [lo, hi]] of Object.entries(want)) if ((byDomain[d] ?? 0) < lo || (byDomain[d] ?? 0) > hi) errors.push(`${d} weight ${byDomain[d] ?? 0}% (want ${lo}-${hi})`);
+    console.log((errors.length ? '✗ ' : '✓ ') + `exams/${f}: ${tasks.length} tasks, ` + Object.entries(byDomain).map(([d, n]) => `${d} ${n}%`).join(', '));
+    for (const e of errors) console.log('   ERROR ' + e);
+    if (errors.length) failed++;
+  }
+}
+
 const targets = wanted.length ? modules.filter((m) => wanted.includes(m.id)) : modules;
 if (wanted.length && targets.length !== wanted.length) {
   console.error('Unknown module(s):', wanted.filter((w) => !modules.some((m) => m.id === w)).join(', '));
   process.exit(2);
 }
 // Load every module's prompts first so duplicates across modules are caught whatever was asked for.
-for (const m of targets) validate(m);
+if (!args.includes('--exams')) for (const m of targets) validate(m);
+if (args.includes('--exams') || !wanted.length) validateExams();
 process.exit(failed ? 1 : 0);

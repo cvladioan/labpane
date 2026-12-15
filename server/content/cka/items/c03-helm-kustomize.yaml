@@ -1680,51 +1680,53 @@ items:
 
   - id: lab5
     type: lab
-    level: 2
+    level: 3
     shape: build
     concept: inspect-release
     read: Inspect, history and rollback
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Release `orbit` runs in namespace `hlm-inspect`. Save only the values that were supplied by users at install time to
-      `/opt/answers/orbit-values.yaml`, and the Kubernetes manifest that Helm applied to `/opt/answers/orbit-manifest.yaml`.
-      Do not change the release.
+      Release `orbit` runs in namespace `hlm-inspect` from the local chart `/opt/charts/webapp-1.0.0.tgz`.
+
+      1. Save only the values users supplied at install time to `/opt/answers/orbit-values.yaml`. Do this first, it is the "before" record.
+      2. Switch the release's Service to type `NodePort` while keeping everything users supplied earlier (the replica count and the Service port).
+      3. Wait until the release is healthy again.
     setup:
       controlplane: |
         fresh_ns hlm-inspect
-        rm -f /opt/answers/orbit-values.yaml /opt/answers/orbit-manifest.yaml
+        rm -f /opt/answers/orbit-values.yaml
         helm install orbit /opt/charts/webapp-1.0.0.tgz -n hlm-inspect --set replicaCount=2 --set service.port=8081 --wait --timeout 50s
     solution:
       controlplane:
         - helm get values orbit -n hlm-inspect > /opt/answers/orbit-values.yaml
-        - helm get manifest orbit -n hlm-inspect > /opt/answers/orbit-manifest.yaml
+        - helm upgrade orbit /opt/charts/webapp-1.0.0.tgz -n hlm-inspect --reuse-values --set service.type=NodePort --wait --timeout 50s
     checks:
       - node: controlplane
         command: "grep -c 'replicaCount: 2' /opt/answers/orbit-values.yaml"
         expect: '^1$'
-        label: the values file contains replicaCount 2
+        label: the saved file contains replicaCount 2
       - node: controlplane
         command: "grep -c 'port: 8081' /opt/answers/orbit-values.yaml"
         expect: '^1$'
-        label: the values file contains the service port override
+        label: the saved file contains the Service port override
       - node: controlplane
-        command: grep -c 'tag:' /opt/answers/orbit-values.yaml
+        command: grep -c NodePort /opt/answers/orbit-values.yaml
         expect: '^0$'
-        label: chart defaults are not in the values file
+        label: the file is the record from before the change
       - node: controlplane
-        command: "grep -c '^kind: Deployment$' /opt/answers/orbit-manifest.yaml"
-        expect: '^1$'
-        label: the manifest file contains the Deployment
+        command: kubectl -n hlm-inspect get svc orbit -o jsonpath={.spec.type}/{.spec.ports[0].port}
+        expect: '^NodePort/8081$'
+        label: the Service is a NodePort on port 8081
       - node: controlplane
-        command: "grep -c '^kind: Service$' /opt/answers/orbit-manifest.yaml"
-        expect: '^1$'
-        label: the manifest file contains the Service
+        command: kubectl -n hlm-inspect get deploy orbit -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: both replicas are Ready
     hints:
-      - '`helm get` has sub-commands for values and for the manifest.'
-      - Without `--all`, `helm get values` prints only user-supplied values.
-      - Redirect each command's output into the answer file with `>`.
-    explain: '`helm get values` answers what was overridden, `helm get manifest` answers what is deployed. Both read the stored revision, not the cluster.'
+      - '`helm get values` prints only the user-supplied values; redirect it into the file before you change anything.'
+      - An upgrade forgets earlier overrides unless you repeat them or ask Helm to carry them over.
+      - '`--reuse-values` keeps the old overrides; add `--set service.type=NodePort` and `--wait`.'
+    explain: The "before" file shows what users had overridden. A plain upgrade with only the new key would reset replicas and port to chart defaults, so the upgrade carries the old overrides over and adds the new one.
 
   - id: lab6
     type: lab
@@ -1846,29 +1848,32 @@ items:
 
   - id: lab9
     type: lab
-    level: 2
-    shape: build
+    level: 3
+    shape: diagnose
     concept: helm-list-all
     read: Inspect, history and rollback
     lab: cka-cluster
     start: controlplane
     prompt: |
-      A Helm release named `ember` exists in exactly one of the namespaces `hlm-find-a`, `hlm-find-b` and `hlm-find-c`. Write the namespace
-      name to `/opt/answers/ember-ns.txt` and the chart name and version (as `helm list` prints them in the CHART column) to
-      `/opt/answers/ember-chart.txt`. One value per file, nothing else.
+      A Helm release named `ember` exists in exactly one of the namespaces `hlm-find-a`, `hlm-find-b` and `hlm-find-c`; other releases share those namespaces. Its last upgrade broke the application: the new Pod cannot start.
+
+      1. Write the namespace of `ember` to `/opt/answers/ember-ns.txt` and its chart (as the CHART column of `helm list` shows it) to `/opt/answers/ember-chart.txt`. One value per file.
+      2. Bring `ember` back to a working state with Helm, and wait until it is healthy.
     setup:
       controlplane: |
         fresh_ns hlm-find-a hlm-find-b hlm-find-c
         rm -f /opt/answers/ember-ns.txt /opt/answers/ember-chart.txt
         helm install maple /opt/charts/webapp-1.0.0.tgz -n hlm-find-a
-        helm install ember /opt/charts/webapp-1.1.0.tgz -n hlm-find-b
         helm install birch /opt/charts/webapp-1.0.0.tgz -n hlm-find-b
         helm install cedar /opt/charts/webapp-1.1.0.tgz -n hlm-find-c
+        helm install ember /opt/charts/webapp-1.1.0.tgz -n hlm-find-b --wait --timeout 50s
+        helm upgrade ember /opt/charts/webapp-1.1.0.tgz -n hlm-find-b --set image.tag=1.99-missing
     solution:
       controlplane:
         - helm list -A
         - echo hlm-find-b > /opt/answers/ember-ns.txt
         - echo webapp-1.1.0 > /opt/answers/ember-chart.txt
+        - helm rollback ember 1 -n hlm-find-b --wait --timeout 90s
     checks:
       - node: controlplane
         command: cat /opt/answers/ember-ns.txt
@@ -1878,11 +1883,24 @@ items:
         command: cat /opt/answers/ember-chart.txt
         expect: '^webapp-1\.1\.0$'
         label: the chart name and version are recorded
+      - node: controlplane
+        command: kubectl -n hlm-find-b get deploy ember -o jsonpath={.spec.template.spec.containers[0].image}
+        expect: '1\.99'
+        absent: true
+        label: the missing image tag is gone
+      - node: controlplane
+        command: kubectl -n hlm-find-b get deploy ember -o jsonpath={.status.unavailableReplicas}
+        expect: '^\s*$'
+        label: no replica is unavailable
+      - node: controlplane
+        command: kubectl -n hlm-find-b get secret -l owner=helm,name=ember,status=deployed -o jsonpath={.items[*].metadata.labels.version}
+        expect: '^3$'
+        label: the release was rolled back with Helm (revision 3 is deployed)
     hints:
       - '`helm list` only looks at one namespace unless told otherwise.'
-      - Use the all-namespaces flag, and read the NAMESPACE and CHART columns.
-      - Several releases share a namespace; match on the NAME column.
-    explain: '`helm list -A` shows every release with its namespace and chart. `-f ember` filters by name.'
+      - 'Several releases share a namespace: match on the NAME column, then read `helm history` in that namespace.'
+      - The fix is a Helm rollback to the last revision that worked, not an edit of the Deployment.
+    explain: '`helm list -A` finds the release and its chart. The failed upgrade is revision 2, so `helm rollback ember 1` writes revision 3 with the old, working configuration.'
 
   - id: lab10
     type: lab
@@ -2349,15 +2367,18 @@ items:
 
   - id: lab15
     type: lab
-    level: 2
+    level: 3
     shape: build
     concept: kustomize-render
     read: Kustomize bases, overlays and apply -k
     lab: cka-cluster
     start: controlplane
     prompt: |
-      The overlay `/root/kustomize/kz-render/overlays/staging` is finished. Without applying anything, save its rendered output to
-      `/opt/answers/kz-render.yaml` so a reviewer can read it.
+      The overlay `/root/kustomize/kz-render/overlays/staging` renders the `site` Deployment and Service with the prefix `stg-` into namespace `kz-render`. The reviewers want three replicas in staging.
+
+      1. Change the overlay (not the base) so the Deployment has 3 replicas.
+      2. Save the rendered output of the overlay to `/opt/answers/kz-render.yaml` for the reviewer.
+      3. Apply the overlay to the cluster and wait until all 3 Pods are Ready.
     setup:
       controlplane: |
         fresh_ns kz-render
@@ -2410,26 +2431,42 @@ items:
         EOF
     solution:
       controlplane:
+        - |
+          cat >> /root/kustomize/kz-render/overlays/staging/kustomization.yaml <<'EOF'
+          patches:
+          - target:
+              kind: Deployment
+              name: site
+            patch: |-
+              - op: replace
+                path: /spec/replicas
+                value: 3
+          EOF
         - kubectl kustomize /root/kustomize/kz-render/overlays/staging > /opt/answers/kz-render.yaml
+        - kubectl apply -k /root/kustomize/kz-render/overlays/staging
+        - kubectl -n kz-render rollout status deploy/stg-site --timeout=90s
     checks:
       - node: controlplane
-        command: "grep -c 'name: stg-site' /opt/answers/kz-render.yaml"
-        expect: '^[2-9]$'
-        label: the file contains the prefixed objects
+        command: "grep -c 'replicas: 3' /opt/answers/kz-render.yaml"
+        expect: '^1$'
+        label: the saved output has 3 replicas
       - node: controlplane
         command: "grep -c 'image: nginx:1.28-alpine' /opt/answers/kz-render.yaml"
         expect: '^1$'
-        label: the file contains the new image tag
+        label: the saved output has the staging image
       - node: controlplane
-        command: kubectl -n kz-render get deploy,svc -o name
-        expect: 'stg-site'
-        absent: true
-        label: nothing was applied to the cluster
+        command: kubectl -n kz-render get deploy stg-site -o jsonpath={.status.readyReplicas}
+        expect: '^3$'
+        label: the staging Deployment has 3 Ready Pods
+      - node: controlplane
+        command: "grep -c 'replicas: 1' /root/kustomize/kz-render/base/deployment.yaml"
+        expect: '^1$'
+        label: the base was left alone
     hints:
-      - '`kubectl kustomize` prints the result to the terminal.'
-      - Redirect the output into the answer file.
-      - Do not use `apply -k`; the task forbids creating the objects.
-    explain: '`kubectl kustomize DIR > file` captures exactly what `apply -k` would send, which makes it a good review artefact.'
+      - '`kubectl kustomize DIR` shows what would be applied; use it to check your change.'
+      - 'The `replicas` field of a kustomization or a `patches` entry with a target changes the count without touching the base.'
+      - Save the output after the change, then `kubectl apply -k` on the overlay directory.
+    explain: The overlay is the place for environment differences. Rendering after the edit gives the reviewer the final YAML, and applying the same directory puts exactly that on the cluster.
 
   - id: lab16
     type: lab
@@ -2534,3 +2571,100 @@ items:
       - 'Put the patch under `patches:` with a `target` and `patch: |-`.'
       - 'The generator entry in the overlay needs the same `name` as the base plus `behavior: merge`.'
     explain: 'An inline JSON patch needs a `target`; `/env/-` appends without disturbing existing entries. Merging a generator keeps one ConfigMap whose literals are combined, and `nameSuffix` renames both objects consistently.'
+
+  - id: lab17
+    type: lab
+    level: 4
+    shape: build
+    concept: helm-then-kustomize
+    read: Helm and Kustomize in one picture
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      A team wants the local chart `/opt/charts/webapp` delivered through Kustomize instead of a Helm release.
+
+      1. Render the chart for release name `shop` with 2 replicas into the file `/root/kustomize/hk/base/all.yaml` and make `/root/kustomize/hk/base` a kustomization base that lists it.
+      2. Create the overlay `/root/kustomize/hk/overlays/prod` that adds the name prefix `prod-` and sets the namespace `hk-prod` (it already exists).
+      3. Apply the overlay with kubectl and wait until the Deployment is Ready. No Helm release may be created.
+    setup:
+      controlplane: |
+        fresh_ns hk-prod
+        rm -rf /root/kustomize/hk
+        mkdir -p /root/kustomize
+    solution:
+      controlplane:
+        - mkdir -p /root/kustomize/hk/base /root/kustomize/hk/overlays/prod
+        - helm template shop /opt/charts/webapp --set replicaCount=2 > /root/kustomize/hk/base/all.yaml
+        - |
+          printf 'resources:\n- all.yaml\n' > /root/kustomize/hk/base/kustomization.yaml
+          printf 'resources:\n- ../../base\nnamespace: hk-prod\nnamePrefix: prod-\n' > /root/kustomize/hk/overlays/prod/kustomization.yaml
+        - kubectl apply -k /root/kustomize/hk/overlays/prod
+        - kubectl -n hk-prod rollout status deploy/prod-shop --timeout=90s
+    checks:
+      - node: controlplane
+        command: kubectl -n hk-prod get deploy prod-shop -o jsonpath={.status.readyReplicas}
+        expect: '^2$'
+        label: the prefixed Deployment has 2 Ready Pods in hk-prod
+      - node: controlplane
+        command: kubectl -n hk-prod get svc prod-shop -o name
+        expect: 'service/prod-shop'
+        label: the prefixed Service exists
+      - node: controlplane
+        command: "grep -c '^kind: Deployment' /root/kustomize/hk/base/all.yaml"
+        expect: '^1$'
+        label: the base file holds the rendered Deployment
+      - node: controlplane
+        command: helm list -A -q
+        expect: 'shop'
+        absent: true
+        label: no Helm release was created
+    hints:
+      - '`helm template` renders to stdout; redirect it into a file that a kustomization lists under `resources`.'
+      - A base needs its own kustomization.yaml; the overlay lists the base directory as a resource.
+      - Use `kubectl kustomize` on the overlay to check names and namespace before `apply -k`.
+    explain: Helm can act as a templating engine only. The rendered YAML becomes a Kustomize base, and the overlay adds the environment-specific prefix and namespace, so the cluster sees plain objects and no release record.
+
+  - id: lab18
+    type: lab
+    level: 4
+    shape: diagnose
+    concept: helm-service-port
+    read: Overriding values
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      In namespace `hlm-conn`, the release `gate` (chart `/opt/charts/webapp-1.0.0.tgz`, 2 replicas) is deployed, but the Pod `caller` cannot reach it: `wget -T 3 http://gate` is refused. The client expects the Service on port 80.
+
+      Fix it through Helm, not by editing the Service, so the next upgrade does not undo it. Keep the 2 replicas. Do not recreate `caller`.
+    setup:
+      controlplane: |
+        fresh_ns hlm-conn
+        helm install gate /opt/charts/webapp-1.0.0.tgz -n hlm-conn --set replicaCount=2 --set service.port=8081 --wait --timeout 50s
+        k -n hlm-conn run caller --image=busybox:1.37 -- sleep 3600
+        k -n hlm-conn wait --for=condition=Ready pod/caller --timeout=90s
+    solution:
+      controlplane:
+        - helm upgrade gate /opt/charts/webapp-1.0.0.tgz -n hlm-conn --reuse-values --set service.port=80 --wait --timeout 50s
+        - wait_for 30 k -n hlm-conn exec caller -- wget -qO- -T 3 http://gate
+    checks:
+      - node: controlplane
+        command: kubectl -n hlm-conn exec caller -- wget -qO- -T 3 http://gate
+        expect: 'Welcome to nginx'
+        label: the Service answers on port 80 from caller
+      - node: controlplane
+        command: helm get values gate -n hlm-conn
+        expect: 'port: 80$'
+        label: the fix is stored in the release values
+      - node: controlplane
+        command: kubectl -n hlm-conn get deploy gate -o jsonpath={.spec.replicas}
+        expect: '^2$'
+        label: the replica count is still 2
+      - node: controlplane
+        command: kubectl -n hlm-conn get pod caller -o jsonpath={.status.phase}
+        expect: '^Running$'
+        label: the caller Pod was kept
+    hints:
+      - '`helm get values gate -n hlm-conn` shows which port the chart was told to publish.'
+      - Pods behind the Service are fine; only the published Service port differs from what the client uses.
+      - Upgrade the release with `--reuse-values` and the corrected `service.port`.
+    explain: The release was installed with Service port 8081, so a client on port 80 is refused. A manual `kubectl edit svc` would be reverted by the next upgrade, so the value is corrected in the release and the replica override is carried over.

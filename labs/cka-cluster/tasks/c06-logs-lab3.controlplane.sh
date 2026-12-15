@@ -1,4 +1,5 @@
 # items/c06-logs.yaml lab3
+rm -f /opt/answers/logs-lab3-errors.txt
 fresh_ns logs-lab3
 k -n logs-lab3 apply -f - <<'EOF'
 apiVersion: apps/v1

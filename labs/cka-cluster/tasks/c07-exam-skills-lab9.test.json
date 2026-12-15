@@ -1,0 +1,47 @@
+{
+ "id": "c07-exam-skills-lab9",
+ "source": "items/c07-exam-skills.yaml lab9",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl auth can-i patch deployments -n spd-sa --as=system:serviceaccount:spd-sa:deployer",
+   "expect": "^yes$",
+   "label": "deployer can patch Deployments"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl auth can-i delete deployments -n spd-sa --as=system:serviceaccount:spd-sa:deployer",
+   "expect": "^no$",
+   "label": "deployer cannot delete Deployments"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n spd-sa get pod viewer -o jsonpath={.spec.serviceAccountName}",
+   "expect": "^deployer$",
+   "label": "viewer runs as deployer"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n spd-sa get pod viewer -o jsonpath={.status.phase}",
+   "expect": "^Running$",
+   "label": "viewer is running"
+  },
+  {
+   "node": "controlplane",
+   "command": "cat /opt/answers/spd-sa.txt",
+   "expect": "^no$",
+   "label": "the answer file holds the can-i result"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n spd-sa create role deployer-edit --verb=get,list,patch --resource=deployments",
+   "k -n spd-sa create rolebinding deployer-edit --role=deployer-edit --serviceaccount=spd-sa:deployer",
+   "k -n spd-sa run viewer --image=busybox:1.37 --dry-run=client -o yaml -- sleep 3600 > /opt/answers/spd-viewer.yaml",
+   "sed -i '/^spec:/a\\  serviceAccountName: deployer' /opt/answers/spd-viewer.yaml",
+   "k -n spd-sa apply -f /opt/answers/spd-viewer.yaml",
+   "k -n spd-sa wait pod viewer --for=condition=Ready --timeout=60s",
+   "k auth can-i delete deployments -n spd-sa --as=system:serviceaccount:spd-sa:deployer > /opt/answers/spd-sa.txt || true"
+  ]
+ }
+}

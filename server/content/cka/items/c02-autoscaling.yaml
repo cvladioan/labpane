@@ -47,7 +47,7 @@ items:
       - kubectl autoscale deployment/web --min=2 --max=8 --cpu=60% -n shop
       - kubectl autoscale deployment web --min=2 --max=8 --cpu-percent=60 -n shop
       - kubectl autoscale deployment/web --min=2 --max=8 --cpu-percent=60 -n shop
-    explain: '`kubectl autoscale` takes `--min`, `--max` (required) and a CPU utilization target. `--cpu-percent=60` is the long-standing spelling; newer kubectl also accepts `--cpu=60%`. Check `kubectl autoscale --help` if unsure.'
+    explain: '`kubectl autoscale` takes `--min`, `--max` (required) and a CPU utilization target. The CPU flag is spelled `--cpu-percent=60` or `--cpu=60%` depending on the version, so check `kubectl autoscale --help` on yours; both are accepted here. A manifest (`autoscaling/v2`) always works.'
 
   - id: a4
     type: short
@@ -1001,7 +1001,9 @@ items:
       - kubectl autoscale deployment/api --name=api-hpa --min=3 --max=9 --cpu=75% -n prod
       - kubectl autoscale deployment api --name api-hpa --min=3 --max=9 --cpu=75% -n prod
       - kubectl autoscale deployment api --name=api-hpa --min=3 --max=9 --cpu-percent=75 -n prod
-    explain: By default the HPA gets the name of its target. `--name` overrides that.
+      - kubectl autoscale deployment/api --name=api-hpa --min=3 --max=9 --cpu-percent=75 -n prod
+      - kubectl autoscale deployment api --name api-hpa --min=3 --max=9 --cpu-percent=75 -n prod
+    explain: Check `--help` for the CPU flag spelling on your version (`--cpu=75%` or `--cpu-percent=75`). By default the HPA gets the name of its target. `--name` overrides that.
 
   - id: c11
     type: mcq
@@ -1589,7 +1591,28 @@ items:
         wait_rollout hpa-intro deploy/frontend
     solution:
       controlplane:
-        - kubectl -n hpa-intro autoscale deployment frontend --min=2 --max=6 --cpu-percent=60
+        - |
+          kubectl apply -f - <<'YAML'
+          apiVersion: autoscaling/v2
+          kind: HorizontalPodAutoscaler
+          metadata:
+            name: frontend
+            namespace: hpa-intro
+          spec:
+            scaleTargetRef:
+              apiVersion: apps/v1
+              kind: Deployment
+              name: frontend
+            minReplicas: 2
+            maxReplicas: 6
+            metrics:
+            - type: Resource
+              resource:
+                name: cpu
+                target:
+                  type: Utilization
+                  averageUtilization: 60
+          YAML
     checks:
       - node: controlplane
         command: kubectl -n hpa-intro get hpa frontend -o jsonpath='{.spec.scaleTargetRef.kind}/{.spec.scaleTargetRef.name} {.spec.minReplicas} {.spec.maxReplicas}'
@@ -1600,9 +1623,9 @@ items:
         expect: '^60$'
         label: the CPU utilization target is 60%
     hints:
-      - '`kubectl autoscale` needs `--max`; `--min` is optional but you need it here.'
-      - The CPU utilization target is a percentage; see `kubectl autoscale --help` for the flag.
-    explain: One `kubectl autoscale` command creates an `autoscaling/v2` HPA. The CPU percentage flag sets a utilization target.
+      - 'A manifest is fine: kind `HorizontalPodAutoscaler`, `autoscaling/v2`, a `scaleTargetRef` and one `Resource` metric of type `Utilization`.'
+      - '`kubectl explain hpa.spec.metrics.resource.target` shows the field names.'
+    explain: An `autoscaling/v2` HPA needs a scale target, the bounds and one Resource metric with a Utilization target. You may also generate it with `kubectl autoscale`, but a manifest always works.
 
   - id: l2
     type: lab
@@ -1700,11 +1723,14 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      In namespace `hpa-behavior`, the HPA `queue-hpa` for Deployment `queue` shrinks the Deployment too eagerly. Configure its scale-down
-      behavior: look back 60 seconds before shrinking and remove at most 1 Pod per 30 seconds. Leave the metric, the bounds and the
-      scale-up behavior alone.
+      In namespace `hpa-behavior`, two HPAs shrink their Deployments too eagerly: `queue-hpa` (for `queue`) and `courier-hpa` (for `courier`).
+      Give BOTH the same scale-down behavior: look back 60 seconds before shrinking and remove at most 1 Pod per 30 seconds. Leave
+      the metrics, the bounds and any scale-up behavior alone. Then write the names of the HPAs of this namespace whose scale-down
+      stabilization window is 60 seconds, one per line, into `/opt/answers/hpa-paced.txt`.
     setup:
       controlplane: |
+        mkdir -p /opt/answers
+        rm -f /opt/answers/hpa-paced.txt
         fresh_ns hpa-behavior
         k apply -f - <<'YAML'
         apiVersion: apps/v1
@@ -1721,6 +1747,28 @@ items:
             metadata:
               labels:
                 app: queue
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+                resources:
+                  requests:
+                    cpu: 100m
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: courier
+          namespace: hpa-behavior
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: courier
+          template:
+            metadata:
+              labels:
+                app: courier
             spec:
               containers:
               - name: nginx
@@ -1748,24 +1796,59 @@ items:
               target:
                 type: Utilization
                 averageUtilization: 50
+        ---
+        apiVersion: autoscaling/v2
+        kind: HorizontalPodAutoscaler
+        metadata:
+          name: courier-hpa
+          namespace: hpa-behavior
+        spec:
+          scaleTargetRef:
+            apiVersion: apps/v1
+            kind: Deployment
+            name: courier
+          minReplicas: 2
+          maxReplicas: 6
+          metrics:
+          - type: Resource
+            resource:
+              name: cpu
+              target:
+                type: Utilization
+                averageUtilization: 60
         YAML
+        k -n hpa-behavior patch hpa courier-hpa --type merge -p '{"spec":{"behavior":{"scaleUp":{"stabilizationWindowSeconds":0}}}}'
         wait_rollout hpa-behavior deploy/queue
+        wait_rollout hpa-behavior deploy/courier
     solution:
       controlplane:
-        - kubectl -n hpa-behavior patch hpa queue-hpa --type merge -p '{"spec":{"behavior":{"scaleDown":{"stabilizationWindowSeconds":60,"policies":[{"type":"Pods","value":1,"periodSeconds":30}]}}}}'
+        - |
+          for h in queue-hpa courier-hpa; do
+            kubectl -n hpa-behavior patch hpa $h --type merge -p '{"spec":{"behavior":{"scaleDown":{"stabilizationWindowSeconds":60,"policies":[{"type":"Pods","value":1,"periodSeconds":30}]}}}}'
+          done
+        - kubectl -n hpa-behavior get hpa -o custom-columns=NAME:.metadata.name --no-headers > /opt/answers/hpa-paced.txt
     checks:
       - node: controlplane
-        command: kubectl -n hpa-behavior get hpa queue-hpa -o jsonpath='{.spec.behavior.scaleDown.stabilizationWindowSeconds} {.spec.behavior.scaleDown.policies[0].type} {.spec.behavior.scaleDown.policies[0].value} {.spec.behavior.scaleDown.policies[0].periodSeconds}'
-        expect: '^60 Pods 1 30$'
-        label: scale-down window 60s, one Pod per 30s
+        command: kubectl -n hpa-behavior get hpa queue-hpa courier-hpa -o jsonpath='{range .items[*]}{.spec.behavior.scaleDown.stabilizationWindowSeconds} {.spec.behavior.scaleDown.policies[0].type} {.spec.behavior.scaleDown.policies[0].value} {.spec.behavior.scaleDown.policies[0].periodSeconds};{end}'
+        expect: '^60 Pods 1 30;60 Pods 1 30;$'
+        label: both HPAs shrink after 60s, one Pod per 30s
       - node: controlplane
-        command: kubectl -n hpa-behavior get hpa queue-hpa -o jsonpath='{.spec.minReplicas} {.spec.maxReplicas} {.spec.metrics[0].resource.target.averageUtilization}'
-        expect: '^1 5 50$'
-        label: bounds and CPU target are unchanged
+        command: kubectl -n hpa-behavior get hpa queue-hpa courier-hpa -o jsonpath='{range .items[*]}{.spec.minReplicas}-{.spec.maxReplicas}-{.spec.metrics[0].resource.target.averageUtilization} {end}'
+        expect: '^2-6-60 1-5-50 $|^1-5-50 2-6-60 $'
+        label: bounds and CPU targets are unchanged
+      - node: controlplane
+        command: kubectl -n hpa-behavior get hpa courier-hpa -o jsonpath={.spec.behavior.scaleUp.stabilizationWindowSeconds}
+        expect: '^0$'
+        label: the existing scale-up behavior survived
+      - node: controlplane
+        command: grep -c -E '^(queue-hpa|courier-hpa)$' /opt/answers/hpa-paced.txt
+        expect: '^2$'
+        label: the answer file lists both HPAs
     hints:
-      - The settings live under `spec.behavior.scaleDown`.
-      - A merge patch can add the whole `behavior` block; `policies` is a list.
-    explain: '`stabilizationWindowSeconds` is the look-back; a `Pods` policy with `periodSeconds` caps the speed of shrinking.'
+      - The settings live under `spec.behavior.scaleDown`; `policies` is a list.
+      - A merge patch adds `scaleDown` without touching `scaleUp`; a loop saves typing for the second HPA.
+      - '`kubectl get hpa -o custom-columns=NAME:.metadata.name --no-headers` lists names only.'
+    explain: '`stabilizationWindowSeconds` is the look-back; a `Pods` policy with `periodSeconds` caps the speed of shrinking. A merge patch targets one direction and leaves the other alone.'
 
   - id: l4
     type: lab
@@ -1783,7 +1866,27 @@ items:
         fresh_ns hpa-norequest
         k -n hpa-norequest create deployment tally --image=nginx:1.27-alpine --replicas=2
         wait_rollout hpa-norequest deploy/tally
-        k -n hpa-norequest autoscale deployment tally --min=2 --max=5 --cpu-percent=50
+        k apply -f - <<'YAML'
+        apiVersion: autoscaling/v2
+        kind: HorizontalPodAutoscaler
+        metadata:
+          name: tally
+          namespace: hpa-norequest
+        spec:
+          scaleTargetRef:
+            apiVersion: apps/v1
+            kind: Deployment
+            name: tally
+          minReplicas: 2
+          maxReplicas: 5
+          metrics:
+          - type: Resource
+            resource:
+              name: cpu
+              target:
+                type: Utilization
+                averageUtilization: 50
+        YAML
         k -n hpa-norequest annotate hpa tally ticket=hpa-4
     solution:
       controlplane:
@@ -1820,7 +1923,8 @@ items:
     prompt: |
       In namespace `hpa-floor`, Deployment `ledger` is autoscaled by the HPA `ledger` (2 to 10 Pods). The business now needs at least 4 Pods
       running at all times, whatever the load. Make that so, in the way that survives the HPA's next evaluation, keep the upper bound, and wait
-      until 4 Pods are Ready. Do not delete the HPA.
+      until 4 Pods are Ready. Do not delete the HPA. Then protect the new floor during node maintenance: create a PodDisruptionBudget
+      `ledger-pdb` for the Pods of `ledger` that always leaves at least 3 of them running voluntarily.
     setup:
       controlplane: |
         fresh_ns hpa-floor
@@ -1848,12 +1952,33 @@ items:
                     cpu: 100m
         YAML
         wait_rollout hpa-floor deploy/ledger
-        k -n hpa-floor autoscale deployment ledger --min=2 --max=10 --cpu-percent=80
+        k apply -f - <<'YAML'
+        apiVersion: autoscaling/v2
+        kind: HorizontalPodAutoscaler
+        metadata:
+          name: ledger
+          namespace: hpa-floor
+        spec:
+          scaleTargetRef:
+            apiVersion: apps/v1
+            kind: Deployment
+            name: ledger
+          minReplicas: 2
+          maxReplicas: 10
+          metrics:
+          - type: Resource
+            resource:
+              name: cpu
+              target:
+                type: Utilization
+                averageUtilization: 80
+        YAML
         k -n hpa-floor annotate hpa ledger ticket=floor-5
     solution:
       controlplane:
         - kubectl -n hpa-floor patch hpa ledger -p '{"spec":{"minReplicas":4}}'
         - wait_for 120 bash -c 'kubectl -n hpa-floor get deploy ledger -o jsonpath={.status.readyReplicas} | grep -qx 4'
+        - kubectl -n hpa-floor create poddisruptionbudget ledger-pdb --selector=app=ledger --min-available=3
     checks:
       - node: controlplane
         command: kubectl -n hpa-floor get hpa ledger -o jsonpath='{.spec.minReplicas} {.spec.maxReplicas} {.metadata.annotations.ticket}'
@@ -1863,10 +1988,19 @@ items:
         command: kubectl -n hpa-floor get deploy ledger -o jsonpath={.status.readyReplicas}
         expect: '^([4-9]|10)$'
         label: at least 4 Pods are Ready
+      - node: controlplane
+        command: kubectl -n hpa-floor get pdb ledger-pdb -o jsonpath='{.spec.minAvailable} {.spec.selector.matchLabels.app}'
+        expect: '^3 ledger$'
+        label: ledger-pdb keeps 3 Pods of ledger
+      - node: controlplane
+        command: kubectl -n hpa-floor get pdb ledger-pdb -o jsonpath={.status.currentHealthy}
+        expect: '^([4-9]|10)$'
+        label: the PDB sees the Pods as healthy
     hints:
       - Scaling the Deployment by hand is overruled by the HPA.
       - The floor of an HPA is a field of the HPA.
-    explain: The HPA owns the replica count, so the floor belongs in `minReplicas`. The HPA then raises the Deployment on its next evaluation.
+      - '`kubectl create poddisruptionbudget` takes `--selector` and `--min-available`.'
+    explain: The HPA owns the replica count, so the floor belongs in `minReplicas`. The HPA then raises the Deployment on its next evaluation, and the PDB keeps voluntary evictions from cutting below it.
 
   - id: l6
     type: lab
@@ -1877,45 +2011,89 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Namespace `top-lab` has a Deployment `idle` and a Pod that is burning CPU. Using live metrics, find the Pod of that namespace with the
-      highest CPU usage and write only its name to `/opt/answers/top-busiest.txt` on the control plane. (Metrics may need up to a minute to appear.)
+      Namespace `top-lab` runs two Deployments, `idle` and `spinner`. One of them has Pods that burn CPU.
+      1. Using live metrics, find the busiest Pod of the namespace and write only its name to `/opt/answers/top-busiest.txt` on the control plane.
+      2. Autoscale the Deployment that owns that Pod: create an HPA named `spinner` with 1 to 4 Pods and an 80% CPU utilization target, and wait until it reports a real utilization.
+      (Metrics may need up to a minute to appear.)
     setup:
       controlplane: |
         rm -f /opt/answers/top-busiest.txt
         fresh_ns top-lab
         k -n top-lab create deployment idle --image=nginx:1.27-alpine --replicas=2
         k apply -f - <<'YAML'
-        apiVersion: v1
-        kind: Pod
+        apiVersion: apps/v1
+        kind: Deployment
         metadata:
-          name: burner
+          name: spinner
           namespace: top-lab
         spec:
-          containers:
-          - name: spin
-            image: busybox:1.37
-            command: ["sh", "-c", "while true; do :; done"]
-            resources:
-              requests:
-                cpu: 25m
-              limits:
-                cpu: 50m
+          replicas: 1
+          selector:
+            matchLabels:
+              app: spinner
+          template:
+            metadata:
+              labels:
+                app: spinner
+            spec:
+              containers:
+              - name: spin
+                image: busybox:1.37
+                command: ["sh", "-c", "while true; do :; done"]
+                resources:
+                  requests:
+                    cpu: 25m
+                  limits:
+                    cpu: 50m
         YAML
+        k -n top-lab set resources deploy idle --requests=cpu=25m
         wait_rollout top-lab deploy/idle
-        wait_pod top-lab burner
+        wait_rollout top-lab deploy/spinner
     solution:
       controlplane:
         - wait_for 180 bash -c '[ "$(kubectl -n top-lab top pods --no-headers | wc -l)" -ge 3 ]'
         - kubectl -n top-lab top pods --no-headers --sort-by=cpu | head -1 | awk '{print $1}' > /opt/answers/top-busiest.txt
+        - |
+          kubectl apply -f - <<'YAML'
+          apiVersion: autoscaling/v2
+          kind: HorizontalPodAutoscaler
+          metadata:
+            name: spinner
+            namespace: top-lab
+          spec:
+            scaleTargetRef:
+              apiVersion: apps/v1
+              kind: Deployment
+              name: spinner
+            minReplicas: 1
+            maxReplicas: 4
+            metrics:
+            - type: Resource
+              resource:
+                name: cpu
+                target:
+                  type: Utilization
+                  averageUtilization: 80
+          YAML
+        - wait_for 180 bash -c 'kubectl -n top-lab get hpa spinner -o jsonpath={.status.currentMetrics} | grep -q averageUtilization'
     checks:
       - node: controlplane
         command: cat /opt/answers/top-busiest.txt
-        expect: '^burner$'
-        label: the answer file names the busiest Pod
+        expect: '^spinner-[a-z0-9]+-[a-z0-9]+$'
+        label: the answer file names a Pod of the busy Deployment
+      - node: controlplane
+        command: kubectl -n top-lab get hpa spinner -o jsonpath='{.spec.scaleTargetRef.name} {.spec.minReplicas} {.spec.maxReplicas} {.spec.metrics[0].resource.target.averageUtilization}'
+        expect: '^spinner 1 4 80$'
+        label: HPA spinner targets Deployment spinner, 1 to 4 Pods, 80% CPU
+      - node: controlplane
+        command: kubectl -n top-lab get hpa spinner -o jsonpath={.status.currentMetrics}
+        expect: 'averageUtilization'
+        label: the HPA reports a real utilization
     hints:
-      - '`kubectl top pods` accepts `--sort-by`.'
+      - '`kubectl top pods --sort-by=cpu` puts the heaviest consumer first; the Pod name starts with its Deployment name.'
       - If top says metrics are not available yet, wait a little and retry.
-    explain: '`kubectl top pods --sort-by=cpu` puts the heaviest consumer first. The answer file must hold the bare Pod name.'
+      - 'Utilization needs a CPU request. The busy Deployment already has one, so a plain `autoscaling/v2` HPA is enough.'
+    explain: '`kubectl top pods --sort-by=cpu` finds the heavy consumer, and its name leads to the owning Deployment. An HPA on that Deployment then reads the same metrics-server data, as a percentage of the CPU request.'
 
   - id: l7
     type: lab
@@ -2102,7 +2280,27 @@ items:
                 command: ["sleep", "3600"]
         YAML
         wait_rollout hpa-sidecar deploy/portal
-        k -n hpa-sidecar autoscale deployment portal --min=2 --max=5 --cpu-percent=50
+        k apply -f - <<'YAML'
+        apiVersion: autoscaling/v2
+        kind: HorizontalPodAutoscaler
+        metadata:
+          name: portal
+          namespace: hpa-sidecar
+        spec:
+          scaleTargetRef:
+            apiVersion: apps/v1
+            kind: Deployment
+            name: portal
+          minReplicas: 2
+          maxReplicas: 5
+          metrics:
+          - type: Resource
+            resource:
+              name: cpu
+              target:
+                type: Utilization
+                averageUtilization: 50
+        YAML
         k -n hpa-sidecar annotate hpa portal ticket=side-9
     solution:
       controlplane:
@@ -2126,20 +2324,42 @@ items:
 
   - id: l10
     type: lab
-    level: 3
-    shape: build
+    level: 4
+    shape: fix
     concept: target-types
     read: Creating an HPA
     lab: cka-cluster
     start: controlplane
     prompt: |
-      In namespace `hpa-avg`, create an HPA named `sessions-scale` for Deployment `sessions`: 2 to 5 Pods, an average of `400m` CPU and
-      `200Mi` memory per Pod (absolute averages, not percentages of requests).
+      In namespace `hpa-avg`, the HPA `sessions-scale` for Deployment `sessions` shows `<unknown>` as its targets. The Deployment is owned by
+      another team and must not be changed (its template has no resource requests). Make the HPA work on absolute per-Pod averages instead
+      of percentages: an average of `400m` CPU and `200Mi` memory. Keep its bounds of 2 to 5 Pods and wait until it reports real values.
     setup:
       controlplane: |
         fresh_ns hpa-avg
         k -n hpa-avg create deployment sessions --image=nginx:1.27-alpine --replicas=2
         wait_rollout hpa-avg deploy/sessions
+        k apply -f - <<'YAML'
+        apiVersion: autoscaling/v2
+        kind: HorizontalPodAutoscaler
+        metadata:
+          name: sessions-scale
+          namespace: hpa-avg
+        spec:
+          scaleTargetRef:
+            apiVersion: apps/v1
+            kind: Deployment
+            name: sessions
+          minReplicas: 2
+          maxReplicas: 5
+          metrics:
+          - type: Resource
+            resource:
+              name: cpu
+              target:
+                type: Utilization
+                averageUtilization: 70
+        YAML
     solution:
       controlplane:
         - |
@@ -2170,23 +2390,28 @@ items:
                   type: AverageValue
                   averageValue: 200Mi
           YAML
+        - wait_for 180 bash -c 'kubectl -n hpa-avg get hpa sessions-scale -o jsonpath={.status.currentMetrics} | grep -q AverageValue'
     checks:
       - node: controlplane
         command: kubectl -n hpa-avg get hpa sessions-scale -o jsonpath='{.spec.scaleTargetRef.name} {.spec.minReplicas} {.spec.maxReplicas}'
         expect: '^sessions 2 5$'
-        label: sessions-scale scales Deployment sessions between 2 and 5
+        label: sessions-scale still scales Deployment sessions between 2 and 5
       - node: controlplane
-        command: kubectl -n hpa-avg get hpa sessions-scale -o jsonpath='{.spec.metrics[?(@.resource.name=="cpu")].resource.target.averageValue}'
-        expect: '^400m$'
-        label: CPU target is an average of 400m
+        command: kubectl -n hpa-avg get hpa sessions-scale -o jsonpath='{.spec.metrics[?(@.resource.name=="cpu")].resource.target.averageValue} {.spec.metrics[?(@.resource.name=="memory")].resource.target.averageValue}'
+        expect: '^400m 200Mi$'
+        label: CPU target is an average of 400m and memory an average of 200Mi
       - node: controlplane
-        command: kubectl -n hpa-avg get hpa sessions-scale -o jsonpath='{.spec.metrics[?(@.resource.name=="memory")].resource.target.averageValue}'
-        expect: '^200Mi$'
-        label: memory target is an average of 200Mi
+        command: kubectl -n hpa-avg get hpa sessions-scale -o jsonpath={.status.currentMetrics}
+        expect: 'AverageValue'
+        label: the HPA reports current average values
+      - node: controlplane
+        command: kubectl -n hpa-avg get deploy sessions -o jsonpath={.metadata.generation}
+        expect: '^1$'
+        label: the Deployment was not modified
     hints:
-      - '`kubectl autoscale` cannot set absolute averages; write an `autoscaling/v2` manifest (or edit a generated one).'
-      - 'Each target needs `type: AverageValue` and an `averageValue` quantity.'
-    explain: With `AverageValue` targets the HPA compares usage per Pod with an absolute number, so no request is needed.
+      - '`kubectl describe hpa sessions-scale -n hpa-avg` names the reason: Utilization needs requests.'
+      - 'Switch each metric to `type: AverageValue` with an `averageValue` quantity; `kubectl apply` of a corrected manifest replaces the metrics list.'
+    explain: A Utilization target divides usage by the request, so it fails without requests. AverageValue targets compare usage per Pod with an absolute number, which works without touching the Deployment.
 
   - id: l11
     type: lab
@@ -2197,8 +2422,11 @@ items:
     lab: cka-cluster
     start: controlplane
     prompt: |
-      In namespace `hpa-freeze`, the HPA `stream` (3 to 12 Pods) must be changed for a month-end freeze: it must never scale down
-      automatically, and when it scales up it may add at most 100% of the current Pods per 60 seconds. Keep its existing metric and bounds.
+      In namespace `hpa-freeze`, a month-end freeze starts. Change two HPAs and keep their existing metrics and bounds:
+
+      - `stream` (3 to 12 Pods): it must never scale down automatically, and when it scales up it may add at most 100% of
+        the current Pods per 60 seconds.
+      - `stream-api` (2 to 8 Pods): it may scale down as usual, but when it scales up it may add at most 2 Pods per 30 seconds.
     setup:
       controlplane: |
         fresh_ns hpa-freeze
@@ -2244,11 +2472,55 @@ items:
               target:
                 type: Utilization
                 averageUtilization: 70
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: stream-api
+          namespace: hpa-freeze
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: stream-api
+          template:
+            metadata:
+              labels:
+                app: stream-api
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+                resources:
+                  requests:
+                    cpu: 100m
+        ---
+        apiVersion: autoscaling/v2
+        kind: HorizontalPodAutoscaler
+        metadata:
+          name: stream-api
+          namespace: hpa-freeze
+        spec:
+          scaleTargetRef:
+            apiVersion: apps/v1
+            kind: Deployment
+            name: stream-api
+          minReplicas: 2
+          maxReplicas: 8
+          metrics:
+          - type: Resource
+            resource:
+              name: cpu
+              target:
+                type: Utilization
+                averageUtilization: 60
         YAML
         wait_rollout hpa-freeze deploy/stream
+        wait_rollout hpa-freeze deploy/stream-api
     solution:
       controlplane:
         - kubectl -n hpa-freeze patch hpa stream --type merge -p '{"spec":{"behavior":{"scaleDown":{"selectPolicy":"Disabled"},"scaleUp":{"policies":[{"type":"Percent","value":100,"periodSeconds":60}]}}}}'
+        - kubectl -n hpa-freeze patch hpa stream-api --type merge -p '{"spec":{"behavior":{"scaleUp":{"policies":[{"type":"Pods","value":2,"periodSeconds":30}]}}}}'
     checks:
       - node: controlplane
         command: kubectl -n hpa-freeze get hpa stream -o jsonpath={.spec.behavior.scaleDown.selectPolicy}
@@ -2262,6 +2534,14 @@ items:
         command: kubectl -n hpa-freeze get hpa stream -o jsonpath='{.spec.minReplicas} {.spec.maxReplicas}'
         expect: '^3 12$'
         label: bounds are unchanged
+      - node: controlplane
+        command: kubectl -n hpa-freeze get hpa stream-api -o jsonpath='{.spec.behavior.scaleUp.policies[0].type} {.spec.behavior.scaleUp.policies[0].value} {.spec.behavior.scaleUp.policies[0].periodSeconds}'
+        expect: '^Pods 2 30$'
+        label: stream-api adds at most 2 Pods per 30 seconds
+      - node: controlplane
+        command: kubectl -n hpa-freeze get hpa stream-api -o jsonpath='{.spec.minReplicas} {.spec.maxReplicas} {.spec.behavior.scaleDown.selectPolicy}'
+        expect: '^2 8 (Max)?$'
+        label: stream-api keeps its bounds and its scale-down is not frozen
     hints:
       - Both settings live under `spec.behavior`, one per direction.
       - '`selectPolicy` has a value that turns a direction off.'
@@ -2308,7 +2588,27 @@ items:
                     cpu: 100m
         YAML
         wait_rollout hpa-pin deploy/batchui
-        k -n hpa-pin autoscale deployment batchui --min=1 --max=4 --cpu-percent=60
+        k apply -f - <<'YAML'
+        apiVersion: autoscaling/v2
+        kind: HorizontalPodAutoscaler
+        metadata:
+          name: batchui
+          namespace: hpa-pin
+        spec:
+          scaleTargetRef:
+            apiVersion: apps/v1
+            kind: Deployment
+            name: batchui
+          minReplicas: 1
+          maxReplicas: 4
+          metrics:
+          - type: Resource
+            resource:
+              name: cpu
+              target:
+                type: Utilization
+                averageUtilization: 60
+        YAML
     solution:
       controlplane:
         - kubectl -n hpa-pin delete hpa batchui
@@ -2336,34 +2636,73 @@ items:
 
   - id: l13
     type: lab
-    level: 2
-    shape: build
+    level: 3
+    shape: diagnose
     concept: metrics-apiservice
     read: How metrics-server feeds the HPA
     lab: cka-cluster
     start: controlplane
     prompt: |
-      Find which Service backs the Metrics API (`v1beta1.metrics.k8s.io`) in this cluster. Write it as `NAMESPACE/NAME` on one line
-      in `/opt/answers/metrics-service.txt` on the control plane.
+      A teammate's HPA shows no numbers and you want to rule out the Metrics API first, then finish the HPA.
+      1. Find which Service backs the API `v1beta1.metrics.k8s.io` and write it as `NAMESPACE/NAME` on one line to `/opt/answers/metrics-service.txt` on the control plane.
+      2. Write the status of that APIService's `Available` condition (one word) to `/opt/answers/metrics-available.txt`.
+      3. In namespace `hpa-probe`, create an HPA `probe` for Deployment `probe`: 1 to 3 Pods, 70% CPU utilization. Wait until it reports a real utilization.
     setup:
       controlplane: |
-        rm -f /opt/answers/metrics-service.txt
+        rm -f /opt/answers/metrics-service.txt /opt/answers/metrics-available.txt
+        fresh_ns hpa-probe
+        k -n hpa-probe create deployment probe --image=nginx:1.27-alpine --replicas=1
+        k -n hpa-probe set resources deploy probe --requests=cpu=50m
+        wait_rollout hpa-probe deploy/probe
     solution:
       controlplane:
         - kubectl get apiservice v1beta1.metrics.k8s.io -o jsonpath='{.spec.service.namespace}/{.spec.service.name}' > /opt/answers/metrics-service.txt
+        - kubectl get apiservice v1beta1.metrics.k8s.io -o jsonpath='{.status.conditions[?(@.type=="Available")].status}' > /opt/answers/metrics-available.txt
+        - |
+          kubectl apply -f - <<'YAML'
+          apiVersion: autoscaling/v2
+          kind: HorizontalPodAutoscaler
+          metadata:
+            name: probe
+            namespace: hpa-probe
+          spec:
+            scaleTargetRef:
+              apiVersion: apps/v1
+              kind: Deployment
+              name: probe
+            minReplicas: 1
+            maxReplicas: 3
+            metrics:
+            - type: Resource
+              resource:
+                name: cpu
+                target:
+                  type: Utilization
+                  averageUtilization: 70
+          YAML
+        - wait_for 180 bash -c 'kubectl -n hpa-probe get hpa probe -o jsonpath={.status.currentMetrics} | grep -q averageUtilization'
     checks:
       - node: controlplane
         command: cat /opt/answers/metrics-service.txt
         expect: '^[a-z0-9-]+/metrics[a-z0-9-]*$'
         label: the file holds NAMESPACE/NAME of the metrics Service
       - node: controlplane
-        command: kubectl get apiservice v1beta1.metrics.k8s.io -o jsonpath='{.status.conditions[?(@.type=="Available")].status}'
+        command: cat /opt/answers/metrics-available.txt
         expect: '^True$'
-        label: the Metrics API is Available (do not break it)
+        label: the Available condition status was recorded
+      - node: controlplane
+        command: kubectl -n hpa-probe get hpa probe -o jsonpath='{.spec.scaleTargetRef.name} {.spec.minReplicas} {.spec.maxReplicas} {.spec.metrics[0].resource.target.averageUtilization}'
+        expect: '^probe 1 3 70$'
+        label: HPA probe targets Deployment probe, 1 to 3 Pods, 70% CPU
+      - node: controlplane
+        command: kubectl -n hpa-probe get hpa probe -o jsonpath={.status.currentMetrics}
+        expect: 'averageUtilization'
+        label: the HPA reports a real utilization
     hints:
-      - The registration object is an APIService.
-      - Its `spec.service` names the Service.
-    explain: An APIService maps an API group to a backing Service. The HPA and `kubectl top` reach metrics-server through it.
+      - The registration object is an APIService; its `spec.service` names the Service and `status.conditions` shows Available.
+      - 'Use `-o jsonpath` so the files contain only the value, with no trailing text.'
+      - 'The HPA needs `scaleTargetRef`, the bounds and one Resource metric; the Deployment already has a CPU request.'
+    explain: An APIService maps an API group to a backing Service and reports whether it answers. When it is Available, an HPA that shows no numbers has a different problem (requests, selector, target); here the Deployment has a request, so the HPA works once created.
 
   - id: l14
     type: lab
@@ -2483,7 +2822,28 @@ items:
         wait_rollout hpa-load deploy/web
     solution:
       controlplane:
-        - kubectl -n hpa-load autoscale deployment web --min=1 --max=4 --cpu-percent=50
+        - |
+          kubectl apply -f - <<'YAML'
+          apiVersion: autoscaling/v2
+          kind: HorizontalPodAutoscaler
+          metadata:
+            name: web
+            namespace: hpa-load
+          spec:
+            scaleTargetRef:
+              apiVersion: apps/v1
+              kind: Deployment
+              name: web
+            minReplicas: 1
+            maxReplicas: 4
+            metrics:
+            - type: Resource
+              resource:
+                name: cpu
+                target:
+                  type: Utilization
+                  averageUtilization: 50
+          YAML
         - |
           kubectl apply -f - <<'YAML'
           apiVersion: v1
@@ -2558,7 +2918,28 @@ items:
         wait_rollout hpa-limits deploy/meter
     solution:
       controlplane:
-        - kubectl -n hpa-limits autoscale deployment meter --min=1 --max=3 --cpu-percent=60
+        - |
+          kubectl apply -f - <<'YAML'
+          apiVersion: autoscaling/v2
+          kind: HorizontalPodAutoscaler
+          metadata:
+            name: meter
+            namespace: hpa-limits
+          spec:
+            scaleTargetRef:
+              apiVersion: apps/v1
+              kind: Deployment
+              name: meter
+            minReplicas: 1
+            maxReplicas: 3
+            metrics:
+            - type: Resource
+              resource:
+                name: cpu
+                target:
+                  type: Utilization
+                  averageUtilization: 60
+          YAML
         - wait_for 180 bash -c 'kubectl -n hpa-limits get hpa meter -o jsonpath={.status.currentMetrics} | grep -q averageUtilization'
     checks:
       - node: controlplane
@@ -2577,3 +2958,182 @@ items:
       - Only limits are set. The API server copies them into the requests of the Pod.
       - Create the HPA the normal way and allow a minute or two for the first metrics.
     explain: A container with limits and no requests gets requests equal to its limits, so a utilization target works without touching the Deployment.
+
+  - id: l17
+    type: lab
+    level: 4
+    shape: fix
+    concept: hpa-combo
+    read: Creating an HPA
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      Namespace `hpa-shop` holds Deployment `checkout` (2 replicas), but its Pods never become Ready. The release is a hard requirement and the
+      Deployment must not be edited. Then prepare it for traffic:
+      1. Get both Pods Ready.
+      2. Create an HPA `checkout` for it: 2 to 6 Pods at 60% CPU utilization.
+      3. Create a PodDisruptionBudget `checkout-pdb` that allows at most 1 of its Pods to be voluntarily disrupted at a time.
+      Wait until the HPA reports a real utilization.
+    setup:
+      controlplane: |
+        fresh_ns hpa-shop
+        k apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: checkout
+          namespace: hpa-shop
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: checkout
+          template:
+            metadata:
+              labels:
+                app: checkout
+            spec:
+              containers:
+              - name: nginx
+                image: nginx:1.27-alpine
+                env:
+                - name: DB_HOST
+                  valueFrom:
+                    configMapKeyRef:
+                      name: checkout-cfg
+                      key: db_host
+                resources:
+                  requests:
+                    cpu: 50m
+        YAML
+        wait_for 40 bash -c '[ "$(kubectl -n hpa-shop get pods -l app=checkout --no-headers | wc -l)" -ge 2 ]'
+    solution:
+      controlplane:
+        - kubectl -n hpa-shop create configmap checkout-cfg --from-literal=db_host=db.shop.svc
+        - |
+          kubectl apply -f - <<'YAML'
+          apiVersion: autoscaling/v2
+          kind: HorizontalPodAutoscaler
+          metadata:
+            name: checkout
+            namespace: hpa-shop
+          spec:
+            scaleTargetRef:
+              apiVersion: apps/v1
+              kind: Deployment
+              name: checkout
+            minReplicas: 2
+            maxReplicas: 6
+            metrics:
+            - type: Resource
+              resource:
+                name: cpu
+                target:
+                  type: Utilization
+                  averageUtilization: 60
+          YAML
+        - kubectl -n hpa-shop create poddisruptionbudget checkout-pdb --selector=app=checkout --max-unavailable=1
+        - wait_for 180 bash -c '[ "$(kubectl -n hpa-shop get deploy checkout -o jsonpath={.status.readyReplicas})" = 2 ]'
+        - wait_for 180 bash -c 'kubectl -n hpa-shop get hpa checkout -o jsonpath={.status.currentMetrics} | grep -q averageUtilization'
+    checks:
+      - node: controlplane
+        command: kubectl -n hpa-shop get deploy checkout -o jsonpath={.status.readyReplicas}
+        expect: '^[2-6]$'
+        label: the Pods of checkout are Ready
+      - node: controlplane
+        command: kubectl -n hpa-shop get deploy checkout -o jsonpath={.metadata.generation}
+        expect: '^1$'
+        label: the Deployment was not edited
+      - node: controlplane
+        command: kubectl -n hpa-shop get hpa checkout -o jsonpath='{.spec.scaleTargetRef.name} {.spec.minReplicas} {.spec.maxReplicas} {.spec.metrics[0].resource.target.averageUtilization}'
+        expect: '^checkout 2 6 60$'
+        label: HPA checkout targets the Deployment, 2 to 6 Pods, 60% CPU
+      - node: controlplane
+        command: kubectl -n hpa-shop get hpa checkout -o jsonpath={.status.currentMetrics}
+        expect: 'averageUtilization'
+        label: the HPA reports a real utilization
+      - node: controlplane
+        command: kubectl -n hpa-shop get pdb checkout-pdb -o jsonpath='{.spec.maxUnavailable} {.spec.selector.matchLabels.app}'
+        expect: '^1 checkout$'
+        label: the PDB allows 1 disruption and selects the checkout Pods
+    hints:
+      - '`kubectl -n hpa-shop describe pod` shows why the container cannot be created: a referenced ConfigMap is missing.'
+      - The Deployment names the ConfigMap and the key it wants; create exactly that. Kubelet retries by itself, so no restart is needed.
+      - '`kubectl create poddisruptionbudget --help` lists `--selector` and `--max-unavailable`.'
+    explain: A missing ConfigMap reference keeps Pods in CreateContainerConfigError until the object appears, so creating it fixes the Deployment without an edit. The HPA and the PDB then use the same Pod labels, one for scaling and one for voluntary disruptions.
+
+  - id: l18
+    type: lab
+    level: 4
+    shape: build
+    concept: hpa-rbac
+    read: Manual scaling versus the HPA
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      Namespace `hpa-ops` runs Deployment `worker`. The capacity team gets a ServiceAccount `capacity-bot` in that namespace, to be used by a
+      tuning tool. Set it up:
+      1. Create an HPA `worker` for the Deployment: 2 to 6 Pods at 75% CPU utilization.
+      2. Create a Role `hpa-tuner` and a RoleBinding `hpa-tuner` so that `capacity-bot` can `get`, `list`, `watch` and `patch` HorizontalPodAutoscalers in `hpa-ops`, and can `get` the `scale` subresource of Deployments.
+      Nothing else may be allowed: the bot must not delete HPAs, change the Deployment scale itself or read Secrets.
+    setup:
+      controlplane: |
+        fresh_ns hpa-ops
+        k -n hpa-ops create deployment worker --image=nginx:1.27-alpine --replicas=2
+        k -n hpa-ops set resources deploy worker --requests=cpu=50m
+        k -n hpa-ops create serviceaccount capacity-bot
+        wait_rollout hpa-ops deploy/worker
+    solution:
+      controlplane:
+        - |
+          kubectl apply -f - <<'YAML'
+          apiVersion: autoscaling/v2
+          kind: HorizontalPodAutoscaler
+          metadata:
+            name: worker
+            namespace: hpa-ops
+          spec:
+            scaleTargetRef:
+              apiVersion: apps/v1
+              kind: Deployment
+              name: worker
+            minReplicas: 2
+            maxReplicas: 6
+            metrics:
+            - type: Resource
+              resource:
+                name: cpu
+                target:
+                  type: Utilization
+                  averageUtilization: 75
+          YAML
+        - kubectl -n hpa-ops create role hpa-tuner --verb=get,list,watch,patch --resource=horizontalpodautoscalers.autoscaling
+        - |
+          kubectl -n hpa-ops patch role hpa-tuner --type=json -p '[{"op":"add","path":"/rules/-","value":{"apiGroups":["apps"],"resources":["deployments/scale"],"verbs":["get"]}}]'
+        - kubectl -n hpa-ops create rolebinding hpa-tuner --role=hpa-tuner --serviceaccount=hpa-ops:capacity-bot
+    checks:
+      - node: controlplane
+        command: kubectl -n hpa-ops get hpa worker -o jsonpath='{.spec.scaleTargetRef.name} {.spec.minReplicas} {.spec.maxReplicas} {.spec.metrics[0].resource.target.averageUtilization}'
+        expect: '^worker 2 6 75$'
+        label: HPA worker targets the Deployment, 2 to 6 Pods, 75% CPU
+      - node: controlplane
+        command: kubectl auth can-i patch horizontalpodautoscalers.autoscaling -n hpa-ops --as=system:serviceaccount:hpa-ops:capacity-bot
+        expect: '^yes$'
+        label: the bot can patch HPAs
+      - node: controlplane
+        command: kubectl auth can-i watch horizontalpodautoscalers.autoscaling -n hpa-ops --as=system:serviceaccount:hpa-ops:capacity-bot
+        expect: '^yes$'
+        label: the bot can watch HPAs
+      - node: controlplane
+        command: kubectl auth can-i get deployments/scale -n hpa-ops --as=system:serviceaccount:hpa-ops:capacity-bot
+        expect: '^yes$'
+        label: the bot can read the Deployment scale
+      - node: controlplane
+        command: kubectl auth can-i delete horizontalpodautoscalers.autoscaling -n hpa-ops --as=system:serviceaccount:hpa-ops:capacity-bot
+        expect: '^no$'
+        label: the bot cannot delete HPAs
+    hints:
+      - 'HPAs live in the API group `autoscaling`; the scale subresource of a Deployment is `deployments/scale` in group `apps`.'
+      - '`kubectl create role` takes `--resource=horizontalpodautoscalers.autoscaling`; a second rule for the subresource can be added with a patch or a manifest.'
+      - '`kubectl auth can-i ... --as=system:serviceaccount:hpa-ops:capacity-bot` proves the result.'
+    explain: A Role is a list of rules, each with apiGroups, resources and verbs. HPAs belong to `autoscaling`, while the `scale` subresource belongs to `apps` and needs its own rule; the RoleBinding gives both to the ServiceAccount, and `can-i --as` verifies them.

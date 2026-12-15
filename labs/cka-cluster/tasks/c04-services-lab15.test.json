@@ -1,0 +1,32 @@
+{
+ "id": "c04-services-lab15",
+ "source": "items/c04-services.yaml lab15",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n svc-l15 get svc gateway -o jsonpath={.spec.ports[0].port}/{.spec.ports[0].targetPort}",
+   "expect": "^80/8081$",
+   "label": "Service gateway maps port 80 to 8081"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n svc-l15 get deploy gateway -o jsonpath={.spec.template.spec.volumes[*].configMap.name}",
+   "expect": "gateway-conf",
+   "label": "the Deployment mounts the ConfigMap"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n svc-l15 exec client -- wget -qO- -T 3 http://gateway",
+   "expect": "^gateway ok$",
+   "label": "the configured page is served through the Service"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n svc-l15 patch deploy gateway -p '{\"spec\":{\"template\":{\"spec\":{\"volumes\":[{\"name\":\"conf\",\"configMap\":{\"name\":\"gateway-conf\"}}],\"containers\":[{\"name\":\"nginx\",\"volumeMounts\":[{\"name\":\"conf\",\"mountPath\":\"/etc/nginx/conf.d/default.conf\",\"subPath\":\"default.conf\"}]}]}}}}'\n",
+   "k -n svc-l15 rollout status deploy/gateway --timeout=120s",
+   "k -n svc-l15 create service clusterip gateway --tcp=80:8081",
+   "wait_for 60 k -n svc-l15 exec client -- wget -qO- -T 3 http://gateway"
+  ]
+ }
+}

@@ -52,6 +52,17 @@ Other generators save typing as well: `k create role`, `k create rolebinding`, `
 
 `apply` is declarative and merges; `create` fails with `AlreadyExists` if the object is there; `replace` overwrites the whole object. Running `apply` on something first made imperatively prints a harmless warning about a missing `last-applied-configuration` annotation.
 
+**Worked example.** Task: "Context `kubernetes-admin@cka`. In namespace `blue`, create Deployment `api` (`httpd:2.4-alpine`, 2 replicas) with env `MODE=prod`, and save the manifest to `/opt/answers/api.yaml`." Four moves:
+
+```bash
+k config use-context kubernetes-admin@cka
+k -n blue create deployment api --image=httpd:2.4-alpine --replicas=2 --dry-run=client -o yaml > /opt/answers/api.yaml
+sed -i '/image: httpd/a\        env:\n        - {name: MODE, value: prod}' /opt/answers/api.yaml
+k -n blue apply -f /opt/answers/api.yaml && k -n blue rollout status deploy/api
+```
+
+You could also create the Deployment and run `k -n blue set env deploy/api MODE=prod`, but then the file would not exist. The deliverables decide the route.
+
 ### Editing YAML fast in vim
 
 You do not need to be a vim expert. You need about ten moves and the habit of fixing the editor before you paste anything.
@@ -126,6 +137,14 @@ Two hours over 15 to 20 tasks is about six to seven minutes each, but the tasks 
 
 1. **First pass.** Read the whole task, including the last line. Do the tasks you can finish confidently. If you are stuck at about the planned time, **flag** the task in the exam interface and move on. Take the quick wins first.
 2. **Second pass.** Go back to flagged tasks, biggest weight first. Leave the last ten minutes for a sweep of verifications.
+
+A time plan that works for 17 tasks in 120 minutes:
+
+```text
+ 0-80 min   pass 1: 17 tasks, about 4-5 min each, flag anything that stalls at 8 min
+80-110 min  pass 2: flagged tasks, highest weight first
+110-120 min sweep: re-run the checks of the earlier tasks, cat the answer files
+```
 
 Many tasks are scored on several end-state checks, so partial credit is real: a Deployment with the right image but wrong replica count may still earn something. Do the checkable parts first, finish the rest if time allows, and never abandon a task with nothing saved. Do not delete work in a panic; a half-correct state scores better than an empty one.
 

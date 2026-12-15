@@ -94,6 +94,10 @@ incidents:
         expect: '^([1-9][0-9]?|1[0-9]{2}|200)m$'
         label: invoice-sync has a CPU limit of 200m or less
       - node: controlplane
+        command: kubectl -n mon-spin get deploy notify -o jsonpath={.spec.template.spec.containers[0].resources}
+        expect: '^(\{\})?$'
+        label: notify was left alone
+      - node: controlplane
         command: kubectl -n mon-spin get deploy invoice-sync -o jsonpath={.status.readyReplicas}
         expect: '^1$'
         label: invoice-sync is running with one ready replica
@@ -306,7 +310,8 @@ incidents:
         q=$(kubectl describe node cka-worker | awk '/^  cpu /{print $2}')
         case "$q" in *m) qm=${q%m};; *) qm=$((q*1000));; esac
         m=$((am-qm))
-        r=$((m*30/100))
+        [ "$m" -ge 600 ] || { echo "not enough free CPU on cka-worker"; exit 1; }
+        r=$((m*30/100)); [ "$r" -ge 100 ] || r=100
         b=$((m*45/100))
         cat <<EOF2 | kubectl apply -f -
         apiVersion: batch/v1

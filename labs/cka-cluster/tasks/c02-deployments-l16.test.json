@@ -1,0 +1,45 @@
+{
+ "id": "c02-deployments-l16",
+ "source": "items/c02-deployments.yaml l16",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n canary get deploy site-v2 -o jsonpath='{.spec.replicas} {.status.readyReplicas}'",
+   "expect": "^3 3$",
+   "label": "site-v2 runs 3 Ready Pods"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n canary get deploy site-v1 -o jsonpath='{.spec.replicas}'",
+   "expect": "^0$",
+   "label": "site-v1 still exists but is scaled to 0"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n canary get service site -o jsonpath='{.spec.selector.version}'",
+   "expect": "^v2$",
+   "label": "the Service selects only version v2"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n canary get endpointslices -l kubernetes.io/service-name=site -o jsonpath={.items[*].endpoints[*].conditions.ready}",
+   "expect": "^true true true$",
+   "label": "the Service has exactly 3 ready endpoints"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n canary exec client -- wget -qO- http://site",
+   "expect": "It works!",
+   "label": "the client gets the httpd page"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n canary scale deploy site-v2 --replicas=3",
+   "k -n canary patch svc site -p '{\"spec\":{\"selector\":{\"app\":\"site\",\"version\":\"v2\"}}}'",
+   "k -n canary scale deploy site-v1 --replicas=0",
+   "k -n canary rollout status deploy/site-v2 --timeout=90s",
+   "wait_for 60 bash -c '[ \"$(kubectl -n canary get endpointslices -l kubernetes.io/service-name=site -o jsonpath={.items[*].endpoints[*].conditions.ready} | wc -w)\" = 3 ]'"
+  ]
+ }
+}

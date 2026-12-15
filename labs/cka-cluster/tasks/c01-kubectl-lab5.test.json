@@ -4,19 +4,34 @@
  "checks": [
   {
    "node": "controlplane",
-   "command": "cat /opt/answers/kctl-images.txt",
-   "expect": "^alpha=nginx:1\\.27-alpine\\nbeta=httpd:2\\.4-alpine\\ngamma=redis:7-alpine$",
-   "label": "the three lines are correct and in order"
+   "command": "cat /opt/answers/kctl-stale.txt",
+   "expect": "^alpha\\ndelta\\nepsilon$",
+   "label": "the three stale Deployments were recorded first"
   },
   {
    "node": "controlplane",
-   "command": "wc -l /opt/answers/kctl-images.txt",
-   "expect": "^3 ",
-   "label": "the file has exactly three lines"
+   "command": "kubectl -n kctl-jp get deploy -o jsonpath='{.items[*].spec.template.spec.containers[0].image}'",
+   "expect": "^nginx:1\\.28-alpine httpd:2\\.4-alpine nginx:1\\.28-alpine nginx:1\\.28-alpine redis:7-alpine$",
+   "label": "only the three nginx Deployments moved to 1.28"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n kctl-jp get deploy -o jsonpath='{.items[*].status.readyReplicas}'",
+   "expect": "^2 1 1 1 1$",
+   "label": "all Deployments are ready after the rollout"
+  },
+  {
+   "node": "controlplane",
+   "command": "cat /opt/answers/kctl-images.txt",
+   "expect": "^alpha=nginx:1\\.28-alpine\\nbeta=httpd:2\\.4-alpine\\ndelta=nginx:1\\.28-alpine\\nepsilon=nginx:1\\.28-alpine\\ngamma=redis:7-alpine$",
+   "label": "the report shows the new images in order"
   }
  ],
  "solution": {
   "controlplane": [
+   "k -n kctl-jp get deploy -o jsonpath='{range .items[?(@.spec.template.spec.containers[0].image==\"nginx:1.27-alpine\")]}{.metadata.name}{\"\\n\"}{end}' > /opt/answers/kctl-stale.txt",
+   "for d in $(cat /opt/answers/kctl-stale.txt); do k -n kctl-jp set image deploy/$d nginx=nginx:1.28-alpine; done",
+   "for d in $(cat /opt/answers/kctl-stale.txt); do k -n kctl-jp rollout status deploy/$d --timeout=120s; done",
    "k -n kctl-jp get deploy -o jsonpath='{range .items[*]}{.metadata.name}={.spec.template.spec.containers[0].image}{\"\\n\"}{end}' > /opt/answers/kctl-images.txt"
   ]
  }

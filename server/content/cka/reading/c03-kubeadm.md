@@ -46,6 +46,29 @@ networking:
 
 `kubeadm init` is a list of phases, and each can be run alone with `kubeadm init phase NAME` or skipped with `--skip-phases`. In order: `preflight` (checks), `certs` (the PKI), `kubeconfig` (admin, kubelet, controller-manager, scheduler), `etcd`, `control-plane` (static Pod manifests for the API server, controller manager and scheduler), `kubelet-start`, `wait-control-plane`, `upload-config` (the ConfigMaps), `upload-certs` (only with the flag), `mark-control-plane` (label and taint), `bootstrap-token`, `kubelet-finalize`, `addon` (CoreDNS and kube-proxy) and `show-join-command`. Print the real list for your version with `kubeadm init phase --help`.
 
+The order matters because each phase needs what the one before it made. The kubelet cannot start static Pods without a kubeconfig and manifests, and nothing else works until the API server answers:
+
+```text
+ preflight ---> certs ---> kubeconfig ---> etcd ---> control-plane
+  checks        CAs and     admin, kubelet,  etcd      apiserver, controller-
+                leaf certs  scheduler, ...   manifest  manager, scheduler manifests
+                                                          |
+   /etc/kubernetes/pki        /etc/kubernetes/*.conf      v
+                                              kubelet-start  (writes config, starts kubelet)
+                                                          |
+                                                          v
+                                      wait-control-plane  (kubelet launches the static Pods;
+                                                          |  kubeadm waits for /healthz)
+                                                          v
+ upload-config ---> upload-certs* ---> mark-control-plane ---> bootstrap-token
+ (kubeadm-config,   (only with the      (label + NoSchedule    (token Secret, cluster-info
+  kubelet-config)    flag)               taint)                 in kube-public, RBAC)
+                                                          |
+                                                          v
+                          kubelet-finalize ---> addon (CoreDNS, kube-proxy) ---> show-join-command
+```
+
+
 What lands on disk:
 
 ```bash
@@ -79,6 +102,69 @@ openssl x509 -pubkey -in /etc/kubernetes/pki/ca.crt | openssl rsa -pubin -outfor
 
 On the join, kubeadm downloads the public `cluster-info` ConfigMap from namespace `kube-public`, checks the CA against your hash, then the kubelet uses the token to get its own client certificate (TLS bootstrap) and writes `/etc/kubernetes/kubelet.conf`. A worker shows `ROLES <none>` in `kubectl get nodes`; that is normal, and you may add `node-role.kubernetes.io/worker=` as a label if you like. Joining another control plane node adds `--control-plane --certificate-key KEY`, where the key comes from `kubeadm init phase upload-certs --upload-certs` and is valid for two hours (the full HA story is a separate module).
 
+### Worked example: joining a worker
+
+Task: "Add node `cka-worker2` to the cluster. The token printed by `init` is two days old." The mechanism: the joining node trusts nobody yet, so it needs two secrets. The **token** proves to the cluster that the node may join; the **CA hash** proves to the node that it is talking to the real cluster and not an impostor. A fresh token is the only thing that expires.
+
+```text
+ control plane                                          new node
+ -------------                                          --------
+ token Secret (kube-system)  <--- 1. GET cluster-info (kube-public, anonymous)
+ cluster-info ConfigMap      ---> 2. node compares CA in it with --discovery-token-ca-cert-hash
+                             <--- 3. TLS bootstrap: CSR, authenticated by the token
+ CSR auto-approved           ---> 4. signed kubelet client cert -> /etc/kubernetes/kubelet.conf
+ Node object registered      <--- 5. kubelet starts, node goes Ready once the CNI Pod runs
+```
+
+On the control plane, make a fresh token and get the whole command in one step:
+
+```bash
+kubeadm token list
+kubeadm token create --print-join-command
+```
+
+```text
+TOKEN                     TTL         EXPIRES                USAGES                   DESCRIPTION   EXTRA GROUPS
+abcdef.0123456789abcdef   <invalid>   2026-12-13T09:12:44Z   authentication,signing   <none>        system:bootstrappers:kubeadm:default-node-token
+
+kubeadm join cp.example.internal:6443 --token k7q2xz.4m8vhd0wpt3n9b1e \
+        --discovery-token-ca-cert-hash sha256:5d1f0a6c9b2e47a8c3f1d8e6b09a7c42f5e3d1b8a6c40e97f2b5d3c1a8e6f094
+```
+
+The old token is `<invalid>`: it expired. If you only had a token and needed the hash, compute it with the `openssl` pipeline from above; the output is the 64 hex characters that follow `sha256:`. Now run the printed command as root on the new node (a prepared node, see the infra lesson):
+
+```bash
+sudo kubeadm join cp.example.internal:6443 --token k7q2xz.4m8vhd0wpt3n9b1e \
+        --discovery-token-ca-cert-hash sha256:5d1f0a6c9b2e47a8c3f1d8e6b09a7c42f5e3d1b8a6c40e97f2b5d3c1a8e6f094
+```
+
+```text
+[preflight] Running pre-flight checks
+[discovery] Trying to connect to API Server "cp.example.internal:6443"
+[discovery] Successfully established connection with API Server "cp.example.internal:6443"
+[tls-bootstrap] Waiting for the kubelet to perform the TLS Bootstrap...
+[kubelet-start] Starting the kubelet
+
+This node has joined the cluster:
+* Certificate signing request was sent to apiserver and a response was received.
+* The Kubelet was informed of the new secure connection details.
+```
+
+Verify from the control plane, not from the new node (it has no admin kubeconfig):
+
+```bash
+kubectl get nodes -o wide
+```
+
+```text
+NAME          STATUS     ROLES           AGE    VERSION   INTERNAL-IP
+cka-cp        Ready      control-plane   2d1h   v1.37.0   192.168.10.11
+cka-worker    Ready      <none>          2d1h   v1.37.0   192.168.10.12
+cka-worker2   NotReady   <none>          35s    v1.37.0   192.168.10.13
+```
+
+`NotReady` for the first seconds is normal: the CNI DaemonSet Pod must start on the new node. Re-run `kubectl get nodes` until it says `Ready`, and check `kubectl -n kube-system get pods -o wide | grep cka-worker2` if it does not. If the join itself fails, the message says which side: `couldn't validate the identity of the API Server` means the hash is wrong, `token ... is invalid` or `not found` means an expired or mistyped token, and a timeout on `:6443` is a firewall or address problem.
+
 ### After init: the CNI plugin
 
 kubeadm installs no Pod network. Right after `init`, the node is `NotReady` (the kubelet reports that the network plugin is not initialized) and the CoreDNS Pods stay `Pending`. Apply the manifest of a CNI plugin whose configuration uses the same Pod CIDR you gave to init, then watch the node turn `Ready`:
@@ -108,6 +194,35 @@ spec:
 ```
 
 Saved as `/etc/kubernetes/manifests/edge-cache.yaml` on node `cka-worker`, it runs as the Pod `web/edge-cache-cka-worker`. The namespace must already exist or the mirror Pod cannot be created (the container still runs: check `crictl ps`). A static Pod cannot use ConfigMaps, Secrets or ServiceAccounts, because it may start before an API server exists. A file with invalid content is skipped and the reason is in `journalctl -u kubelet`. Editing a control plane manifest, for example a flag of `kube-apiserver.yaml`, makes the kubelet recreate that component. During that moment `kubectl` may not answer; use `crictl ps -a` and `crictl logs` on the node.
+
+Worked example, the exam-style form: "On `cka-worker`, create a static Pod `edge-cache` in namespace `web` running `nginx:1.27-alpine`." Create the namespace first, then write the file on the node (not through `kubectl apply`, which would create an ordinary Pod):
+
+```bash
+kubectl create ns web
+ssh cka-worker
+sudo grep staticPodPath /var/lib/kubelet/config.yaml     # staticPodPath: /etc/kubernetes/manifests
+sudo tee /etc/kubernetes/manifests/edge-cache.yaml >/dev/null <<'EOF'
+apiVersion: v1
+kind: Pod
+metadata:
+  name: edge-cache
+  namespace: web
+spec:
+  containers:
+  - name: nginx
+    image: nginx:1.27-alpine
+EOF
+sudo crictl ps | grep edge-cache
+exit
+kubectl -n web get pod
+```
+
+```text
+NAME                    READY   STATUS    RESTARTS   AGE
+edge-cache-cka-worker   1/1     Running   0          14s
+```
+
+The `-cka-worker` suffix is your proof that the kubelet, not a controller, made it. Remove it later by deleting the file, never the mirror Pod.
 
 ### Certificates: expiry and renewal
 

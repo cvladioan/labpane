@@ -10,6 +10,12 @@
   },
   {
    "node": "controlplane",
+   "command": "cat /opt/answers/upg-pending.txt",
+   "expect": "^\\s*2\\s*$",
+   "label": "two Pods were Pending while the node was cordoned"
+  },
+  {
+   "node": "controlplane",
    "command": "kubectl get node cka-worker -o jsonpath={.spec.unschedulable}",
    "expect": "true",
    "absent": true,
@@ -17,18 +23,21 @@
   },
   {
    "node": "controlplane",
-   "command": "kubectl get node cka-worker -o jsonpath={.spec.taints[*].key}",
-   "expect": "unschedulable",
-   "absent": true,
-   "label": "the unschedulable taint is gone"
+   "command": "kubectl -n upg-window get deploy window -o jsonpath='{.status.readyReplicas}/{.spec.replicas}'",
+   "expect": "^3/3$",
+   "label": "all three replicas are ready"
   }
  ],
  "solution": {
   "controlplane": [
    "kubectl cordon cka-worker",
+   "kubectl -n upg-window scale deploy window --replicas=3",
    "wait_for 60 bash -c 'kubectl get node cka-worker -o jsonpath={.spec.taints[*].key} | grep -q unschedulable'",
+   "wait_for 60 bash -c '[ \"$(kubectl -n upg-window get pods --field-selector status.phase=Pending --no-headers | wc -l)\" = 2 ]'",
    "kubectl get node cka-worker -o jsonpath='{.spec.taints[0].key}' > /opt/answers/upg-cordon-taint.txt",
-   "kubectl uncordon cka-worker"
+   "kubectl -n upg-window get pods --field-selector status.phase=Pending --no-headers | wc -l > /opt/answers/upg-pending.txt",
+   "kubectl uncordon cka-worker",
+   "wait_rollout upg-window deploy/window"
   ]
  }
 }

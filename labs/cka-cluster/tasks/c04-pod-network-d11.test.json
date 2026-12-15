@@ -1,0 +1,38 @@
+{
+ "id": "c04-pod-network-d11",
+ "source": "items/c04-pod-network.yaml d11",
+ "checks": [
+  {
+   "node": "controlplane",
+   "command": "kubectl -n net-ladder get job smoke-ok -o jsonpath={.status.succeeded}",
+   "expect": "^1$",
+   "label": "the Job smoke-ok completed"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n net-ladder logs job/smoke-ok",
+   "expect": "Welcome to nginx",
+   "label": "the Job received the nginx page through the Service"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n net-ladder get endpointslices -l kubernetes.io/service-name=api -o jsonpath={.items[*].endpoints[*].conditions.ready}",
+   "expect": "^true true$",
+   "label": "both Pods are ready endpoints"
+  },
+  {
+   "node": "controlplane",
+   "command": "kubectl -n net-ladder get svc api -o jsonpath={.metadata.annotations.ticket}",
+   "expect": "^t-7790$",
+   "label": "the original Service was kept"
+  }
+ ],
+ "solution": {
+  "controlplane": [
+   "k -n net-ladder patch deploy api --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/readinessProbe/httpGet/path\",\"value\":\"/\"}]'",
+   "wait_rollout net-ladder deploy/api",
+   "k -n net-ladder create job smoke-ok --image=busybox:1.37 -- wget -qO- -T 3 http://api",
+   "k -n net-ladder wait --for=condition=Complete job/smoke-ok --timeout=90s"
+  ]
+ }
+}
