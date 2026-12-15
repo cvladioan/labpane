@@ -189,8 +189,8 @@ tasks:
       The Deployment `mailer` (2 replicas) in namespace `e5-t3-mail` never gets running Pods: they sit in
       `ContainerCreating`. The API token the mailer needs is stored in the file `/opt/e5-t3/token.txt` on this node.
 
-      Make both replicas Ready so that each container can read the token at `/etc/mailer/token`. Keep the Deployment
-      and its container name; add whatever is missing.
+      Make both replicas Ready so that each container can read the token at `/etc/mailer/token`. Do not edit the
+      Deployment spec; keep it exactly as it is.
     setup:
       controlplane: |
         mkdir -p /opt/e5-t3
@@ -229,18 +229,14 @@ tasks:
         - k -n e5-t3-mail rollout status deploy/mailer --timeout=150s
     checks:
       - node: controlplane
-        command: kubectl -n e5-t3-mail get deploy mailer -o jsonpath={.status.readyReplicas}
-        expect: '^2$'
-        label: both replicas are Ready
-        points: 2
+        command: kubectl -n e5-t3-mail get deploy mailer -o jsonpath={.status.readyReplicas}/{.spec.template.spec.containers[0].name}/{.spec.template.spec.volumes[0].secret.secretName}
+        expect: '^2/mailer/mailer-token$'
+        label: both replicas are Ready and the Deployment spec is unchanged
+        points: 3
       - node: controlplane
         command: kubectl -n e5-t3-mail exec deploy/mailer -- cat /etc/mailer/token
         expect: '^tok-e5-7731$'
         label: the container reads the token
-      - node: controlplane
-        command: kubectl -n e5-t3-mail get deploy mailer -o jsonpath={.spec.template.spec.containers[0].name}
-        expect: '^mailer$'
-        label: the container name is unchanged
     explain: |
       `k -n e5-t3-mail describe pod` shows `FailedMount ... secret "mailer-token" not found`. The Pod spec cannot change, so
       create the Secret it references with the right key: `k create secret generic mailer-token
@@ -266,6 +262,13 @@ tasks:
         rm -f /opt/answers/e5-t4-bad-revision.txt
         fresh_ns e5-t4-feed
         k -n e5-t4-feed apply -f - <<'YAML'
+        apiVersion: v1
+        kind: ConfigMap
+        metadata:
+          name: ticker-conf
+        data:
+          endpoint: http://feed.example.test
+        ---
         apiVersion: apps/v1
         kind: Deployment
         metadata:
@@ -288,7 +291,7 @@ tasks:
         wait_rollout e5-t4-feed deploy/ticker
         k -n e5-t4-feed set image deploy/ticker web=nginx:1.28-alpine
         k -n e5-t4-feed rollout status deploy/ticker --timeout=90s
-        k -n e5-t4-feed set image deploy/ticker web=nginx:1.28-alpin
+        k -n e5-t4-feed patch deploy ticker --type=json -p '[{"op":"add","path":"/spec/template/spec/containers/0/env","value":[{"name":"FEED_URL","valueFrom":{"configMapKeyRef":{"name":"ticker-conf","key":"url"}}}]}]'
         sleep 3
     solution:
       controlplane:
@@ -297,27 +300,24 @@ tasks:
         - k -n e5-t4-feed rollout status deploy/ticker --timeout=120s
     checks:
       - node: controlplane
-        command: kubectl -n e5-t4-feed get deploy ticker -o jsonpath={.spec.template.spec.containers[0].image}
-        expect: '^nginx:1\.(27|28)-alpine$'
-        label: the Deployment uses a working image
+        command: kubectl -n e5-t4-feed get deploy ticker -o jsonpath='{.status.readyReplicas}/{.status.updatedReplicas}/{.spec.strategy.rollingUpdate.maxSurge}/{.spec.strategy.rollingUpdate.maxUnavailable}'
+        expect: '^4/4/1/0$'
+        label: all 4 updated replicas are Ready and the strategy is unchanged
+        points: 2
       - node: controlplane
         command: kubectl -n e5-t4-feed rollout status deploy/ticker --watch=false
         expect: 'successfully rolled out'
         label: the rollout is complete
-        points: 2
-      - node: controlplane
-        command: kubectl -n e5-t4-feed get deploy ticker -o jsonpath='{.spec.strategy.rollingUpdate.maxSurge}/{.spec.strategy.rollingUpdate.maxUnavailable}'
-        expect: '^1/0$'
-        label: the rolling update strategy is unchanged
       - node: controlplane
         command: cat /opt/answers/e5-t4-bad-revision.txt
         expect: '^3$'
         label: the broken revision was recorded
     explain: |
-      `k get pods` shows the new Pods in ErrImagePull/ImagePullBackOff for `nginx:1.28-alpin` (a truncated tag). With
-      `maxUnavailable: 0` the controller will not remove an old Pod until a new one is Ready, so the rollout hangs while the old
-      Pods keep serving. `k rollout history deploy/ticker` lists revisions 1, 2 and 3 (3 is the broken one); fix it with
-      `k rollout undo deploy/ticker` (or `set image` to a valid tag) and wait with `rollout status`.
+      `k get pods` shows the new Pods in `CreateContainerConfigError`: revision 3 reads the variable `FEED_URL` from the key `url`
+      of the ConfigMap `ticker-conf`, which only has the key `endpoint`. With `maxUnavailable: 0` the controller will not remove
+      an old Pod until a new one is Ready, so the rollout hangs while the old Pods keep serving. `k rollout history deploy/ticker`
+      lists revisions 1, 2 and 3 (3 is the broken one). Fix it with `k rollout undo deploy/ticker` (or add the key `url` to
+      the ConfigMap) and wait with `rollout status`.
 
   - id: t5
     domain: troubleshooting
@@ -476,14 +476,10 @@ tasks:
         expect: '^no$'
         label: builder cannot get ConfigMaps
       - node: controlplane
-        command: kubectl -n e5-t6-ci get pod runner -o jsonpath={.spec.serviceAccountName}
-        expect: '^builder$'
-        label: the runner Pod uses builder
-      - node: controlplane
-        command: kubectl -n e5-t6-ci exec runner -- ls /var/run/secrets/kubernetes.io/serviceaccount
-        expect: 'token'
-        absent: true
-        label: no token is mounted in the runner Pod
+        command: kubectl -n e5-t6-ci get pod runner -o jsonpath='{.spec.serviceAccountName}/{.spec.volumes[*].name}'
+        expect: '^builder/$'
+        label: the runner Pod uses builder and has no token volume
+        points: 2
     explain: |
       `automountServiceAccountToken: false` goes on the ServiceAccount (it can also be set on the Pod). The
       imperative `k create role cm-lister --verb=list --resource=configmaps` and `k create rolebinding builder-cm
@@ -492,7 +488,7 @@ tasks:
 
   - id: t7
     domain: cluster
-    weight: 7
+    weight: 8
     title: User certificate through the CSR API
     task: |
       Work on the `controlplane` node.
@@ -664,7 +660,7 @@ tasks:
 
   - id: t9
     domain: cluster
-    weight: 6
+    weight: 5
     title: What the worker uses for CNI and CRI
     task: |
       Work on the `controlplane` node (use `ssh worker` to look at the worker node). Write the answers on
@@ -1137,7 +1133,7 @@ tasks:
 
   - id: t14
     domain: workloads
-    weight: 7
+    weight: 6
     title: Thumbnail batch job
     task: |
       Work on the `controlplane` node.
@@ -1210,7 +1206,7 @@ tasks:
 
   - id: t15
     domain: workloads
-    weight: 8
+    weight: 9
     title: Locked-down Pod with a writable tmp
     task: |
       Work on the `controlplane` node.

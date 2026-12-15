@@ -2,6 +2,16 @@
 
 A Deployment is a controller that keeps a stateless application at a declared shape: this image, this many replicas, this update policy. It does not run Pods itself. It owns **ReplicaSets**, and each ReplicaSet owns Pods. The chain is Deployment, then ReplicaSet, then Pod, and you will read it back in the names: Pod `web-5d8f7b9c6-x2k4q` belongs to ReplicaSet `web-5d8f7b9c6`, which belongs to Deployment `web`. The middle part of the name is the `pod-template-hash` label, a hash of the Pod template. The ReplicaSet selector includes that label, which is how two ReplicaSets of the same Deployment never fight over the same Pods.
 
+```text
+Deployment web            desired state: image, replicas, strategy
+   |  owns
+   +--> ReplicaSet web-5d8f7b9c6   (template hash A, current revision 2)  replicas 3
+   |        +--> Pod web-5d8f7b9c6-x2k4q
+   |        +--> Pod web-5d8f7b9c6-m7n2p
+   |        +--> Pod web-5d8f7b9c6-t9w5z
+   +--> ReplicaSet web-84c6d7f58   (template hash B, revision 1, kept for rollback)  replicas 0
+```
+
 The key rule: **only a change to `.spec.template` creates a new ReplicaSet**, and therefore a new rollout and a new revision. Changing the image, an env var, a label inside the template or a probe does. Changing `replicas`, the strategy or `revisionHistoryLimit` does not: scaling just resizes the current ReplicaSet.
 
 `.spec.selector` must match the labels in `.spec.template.metadata.labels`, and in `apps/v1` the selector cannot be changed after creation. A Deployment whose selector does not match its own template is rejected by the API.
@@ -63,6 +73,59 @@ k rollout status deploy/web --timeout=90s
 
 The other strategy is `Recreate`: all old Pods are killed, then new ones start. There is downtime, so it is for apps that cannot run two versions together. When `type: Recreate` is set, a `rollingUpdate:` block must not be present.
 
+A rollout is just two ReplicaSets trading Pods. Here is `replicas: 4` with `maxSurge: 1` and `maxUnavailable: 0`, step by step (a Pod counts as available only once Ready):
+
+```text
+step  old RS   new RS   total   available   what the controller does
+ 0      4        0        4        4        steady state, template just changed
+ 1      4        1        5        4        surge: start 1 new Pod (ceiling 4+1 = 5)
+ 2      3        1        4        4        new Pod Ready (5 available for a moment), so one old Pod may go
+ 3      3        2        5        4        surge again
+ 4      2        2        4        4        ...
+ ...
+ 9      0        4        4        4        old RS at 0, kept as history
+```
+
+The controller never goes above `replicas + maxSurge` Pods and never below `replicas - maxUnavailable` available Pods. If the new Pod in step 1 never becomes Ready, the rollout simply sits there with 4 old Pods serving: that is the "stuck rollout" you will be asked to diagnose.
+
+**Worked example 1: a rollout with a typo in the tag.** Task: in namespace `shop`, update Deployment `cart` (3 replicas, container `nginx`) to `nginx:1.28-alpine`, and make sure it really finished.
+
+```bash
+k -n shop set image deploy/cart nginx=nginx:1.28-alpne      # the typo
+k -n shop rollout status deploy/cart --timeout=30s
+```
+```text
+deployment.apps/cart image updated
+Waiting for deployment "cart" rollout to finish: 1 out of 3 new replicas have been updated...
+error: timed out waiting for the condition
+```
+
+`rollout status` failing is your signal. Follow the chain down:
+
+```bash
+k -n shop get rs
+k -n shop get pods
+k -n shop describe pod -l app=cart | grep -A3 Events
+```
+```text
+NAME             DESIRED   CURRENT   READY   AGE
+cart-6b7c9d5f4  3         3         3       12m
+cart-7f9d8c6b5  1         1         0       40s
+
+cart-7f9d8c6b5-q8m2z   0/1   ErrImagePull   0   40s
+Warning  Failed  Failed to pull image "nginx:1.28-alpne": manifest unknown
+```
+
+The new ReplicaSet has one Pod and none ready, the old one still has 3 healthy Pods: the default 25% surge allowed one extra, the zero unavailable floor blocked the rest. Users never noticed, which is why a stuck rollout is easy to miss. Fix forward with the right tag, or go back:
+
+```bash
+k -n shop rollout undo deploy/cart
+k -n shop rollout status deploy/cart
+k -n shop get deploy cart -o jsonpath='{.spec.template.spec.containers[0].image}'
+```
+
+Verify by reading the image back, not by trusting the "rolled back" message. If you wait long enough, `k get deploy cart -o jsonpath='{.status.conditions[?(@.type=="Progressing")].reason}'` prints `ProgressDeadlineExceeded` once `progressDeadlineSeconds` (default 600) has passed.
+
 ### Tuning maxSurge and maxUnavailable
 
 Two knobs under `spec.strategy.rollingUpdate` set the pace. Each is a whole number or a percentage of `replicas`.
@@ -85,6 +148,26 @@ Worked defaults: with 10 replicas, surge is 25% of 10 = 2.5, rounded up to 3, an
 Patterns to remember: `maxSurge: 1, maxUnavailable: 0` is the zero-downtime, capacity-preserving setting (needs spare room on the nodes). `maxUnavailable: 1, maxSurge: 0` updates in place with no extra capacity. `maxSurge: 100%` is a blue/green style: the whole new set starts, then the old set goes. **Both cannot be zero**: the API refuses it, because the rollout could never move.
 
 `k describe deploy web` shows the result as `RollingUpdateStrategy: 25% max unavailable, 25% max surge`.
+
+Setting `maxUnavailable: 100%` (or equal to `replicas`) is legal (only both-zero is refused): the old Pods may all go at once while the new ones start. It is fast and has a gap, so use it only when the task says downtime is acceptable.
+
+**Worked example 2: zero-downtime pace.** Task: Deployment `catalog` in namespace `store` has 4 replicas and nodes with spare room for one extra Pod. Make updates add one Pod first and never take an old one away until its replacement is Ready, then roll it to `nginx:1.28-alpine`.
+
+```bash
+k -n store patch deploy catalog -p '{"spec":{"strategy":{"rollingUpdate":{"maxSurge":1,"maxUnavailable":0}}}}'
+k -n store set image deploy/catalog nginx=nginx:1.28-alpine
+k -n store get rs -w
+```
+```text
+NAME               DESIRED   CURRENT   READY   AGE
+catalog-5f7b8c9d6  4         4         4       20m
+catalog-79d6c7b84  1         1         0       2s
+catalog-79d6c7b84  1         1         1       6s
+catalog-5f7b8c9d6  3         3         3       6s
+catalog-79d6c7b84  2         2         1       6s
+```
+
+Check the strategy with `k -n store describe deploy catalog | grep RollingUpdateStrategy`, which should read `0 max unavailable, 1 max surge`, and confirm the finish with `rollout status`. Order does not matter for the result here: the patch changes only the strategy, so it creates no revision, and the `set image` creates the one rollout.
 
 ### Rollout history and rollbacks
 
@@ -114,6 +197,28 @@ The CHANGE-CAUSE column is read from the `kubernetes.io/change-cause` annotation
 ### Pause, restart and stuck rollouts
 
 `k rollout pause deploy/web` freezes the Deployment: template edits are recorded but no new ReplicaSet appears. Make several changes, then `k rollout resume deploy/web` to roll them out as a single revision. You cannot `undo` a paused Deployment until it is resumed.
+
+```text
+pause  -->  edit image, set resources, set env   (recorded, nothing rolls)  -->  resume  -->  ONE new ReplicaSet
+```
+
+**Worked example 3: batch several edits into one revision.**
+
+```bash
+k -n shop rollout pause deploy/cart
+k -n shop set image deploy/cart nginx=nginx:1.28-alpine
+k -n shop set resources deploy/cart -c nginx --requests=cpu=100m
+k -n shop rollout resume deploy/cart
+k -n shop rollout status deploy/cart
+k -n shop rollout history deploy/cart
+```
+```text
+REVISION  CHANGE-CAUSE
+1         <none>
+2         <none>
+```
+
+Without the pause the two edits would have produced revisions 2 and 3. Verify with `history`: a single new revision means the batching worked.
 
 `k rollout restart deploy/web` rolls all Pods without changing the image. It stamps the Pod template with the annotation `kubectl.kubernetes.io/restartedAt`, which is a template change and so a normal rollout (and a new revision). Use it to pick up a changed ConfigMap or to recycle Pods.
 

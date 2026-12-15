@@ -63,22 +63,14 @@ tasks:
         - k -n e2-t1-billing rollout status deploy/ledger --timeout=90s
     checks:
       - node: controlplane
-        command: kubectl -n e2-t1-billing get deploy ledger -o jsonpath={.status.readyReplicas}
-        expect: '^2$'
-        label: both ledger replicas are ready
-        points: 3
+        command: kubectl -n e2-t1-billing get deploy ledger -o jsonpath='{.status.readyReplicas}|{.spec.template.spec.containers[0].image}|{.spec.template.spec.containers[0].command[2]}'
+        expect: '^2\|busybox:1\.37\|if \[ -z "\$DB_HOST" \]'
+        label: both replicas are ready with the original image and command
+        points: 4
       - node: controlplane
         command: kubectl -n e2-t1-billing exec deploy/ledger -- printenv DB_HOST
         expect: '\S+'
         label: DB_HOST is set inside the container
-      - node: controlplane
-        command: kubectl -n e2-t1-billing get deploy ledger -o jsonpath={.spec.template.spec.containers[0].image}
-        expect: '^busybox:1\.37$'
-        label: image is unchanged
-      - node: controlplane
-        command: kubectl -n e2-t1-billing get deploy ledger -o jsonpath={.spec.template.spec.containers[0].command[2]}
-        expect: 'fatal: DB_HOST is empty'
-        label: the container command was left alone
     explain: |
       `kubectl -n e2-t1-billing logs deploy/ledger` shows `fatal: DB_HOST is empty`, and `kubectl describe cm ledger-config`
       shows the ConfigMap holds `DB_HOSTNAME` instead of `DB_HOST` (a misspelled key). `envFrom` turns each key into an
@@ -88,7 +80,7 @@ tasks:
 
   - id: t2
     domain: troubleshooting
-    weight: 6
+    weight: 5
     title: Report job never completes
     task: |
       In namespace `e2-t2-batch` the Job `report-gen` gave up after its Pod failed. It should run once and finish.
@@ -156,10 +148,10 @@ tasks:
 
   - id: t3
     domain: troubleshooting
-    weight: 6
-    title: Client cannot resolve backend
+    weight: 7
+    title: Client cannot reach backend
     task: |
-      In namespace `e2-t3-portal`, the Deployment `client` calls the Service `backend` by name, but
+      In namespace `e2-t3-portal`, the Deployment `client` talks to the Service `backend`, but
       `wget -qO- http://backend` from a `client` Pod fails. The NetworkPolicy `lockdown` was written to restrict
       what `client` Pods may reach.
 
@@ -375,48 +367,20 @@ tasks:
   - id: t5
     domain: troubleshooting
     weight: 6
-    title: Service web has no endpoints
+    title: Tester cannot reach web
     task: |
-      In namespace `e2-t5-shop`, the Deployment `web` (2 Pods, nginx on port 80) is healthy, yet requests to the
-      Service `web` from the Deployment `tester` fail: `wget -qO- http://web` gives no answer.
+      The Deployment `web` and its Service `web` run in namespace `e2-t5-api`. In namespace `e2-t5-shop` the Deployment
+      `tester` must be able to fetch the page with `wget -qO- http://web`, using only that short name, but the request
+      fails.
 
-      Repair the Service `web` (do not recreate the Deployment) so that it has two endpoints and answers on
-      port 80.
+      Make `http://web` return the nginx page from inside the `tester` Pods. Do not modify anything in `e2-t5-api` and do
+      not edit the Deployment `tester`.
     setup:
       controlplane: |
-        fresh_ns e2-t5-shop
+        fresh_ns e2-t5-shop e2-t5-api
+        k -n e2-t5-api create deployment web --image=nginx:1.27-alpine --replicas=2 --port=80
+        k -n e2-t5-api expose deployment web --port=80
         k -n e2-t5-shop apply -f - <<'YAML'
-        apiVersion: apps/v1
-        kind: Deployment
-        metadata:
-          name: web
-        spec:
-          replicas: 2
-          selector:
-            matchLabels:
-              app: web
-          template:
-            metadata:
-              labels:
-                app: web
-            spec:
-              containers:
-                - name: nginx
-                  image: nginx:1.27-alpine
-                  ports:
-                    - containerPort: 80
-        ---
-        apiVersion: v1
-        kind: Service
-        metadata:
-          name: web
-        spec:
-          selector:
-            app: wbe
-          ports:
-            - port: 80
-              targetPort: 8080
-        ---
         apiVersion: apps/v1
         kind: Deployment
         metadata:
@@ -436,30 +400,32 @@ tasks:
                   image: busybox:1.37
                   command: ["sleep", "3600"]
         YAML
-        wait_rollout e2-t5-shop deploy/web
+        wait_rollout e2-t5-api deploy/web
         wait_rollout e2-t5-shop deploy/tester
     solution:
       controlplane:
-        - k -n e2-t5-shop patch svc web --type merge -p '{"spec":{"selector":{"app":"web"},"ports":[{"port":80,"targetPort":80}]}}'
-        - sleep 3
+        - k -n e2-t5-shop create service externalname web --external-name web.e2-t5-api.svc.cluster.local
+        - wait_for 30 kubectl -n e2-t5-shop exec deploy/tester -- wget -qO- -T 3 http://web
     checks:
-      - node: controlplane
-        command: kubectl -n e2-t5-shop get endpointslices -l kubernetes.io/service-name=web -o jsonpath={.items[*].endpoints[*].addresses[*]}
-        expect: '^\d+\.\d+\.\d+\.\d+ \d+\.\d+\.\d+\.\d+$'
-        label: the Service has two endpoints
       - node: controlplane
         command: kubectl -n e2-t5-shop exec deploy/tester -- wget -qO- -T 3 http://web
         expect: 'Welcome to nginx'
-        label: tester gets the nginx page through the Service
-        points: 2
+        label: tester gets the nginx page through the short name web
+        points: 3
+      - node: controlplane
+        command: kubectl -n e2-t5-api get deploy,svc web -o jsonpath='{range .items[*]}{.metadata.name}{end}'
+        expect: '^webweb$'
+        label: the objects in e2-t5-api are still there
     explain: |
-      `kubectl -n e2-t5-shop get endpoints web` is empty. Compare `kubectl get svc web -o wide` (selector `app=wbe`) with
-      `kubectl get pods --show-labels` (`app=web`): the selector has a typo. Fixing it creates endpoints, but the Service
-      still fails because `targetPort` is 8080 while nginx listens on 80. Patch both the selector and `targetPort`.
+      A short Service name only resolves inside the Pod's own namespace (`web.e2-t5-shop.svc`), and `e2-t5-shop` has no
+      Service `web`. Create one there that points at the other namespace, for example a Service of type `ExternalName`
+      with `externalName: web.e2-t5-api.svc.cluster.local` (`k create service externalname web --external-name ...`).
+      CoreDNS then answers `web` with a CNAME to the real Service. Any other approach that makes the short name work
+      without touching `e2-t5-api` also passes.
 
   - id: t6
     domain: cluster
-    weight: 7
+    weight: 8
     title: Kustomize prod overlay
     task: |
       The directory `/opt/e2-t6/base` holds a Kustomize base with a Deployment `site` (1 replica,
@@ -606,7 +572,7 @@ tasks:
 
   - id: t8
     domain: cluster
-    weight: 6
+    weight: 7
     title: Node reader role for auditors
     task: |
       Members of the group `e2-t8-auditors` must be able to read nodes (`get`, `list`, `watch`), and nothing
@@ -656,7 +622,7 @@ tasks:
 
   - id: t9
     domain: cluster
-    weight: 6
+    weight: 4
     title: API server certificate expiry
     task: |
       On `controlplane`, the API server serves the certificate `/etc/kubernetes/pki/apiserver.crt`.
@@ -691,7 +657,7 @@ tasks:
 
   - id: t10
     domain: networking
-    weight: 5
+    weight: 6
     title: Move shop from Ingress to Gateway
     task: |
       In namespace `e2-t10-gw` the Deployment `shop` is exposed through the Service `shop` (port 80) and the Ingress
@@ -1019,7 +985,7 @@ tasks:
 
   - id: t13
     domain: networking
-    weight: 5
+    weight: 4
     title: Resolve the api Service name
     task: |
       In namespace `e2-t13-dns` run lookups from the Pod `lookup`.
@@ -1103,9 +1069,8 @@ tasks:
 
       Write an `autoscaling/v2` HorizontalPodAutoscaler manifest to `/opt/e2-t14/hpa.yaml` and apply it. The HPA is
       named `web-hpa`, targets the Deployment `web`, keeps between 2 and 6 replicas, aims at 60% average CPU
-      utilization, and waits 120 seconds before scaling down (`stabilizationWindowSeconds`). Make sure the HPA can
-      actually read the CPU utilization of the Pods (it must not show `<unknown>`): give the container a CPU request of
-      `100m`.
+      utilization, and waits 120 seconds before scaling down (`stabilizationWindowSeconds`). The HPA must report the
+      current CPU utilization of the Pods.
     setup:
       controlplane: |
         fresh_ns e2-t14-scale
@@ -1162,8 +1127,8 @@ tasks:
         label: scale-down stabilization is 120 seconds
       - node: controlplane
         command: kubectl -n e2-t14-scale get deploy web -o jsonpath={.spec.template.spec.containers[0].resources.requests.cpu}
-        expect: '^100m$'
-        label: the container requests 100m CPU
+        expect: '^\d+m?$'
+        label: the container has a CPU request
       - node: controlplane
         command: kubectl -n e2-t14-scale get hpa web-hpa -o jsonpath={.status.currentMetrics[0].resource.current.averageUtilization}
         expect: '^\d+$'
@@ -1171,7 +1136,7 @@ tasks:
     explain: |
       The `behavior` block only exists in `autoscaling/v2`. Utilization is a percentage of the CPU
       *request*, so a Deployment without requests leaves the HPA at `<unknown>`: add them with
-      `kubectl set resources deploy/web --requests=cpu=100m`. Apply the manifest and check
+      `kubectl set resources deploy/web --requests=cpu=100m` (any request works). Apply the manifest and check
       `kubectl -n e2-t14-scale get hpa`; the HPA scales the Deployment to its minimum of 2.
 
   - id: t15
@@ -1325,9 +1290,9 @@ tasks:
         - k -n e2-t16-store wait --for=condition=Ready pod/writer --timeout=90s
     checks:
       - node: controlplane
-        command: kubectl get storageclass e2-t16-late -o jsonpath={.volumeBindingMode}-{.reclaimPolicy}
-        expect: '^WaitForFirstConsumer-Delete$'
-        label: StorageClass e2-t16-late binds late and deletes volumes
+        command: kubectl get storageclass e2-t16-late -o jsonpath={.volumeBindingMode}-{.reclaimPolicy}-{.metadata.annotations.storageclass\.kubernetes\.io/is-default-class}
+        expect: '^WaitForFirstConsumer-Delete-(false)?$'
+        label: StorageClass e2-t16-late binds late, deletes volumes and is not a default class
       - node: controlplane
         command: kubectl -n e2-t16-store get pvc data -o jsonpath={.spec.storageClassName}-{.status.phase}
         expect: '^e2-t16-late-Bound$'
@@ -1345,101 +1310,78 @@ tasks:
   - id: t17
     domain: storage
     weight: 5
-    title: Log sidecar shares an emptyDir
+    title: Seed the site volume before nginx starts
     task: |
-      In namespace `e2-t17-logs` the Deployment `shipper` (1 replica) has one container `app` that appends a line
-      to `/var/log/app/app.log` every two seconds.
+      In namespace `e2-t17-site` the Deployment `site` (1 replica) runs a single container `web` (`nginx:1.27-alpine`) that
+      serves the default nginx page.
 
-      Add a second container `tail` (`busybox:1.37`) that shows the log: it must run `tail -F /var/log/app/app.log`.
-      Both containers must share the same `emptyDir` volume named `logs`, mounted at `/var/log/app`.
-      `kubectl -n e2-t17-logs logs deploy/shipper -c tail` has to show the lines written by `app`.
+      Change the Pod template so that nginx serves the single line `seeded by init` as its `index.html`:
+
+      - an `emptyDir` volume named `www` is mounted at `/usr/share/nginx/html` in the container `web`, read-only;
+      - an init container `seed` (`busybox:1.37`) writes the line into `index.html` on the same volume.
+
+      `kubectl -n e2-t17-site exec deploy/site -- cat /usr/share/nginx/html/index.html` has to print the line.
     setup:
       controlplane: |
-        fresh_ns e2-t17-logs
-        k -n e2-t17-logs apply -f - <<'YAML'
-        apiVersion: apps/v1
-        kind: Deployment
-        metadata:
-          name: shipper
-        spec:
-          replicas: 1
-          selector:
-            matchLabels:
-              app: shipper
-          template:
-            metadata:
-              labels:
-                app: shipper
-            spec:
-              containers:
-                - name: app
-                  image: busybox:1.37
-                  command:
-                    - sh
-                    - -c
-                    - |
-                      mkdir -p /var/log/app
-                      while true; do echo "tick $(date +%s)" >> /var/log/app/app.log; sleep 2; done
-        YAML
-        wait_rollout e2-t17-logs deploy/shipper
+        fresh_ns e2-t17-site
+        k -n e2-t17-site create deployment site --image=nginx:1.27-alpine --replicas=1 --port=80
+        k -n e2-t17-site patch deploy site --type=json -p '[{"op":"replace","path":"/spec/template/spec/containers/0/name","value":"web"}]'
+        wait_rollout e2-t17-site deploy/site
     solution:
       controlplane:
         - |
-          k -n e2-t17-logs apply -f - <<'YAML'
+          k -n e2-t17-site apply -f - <<'YAML'
           apiVersion: apps/v1
           kind: Deployment
           metadata:
-            name: shipper
+            name: site
           spec:
             replicas: 1
             selector:
               matchLabels:
-                app: shipper
+                app: site
             template:
               metadata:
                 labels:
-                  app: shipper
+                  app: site
               spec:
                 volumes:
-                  - name: logs
+                  - name: www
                     emptyDir: {}
+                initContainers:
+                  - name: seed
+                    image: busybox:1.37
+                    command: ["sh", "-c", "echo 'seeded by init' > /www/index.html"]
+                    volumeMounts:
+                      - name: www
+                        mountPath: /www
                 containers:
-                  - name: app
-                    image: busybox:1.37
-                    command:
-                      - sh
-                      - -c
-                      - |
-                        mkdir -p /var/log/app
-                        while true; do echo "tick $(date +%s)" >> /var/log/app/app.log; sleep 2; done
+                  - name: web
+                    image: nginx:1.27-alpine
+                    ports:
+                      - containerPort: 80
                     volumeMounts:
-                      - name: logs
-                        mountPath: /var/log/app
-                  - name: tail
-                    image: busybox:1.37
-                    command: ["tail", "-F", "/var/log/app/app.log"]
-                    volumeMounts:
-                      - name: logs
-                        mountPath: /var/log/app
+                      - name: www
+                        mountPath: /usr/share/nginx/html
+                        readOnly: true
           YAML
-        - k -n e2-t17-logs rollout status deploy/shipper --timeout=90s
-        - sleep 6
+        - k -n e2-t17-site rollout status deploy/site --timeout=90s
     checks:
       - node: controlplane
-        command: kubectl -n e2-t17-logs get deploy shipper -o jsonpath={.spec.template.spec.containers[*].name}
-        expect: '^app tail$|^tail app$'
-        label: the Pod template has the containers app and tail
-      - node: controlplane
-        command: kubectl -n e2-t17-logs get deploy shipper -o jsonpath='{.spec.template.spec.volumes[?(@.name=="logs")].emptyDir}'
-        expect: '^\{.*\}$'
-        label: volume logs is an emptyDir
-      - node: controlplane
-        command: kubectl -n e2-t17-logs logs deploy/shipper -c tail
-        expect: '^tick \d+'
-        label: tail shows the lines written by app
+        command: kubectl -n e2-t17-site exec deploy/site -- cat /usr/share/nginx/html/index.html
+        expect: '^seeded by init$'
+        label: nginx serves the seeded index.html
         points: 2
+      - node: controlplane
+        command: kubectl -n e2-t17-site get deploy site -o jsonpath='{.spec.template.spec.initContainers[0].name}/{.spec.template.spec.containers[0].volumeMounts[0].readOnly}'
+        expect: '^seed/true$'
+        label: init container seed exists and web mounts the volume read-only
+      - node: controlplane
+        command: kubectl -n e2-t17-site get deploy site -o jsonpath='{.spec.template.spec.volumes[?(@.name=="www")].emptyDir}'
+        expect: '^\{.*\}$'
+        label: volume www is an emptyDir
     explain: |
-      Both containers mount the same `emptyDir` volume at `/var/log/app`, so what `app` writes is visible to `tail`.
-      Add `volumes: [{name: logs, emptyDir: {}}]` and a `volumeMounts` entry to both containers, plus the new
-      container, in the Deployment's Pod template (`kubectl edit`, or `kubectl apply` of the full manifest).
-      The Pods are replaced by a rollout.
+      An init container runs to completion before the app container starts, and both can mount the same `emptyDir`. Mount
+      `www` at `/www` in `seed` (it writes `index.html`) and at `/usr/share/nginx/html` with `readOnly: true` in `web`, so the
+      empty volume hides nginx's default page and serves the seeded one. Edit the Deployment's Pod template; a rollout
+      replaces the Pod. Without the init container nginx would return 403 for the empty directory.

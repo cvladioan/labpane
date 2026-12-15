@@ -1,45 +1,65 @@
 module: c01-architecture
 incidents:
-  - id: k-arch-scheduler-bad-flag
-    title: Nothing new gets scheduled after the maintenance window
+  - id: k-arch-missing-serviceaccount
+    title: The ledger Deployment has no Pods at all
     level: medium
-    minutes: 20
+    minutes: 15
     lab: cka-cluster
     start: controlplane
     ticket: |
-      Since last night's maintenance, every new Pod in the cluster stays Pending. The Deployment `ledger` in namespace `arch-ledger` (2 replicas) was applied an hour ago and none of its Pods has a node. Running workloads are fine.
-      `kubectl describe pod` shows no events at all. Get both replicas of `ledger` running. Do not recreate the Deployment.
+      The release pipeline applied the Deployment `ledger` in namespace `arch-ledger` (2 replicas) an hour ago. `kubectl get deploy` shows 0/2 and there is not a single Pod, not even a Pending one. Other namespaces deploy normally and the control plane components all run.
+      Get both replicas of `ledger` running. Do not recreate the Deployment, and keep the Deployment's image unchanged.
     setup:
       controlplane: |
         fresh_ns arch-ledger
-        cp /etc/kubernetes/manifests/kube-scheduler.yaml /root/arch-scheduler.yaml.orig
-        sed -i 's#--kubeconfig=/etc/kubernetes/scheduler.conf#--kubeconfig=/etc/kubernetes/scheduler.conff#' /etc/kubernetes/manifests/kube-scheduler.yaml
-        wait_for 90 bash -c '[ -z "$(crictl ps --name kube-scheduler -q)" ]'
-        k -n arch-ledger create deployment ledger --image=nginx:1.27-alpine --replicas=2
-        k -n arch-ledger annotate deployment ledger ticket=t-7312
+        k -n arch-ledger apply -f - <<'YAML'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: ledger
+          namespace: arch-ledger
+          annotations:
+            ticket: t-7312
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: ledger
+          template:
+            metadata:
+              labels:
+                app: ledger
+            spec:
+              serviceAccountName: ledger-runner
+              containers:
+              - name: ledger
+                image: nginx:1.27-alpine
+        YAML
+        wait_for 60 bash -c '[ "$(kubectl -n arch-ledger get rs -o name | wc -l)" -ge 1 ]'
     checks:
       - node: controlplane
         command: kubectl -n arch-ledger get deploy ledger -o jsonpath={.status.readyReplicas}
         expect: '^2$'
         label: both replicas of ledger are ready
       - node: controlplane
-        command: grep -c -e 'scheduler.conff' /etc/kubernetes/manifests/kube-scheduler.yaml
-        expect: '^0$'
-        label: the wrong kubeconfig path is gone from the scheduler manifest
-      - node: controlplane
         command: kubectl -n arch-ledger get deploy ledger -o jsonpath={.metadata.annotations.ticket}
         expect: '^t-7312$'
         label: the original Deployment is still there
+      - node: controlplane
+        command: kubectl -n arch-ledger get deploy ledger -o jsonpath={.spec.template.spec.containers[0].image}
+        expect: '^nginx:1\.27-alpine$'
+        label: the image is unchanged
     hints:
-      - The Pods have no node and no events, so nobody tried to schedule them. Look at the scheduler in kube-system.
-      - The scheduler runs as a static Pod. If kubectl shows it crash looping or missing, use crictl ps -a and crictl logs on the control plane node.
-      - The log names a file that cannot be loaded. Compare the --kubeconfig flag in /etc/kubernetes/manifests/kube-scheduler.yaml with the files in /etc/kubernetes.
-    cause: The --kubeconfig flag in the kube-scheduler static Pod manifest points at a file that does not exist (scheduler.conff). The scheduler cannot authenticate to the API server and exits, so unscheduled Pods get no events.
+      - No Pods and no node means the scheduler is not involved. The Pods are never created, so look one level up the ownership chain.
+      - kubectl -n arch-ledger get rs shows DESIRED 2 and CURRENT 0. Describe the ReplicaSet and read its Events.
+      - The FailedCreate event names an object the Pod template refers to that does not exist in the namespace. Create it, or point the template at one that does.
+    cause: The Pod template names serviceAccountName ledger-runner, but no such ServiceAccount exists in the namespace. The ServiceAccount admission step rejects every Pod the ReplicaSet tries to create, so the Deployment never gets a Pod.
     find: |
-      kubectl -n arch-ledger describe pod shows Node none and no events. kubectl -n kube-system get pods -l component=kube-scheduler shows CrashLoopBackOff or no Pod. On the node, crictl ps -a --name kube-scheduler and crictl logs ID print a "no such file" error for /etc/kubernetes/scheduler.conff. ls /etc/kubernetes/*.conf shows the real name. Correct the flag in the manifest; the kubelet recreates the container and the Pods are placed.
+      kubectl -n arch-ledger get deploy,rs,pods shows the ReplicaSet with DESIRED 2 and CURRENT 0 and no Pods. kubectl -n arch-ledger describe rs shows Warning FailedCreate "error looking up service account arch-ledger/ledger-runner: serviceaccount "ledger-runner" not found". Create the ServiceAccount (kubectl -n arch-ledger create serviceaccount ledger-runner). The ReplicaSet controller retries with a growing back-off, so run kubectl -n arch-ledger rollout restart deploy/ledger to have it retry at once.
     solution:
       controlplane:
-        - sed -i 's#scheduler.conff#scheduler.conf#' /etc/kubernetes/manifests/kube-scheduler.yaml
+        - k -n arch-ledger create serviceaccount ledger-runner
+        - k -n arch-ledger rollout restart deploy/ledger
         - k -n arch-ledger rollout status deploy/ledger --timeout=180s
 
   - id: k-arch-worker-kubelet-down

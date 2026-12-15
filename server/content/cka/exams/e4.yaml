@@ -55,7 +55,7 @@ tasks:
       Two independent faults: `spec.suspend: true` and a schedule that only fires at 03:15 daily. Either one alone
       keeps the Job list empty. `k -n e4-t1-batch get cronjob report` shows SUSPEND and SCHEDULE side by side.
       Patch both (`k patch cronjob report -p '{"spec":{"suspend":false,"schedule":"*/1 * * * *"}}'`) and wait up to a
-      minute for the first Job. Checking only the suspend flag is the common miss.
+      minute for the first Job. Checking only the suspend flag is the common miss. The first Job appears at the next full minute and needs a few seconds to finish, so fix this early and give it two minutes before the exam ends.
 
   - id: t2
     domain: troubleshooting
@@ -140,7 +140,7 @@ tasks:
 
   - id: t3
     domain: troubleshooting
-    weight: 6
+    weight: 7
     title: Cruncher keeps restarting
     task: |
       Deployment `cruncher` in namespace `e4-t3-mem` (1 replica) never becomes ready; its Pod restarts again and
@@ -149,7 +149,7 @@ tasks:
       1. Find out why the container is being killed and write the termination reason (one word, exactly as
          Kubernetes reports it) into `/opt/answers/e4-t3-reason.txt` on controlplane.
       2. Fix the Deployment so it becomes ready and stays running without restarts. Keep the memory limit
-         below 257Mi and do not change the command or the volume.
+         at 256Mi or less and do not change the command or the volume.
     setup:
       controlplane: |
         fresh_ns e4-t3-mem
@@ -216,7 +216,7 @@ tasks:
 
   - id: t4
     domain: troubleshooting
-    weight: 6
+    weight: 5
     title: Frontend blocked from the api
     task: |
       Namespace `e4-t4-shop` runs Deployment `api` (Service `api`, port 8080) and two client Pods: `frontend`
@@ -321,9 +321,9 @@ tasks:
         absent: true
         label: intruder is still blocked
       - node: controlplane
-        command: kubectl -n e4-t4-shop get networkpolicy -o name
-        expect: 'networkpolicy'
-        label: a NetworkPolicy still exists
+        command: kubectl -n e4-t4-shop get networkpolicy -o jsonpath='{range .items[*]}{.spec.podSelector.matchLabels.app}:{.spec.ingress[*].from[*].podSelector.matchLabels.role};{end}'
+        expect: 'api:[a-z]+;'
+        label: a NetworkPolicy still protects the api and names its allowed source
     explain: |
       The policy allows the right source but the wrong destination port: it lists 80, while the api container listens
       on 8080 (NetworkPolicy ports refer to the Pod's port, after the Service translation). Change
@@ -399,7 +399,7 @@ tasks:
 
   - id: t6
     domain: cluster
-    weight: 6
+    weight: 7
     title: Portal config through Kustomize
     task: |
       Directory `/opt/e4-t6/app` on controlplane contains a Kustomize base with `deployment.yaml` (Deployment
@@ -487,60 +487,56 @@ tasks:
 
   - id: t7
     domain: cluster
-    weight: 6
-    title: Render the webapp chart to a file
+    weight: 5
+    title: Read the kubelet settings of the worker
     task: |
-      On controlplane, use the local chart `/opt/charts/webapp`. The file `/opt/e4-t7/values.yaml` already sets
-      the replica count and the Service settings for the `edge` release.
+      On node `worker` (`ssh worker`) read the kubelet configuration and write the following values, each file holding
+      only the value, into `/opt/answers/` on the worker. Do not change the kubelet configuration.
 
-      1. Render the chart (do not install it) with release name `edge`, namespace `e4-t7-helm`, the values file
-         above and the extra override `image.tag=1.28-alpine`. Save the rendered manifests to
-         `/opt/answers/e4-t7-rendered.yaml`.
-      2. Create the objects from that file in namespace `e4-t7-helm`.
+      - `/opt/answers/e4-t7-static.txt`: the directory the kubelet watches for static Pod manifests
+      - `/opt/answers/e4-t7-dns.txt`: the first cluster DNS address the kubelet hands to Pods
+      - `/opt/answers/e4-t7-cgroup.txt`: the cgroup driver the kubelet uses
+      - `/opt/answers/e4-t7-version.txt`: the kubelet version as printed by the kubelet binary (for example `v1.37.0`)
     setup:
-      controlplane: |
-        fresh_ns e4-t7-helm
-        rm -rf /opt/e4-t7
-        rm -f /opt/answers/e4-t7-rendered.yaml
-        mkdir -p /opt/e4-t7
-        cat > /opt/e4-t7/values.yaml <<'YAML'
-        replicaCount: 3
-        service:
-          type: NodePort
-          port: 8081
-        YAML
+      worker: |
+        mkdir -p /opt/answers
+        rm -f /opt/answers/e4-t7-static.txt /opt/answers/e4-t7-dns.txt /opt/answers/e4-t7-cgroup.txt /opt/answers/e4-t7-version.txt
+        v=$(awk '/^staticPodPath:/{print $2}' /var/lib/kubelet/config.yaml); echo "${v:-__unset__}" > /root/.e4-t7-static
+        v=$(awk '/^clusterDNS:/{f=1;next} f&&/^ *- /{print $2;exit}' /var/lib/kubelet/config.yaml); echo "${v:-__unset__}" > /root/.e4-t7-dns
+        v=$(awk '/^cgroupDriver:/{print $2}' /var/lib/kubelet/config.yaml); echo "${v:-__unset__}" > /root/.e4-t7-cgroup
+        kubelet --version | awk '{print $2}' > /root/.e4-t7-version
     solution:
-      controlplane:
-        - helm template edge /opt/charts/webapp --namespace e4-t7-helm -f /opt/e4-t7/values.yaml --set image.tag=1.28-alpine > /opt/answers/e4-t7-rendered.yaml
-        - k apply -n e4-t7-helm -f /opt/answers/e4-t7-rendered.yaml
-        - k -n e4-t7-helm wait --for=condition=Available deploy --all --timeout=90s
+      worker:
+        - awk '/^staticPodPath:/{print $2}' /var/lib/kubelet/config.yaml > /opt/answers/e4-t7-static.txt
+        - awk '/^clusterDNS:/{f=1;next} f&&/^ *- /{print $2;exit}' /var/lib/kubelet/config.yaml > /opt/answers/e4-t7-dns.txt
+        - awk '/^cgroupDriver:/{print $2}' /var/lib/kubelet/config.yaml > /opt/answers/e4-t7-cgroup.txt
+        - kubelet --version | awk '{print $2}' > /opt/answers/e4-t7-version.txt
     checks:
-      - node: controlplane
-        command: 'grep -c "replicas: 3" /opt/answers/e4-t7-rendered.yaml'
-        expect: '^[1-9]'
-        label: rendered file has 3 replicas
-      - node: controlplane
-        command: grep -c "1.28-alpine" /opt/answers/e4-t7-rendered.yaml
-        expect: '^[1-9]'
-        label: rendered file uses the 1.28-alpine tag
-      - node: controlplane
-        command: kubectl -n e4-t7-helm get svc -o jsonpath={.items[*].spec.type}
-        expect: 'NodePort'
-        label: NodePort Service created from the file
-      - node: controlplane
-        command: kubectl -n e4-t7-helm get deploy -o jsonpath={.items[*].status.readyReplicas}
-        expect: '^3$'
-        label: Deployment has 3 ready replicas
-        points: 2
+      - node: worker
+        command: grep -c -x -F -f /root/.e4-t7-static /opt/answers/e4-t7-static.txt
+        expect: '^1$'
+        label: the static Pod directory is correct
+      - node: worker
+        command: grep -c -x -F -f /root/.e4-t7-dns /opt/answers/e4-t7-dns.txt
+        expect: '^1$'
+        label: the cluster DNS address is correct
+      - node: worker
+        command: grep -c -x -F -f /root/.e4-t7-cgroup /opt/answers/e4-t7-cgroup.txt
+        expect: '^1$'
+        label: the cgroup driver is correct
+      - node: worker
+        command: grep -c -x -F -f /root/.e4-t7-version /opt/answers/e4-t7-version.txt
+        expect: '^1$'
+        label: the kubelet version is correct
     explain: |
-      `helm template edge /opt/charts/webapp -n e4-t7-helm -f /opt/e4-t7/values.yaml --set image.tag=1.28-alpine >
-      /opt/answers/e4-t7-rendered.yaml`, then `k apply -n e4-t7-helm -f` on that file. `--set` wins over `-f`, and
-      `helm template` only prints manifests, so `helm list` stays empty. Inspect the chart with `helm show values`
-      if you do not remember the keys.
+      The kubelet reads `/var/lib/kubelet/config.yaml` (its path is in the `--config` flag, see `systemctl cat kubelet`).
+      `staticPodPath`, `clusterDNS` (a list; take the first entry) and `cgroupDriver` are plain keys in that file.
+      `kubelet --version` prints `Kubernetes v1.37.0`; keep only the version word. Reading is all that is needed:
+      editing the file would be undone by the heal and would risk the node.
 
   - id: t8
     domain: cluster
-    weight: 6
+    weight: 7
     title: Inspect and restore an etcd snapshot
     task: |
       A snapshot of the cluster's etcd was saved to `/opt/e4-t8/cluster.db` on controlplane.
@@ -554,6 +550,7 @@ tasks:
         mkdir -p /opt/e4-t8
         rm -f /opt/answers/e4-t8-status.txt /opt/answers/e4-t8-keys.txt
         ETCDCTL_API=3 etcdctl --endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/etcd/server.crt --key=/etc/kubernetes/pki/etcd/server.key snapshot save /opt/e4-t8/cluster.db
+        etcdutl snapshot status /opt/e4-t8/cluster.db -w json | sed -E 's/.*"totalKey":([0-9]+).*/\1/' > /root/.e4-t8-keys
     solution:
       controlplane:
         - etcdutl snapshot status /opt/e4-t8/cluster.db -w table > /opt/answers/e4-t8-status.txt
@@ -569,9 +566,9 @@ tasks:
         expect: '\|\s*[0-9a-f]{6,}\s*\|\s*\d+\s*\|\s*\d+\s*\||"revision":\s*\d+'
         label: status file holds the snapshot's values
       - node: controlplane
-        command: cat /opt/answers/e4-t8-keys.txt
-        expect: '^[1-9]\d{2,}\s*$'
-        label: key count written as a bare number
+        command: grep -c -x -F -f /root/.e4-t8-keys /opt/answers/e4-t8-keys.txt
+        expect: '^1$'
+        label: the key count of the snapshot written as a bare number
       - node: controlplane
         command: ls /opt/e4-t8/restored/member/snap
         expect: '^db$'
@@ -585,7 +582,7 @@ tasks:
 
   - id: t9
     domain: cluster
-    weight: 7
+    weight: 6
     title: Monitor role built by aggregation
     task: |
       The ClusterRole `e4-t9-monitor` already exists, but it has no rules of its own: it is an aggregated role.
@@ -671,7 +668,7 @@ tasks:
 
   - id: t10
     domain: networking
-    weight: 5
+    weight: 6
     title: One Gateway, two hostnames
     task: |
       Namespace `e4-t10-gw` contains Deployments and Services `blue-svc` and `green-svc` (both port 80). The
@@ -775,7 +772,7 @@ tasks:
 
   - id: t11
     domain: networking
-    weight: 5
+    weight: 4
     title: Database open to one team only
     task: |
       Namespace `e4-t11-data` runs Deployment `db` (label `app=db`, listening on 8080, Service `db`).
@@ -882,27 +879,29 @@ tasks:
   - id: t12
     domain: networking
     weight: 5
-    title: Stable DNS names for the kv Pods
+    title: Missing DNS records for the kv Pods
     task: |
-      In namespace `e4-t12-dns`, StatefulSet `kv` (3 replicas) was created with `serviceName: kv-hl`. Pod `probe`
-      is available for tests. Nothing can resolve `kv-1.kv-hl.e4-t12-dns.svc.cluster.local`.
+      In namespace `e4-t12-dns` the StatefulSet `kv` (3 replicas, Pods labelled `app=kv`) uses the headless Service
+      `kv-hl` on port 6379. From the Pod `probe`, `nslookup kv-1.kv-hl.e4-t12-dns.svc.cluster.local` fails, and
+      `nslookup kv-hl.e4-t12-dns.svc.cluster.local` returns no address.
 
-      1. Make each kv Pod resolvable by its own name under Service `kv-hl` (for example
-         `kv-1.kv-hl.e4-t12-dns.svc.cluster.local`) and keep the Service port 6379.
-      2. Write the fully qualified DNS name of Pod `kv-2` into `/opt/answers/e4-t12-fqdn.txt`.
-      Do not delete the StatefulSet or its Pods.
+      1. Repair the setup so every kv Pod resolves under `kv-hl`. Keep the Service headless on port 6379 and do not
+         delete the StatefulSet or its Pods.
+      2. Write the number of addresses that `nslookup kv-hl.e4-t12-dns.svc.cluster.local` returns for the Service
+         into `/opt/answers/e4-t12-count.txt` (a single number).
     setup:
       controlplane: |
         fresh_ns e4-t12-dns
-        rm -f /opt/answers/e4-t12-fqdn.txt
+        rm -f /opt/answers/e4-t12-count.txt
         k -n e4-t12-dns apply -f - <<'YAML'
         apiVersion: v1
         kind: Service
         metadata:
           name: kv-hl
         spec:
+          clusterIP: None
           selector:
-            app: kv
+            app: kvs
           ports:
             - port: 6379
               targetPort: 6379
@@ -943,45 +942,32 @@ tasks:
         wait_pod e4-t12-dns probe
     solution:
       controlplane:
-        - k -n e4-t12-dns delete svc kv-hl
-        - |
-          k -n e4-t12-dns apply -f - <<'YAML'
-          apiVersion: v1
-          kind: Service
-          metadata:
-            name: kv-hl
-          spec:
-            clusterIP: None
-            selector:
-              app: kv
-            ports:
-              - port: 6379
-                targetPort: 6379
-          YAML
-        - echo kv-2.kv-hl.e4-t12-dns.svc.cluster.local > /opt/answers/e4-t12-fqdn.txt
-        - sleep 5
+        - k -n e4-t12-dns patch svc kv-hl --type merge -p '{"spec":{"selector":{"app":"kv"}}}'
+        - wait_for 40 kubectl -n e4-t12-dns exec probe -- nslookup kv-1.kv-hl.e4-t12-dns.svc.cluster.local
+        - echo 3 > /opt/answers/e4-t12-count.txt
     checks:
-      - node: controlplane
-        command: kubectl -n e4-t12-dns get svc kv-hl -o jsonpath={.spec.clusterIP}
-        expect: '^None$'
-        label: Service kv-hl is headless
       - node: controlplane
         command: kubectl exec probe -n e4-t12-dns -- nslookup kv-1.kv-hl.e4-t12-dns.svc.cluster.local
         expect: 'Name:\s+kv-1\.kv-hl\.e4-t12-dns\.svc\.cluster\.local'
         label: kv-1 resolves from the probe Pod
         points: 2
       - node: controlplane
-        command: kubectl -n e4-t12-dns get svc kv-hl -o jsonpath={.spec.ports[0].port}
-        expect: '^6379$'
-        label: Service keeps port 6379
+        command: kubectl exec probe -n e4-t12-dns -- nslookup kv-2.kv-hl.e4-t12-dns.svc.cluster.local
+        expect: 'Name:\s+kv-2\.kv-hl\.e4-t12-dns\.svc\.cluster\.local'
+        label: kv-2 resolves from the probe Pod
       - node: controlplane
-        command: cat /opt/answers/e4-t12-fqdn.txt
-        expect: '^kv-2\.kv-hl\.e4-t12-dns\.svc\.cluster\.local\.?\s*$'
-        label: FQDN of kv-2 written
+        command: kubectl -n e4-t12-dns get svc kv-hl -o jsonpath={.spec.clusterIP}/{.spec.ports[0].port}
+        expect: '^None/6379$'
+        label: Service kv-hl is still headless on port 6379
+      - node: controlplane
+        command: cat /opt/answers/e4-t12-count.txt
+        expect: '^3\s*$'
+        label: the number of resolved addresses was written
     explain: |
-      Per-Pod DNS records exist only for a headless Service (`clusterIP: None`) whose name equals the StatefulSet's
-      `serviceName`. `spec.clusterIP` is immutable, so delete and recreate the Service (the Pods stay). The name
-      pattern is `<pod>.<service>.<namespace>.svc.cluster.local`. Test with `k exec probe -- nslookup ...`.
+      The headless Service is fine, but its selector `app=kvs` matches no Pod (the Pods carry `app=kv`), so it has no
+      endpoints and CoreDNS publishes no records for the Pods. Compare `k -n e4-t12-dns get svc kv-hl -o wide`,
+      `k get endpoints kv-hl` (empty) and `k get pods --show-labels`. Patch the selector (a selector can be edited; only
+      `clusterIP` is immutable). Then `nslookup kv-hl.e4-t12-dns.svc.cluster.local` returns one address per ready Pod, 3 here.
 
   - id: t13
     domain: networking
@@ -1148,6 +1134,8 @@ tasks:
       {partition: 2}}` and `k set image sts/web web=nginx:1.28-alpine`. With a partition, only ordinals greater than
       or equal to it are updated; lower ordinals stay on the old revision. Under `OnDelete` nothing is replaced
       until you delete Pods by hand, which the task forbids.
+      Order matters: if you change the image before the partition is set, the rollout replaces `web-0` and `web-1` at once
+      and the checks on their marker annotation fail.
 
   - id: t15
     domain: workloads

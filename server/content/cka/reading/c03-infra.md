@@ -10,6 +10,33 @@ A machine becomes a Kubernetes node only after a short list of preparations. kub
 6. The right packages (`kubelet`, `kubeadm`, `kubectl`) from the right repository.
 7. The right ports reachable between nodes.
 
+Think of the list as a pipeline that the node must pass, top to bottom, before it can join. Each stage has a typical failure message, which tells you where to look:
+
+```text
+ fresh Linux host
+      |
+      v
+ [1 modules]  overlay, br_netfilter ........ "/proc/sys/net/bridge/bridge-nf-call-iptables does not exist"
+      |
+      v
+ [2 sysctls]  ip_forward=1, bridge-nf=1 .... "/proc/sys/net/ipv4/ip_forward contents are not set to 1"
+      |
+      v
+ [3 swap]     swapoff -a + fstab ........... "running with swap on is not supported"
+      |
+      v
+ [4 runtime]  containerd running, systemd
+      |        cgroup driver == kubelet's ... "container runtime is not running" / sandbox flapping
+      v
+ [5 packages] kubelet kubeadm kubectl, held . kubelet restart-loops until init/join (normal)
+      |
+      v
+ [6 ports]    6443, 10250, ... reachable ... join times out: "dial tcp ...:6443: i/o timeout"
+      |
+      v
+ kubeadm init / kubeadm join  ->  Node
+```
+
 The exam expects you to do each of these from the command line and to recognise each one when it is broken. A note about the lab: the nodes of this course are kind nodes, which are containers. Loading modules and turning swap off belong to the host kernel there, so in the labs you read configuration and write answer files; you do not run `modprobe` or `swapoff`.
 
 ### Kernel modules and sysctls
@@ -142,6 +169,100 @@ sudo systemctl enable --now kubelet
 
 `apt-mark hold` stops a routine `apt upgrade` from moving the cluster to a new version. Upgrades are deliberate (`kubeadm upgrade`, covered later), so you run `apt-mark unhold kubeadm`, upgrade, and hold again; `apt-mark showhold` lists what is held. Right after install the kubelet restarts in a loop because it has no configuration yet; that is normal until `kubeadm init` or `join` runs.
 
+### Worked example: preparing a worker from scratch
+
+Task: "Ubuntu host `node-w2` has nothing installed. Prepare it to join a v1.37 cluster; containerd is the runtime." You do it in the order of the pipeline above, and you prove each step before the next. All commands run as root (`sudo -i`).
+
+```bash
+#step1 - kernel modules, now and at boot
+modprobe overlay && modprobe br_netfilter
+printf 'overlay\nbr_netfilter\n' > /etc/modules-load.d/k8s.conf
+lsmod | grep -E '^(overlay|br_netfilter)'
+
+#step2 - sysctls, now and at boot
+cat > /etc/sysctl.d/k8s.conf <<EOF
+net.bridge.bridge-nf-call-iptables  = 1
+net.bridge.bridge-nf-call-ip6tables = 1
+net.ipv4.ip_forward                 = 1
+EOF
+sysctl --system | grep -E 'ip_forward|bridge-nf'
+
+#step3 - swap off, now and at boot
+swapoff -a
+sed -i '/ swap / s/^/#/' /etc/fstab
+swapon --show                       # no output
+
+#step4 - containerd with the systemd cgroup driver
+apt-get update && apt-get install -y containerd
+mkdir -p /etc/containerd
+containerd config default > /etc/containerd/config.toml
+sed -i 's/SystemdCgroup = false/SystemdCgroup = true/' /etc/containerd/config.toml
+systemctl enable containerd && systemctl restart containerd
+
+#step5 - Kubernetes packages, pinned
+apt-get install -y apt-transport-https ca-certificates curl gpg
+mkdir -p -m 755 /etc/apt/keyrings
+curl -fsSL https://pkgs.k8s.io/core:/stable:/v1.37/deb/Release.key | gpg --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+echo 'deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v1.37/deb/ /' > /etc/apt/sources.list.d/kubernetes.list
+apt-get update
+apt-get install -y kubelet kubeadm kubectl
+apt-mark hold kubelet kubeadm kubectl
+systemctl enable --now kubelet
+```
+
+The proof you read at the end is a short block of output:
+
+```text
+$ lsmod | grep -E '^(overlay|br_netfilter)'
+br_netfilter           32768  0
+overlay               212992  0
+$ sysctl net.ipv4.ip_forward
+net.ipv4.ip_forward = 1
+$ grep SystemdCgroup /etc/containerd/config.toml
+            SystemdCgroup = true
+$ apt-mark showhold
+kubeadm
+kubectl
+kubelet
+$ kubeadm version -o short
+v1.37.0
+$ systemctl is-active containerd kubelet
+active
+activating
+```
+
+`kubelet` shows `activating` and restarts every few seconds: it has no config yet, and that is the expected state of a prepared node. The next command, `kubeadm join`, supplies the config.
+
+### Worked example: a node whose kubelet will not start
+
+Task: "Node `worker-3` was prepared by a colleague and `kubectl get nodes` shows it `NotReady`. Find and fix the cause." The mechanism is that the kubelet is the only node agent, so you go to the node and ask it directly, then check each pipeline stage it depends on.
+
+```bash
+ssh worker-3
+sudo systemctl status kubelet --no-pager | head -5
+sudo journalctl -u kubelet --no-pager -n 20
+```
+
+```text
+kubelet.service - kubelet: The Kubernetes Node Agent
+   Active: activating (auto-restart) (Result: exit-code)
+...
+"command failed" err="failed to run Kubelet: running with swap on is not supported, please disable swap or set --fail-swap-on flag to false"
+```
+
+The message names the cause. Fix and verify:
+
+```bash
+sudo swapoff -a
+sudo sed -i '/ swap / s/^/#/' /etc/fstab
+sudo systemctl restart kubelet
+systemctl is-active kubelet            # active
+#back on the control plane
+kubectl get nodes worker-3             # Ready after a few seconds
+```
+
+If the journal instead says the runtime is down, move one stage up the pipeline: `systemctl is-active containerd`, then `sudo crictl info | head`, then the cgroup driver on both sides (`grep SystemdCgroup /etc/containerd/config.toml` against `grep cgroupDriver /var/lib/kubelet/config.yaml`).
+
 ### Ports and firewalls
 
 Know which component listens where; this decides both firewall rules and what to test when a connection hangs.
@@ -156,7 +277,7 @@ Know which component listens where; this decides both firewall rules and what to
 | every node | 10256 | kube-proxy health (itself, load balancers) |
 | worker | 30000-32767 | NodePort Services (all clients) |
 
-Your CNI plugin adds its own needs (for example Flannel's VXLAN uses 8472/udp, and other plugins use 4789/udp or their own ports). Open ports with the node's firewall tool (`ufw allow 6443/tcp`, or `firewall-cmd --permanent --add-port=6443/tcp` followed by `--reload`) and test reachability from another node with `nc -zv NODE 6443`.
+Your CNI plugin adds its own ports (Flannel's VXLAN uses 8472/udp). Open ports with the node's firewall tool (`ufw allow 6443/tcp`, or `firewall-cmd --permanent --add-port=6443/tcp` followed by `--reload`) and test reachability from another node with `nc -zv NODE 6443`.
 
 ### Exam traps
 

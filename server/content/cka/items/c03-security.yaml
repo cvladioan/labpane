@@ -38,7 +38,7 @@ items:
     shape: recall
     concept: check-expiration
     read: Reading and renewing certificates
-    prompt: Which kubeadm command prints the expiry date and remaining time of every kubeadm-managed certificate? (Four words.)
+    prompt: Which kubeadm command prints the expiry date and remaining time of every kubeadm-managed certificate? (Three words.)
     kind: text
     answer:
       - kubeadm certs check-expiration
@@ -1842,7 +1842,7 @@ items:
 
   - id: lab8
     type: lab
-    level: 2
+    level: 3
     shape: build
     concept: create-token
     read: Kubeconfig structure and ServiceAccount tokens
@@ -1850,33 +1850,57 @@ items:
     start: controlplane
     prompt: |
       ServiceAccount `ci-runner` exists in namespace `sec-lab8`. Mint a token for it that is valid for 30 minutes with audience `https://ci.example.test`
-      and store only the token text in `/opt/answers/sec-ci-token.txt`.
+      and store only the token text in `/opt/answers/sec-ci-token.txt`. Then decode the token's payload (the middle part) and save:
+      the decoded JSON to `/opt/answers/sec-token-payload.json`, the audience to `/opt/answers/sec-token-aud.txt`, and the lifetime in seconds
+      (`exp` minus `iat`) to `/opt/answers/sec-token-life.txt`. Each of the last two files holds one value.
     setup:
       controlplane: |
         fresh_ns sec-lab8
         k -n sec-lab8 create serviceaccount ci-runner
         mkdir -p /opt/answers
-        rm -f /opt/answers/sec-ci-token.txt
+        rm -f /opt/answers/sec-ci-token.txt /opt/answers/sec-token-payload.json /opt/answers/sec-token-aud.txt /opt/answers/sec-token-life.txt
     solution:
       controlplane:
         - kubectl -n sec-lab8 create token ci-runner --duration=30m --audience=https://ci.example.test > /opt/answers/sec-ci-token.txt
+        - |
+          p=$(cut -d. -f2 /opt/answers/sec-ci-token.txt | tr '_-' '/+')
+          while [ $((${#p} % 4)) -ne 0 ]; do p="$p="; done
+          echo "$p" | base64 -d > /opt/answers/sec-token-payload.json
+        - |
+          grep -o '"aud":\["[^"]*"' /opt/answers/sec-token-payload.json | sed 's/.*\["//; s/"$//' > /opt/answers/sec-token-aud.txt
+          exp=$(grep -o '"exp":[0-9]*' /opt/answers/sec-token-payload.json | cut -d: -f2)
+          iat=$(grep -o '"iat":[0-9]*' /opt/answers/sec-token-payload.json | cut -d: -f2)
+          echo $((exp - iat)) > /opt/answers/sec-token-life.txt
     checks:
       - node: controlplane
         command: grep -c '^eyJ' /opt/answers/sec-ci-token.txt
         expect: '^1$'
-        label: the file holds a JWT
+        label: the token file holds a JWT
       - node: controlplane
-        command: wc -l /opt/answers/sec-ci-token.txt
-        expect: '^[01] '
-        label: a single line of text
+        command: grep -c 'system:serviceaccount:sec-lab8:ci-runner' /opt/answers/sec-token-payload.json
+        expect: '^1$'
+        label: the decoded subject is the ci-runner ServiceAccount
+      - node: controlplane
+        command: grep -c 'https://ci.example.test' /opt/answers/sec-token-payload.json
+        expect: '^1$'
+        label: the decoded payload carries the requested audience
+      - node: controlplane
+        command: cat /opt/answers/sec-token-aud.txt
+        expect: '^https://ci\.example\.test$'
+        label: the audience file holds exactly the audience
+      - node: controlplane
+        command: cat /opt/answers/sec-token-life.txt
+        expect: '^1800$'
+        label: the lifetime is 1800 seconds
       - node: controlplane
         command: kubectl -n sec-lab8 get secrets -o name
         expect: '^$'
         label: no token Secret was created
     hints:
       - '`kubectl create token` has flags for duration and audience.'
-      - The token is printed to standard output; redirect it.
-    explain: '`kubectl create token SA --duration=30m --audience=...` uses the TokenRequest API. The result is a signed JWT that is not stored in the cluster.'
+      - 'A JWT is three base64url parts separated by dots; the payload is the second. Swap `_-` for `/+` and pad with `=` before `base64 -d`.'
+      - 'The claims you need are `aud`, `iat` and `exp`; the lifetime is `exp` minus `iat`.'
+    explain: '`kubectl create token SA --duration=30m --audience=...` uses the TokenRequest API and prints a signed JWT that is not stored in the cluster. Decoding the payload shows what the API server will check: `aud`, `sub`, `iat` and `exp`.'
 
   - id: lab9
     type: lab
@@ -2246,3 +2270,56 @@ items:
       - The flags are in a static Pod manifest under /etc/kubernetes/manifests.
       - The flag is already there with NodeRestriction; extend its comma-separated value.
     explain: Extend the existing `--enable-admission-plugins` value with a comma. The kubelet notices the file change and restarts the API server; wait for it before you check.
+
+  - id: lab16
+    type: lab
+    level: 3
+    shape: build
+    concept: expiry-audit
+    read: Reading and renewing certificates
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      An audit copy of a control plane's certificates lives under `/root/sec/pki-audit` (some are in the `etcd/` subdirectory). Write one line per `.crt` file
+      into `/opt/answers/sec-all-expiry.txt`: the path relative to that directory, a space, then the `notAfter=...` text openssl prints for it
+      (six certificates, six lines). Then write the relative path of the certificate that expires first into `/opt/answers/sec-soonest.txt`.
+      Read only; leave the real `/etc/kubernetes/pki` and the audit copy untouched.
+    setup:
+      controlplane: |
+        mkdir -p /root/sec/pki-audit/etcd /opt/answers /root/.cache
+        rm -f /opt/answers/sec-all-expiry.txt /opt/answers/sec-soonest.txt /root/.cache/sec-lab16-dates
+        cd /root/sec/pki-audit
+        for spec in ca:3650 apiserver:200 apiserver-etcd-client:38 front-proxy-client:120 etcd/server:300 etcd/peer:365; do
+          n=${spec%%:*}; d=${spec##*:}
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout /tmp/sec16.key -out $n.crt -days $d -subj "/CN=$(basename $n).example.test" 2>/dev/null
+          rm -f /tmp/sec16.key
+          openssl x509 -in $n.crt -noout -enddate >> /root/.cache/sec-lab16-dates
+        done
+    solution:
+      controlplane:
+        - |
+          cd /root/sec/pki-audit
+          for f in $(find . -name '*.crt' | sed 's|^\./||' | sort); do echo "$f $(openssl x509 -in $f -noout -enddate)"; done > /opt/answers/sec-all-expiry.txt
+        - |
+          while read -r n e; do echo "$(date -d "${e#notAfter=}" +%s) $n"; done < /opt/answers/sec-all-expiry.txt | sort -n | head -1 | cut -d' ' -f2 > /opt/answers/sec-soonest.txt
+    checks:
+      - node: controlplane
+        command: grep -c . /opt/answers/sec-all-expiry.txt
+        expect: '^6$'
+        label: six lines, one per certificate
+      - node: controlplane
+        command: grep -c -F -f /root/.cache/sec-lab16-dates /opt/answers/sec-all-expiry.txt
+        expect: '^6$'
+        label: every line carries the real notAfter value
+      - node: controlplane
+        command: grep -c -E '^etcd/(server|peer)\.crt notAfter=' /opt/answers/sec-all-expiry.txt
+        expect: '^2$'
+        label: the etcd subdirectory was included
+      - node: controlplane
+        command: cat /opt/answers/sec-soonest.txt
+        expect: '^(\./)?apiserver-etcd-client\.crt$'
+        label: the soonest certificate is named
+    hints:
+      - '`find DIR -name "*.crt"` reaches the subdirectory; loop over its output and run `openssl x509 -noout -enddate` on each file.'
+      - 'Print the name and the date on one line, then convert each date with `date -d "..." +%s` to sort numerically and take the smallest.'
+    explain: 'The `kubeadm certs check-expiration` table is the fast route on a real node, but a copied or odd directory needs the openssl loop. Converting dates to epoch seconds makes the earliest expiry a plain numeric sort.'

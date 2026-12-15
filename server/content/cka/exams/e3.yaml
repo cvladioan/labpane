@@ -4,7 +4,7 @@ minutes: 120
 tasks:
   - id: t1
     domain: troubleshooting
-    weight: 6
+    weight: 5
     title: Report Pods never get scheduled
     task: |
       In namespace `e3-t1-batch` the Deployment `report` should run 2 replicas, but both Pods stay `Pending`.
@@ -35,7 +35,7 @@ tasks:
                 image: nginx:1.27-alpine
                 resources:
                   requests:
-                    cpu: "64"
+                    cpu: "1000"
                     memory: 32Mi
         YAML
         wait_for 30 k -n e3-t1-batch get pod -l app=report -o name
@@ -50,16 +50,12 @@ tasks:
         expect: '^\s*cpu\s*$'
         label: answer file names the insufficient resource
       - node: controlplane
-        command: kubectl -n e3-t1-batch get deploy report -o jsonpath={.status.readyReplicas}
-        expect: '^2$'
-        label: both replicas are ready
-        points: 2
-      - node: controlplane
-        command: kubectl -n e3-t1-batch get deploy report -o jsonpath={.spec.replicas}/{.spec.template.spec.containers[0].image}
-        expect: '^2/nginx:1\.27-alpine$'
-        label: replica count and image unchanged
+        command: kubectl -n e3-t1-batch get deploy report -o jsonpath={.status.readyReplicas}/{.spec.replicas}/{.spec.template.spec.containers[0].image}
+        expect: '^2/2/nginx:1\.27-alpine$'
+        label: both replicas are ready with the replica count and image unchanged
+        points: 3
     explain: |
-      `k -n e3-t1-batch describe pod` shows the event `0/2 nodes are available: ... Insufficient cpu`: the Pods request 64 CPUs, far more than any node has.
+      `k -n e3-t1-batch describe pod` shows the event `0/2 nodes are available: ... Insufficient cpu`: the Pods request 1000 CPUs, far more than any node has.
       Lower the request, for example `k -n e3-t1-batch set resources deploy report --requests=cpu=100m`; the rollout then replaces the Pending Pods.
       Do not scale the Deployment down or change the image.
 
@@ -172,7 +168,7 @@ tasks:
 
   - id: t3
     domain: networking
-    weight: 5
+    weight: 6
     title: Canary split with an HTTPRoute
     task: |
       Namespace `e3-t3-shop` has two Deployments with Services, `app-v1` (stable) and `app-v2` (canary), both on port 80, and a Gateway `shop-gw` (GatewayClass `traefik`, HTTP listener on port 8000).
@@ -433,7 +429,7 @@ tasks:
 
   - id: t6
     domain: cluster
-    weight: 8
+    weight: 9
     title: Gadget CRD and operator permissions
     task: |
       A small operator runs as Deployment `gadget-operator` in namespace `e3-t6-ops` under ServiceAccount `gadget-op`. It watches a custom resource that does not exist yet.
@@ -524,6 +520,10 @@ tasks:
         expect: '^True$'
         label: CRD is established
       - node: controlplane
+        command: kubectl get crd gadgets.e3-t6.example.com -o jsonpath={.spec.versions[0].schema.openAPIV3Schema.properties.spec.properties.size.type}/{.spec.versions[0].schema.openAPIV3Schema.properties.spec.properties.color.type}
+        expect: '^integer/string$'
+        label: the schema types spec.size as integer and spec.color as string
+      - node: controlplane
         command: kubectl -n e3-t6-ops get gadgets.e3-t6.example.com g1 -o jsonpath={.spec.size}/{.spec.color}
         expect: '^3/blue$'
         label: Gadget g1 has size 3 and color blue
@@ -531,10 +531,7 @@ tasks:
         command: kubectl auth can-i list gadgets.e3-t6.example.com --all-namespaces --as=system:serviceaccount:e3-t6-ops:gadget-op
         expect: '^yes$'
         label: operator can list gadgets in all namespaces
-      - node: controlplane
-        command: kubectl auth can-i watch gadgets.e3-t6.example.com -n e3-t6-ops --as=system:serviceaccount:e3-t6-ops:gadget-op
-        expect: '^yes$'
-        label: operator can watch gadgets
+        points: 2
       - node: controlplane
         command: kubectl auth can-i patch gadgets.e3-t6.example.com/status -n e3-t6-ops --as=system:serviceaccount:e3-t6-ops:gadget-op
         expect: '^yes$'
@@ -614,7 +611,7 @@ tasks:
 
   - id: t8
     domain: troubleshooting
-    weight: 6
+    weight: 7
     title: Catalog manifest will not apply
     task: |
       The team keeps the desired Deployment `catalog` in `/opt/answers/e3-t8-catalog.yaml` on controlplane (2 replicas of `nginx:1.28-alpine`, Pods labeled `app=catalog` and `track=stable`). `kubectl apply -f` on that file fails. An older `catalog` Deployment (1 replica, `nginx:1.27-alpine`) is currently running in namespace `e3-t8-store` behind Service `catalog`.
@@ -699,6 +696,7 @@ tasks:
         label: Service catalog has two ready endpoints
     explain: |
       The file's selector requires `track: stable` but the template labels say `release: stable`, so the API rejects it (`selector does not match template labels`). Fix the template label.
+      Applying the corrected file to the existing Deployment then fails with `field is immutable` for `spec.selector`.
       Once the manifest is valid, applying it still fails or is refused because `spec.selector` of an existing Deployment is immutable. Delete the old Deployment (or use `k replace --force`) and apply the file again; the Service selects `app=catalog` and picks up the new Pods.
 
   - id: t9
@@ -736,7 +734,7 @@ tasks:
         expect: '^1$'
         label: your hash matches the one in the join command
     explain: |
-      `kubeadm token create --print-join-command > /opt/answers/e3-t9-join.txt` (add `--ttl` if you like).
+      `kubeadm token create --print-join-command > /opt/answers/e3-t9-join.txt` (add `--ttl 1h` so the exam leaves no 24 h token behind).
       The hash is the SHA-256 of the DER-encoded public key of the cluster CA: `openssl x509 -pubkey -in /etc/kubernetes/pki/ca.crt | openssl rsa -pubin -outform der 2>/dev/null | openssl dgst -sha256 -hex`, prefixed with `sha256:`. It must equal the hash in the join command.
 
   - id: t10
@@ -857,23 +855,25 @@ tasks:
   - id: t12
     domain: troubleshooting
     weight: 6
-    title: Deployer cannot manage Pods
+    title: Deployer has too much access
     task: |
-      ServiceAccount `deployer` in namespace `e3-t12-ops` is supposed to create, get, list and delete Pods in `e3-t12-ops` only. It reports `forbidden` errors there, although a RoleBinding named `deployer-pods` exists.
+      ServiceAccount `deployer` in namespace `e3-t12-ops` is supposed to create, get, list and delete Pods in `e3-t12-ops` only.
+      An audit found that it can also list Pods in other namespaces such as `e3-t12-dev` and `kube-system`.
 
-      Repair the RBAC so that the ServiceAccount can manage Pods in `e3-t12-ops`, has no access to Pods in namespace `e3-t12-dev`, and still cannot touch Deployments anywhere. Keep using the existing Role `pod-manager`.
+      Restrict the ServiceAccount so that it can manage Pods in `e3-t12-ops` only, and still cannot touch Deployments anywhere.
+      Keep using the existing ClusterRole `e3-t12-pod-manager`; do not edit it.
     setup:
       controlplane: |
+        k delete clusterrolebinding e3-t12-deployer-pods --ignore-not-found
+        k delete clusterrole e3-t12-pod-manager --ignore-not-found
         fresh_ns e3-t12-ops e3-t12-dev
         k -n e3-t12-ops create serviceaccount deployer
-        for ns in e3-t12-ops e3-t12-dev; do
-          k -n $ns create role pod-manager --verb=create,get,list,delete --resource=pods
-        done
-        k -n e3-t12-dev create rolebinding deployer-pods --role=pod-manager --serviceaccount=e3-t12-ops:deployer
+        k create clusterrole e3-t12-pod-manager --verb=create,get,list,delete --resource=pods
+        k create clusterrolebinding e3-t12-deployer-pods --clusterrole=e3-t12-pod-manager --serviceaccount=e3-t12-ops:deployer
     solution:
       controlplane:
-        - k -n e3-t12-dev delete rolebinding deployer-pods
-        - k -n e3-t12-ops create rolebinding deployer-pods --role=pod-manager --serviceaccount=e3-t12-ops:deployer
+        - k delete clusterrolebinding e3-t12-deployer-pods
+        - k -n e3-t12-ops create rolebinding deployer-pods --clusterrole=e3-t12-pod-manager --serviceaccount=e3-t12-ops:deployer
     checks:
       - node: controlplane
         command: kubectl auth can-i create pods -n e3-t12-ops --as=system:serviceaccount:e3-t12-ops:deployer
@@ -889,12 +889,22 @@ tasks:
         label: no access to Pods in e3-t12-dev
         points: 2
       - node: controlplane
+        command: kubectl auth can-i list pods -n kube-system --as=system:serviceaccount:e3-t12-ops:deployer
+        expect: '^no$'
+        label: no access to Pods in kube-system
+      - node: controlplane
         command: kubectl auth can-i create deployments.apps -n e3-t12-ops --as=system:serviceaccount:e3-t12-ops:deployer
         expect: '^no$'
         label: still cannot create Deployments
+      - node: controlplane
+        command: kubectl -n e3-t12-ops get rolebindings -o jsonpath='{.items[*].roleRef.name}'
+        expect: 'e3-t12-pod-manager'
+        label: a RoleBinding in e3-t12-ops still uses the ClusterRole
     explain: |
-      The binding was created in `e3-t12-dev`, so it grants nothing in `e3-t12-ops` and wrongly grants access in the dev namespace (the subject is in another namespace, which is allowed).
-      Delete it there and create `deployer-pods` in `e3-t12-ops` with `--role=pod-manager --serviceaccount=e3-t12-ops:deployer`. Check with `k auth can-i ... --as=system:serviceaccount:e3-t12-ops:deployer -n NS`.
+      A ClusterRole bound with a ClusterRoleBinding applies in every namespace. The same ClusterRole bound with a RoleBinding is
+      limited to the RoleBinding's namespace. Delete the ClusterRoleBinding `e3-t12-deployer-pods` and create a RoleBinding in
+      `e3-t12-ops` with `--clusterrole=e3-t12-pod-manager --serviceaccount=e3-t12-ops:deployer`. Check with
+      `k auth can-i ... --as=system:serviceaccount:e3-t12-ops:deployer -n NS`.
 
   - id: t13
     domain: cluster
@@ -1043,7 +1053,7 @@ tasks:
 
   - id: t16
     domain: networking
-    weight: 5
+    weight: 4
     title: Service that follows a named port
     task: |
       In namespace `e3-t16-media` the Deployment `player` (1 replica) runs an HTTP server in the container port named `web`. The Pod `probe` (busybox) is available for tests.
@@ -1126,7 +1136,7 @@ tasks:
 
   - id: t17
     domain: cluster
-    weight: 6
+    weight: 5
     title: Container IDs from crictl
     task: |
       On node `cka-worker` the static Pod `tracker` (namespace `e3-t17-node`, containers `main` and `logger`) is running. Log in to the worker (`ssh worker`) and use `crictl`:

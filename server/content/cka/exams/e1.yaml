@@ -4,75 +4,69 @@ minutes: 120
 tasks:
   - id: t1
     domain: troubleshooting
-    weight: 6
-    title: Orders API never becomes ready
+    weight: 7
+    title: Reports Pod never starts on the worker
     task: |
-      Work on the `controlplane` node.
+      On node `worker`, a static Pod `reports` should run in namespace `e1-t1-orders`. Its manifest is
+      `/etc/kubernetes/manifests/e1-t1-reports.yaml`. The Pod exists but never becomes `Running`.
 
-      In namespace `e1-t1-orders` the Deployment `orders-api` (3 replicas) was updated an hour ago. Since then the rollout
-      is stuck and the site is down.
-
-      1. Find out why the new Pods do not start and get all 3 replicas Ready. Keep the Deployment and its container name.
-         Use only images that exist in this lab (`nginx:1.27-alpine` or `nginx:1.28-alpine`).
-      2. Write the exact image reference that was broken into `/opt/answers/e1-t1-bad-image.txt`.
+      Fix it from the node (`ssh worker`) so the Pod is `Running` and `Ready`. Keep the manifest at its current path, keep
+      the container name `reports` and its mount path `/reports`, and do not delete the file.
     setup:
-      controlplane: |
-        rm -f /opt/answers/e1-t1-bad-image.txt
-        fresh_ns e1-t1-orders
-        k -n e1-t1-orders apply -f - <<'YAML'
-        apiVersion: apps/v1
-        kind: Deployment
-        metadata:
-          name: orders-api
-        spec:
-          replicas: 3
-          selector:
-            matchLabels: {app: orders-api}
-          template:
-            metadata:
-              labels: {app: orders-api}
-            spec:
-              containers:
-              - name: api
-                image: nginx:1.27-alpne
-                ports: [{containerPort: 80}]
-        ---
+      worker: |
+        rm -rf /var/lib/e1-t1-reports
+        cat > /etc/kubernetes/manifests/e1-t1-reports.yaml <<'YAML'
         apiVersion: v1
-        kind: Service
+        kind: Pod
         metadata:
-          name: orders-api
+          name: reports
+          namespace: e1-t1-orders
         spec:
-          selector: {app: orders-api}
-          ports: [{port: 80, targetPort: 80}]
+          containers:
+            - name: reports
+              image: busybox:1.37
+              command: ["sh", "-c", "date > /reports/started.txt && sleep 86400"]
+              volumeMounts:
+                - name: out
+                  mountPath: /reports
+          volumes:
+            - name: out
+              hostPath:
+                path: /var/lib/e1-t1-reports
+                type: Directory
         YAML
+      controlplane: |
+        fresh_ns e1-t1-orders
     solution:
+      worker:
+        - mkdir -p /var/lib/e1-t1-reports
+        - for i in $(seq 40); do crictl ps | grep -q reports && break; sleep 3; done
       controlplane:
-        - echo nginx:1.27-alpne > /opt/answers/e1-t1-bad-image.txt
-        - k -n e1-t1-orders set image deploy/orders-api api=nginx:1.27-alpine
-        - k -n e1-t1-orders rollout status deploy/orders-api --timeout=120s
+        - sleep 15
+        - wait_for 60 kubectl -n e1-t1-orders get pod reports-cka-worker -o jsonpath={.status.phase}
     checks:
       - node: controlplane
-        command: kubectl -n e1-t1-orders get deploy orders-api -o jsonpath={.spec.template.spec.containers[0].image}
-        expect: '^nginx:1\.2[78]-alpine$'
-        label: the Deployment uses a valid preloaded image
+        command: kubectl -n e1-t1-orders get pod reports-cka-worker -o jsonpath='{.status.phase}/{.status.containerStatuses[0].ready}'
+        expect: '^Running/true$'
+        label: the static Pod is Running and Ready
+        points: 3
       - node: controlplane
-        command: kubectl -n e1-t1-orders get deploy orders-api -o jsonpath={.status.readyReplicas}
-        expect: '^3$'
-        label: all 3 replicas are Ready
-        points: 2
-      - node: controlplane
-        command: cat /opt/answers/e1-t1-bad-image.txt
-        expect: '^nginx:1\.27-alpne$'
-        label: the broken image reference was recorded
+        command: kubectl -n e1-t1-orders get pod reports-cka-worker -o jsonpath='{.spec.containers[0].name}:{.spec.containers[0].volumeMounts[0].mountPath}'
+        expect: '^reports:/reports$'
+        label: the container name and mount path are unchanged
+      - node: worker
+        command: ls /etc/kubernetes/manifests/e1-t1-reports.yaml
+        expect: 'e1-t1-reports\.yaml'
+        label: the manifest file is still in place
     explain: |
-      `k -n e1-t1-orders get pods` shows ErrImagePull / ImagePullBackOff, and `describe pod` (or `k get events`) names the
-      image `nginx:1.27-alpne`, a typo of the tag. Fix it with `k set image deploy/orders-api api=nginx:1.27-alpine`
-      (1.28-alpine is fine too) and save the wrong reference to the answer file. Always read the Pod events before
-      touching the Deployment.
+      `k -n e1-t1-orders get pods` shows `reports-cka-worker` stuck in `ContainerCreating`; `describe pod` reports that the
+      hostPath `/var/lib/e1-t1-reports` is not a directory (the volume has `type: Directory`, which requires the path to exist).
+      Create the directory on the worker (`mkdir -p /var/lib/e1-t1-reports`) or change the type to `DirectoryOrCreate`; the
+      kubelet notices the manifest change within a minute. The mirror Pod is read-only, so deleting it changes nothing.
 
   - id: t2
     domain: cluster
-    weight: 6
+    weight: 5
     title: Install the webapp chart with overrides
     task: |
       Work on the `controlplane` node.
@@ -123,7 +117,7 @@ tasks:
 
   - id: t3
     domain: networking
-    weight: 5
+    weight: 4
     title: Let the audit namespace reach the ledger
     task: |
       Work on the `controlplane` node.
@@ -228,7 +222,7 @@ tasks:
   - id: t4
     domain: workloads
     weight: 8
-    title: Tune the rollout then roll back
+    title: Stuck render rollout
     task: |
       Work on the `controlplane` node.
 
@@ -237,7 +231,7 @@ tasks:
 
       1. Change its rolling update strategy so that no extra Pod is created during a rollout (`maxSurge` 0) and at most
          one Pod is unavailable (`maxUnavailable` 1).
-      2. Roll the Deployment back to revision 2.
+      2. Roll the Deployment back to revision 1.
       3. Make sure the rollout completes.
     setup:
       controlplane: |
@@ -252,7 +246,7 @@ tasks:
       controlplane:
         - |
           k -n e1-t4-media patch deploy render -p '{"spec":{"strategy":{"type":"RollingUpdate","rollingUpdate":{"maxSurge":0,"maxUnavailable":1}}}}'
-        - k -n e1-t4-media rollout undo deploy/render --to-revision=2
+        - k -n e1-t4-media rollout undo deploy/render --to-revision=1
         - k -n e1-t4-media rollout status deploy/render --timeout=120s
     checks:
       - node: controlplane
@@ -262,17 +256,17 @@ tasks:
         points: 2
       - node: controlplane
         command: kubectl -n e1-t4-media get deploy render -o jsonpath={.spec.template.spec.containers[0].image}
-        expect: '^nginx:1\.28-alpine$'
-        label: the Deployment runs the image of revision 2
+        expect: '^nginx:1\.27-alpine$'
+        label: the Deployment runs the image of revision 1
         points: 2
       - node: controlplane
         command: kubectl -n e1-t4-media rollout status deploy/render --watch=false
         expect: 'successfully rolled out'
         label: the rollout is complete
     explain: |
-      Look at `k rollout history deploy/render` (and `--revision=2` to see its template) to confirm revision 2 is
-      nginx:1.28-alpine. Patch `spec.strategy.rollingUpdate` to maxSurge 0 / maxUnavailable 1, then
-      `k rollout undo deploy/render --to-revision=2` and `k rollout status`. With maxSurge 0 the controller must take a Pod
+      Look at `k rollout history deploy/render` (and `--revision=1` to see its template) to confirm revision 1 is
+      nginx:1.27-alpine (revision 2 is 1.28, so a plain `rollout undo` would pick the wrong one). Patch `spec.strategy.rollingUpdate` to maxSurge 0 / maxUnavailable 1, then
+      `k rollout undo deploy/render --to-revision=1` and `k rollout status`. With maxSurge 0 the controller must take a Pod
       down before it creates a new one, so the stuck broken Pod cannot block the rollback.
 
   - id: t5
@@ -369,7 +363,7 @@ tasks:
 
   - id: t6
     domain: troubleshooting
-    weight: 6
+    weight: 5
     title: Blog Service times out
     task: |
       Work on the `controlplane` node.
@@ -445,7 +439,7 @@ tasks:
 
   - id: t7
     domain: cluster
-    weight: 6
+    weight: 5
     title: Back up etcd to a given path
     task: |
       Work on the `controlplane` node.
@@ -480,7 +474,7 @@ tasks:
 
   - id: t8
     domain: networking
-    weight: 5
+    weight: 6
     title: Publish cart and pay on one host
     task: |
       Work on the `controlplane` node.
@@ -703,7 +697,7 @@ tasks:
 
   - id: t11
     domain: cluster
-    weight: 6
+    weight: 8
     title: Least-privilege ServiceAccount for deployments
     task: |
       Work on the `controlplane` node.
@@ -759,7 +753,7 @@ tasks:
 
   - id: t12
     domain: networking
-    weight: 5
+    weight: 6
     title: Gateway and HTTPRoute for the docs site
     task: |
       Work on the `controlplane` node.
@@ -767,7 +761,7 @@ tasks:
       In namespace `e1-t12-docs` the Services `docs` and `docs-v2` (port 80) and a test Pod `client` exist.
       Publish them with the Gateway API on the Traefik GatewayClass:
 
-      1. Create the Gateway `docs-gw` with one HTTP listener named `web` on the port Traefik serves HTTP on.
+      1. Create the Gateway `docs-gw` with one HTTP listener named `web` on port 8000.
       2. Create the HTTPRoute `docs` attached to `docs-gw` for host `docs.e1.example.test`: requests whose path starts with
          `/v2` go to Service `docs-v2`; every other request goes to Service `docs`.
     setup:
@@ -881,7 +875,7 @@ tasks:
   - id: t13
     domain: storage
     weight: 5
-    title: Grow the log volume
+    title: Two claims that need more space
     task: |
       Work on the `controlplane` node.
 
@@ -890,11 +884,11 @@ tasks:
 
       1. Grow whichever claim can be expanded to 3Gi, without deleting it.
       2. For the claim that cannot be expanded, write the name of the StorageClass that prevents it into
-         `/opt/answers/e1-t13-fixed.txt`.
+         `/opt/answers/e1-t13-class.txt`.
     setup:
       controlplane: |
-        rm -f /opt/answers/e1-t13-fixed.txt
-        k delete sc e1-t13-grow e1-t13-fixed --ignore-not-found
+        rm -f /opt/answers/e1-t13-class.txt
+        k delete sc e1-t13-grow e1-t13-slow --ignore-not-found
         fresh_ns e1-t13-logs
         k apply -f - <<'YAML'
         apiVersion: storage.k8s.io/v1
@@ -909,7 +903,7 @@ tasks:
         apiVersion: storage.k8s.io/v1
         kind: StorageClass
         metadata:
-          name: e1-t13-fixed
+          name: e1-t13-slow
         provisioner: rancher.io/local-path
         volumeBindingMode: WaitForFirstConsumer
         reclaimPolicy: Delete
@@ -932,7 +926,7 @@ tasks:
           name: cache
         spec:
           accessModes: [ReadWriteOnce]
-          storageClassName: e1-t13-fixed
+          storageClassName: e1-t13-slow
           resources:
             requests:
               storage: 1Gi
@@ -958,27 +952,23 @@ tasks:
       controlplane:
         - |
           k -n e1-t13-logs patch pvc logs -p '{"spec":{"resources":{"requests":{"storage":"3Gi"}}}}'
-        - echo e1-t13-fixed > /opt/answers/e1-t13-fixed.txt
+        - echo e1-t13-slow > /opt/answers/e1-t13-class.txt
     checks:
       - node: controlplane
-        command: kubectl -n e1-t13-logs get pvc logs -o jsonpath={.spec.resources.requests.storage}
-        expect: '^3Gi$'
-        label: claim logs requests 3Gi
+        command: kubectl -n e1-t13-logs get pvc/logs sc/e1-t13-grow sc/e1-t13-slow -o jsonpath='{range .items[*]}[{.spec.resources.requests.storage}{.allowVolumeExpansion}]{end}'
+        expect: '^\[3Gi\]\[true\]\[\]$'
+        label: claim logs requests 3Gi and the StorageClasses are unchanged
         points: 3
       - node: controlplane
-        command: cat /opt/answers/e1-t13-fixed.txt
-        expect: '^e1-t13-fixed$'
+        command: cat /opt/answers/e1-t13-class.txt
+        expect: '^e1-t13-slow$'
         label: the blocking StorageClass was recorded
         points: 2
-      - node: controlplane
-        command: kubectl get sc e1-t13-fixed -o jsonpath={.allowVolumeExpansion}
-        expect: '^$'
-        label: the StorageClasses were left unchanged
     explain: |
       `k get sc` (or `-o custom-columns`) shows ALLOWVOLUMEEXPANSION per class. Only `e1-t13-grow` allows it, so patch
-      `spec.resources.requests.storage` of `logs` to 3Gi (a claim can only grow). `cache` uses `e1-t13-fixed`, which does not
+      `spec.resources.requests.storage` of `logs` to 3Gi (a claim can only grow). `cache` uses `e1-t13-slow`, which does not
       allow expansion; fixing it would mean a new, bigger claim and a data copy. Editing the class is not the intent here.
-      local-path cannot resize the real volume; the claim spec is what counts.
+      local-path has no resizer, so the claim may sit in `Resizing` / `FileSystemResizePending`; the claim spec is what counts.
 
   - id: t14
     domain: troubleshooting
@@ -1165,7 +1155,7 @@ tasks:
 
   - id: t16
     domain: networking
-    weight: 5
+    weight: 4
     title: Echo Service on a fixed node port
     task: |
       Work on the `controlplane` node.
@@ -1179,6 +1169,7 @@ tasks:
     setup:
       controlplane: |
         rm -f /opt/answers/e1-t16-nodeip.txt
+        k get node cka-worker -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}' > /root/.e1-t16-ip
         fresh_ns e1-t16-ports
         k -n e1-t16-ports create deployment echo --image=nginx:1.27-alpine --replicas=2 --port=80
         k -n e1-t16-ports run client --image=busybox:1.37 --command -- sleep 7200
@@ -1213,9 +1204,9 @@ tasks:
         expect: 'Welcome to nginx'
         label: the Service reaches the echo Pods
       - node: controlplane
-        command: cat /opt/answers/e1-t16-nodeip.txt
-        expect: '^(\d{1,3}\.){3}\d{1,3}$'
-        label: a node IP was recorded
+        command: grep -c -x -F -f /root/.e1-t16-ip /opt/answers/e1-t16-nodeip.txt
+        expect: '^1$'
+        label: the InternalIP of the node running echo was recorded
     explain: |
       `k expose` cannot set a node port, so write the Service YAML (or generate it with `--dry-run=client -o yaml` and add
       `nodePort: 30116`). The node IP of the Pods comes from `k get pods -o wide` or `-o jsonpath={.items[0].status.hostIP}`.

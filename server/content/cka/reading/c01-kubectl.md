@@ -33,6 +33,38 @@ The output contains noise (`creationTimestamp: null`, `status: {}`, `resources: 
 
 When the flags of a command are fuzzy, `k create deployment -h` prints examples faster than any search.
 
+```text
+ flags --> k run/create --dry-run=client -o yaml --> file.yaml --> vim (add the extra field) --> k apply -f
+                       (nothing is sent)                                                           |
+                                                                       k get ... -o yaml / jsonpath: verify
+```
+
+Worked example. Task: in namespace `ops`, run Pod `quick` (image `busybox:1.37`, command `sleep 3600`) that terminates within 5 seconds when deleted. No flag sets the grace period, so generate and edit:
+
+```bash
+k config use-context kubernetes-admin@cka        # the context the task names
+k create namespace ops
+k -n ops run quick --image=busybox:1.37 --dry-run=client -o yaml --command -- sleep 3600 > quick.yaml
+```
+
+```yaml
+spec:
+  terminationGracePeriodSeconds: 5     # the line you add; leave the rest as generated
+  containers:
+  - command: ["sleep", "3600"]
+    image: busybox:1.37
+    name: quick
+```
+
+```bash
+k apply -f quick.yaml
+ # pod/quick created
+k -n ops get pod quick -o jsonpath='{.spec.terminationGracePeriodSeconds}'
+ # 5
+```
+
+Check the YAML went to the namespace you meant: the generated file has no `namespace:` line, so the `-n ops` on `apply` decides (add `-n ops` to it too), and a Pod in `default` would be a silent miss.
+
 ### Exposing, scaling and editing live objects
 
 ```bash
@@ -91,6 +123,12 @@ contexts:
 current-context: kubernetes-admin@cka
 ```
 
+```text
+ current-context --> context "kubernetes-admin@cka" --+--> cluster: server URL + CA
+                                                      +--> user: certificate or token
+                                                      +--> namespace: default for -n
+```
+
 kubectl reads `--kubeconfig`, else the `KUBECONFIG` variable (a colon-separated list is merged), else `~/.kube/config`. When two files in the list define a cluster, user or context with the same name, the file listed first wins; later files only add names that are new. The commands:
 
 ```bash
@@ -146,6 +184,19 @@ k get pods --sort-by='.status.containerStatuses[0].restartCount'
 
 Redirect results with `> /opt/answers/file.txt` and read the file back before moving on.
 
+Worked example. Task: "write the names of all Pods in `blue` that run on node `cka-worker`, oldest first, one per line, to `/opt/answers/blue-pods.txt`".
+
+```bash
+k -n blue get pods --field-selector=spec.nodeName=cka-worker --sort-by=.metadata.creationTimestamp \
+  -o custom-columns=NAME:.metadata.name --no-headers > /opt/answers/blue-pods.txt
+cat /opt/answers/blue-pods.txt
+ # api-5d8c7f6b9-2jqkx
+ # web
+ # cache-7c4b8d5f6-hk9lw
+```
+
+The field selector filters on the server, `--sort-by` orders the list before printing, and `--no-headers` keeps the file clean. A jsonpath template with `{range .items[*]}{.metadata.name}{"\n"}{end}` gives the same lines. Verify with `cat` and `wc -l` against `k get pods -n blue -o wide`.
+
 ### Finding fields: explain and api-resources
 
 `kubectl explain` documents the API served by your cluster, so it is always the right version:
@@ -157,6 +208,26 @@ k explain cronjob --api-version=batch/v1
 ```
 
 `--recursive` prints the whole field tree without descriptions, which is the quickest way to see spelling and nesting. `k api-resources` lists every resource type with `SHORTNAMES`, `APIVERSION`, `NAMESPACED` and `KIND`. Useful filters: `--namespaced=false`, `--api-group=apps`, `--verbs=list` and `-o name`. A resource's `APIVERSION` is what goes in the manifest's `apiVersion` field.
+
+### Worked example: reading an apply error
+
+The mechanism: `apply` sends the file to the API server, which decodes it strictly and checks the `apiVersion`/`kind` pair against the groups it serves. Both failures name what is wrong, so read the message before you open the file.
+
+```bash
+k apply -f cart.yaml
+ # Error from server (BadRequest): error when creating "cart.yaml": Deployment in version "v1" cannot be handled as a Deployment: strict decoding error: unknown field "spec.replica"
+```
+
+The path `spec.replica` is misspelled. Find the correct name without leaving the terminal:
+
+```bash
+k explain deployment.spec | grep -i replica
+ #   replicas	<integer>
+sed -i 's/replica:/replicas:/' cart.yaml && k apply -f cart.yaml
+ # deployment.apps/cart created
+```
+
+A different error: `no matches for kind "CronJob" in version "batch/v1beta1"` means the API version was removed. `k api-resources | grep -i cronjob` shows `batch/v1`; fix `apiVersion` and apply again. `the server doesn't have a resource type "deploymnt"` is a typo in a command, not a missing object: `k api-resources` lists the valid names. Verify the fix with `k get deploy cart` and `k rollout status deploy/cart`.
 
 ### Also on the exam: everyday commands
 

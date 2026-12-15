@@ -91,7 +91,7 @@ tasks:
 
   - id: t2
     domain: networking
-    weight: 5
+    weight: 6
     title: Share one Gateway with a single namespace
     task: |
       Namespace `e6-t2-infra` is for platform objects. Namespace `e6-t2-app` runs Service `portal` (port 80) and
@@ -187,13 +187,12 @@ tasks:
         command: 'kubectl -n e6-t2-app exec client -- wget -qO- -T 3 --header "Host: portal.e6.test" http://traefik.traefik.svc/hostname'
         expect: '^portal-'
         label: portal.e6.test reaches the portal Pods
-        points: 2
+        points: 3
       - node: controlplane
         command: 'kubectl -n e6-t2-app exec client -- wget -qO- -T 3 --header "Host: other.e6.test" http://traefik.traefik.svc/hostname'
         expect: '^other-'
         absent: true
         label: other.e6.test is not served
-        points: 2
     explain: |
       The listener needs `allowedRoutes.namespaces.from: Selector` with `matchLabels: {e6-t2-expose: "yes"}`.
       The label goes on the Namespace `e6-t2-app` (`k label ns e6-t2-app e6-t2-expose=yes`), not on the route.
@@ -202,62 +201,42 @@ tasks:
 
   - id: t3
     domain: cluster
-    weight: 6
-    title: Install and upgrade a Helm release
+    weight: 4
+    title: Certificate expiry report from kubeadm
     task: |
-      The chart in `/opt/charts/webapp` (values `replicaCount`, `image.tag`, `service.type`, `service.port`) must
-      be installed as release `portal` in namespace `e6-t3-web` (already exists).
+      On `controlplane`, use kubeadm to look at the expiry of the cluster certificates. Do not renew anything.
 
-      1. Write a values file `/opt/e6-t3/values.yaml` with: 2 replicas, image tag `1.28-alpine`, Service type
-         `NodePort`, Service port `8080`. Install the release with it.
-      2. Upgrade the release to 3 replicas. Everything else you set in step 1 must stay as it is, and you must not
-         repeat the other values on the command line.
+      1. Write the complete output of the kubeadm certificate expiry report to `/opt/answers/e6-t3-report.txt`.
+      2. Write the name of the certificate authority that signed the certificate `etcd-server` (as the report prints it,
+         nothing else) into `/opt/answers/e6-t3-ca.txt`.
     setup:
       controlplane: |
-        fresh_ns e6-t3-web
-        rm -rf /opt/e6-t3
+        mkdir -p /opt/answers
+        rm -f /opt/answers/e6-t3-report.txt /opt/answers/e6-t3-ca.txt
+        v=$(kubeadm certs check-expiration 2>/dev/null | awk '$1=="etcd-server"{print $(NF-1)}'); echo "${v:-__unset__}" > /root/.e6-t3-ca
     solution:
       controlplane:
-        - |
-          mkdir -p /opt/e6-t3
-          cat > /opt/e6-t3/values.yaml <<'EOF'
-          replicaCount: 2
-          image:
-            tag: 1.28-alpine
-          service:
-            type: NodePort
-            port: 8080
-          EOF
-        - helm install portal /opt/charts/webapp -n e6-t3-web -f /opt/e6-t3/values.yaml
-        - helm upgrade portal /opt/charts/webapp -n e6-t3-web --reuse-values --set replicaCount=3
-        - k -n e6-t3-web rollout status deploy/portal --timeout=120s
+        - kubeadm certs check-expiration > /opt/answers/e6-t3-report.txt 2>/dev/null
+        - kubeadm certs check-expiration 2>/dev/null | awk '$1=="etcd-server"{print $(NF-1)}' > /opt/answers/e6-t3-ca.txt
     checks:
       - node: controlplane
-        command: grep -c replicaCount /opt/e6-t3/values.yaml
-        expect: '^[1-9]'
-        label: values file exists and sets replicaCount
+        command: cat /opt/answers/e6-t3-report.txt
+        expect: 'CERTIFICATE\s+EXPIRES\s+RESIDUAL TIME\s+CERTIFICATE AUTHORITY\s+EXTERNALLY MANAGED'
+        label: the report file has the kubeadm table header
       - node: controlplane
-        command: helm history portal -n e6-t3-web
-        expect: '^2\s.*deployed'
-        label: release portal is at revision 2 and deployed
+        command: grep -c '^etcd-server ' /opt/answers/e6-t3-report.txt
+        expect: '^1$'
+        label: the report file lists the etcd-server certificate
       - node: controlplane
-        command: kubectl -n e6-t3-web get deploy portal -o jsonpath={.spec.replicas}
-        expect: '^3$'
-        label: three replicas after the upgrade
-      - node: controlplane
-        command: kubectl -n e6-t3-web get deploy portal -o jsonpath={.spec.template.spec.containers[0].image}
-        expect: '^nginx:1\.28-alpine$'
-        label: the image tag from the values file survived the upgrade
+        command: grep -c -x -F -f /root/.e6-t3-ca /opt/answers/e6-t3-ca.txt
+        expect: '^1$'
+        label: the signing authority of etcd-server is correct
         points: 2
-      - node: controlplane
-        command: kubectl -n e6-t3-web get svc portal -o jsonpath='{.spec.type} {.spec.ports[0].port}'
-        expect: '^NodePort 8080$'
-        label: Service is NodePort on port 8080
     explain: |
-      Write the file, then `helm install portal /opt/charts/webapp -n e6-t3-web -f /opt/e6-t3/values.yaml`.
-      `helm upgrade portal /opt/charts/webapp -n e6-t3-web --reuse-values --set replicaCount=3` keeps the values of
-      the last release. Without `--reuse-values` the image tag and Service settings would fall back to the chart
-      defaults. `helm get values portal -n e6-t3-web` shows what the release holds.
+      `kubeadm certs check-expiration` prints the certificates with EXPIRES, RESIDUAL TIME, CERTIFICATE AUTHORITY and
+      EXTERNALLY MANAGED columns (a second table lists the CAs). Redirect it to the first file; the progress lines on stderr
+      are not needed. The row `etcd-server` shows `etcd-ca` as its authority, the CA of the etcd PKI under
+      `/etc/kubernetes/pki/etcd`, not the cluster CA `ca`.
 
   - id: t4
     domain: troubleshooting
@@ -357,14 +336,13 @@ tasks:
 
   - id: t5
     domain: storage
-    weight: 5
+    weight: 4
     title: Retained claim and a hostPath scratch Pod
     task: |
-      Namespace `e6-t5-vault` exists. A team wants a ReadWriteMany claim, which the local-path provisioner cannot
-      give: use ReadWriteOnce.
+      Namespace `e6-t5-vault` exists.
 
       1. Create StorageClass `e6-t5-keep` using provisioner `rancher.io/local-path`, `reclaimPolicy: Retain`,
-         `volumeBindingMode: WaitForFirstConsumer`. It must not set `mountOptions`. It must not be the default class.
+         `volumeBindingMode: WaitForFirstConsumer`. It must not be the default class.
       2. Create PVC `ledger` in `e6-t5-vault` (1Gi, ReadWriteOnce, class `e6-t5-keep`). Create Pod `writer`
          (`busybox:1.37`) mounting it at `/var/ledger` and writing the line `entry-1` into `/var/ledger/ledger.txt`,
          then sleeping.
@@ -441,14 +419,9 @@ tasks:
         - sleep 3
     checks:
       - node: controlplane
-        command: kubectl get storageclass e6-t5-keep -o jsonpath='{.provisioner} {.reclaimPolicy} {.volumeBindingMode}'
-        expect: '^rancher\.io/local-path Retain WaitForFirstConsumer$'
-        label: StorageClass e6-t5-keep is set up as asked
-      - node: controlplane
-        command: kubectl get storageclass e6-t5-keep -o jsonpath={.mountOptions}
-        expect: '.'
-        absent: true
-        label: the class has no mountOptions
+        command: kubectl get storageclass e6-t5-keep -o jsonpath='{.provisioner} {.reclaimPolicy} {.volumeBindingMode} {.metadata.annotations.storageclass\.kubernetes\.io/is-default-class}'
+        expect: '^rancher\.io/local-path Retain WaitForFirstConsumer (false)?$'
+        label: StorageClass e6-t5-keep is set up as asked and is not a default class
       - node: controlplane
         command: kubectl get pv -o custom-columns=NS:.spec.claimRef.namespace,NAME:.spec.claimRef.name,POLICY:.spec.persistentVolumeReclaimPolicy,SC:.spec.storageClassName
         expect: '^e6-t5-vault\s+ledger\s+Retain\s+e6-t5-keep$'
@@ -582,126 +555,113 @@ tasks:
 
   - id: t7
     domain: cluster
-    weight: 6
-    title: Kustomize base with dev and prod overlays
+    weight: 8
+    title: Kustomize overlay for the agent Deployment
     task: |
-      `/opt/e6-t7/base` holds a Kustomize base (Deployment `site` with image `nginx:1.27-alpine`, 1 replica, and
-      Service `site`). Namespaces `e6-t7-dev` and `e6-t7-prod` exist.
+      `/opt/e6-t7/base` holds a Kustomize base with the Deployment `agent` (container `main`, image `busybox:1.37`, command
+      `sleep`, args `["3600"]`). Namespace `e6-t7-ops` exists.
 
-      1. Create overlay `/opt/e6-t7/overlays/dev`: namespace `e6-t7-dev`, name prefix `dev-`, label `env=dev`.
-      2. Create overlay `/opt/e6-t7/overlays/prod`: namespace `e6-t7-prod`, name prefix `prod-`, label `env=prod`,
-         3 replicas, image `nginx:1.28-alpine`.
-      3. Apply only the prod overlay to the cluster. Do not change the base.
+      Create the overlay `/opt/e6-t7/overlay` that uses the base and, without editing any base file:
+
+      - puts all objects in namespace `e6-t7-ops`;
+      - adds the label `tier=backend` to every object, including the Deployment's selector and Pod template labels;
+      - adds the annotation `owner=platform` to every object;
+      - changes the first argument of the container `main` to `7200` and adds the environment variable `MODE=batch`.
+
+      Apply the overlay with `kubectl apply -k`.
     setup:
       controlplane: |
-        fresh_ns e6-t7-dev e6-t7-prod
+        fresh_ns e6-t7-ops
         rm -rf /opt/e6-t7
         mkdir -p /opt/e6-t7/base
         cat > /opt/e6-t7/base/deployment.yaml <<'YAML'
         apiVersion: apps/v1
         kind: Deployment
         metadata:
-          name: site
+          name: agent
         spec:
           replicas: 1
           selector:
             matchLabels:
-              app: site
+              app: agent
           template:
             metadata:
               labels:
-                app: site
+                app: agent
             spec:
               containers:
-              - name: web
-                image: nginx:1.27-alpine
-                ports:
-                - containerPort: 80
-        YAML
-        cat > /opt/e6-t7/base/service.yaml <<'YAML'
-        apiVersion: v1
-        kind: Service
-        metadata:
-          name: site
-        spec:
-          selector:
-            app: site
-          ports:
-          - port: 80
-            targetPort: 80
+              - name: main
+                image: busybox:1.37
+                command: ["sleep"]
+                args: ["3600"]
         YAML
         cat > /opt/e6-t7/base/kustomization.yaml <<'YAML'
         apiVersion: kustomize.config.k8s.io/v1beta1
         kind: Kustomization
         resources:
         - deployment.yaml
-        - service.yaml
         YAML
     solution:
       controlplane:
         - |
-          mkdir -p /opt/e6-t7/overlays/dev /opt/e6-t7/overlays/prod
-          cat > /opt/e6-t7/overlays/dev/kustomization.yaml <<'EOF'
+          mkdir -p /opt/e6-t7/overlay
+          cat > /opt/e6-t7/overlay/kustomization.yaml <<'EOF'
           apiVersion: kustomize.config.k8s.io/v1beta1
           kind: Kustomization
           resources:
-          - ../../base
-          namespace: e6-t7-dev
-          namePrefix: dev-
+          - ../base
+          namespace: e6-t7-ops
           labels:
           - pairs:
-              env: dev
+              tier: backend
+            includeSelectors: true
+          commonAnnotations:
+            owner: platform
+          patches:
+          - target:
+              kind: Deployment
+              name: agent
+            patch: |-
+              - op: replace
+                path: /spec/template/spec/containers/0/args/0
+                value: "7200"
+              - op: add
+                path: /spec/template/spec/containers/0/env
+                value:
+                - name: MODE
+                  value: batch
           EOF
-          cat > /opt/e6-t7/overlays/prod/kustomization.yaml <<'EOF'
-          apiVersion: kustomize.config.k8s.io/v1beta1
-          kind: Kustomization
-          resources:
-          - ../../base
-          namespace: e6-t7-prod
-          namePrefix: prod-
-          labels:
-          - pairs:
-              env: prod
-          replicas:
-          - name: site
-            count: 3
-          images:
-          - name: nginx
-            newTag: 1.28-alpine
-          EOF
-        - k apply -k /opt/e6-t7/overlays/prod
-        - k -n e6-t7-prod rollout status deploy/prod-site --timeout=120s
+        - k apply -k /opt/e6-t7/overlay
+        - k -n e6-t7-ops rollout status deploy/agent --timeout=90s
     checks:
       - node: controlplane
-        command: grep -E 'e6-t7-dev|dev-' /opt/e6-t7/overlays/dev/kustomization.yaml
-        expect: 'e6-t7-dev'
-        label: dev overlay exists and sets its namespace
-      - node: controlplane
-        command: kubectl -n e6-t7-prod get deploy prod-site -o jsonpath='{.spec.replicas} {.spec.template.spec.containers[0].image} {.metadata.labels.env}'
-        expect: '^3 nginx:1\.28-alpine prod$'
-        label: prod-site has 3 replicas, the new image and env=prod
+        command: kubectl -n e6-t7-ops get deploy agent -o jsonpath='{.spec.template.spec.containers[0].args[0]}/{.spec.template.spec.containers[0].env[0].name}={.spec.template.spec.containers[0].env[0].value}'
+        expect: '^7200/MODE=batch$'
+        label: the container has the new argument and MODE=batch
         points: 2
       - node: controlplane
-        command: kubectl -n e6-t7-prod get svc prod-site -o jsonpath={.metadata.name}
-        expect: '^prod-site$'
-        label: the prefixed Service exists in prod
+        command: kubectl -n e6-t7-ops get deploy agent -o jsonpath='{.metadata.labels.tier}/{.spec.selector.matchLabels.tier}/{.spec.template.metadata.labels.tier}'
+        expect: '^backend/backend/backend$'
+        label: tier=backend is on the Deployment, its selector and its Pod template
+        points: 2
       - node: controlplane
-        command: kubectl -n e6-t7-dev get deploy,svc -o name
-        expect: '.'
-        absent: true
-        label: nothing was applied to dev
+        command: kubectl -n e6-t7-ops get deploy agent -o jsonpath='{.metadata.annotations.owner}/{.status.readyReplicas}'
+        expect: '^platform/1$'
+        label: the owner annotation is set and the Pod is Ready
       - node: controlplane
-        command: grep -c 1.27-alpine /opt/e6-t7/base/deployment.yaml
-        expect: '^1$'
-        label: base is unchanged
+        command: grep -c '../base' /opt/e6-t7/overlay/kustomization.yaml
+        expect: '^[1-9]'
+        label: the overlay builds on the base
     explain: |
-      Each overlay is a directory with a `kustomization.yaml` that lists `../../base` as a resource and sets
-      `namespace`, `namePrefix`, `labels` (pairs), and for prod `replicas` (by the base name `site`) and `images`
-      (name `nginx`, `newTag`). Preview with `k kustomize /opt/e6-t7/overlays/prod`, then `k apply -k`.
+      The overlay lists `../base` under `resources` and sets `namespace`, `commonAnnotations`, and `labels` with
+      `includeSelectors: true` (without it the label is not added to the selector). The argument and the new variable are
+      changed with a `patches` entry targeting the Deployment `agent`: a JSON patch with an `op: replace` on
+      `/spec/template/spec/containers/0/args/0` and an `op: add` for `env`. Preview with `k kustomize /opt/e6-t7/overlay`,
+      then `k apply -k`.
 
   - id: t8
     domain: networking
-    weight: 5
+    weight: 6
     title: Ingress policy with an ipBlock exception
     task: |
       Namespace `e6-t8-edge` has Pod `api` (label `app=api`, container `web` on port 8080 and container `admin` on
@@ -813,7 +773,7 @@ tasks:
 
   - id: t9
     domain: networking
-    weight: 5
+    weight: 4
     title: Sticky sessions for the cart Service
     task: |
       In namespace `e6-t9-shop`, Deployment `cart` (3 replicas, container port 8080) is exposed by Service `cart`
@@ -858,9 +818,9 @@ tasks:
         label: cart uses ClientIP affinity for 900 seconds
         points: 2
       - node: controlplane
-        command: kubectl -n e6-t9-shop get svc cart-np -o jsonpath='{.spec.type} {.spec.ports[0].nodePort} {.spec.sessionAffinity} {.spec.sessionAffinityConfig.clientIP.timeoutSeconds}'
-        expect: '^NodePort 30696 ClientIP 900$'
-        label: cart-np is a NodePort with the same affinity
+        command: kubectl -n e6-t9-shop get svc cart-np -o jsonpath='{.spec.type} {.spec.ports[0].nodePort} {.spec.sessionAffinity} {.spec.sessionAffinityConfig.clientIP.timeoutSeconds} {.spec.ports[0].port}/{.spec.ports[0].targetPort}'
+        expect: '^NodePort 30696 ClientIP 900 80/8080$'
+        label: cart-np is a NodePort 80 to 8080 with the same affinity
         points: 2
       - node: controlplane
         command: kubectl -n e6-t9-shop get endpointslices -l kubernetes.io/service-name=cart-np -o jsonpath={.items[*].endpoints[*].conditions.ready}
@@ -873,130 +833,115 @@ tasks:
 
   - id: t10
     domain: networking
-    weight: 5
-    title: Move two Ingress hosts to the Gateway API
+    weight: 4
+    title: Two sites on one Ingress are not served
     task: |
-      Namespace `e6-t10-sites` serves two sites through Ingress `sites` (class `traefik`): host `shop.e6.test` goes
-      to Service `shop` and host `docs.e6.test` to Service `docs` (both port 80). Pod `client` is available there.
+      In namespace `e6-t10-sites` the Ingress `sites` should publish two sites through Traefik: host `blog.e6.test` to
+      the Service `blog` and host `docs.e6.test` to the Service `docs`. A test Pod `client` is available.
 
-      Migrate to the Gateway API: create Gateway `sites-gw` (GatewayClass `traefik`, one HTTP listener `web` on
-      port 8000) and one HTTPRoute per host (`shop` and `docs`) attached to it. Then delete Ingress `sites`. Both
-      hosts must still answer.
+      Requests through Traefik, for example
+      `k -n e6-t10-sites exec client -- wget -qO- -T 3 --header "Host: blog.e6.test" http://traefik.traefik.svc/hostname`,
+      do not reach the sites. Make both hosts work, keep the Ingress named `sites` with both hosts, and do not recreate the
+      Deployments.
     setup:
       controlplane: |
         fresh_ns e6-t10-sites
-        for app in shop docs; do
+        for app in blog docs; do
           k -n e6-t10-sites create deployment "$app" --image=registry.k8s.io/e2e-test-images/agnhost:2.53 --port=8080 -- /agnhost netexec --http-port=8080
-          k -n e6-t10-sites expose deployment "$app" --port=80 --target-port=8080
         done
+        k -n e6-t10-sites expose deployment blog --port=80 --target-port=8080
+        k -n e6-t10-sites expose deployment docs --port=8080 --target-port=8080
         k -n e6-t10-sites run client --image=busybox:1.37 --command -- sleep 7200
-        k -n e6-t10-sites create ingress sites --class=traefik --rule="shop.e6.test/*=shop:80" --rule="docs.e6.test/*=docs:80"
-        wait_rollout e6-t10-sites deploy/shop
+        k -n e6-t10-sites apply -f - <<'YAML'
+        apiVersion: networking.k8s.io/v1
+        kind: Ingress
+        metadata:
+          name: sites
+        spec:
+          rules:
+          - host: blog.e6.test
+            http:
+              paths:
+              - path: /
+                pathType: Prefix
+                backend:
+                  service:
+                    name: blog
+                    port:
+                      number: 8080
+          - host: docs.e6.test
+            http:
+              paths:
+              - path: /
+                pathType: Prefix
+                backend:
+                  service:
+                    name: docs
+                    port:
+                      number: 80
+        YAML
+        wait_rollout e6-t10-sites deploy/blog
         wait_rollout e6-t10-sites deploy/docs
         wait_pod e6-t10-sites client
     solution:
       controlplane:
         - |
-          k -n e6-t10-sites apply -f - <<'EOF'
-          apiVersion: gateway.networking.k8s.io/v1
-          kind: Gateway
-          metadata:
-            name: sites-gw
-          spec:
-            gatewayClassName: traefik
-            listeners:
-            - name: web
-              protocol: HTTP
-              port: 8000
-          ---
-          apiVersion: gateway.networking.k8s.io/v1
-          kind: HTTPRoute
-          metadata:
-            name: shop
-          spec:
-            parentRefs:
-            - name: sites-gw
-            hostnames: [shop.e6.test]
-            rules:
-            - backendRefs:
-              - name: shop
-                port: 80
-          ---
-          apiVersion: gateway.networking.k8s.io/v1
-          kind: HTTPRoute
-          metadata:
-            name: docs
-          spec:
-            parentRefs:
-            - name: sites-gw
-            hostnames: [docs.e6.test]
-            rules:
-            - backendRefs:
-              - name: docs
-                port: 80
-          EOF
-        - k -n e6-t10-sites wait --for=condition=Programmed gateway/sites-gw --timeout=90s
-        - k -n e6-t10-sites delete ingress sites
+          k -n e6-t10-sites patch ingress sites --type=json -p '[{"op":"add","path":"/spec/ingressClassName","value":"traefik"},{"op":"replace","path":"/spec/rules/0/http/paths/0/backend/service/port/number","value":80},{"op":"replace","path":"/spec/rules/1/http/paths/0/backend/service/port/number","value":8080}]'
+        - "wait_for 60 kubectl -n e6-t10-sites exec client -- wget -qO- -T 3 --header 'Host: blog.e6.test' http://traefik.traefik.svc/hostname"
         - "wait_for 60 kubectl -n e6-t10-sites exec client -- wget -qO- -T 3 --header 'Host: docs.e6.test' http://traefik.traefik.svc/hostname"
     checks:
       - node: controlplane
-        command: kubectl -n e6-t10-sites get gateway sites-gw -o jsonpath='{.status.conditions[?(@.type=="Programmed")].status}'
-        expect: '^True$'
-        label: Gateway sites-gw is Programmed
-      - node: controlplane
-        command: kubectl -n e6-t10-sites get httproute -o jsonpath='{.items[*].status.parents[*].conditions[?(@.type=="Accepted")].status}'
-        expect: '^True( True)+$'
-        label: at least two routes are Accepted
-      - node: controlplane
-        command: kubectl -n e6-t10-sites get ingress -o name
-        expect: 'ingress'
-        absent: true
-        label: Ingress sites is gone
-      - node: controlplane
-        command: 'kubectl -n e6-t10-sites exec client -- wget -qO- -T 3 --header "Host: shop.e6.test" http://traefik.traefik.svc/hostname'
-        expect: '^shop-'
-        label: shop.e6.test is served by shop
+        command: 'kubectl -n e6-t10-sites exec client -- wget -qO- -T 3 --header "Host: blog.e6.test" http://traefik.traefik.svc/hostname'
+        expect: '^blog-'
+        label: blog.e6.test reaches the blog Pods
+        points: 2
       - node: controlplane
         command: 'kubectl -n e6-t10-sites exec client -- wget -qO- -T 3 --header "Host: docs.e6.test" http://traefik.traefik.svc/hostname'
         expect: '^docs-'
-        label: docs.e6.test is served by docs
+        label: docs.e6.test reaches the docs Pods
+        points: 2
+      - node: controlplane
+        command: kubectl -n e6-t10-sites get ingress sites -o jsonpath='{.spec.rules[*].host}'
+        expect: '^blog\.e6\.test docs\.e6\.test$'
+        label: Ingress sites still carries both hosts
     explain: |
-      A Gateway has no hosts of its own for this migration: each HTTPRoute carries `hostnames` and a `backendRefs`
-      entry, and `parentRefs` points at `sites-gw`. Check `Accepted` on the routes, then remove the Ingress and
-      test both hosts with a Host header against the Traefik Service.
+      Two faults. The Ingress has no `ingressClassName`, so Traefik may ignore it (`k get ingressclass`, set
+      `ingressClassName: traefik`). And the backend ports are swapped: the Service `blog` listens on 80 and `docs` on 8080 (see
+      `k get svc`), while the Ingress points at 8080 and 80. Fix the Ingress (the Service ports could be changed instead). Test
+      with the Host header through `traefik.traefik.svc`.
 
   - id: t11
     domain: cluster
     weight: 7
     title: A custom resource and a ServiceAccount that manages only it
     task: |
-      The file `/opt/e6-t11/backup-crd.yaml` defines a CRD for `Backup` objects (group `e6-t11.example.com`).
+      The file `/opt/e6-t11/cache-crd.yaml` defines a CRD for `Cache` objects (group `e6-t11.example.com`).
       Namespace `e6-t11-ops` exists.
 
-      1. Apply the CRD and create a Backup `nightly` in `e6-t11-ops` with `spec.schedule` `0 2 * * *` and
-         `spec.retain` 7 (read the CRD for the field names).
-      2. Create ServiceAccount `operator` in `e6-t11-ops` and give it all verbs on Backup objects in that
+      1. Apply the CRD and create a Cache `sessions` in `e6-t11-ops` with `spec.size` `2Gi` and
+         `spec.ttl` 300 (read the CRD for the field names).
+      2. Create ServiceAccount `operator` in `e6-t11-ops` and give it all verbs on Cache objects in that
          namespace only, and nothing else: it must not read Secrets or touch Pods, and must have no rights in other
          namespaces. Use a Role and a RoleBinding.
     setup:
       controlplane: |
         fresh_ns e6-t11-ops
-        k delete crd backups.e6-t11.example.com --ignore-not-found --wait=true --timeout=60s
+        k delete crd caches.e6-t11.example.com --ignore-not-found --wait=true --timeout=60s
         rm -rf /opt/e6-t11
         mkdir -p /opt/e6-t11
-        cat > /opt/e6-t11/backup-crd.yaml <<'YAML'
+        cat > /opt/e6-t11/cache-crd.yaml <<'YAML'
         apiVersion: apiextensions.k8s.io/v1
         kind: CustomResourceDefinition
         metadata:
-          name: backups.e6-t11.example.com
+          name: caches.e6-t11.example.com
         spec:
           group: e6-t11.example.com
           scope: Namespaced
           names:
-            plural: backups
-            singular: backup
-            kind: Backup
-            shortNames: [bk]
+            plural: caches
+            singular: cache
+            kind: Cache
+            shortNames: [cch]
           versions:
           - name: v1
             served: true
@@ -1007,57 +952,57 @@ tasks:
                 properties:
                   spec:
                     type: object
-                    required: [schedule]
+                    required: [size]
                     properties:
-                      schedule:
+                      size:
                         type: string
-                      retain:
+                      ttl:
                         type: integer
         YAML
     solution:
       controlplane:
-        - k apply -f /opt/e6-t11/backup-crd.yaml
-        - k wait --for=condition=Established crd/backups.e6-t11.example.com --timeout=60s
+        - k apply -f /opt/e6-t11/cache-crd.yaml
+        - k wait --for=condition=Established crd/caches.e6-t11.example.com --timeout=60s
         - |
           k -n e6-t11-ops apply -f - <<'EOF'
           apiVersion: e6-t11.example.com/v1
-          kind: Backup
+          kind: Cache
           metadata:
-            name: nightly
+            name: sessions
           spec:
-            schedule: "0 2 * * *"
-            retain: 7
+            size: 2Gi
+            ttl: 300
           EOF
         - k -n e6-t11-ops create serviceaccount operator
-        - k -n e6-t11-ops create role backup-admin --verb='*' --resource=backups.e6-t11.example.com
-        - k -n e6-t11-ops create rolebinding backup-admin --role=backup-admin --serviceaccount=e6-t11-ops:operator
+        - k -n e6-t11-ops create role cache-admin --verb='*' --resource=caches.e6-t11.example.com
+        - k -n e6-t11-ops create rolebinding cache-admin --role=cache-admin --serviceaccount=e6-t11-ops:operator
     checks:
       - node: controlplane
-        command: kubectl -n e6-t11-ops get backup nightly -o jsonpath='{.spec.schedule}-{.spec.retain}'
-        expect: '^0 2 \* \* \*-7$'
-        label: Backup nightly exists with the right spec
+        command: kubectl -n e6-t11-ops get cache sessions -o jsonpath='{.spec.size}-{.spec.ttl}'
+        expect: '^2Gi-300$'
+        label: Cache sessions exists with the right spec
         points: 2
       - node: controlplane
-        command: kubectl auth can-i create backups.e6-t11.example.com -n e6-t11-ops --as=system:serviceaccount:e6-t11-ops:operator
+        command: kubectl auth can-i create caches.e6-t11.example.com -n e6-t11-ops --as=system:serviceaccount:e6-t11-ops:operator
         expect: '^yes$'
-        label: operator can create Backups
+        label: operator can create Caches
       - node: controlplane
-        command: kubectl auth can-i delete backups.e6-t11.example.com -n e6-t11-ops --as=system:serviceaccount:e6-t11-ops:operator
+        command: kubectl auth can-i delete caches.e6-t11.example.com -n e6-t11-ops --as=system:serviceaccount:e6-t11-ops:operator
         expect: '^yes$'
-        label: operator can delete Backups
+        label: operator can delete Caches
       - node: controlplane
         command: kubectl auth can-i get secrets -n e6-t11-ops --as=system:serviceaccount:e6-t11-ops:operator
         expect: '^no$'
         label: operator cannot read Secrets
       - node: controlplane
-        command: kubectl auth can-i list backups.e6-t11.example.com -n default --as=system:serviceaccount:e6-t11-ops:operator
+        command: kubectl auth can-i list caches.e6-t11.example.com -n default --as=system:serviceaccount:e6-t11-ops:operator
         expect: '^no$'
         label: operator has no rights in other namespaces
         points: 2
     explain: |
-      `k apply -f /opt/e6-t11/backup-crd.yaml`, wait for Established, then create the object
-      (`apiVersion: e6-t11.example.com/v1`, `kind: Backup`). RBAC: a Role with `apiGroups: [e6-t11.example.com]`,
-      `resources: [backups]`, `verbs: ["*"]` and a RoleBinding to the ServiceAccount. A ClusterRoleBinding would give
+      `k apply -f /opt/e6-t11/cache-crd.yaml`, wait for Established, then create the object
+      (`apiVersion: e6-t11.example.com/v1`, `kind: Cache`). RBAC: a Role with `apiGroups: [e6-t11.example.com]`,
+      `resources: [caches]`, `verbs: ["*"]` and a RoleBinding to the ServiceAccount. A ClusterRoleBinding would give
       rights in all namespaces. Verify with `k auth can-i ... --as=system:serviceaccount:e6-t11-ops:operator`.
 
   - id: t12
@@ -1120,7 +1065,7 @@ tasks:
       controlplane: |
         fresh_ns e6-t13-metrics
         k -n e6-t13-metrics create deployment worker --image=nginx:1.27-alpine --replicas=2
-        k -n e6-t13-metrics set resources deployment worker --requests=cpu=50m,memory=32Mi --limits=memory=128Mi
+        k -n e6-t13-metrics set resources deployment worker --requests=cpu=50m,memory=128Mi --limits=memory=256Mi
         wait_rollout e6-t13-metrics deploy/worker
     solution:
       controlplane:
@@ -1286,111 +1231,117 @@ tasks:
         absent: true
         label: no required anti-affinity remains
       - node: controlplane
-        command: kubectl -n e6-t15-ha get deploy cache -o jsonpath={.spec.template.spec.affinity.podAntiAffinity.preferredDuringSchedulingIgnoredDuringExecution[0].podAffinityTerm.topologyKey}
-        expect: '^kubernetes\.io/hostname$'
-        label: a preferred anti-affinity on the hostname is kept
+        command: kubectl -n e6-t15-ha get deploy cache -o jsonpath={.spec.template.spec.affinity.podAntiAffinity.preferredDuringSchedulingIgnoredDuringExecution[0].podAffinityTerm.topologyKey}{.spec.template.spec.topologySpreadConstraints[*].whenUnsatisfiable}
+        expect: 'kubernetes\.io/hostname|ScheduleAnyway'
+        label: spreading over nodes is still preferred (soft anti-affinity or a ScheduleAnyway spread)
     explain: |
       `k -n e6-t15-ha describe pod` shows `0/2 nodes are available: ... didn't match pod anti-affinity rules`.
       The required rule allows one Pod per node and only the worker is schedulable. Replace it with
       `preferredDuringSchedulingIgnoredDuringExecution` (weight, `podAffinityTerm` with the same selector and
-      topologyKey). Do not scale down and do not add tolerations for the control plane.
+      topologyKey). A `topologySpreadConstraints` entry with `whenUnsatisfiable: ScheduleAnyway` is an equally valid soft rule. Do not scale down and do not add tolerations for the control plane.
 
   - id: t16
     domain: troubleshooting
     weight: 6
-    title: The pod-reaper CronJob is forbidden to delete Pods
+    title: The node scanner is forbidden
     task: |
-      In namespace `e6-t16-batch`, CronJob `pod-reaper` (ServiceAccount `reaper`) deletes finished Pods of that
-      namespace every five minutes. Its Jobs fail with:
+      In namespace `e6-t16-batch` the Deployment `node-scanner` runs under the ServiceAccount `scanner`. Its logs show:
 
-      `pods "x" is forbidden: User "system:serviceaccount:e6-t16-batch:reaper" cannot delete resource "pods" in API group "" in the namespace "e6-t16-batch"`
+      `nodes is forbidden: User "system:serviceaccount:e6-t16-batch:scanner" cannot list resource "nodes" in API group "" at the cluster scope`
 
-      Fix the RBAC objects so `reaper` can list and delete Pods in `e6-t16-batch` only. It must not get other
-      verbs on other resources and no rights in other namespaces. Keep using the same ServiceAccount and CronJob.
+      Fix the authorization so `scanner` can `get` and `list` Nodes, read-only. It must not get any other verb or resource, and
+      the existing Role and RoleBinding in the namespace do not have to stay. Use ClusterRole objects named `e6-t16-node-reader`
+      (and a binding with the same name). Keep the Deployment on the ServiceAccount `scanner`.
     setup:
       controlplane: |
+        k delete clusterrolebinding e6-t16-node-reader --ignore-not-found
+        k delete clusterrole e6-t16-node-reader --ignore-not-found
         fresh_ns e6-t16-batch
         k -n e6-t16-batch apply -f - <<'YAML'
         apiVersion: v1
         kind: ServiceAccount
         metadata:
-          name: reaper
+          name: scanner
         ---
         apiVersion: rbac.authorization.k8s.io/v1
         kind: Role
         metadata:
-          name: reaper
+          name: node-reader
         rules:
         - apiGroups: [""]
-          resources: [pods]
+          resources: [nodes]
           verbs: [get, list]
         ---
         apiVersion: rbac.authorization.k8s.io/v1
         kind: RoleBinding
         metadata:
-          name: reaper
+          name: node-reader
         roleRef:
           apiGroup: rbac.authorization.k8s.io
           kind: Role
-          name: reaper
+          name: node-reader
         subjects:
         - kind: ServiceAccount
-          name: pod-reaper
+          name: scanner
           namespace: e6-t16-batch
         ---
-        apiVersion: batch/v1
-        kind: CronJob
+        apiVersion: apps/v1
+        kind: Deployment
         metadata:
-          name: pod-reaper
+          name: node-scanner
         spec:
-          schedule: "*/5 * * * *"
-          jobTemplate:
+          replicas: 1
+          selector:
+            matchLabels: {app: node-scanner}
+          template:
+            metadata:
+              labels: {app: node-scanner}
             spec:
-              template:
-                spec:
-                  serviceAccountName: reaper
-                  restartPolicy: Never
-                  containers:
-                  - name: reap
-                    image: busybox:1.37
-                    command: ["sh", "-c", "echo reaping finished pods"]
+              serviceAccountName: scanner
+              containers:
+              - name: scan
+                image: busybox:1.37
+                command: [sh, -c]
+                args:
+                - |
+                  while true; do echo 'Error from server (Forbidden): nodes is forbidden: User "system:serviceaccount:e6-t16-batch:scanner" cannot list resource "nodes" in API group "" at the cluster scope'; sleep 5; done
         YAML
+        wait_rollout e6-t16-batch deploy/node-scanner
     solution:
       controlplane:
-        - k -n e6-t16-batch patch role reaper --type=json -p '[{"op":"replace","path":"/rules/0/verbs","value":["get","list","delete"]}]'
-        - k -n e6-t16-batch delete rolebinding reaper
-        - k -n e6-t16-batch create rolebinding reaper --role=reaper --serviceaccount=e6-t16-batch:reaper
+        - k create clusterrole e6-t16-node-reader --verb=get,list --resource=nodes
+        - k create clusterrolebinding e6-t16-node-reader --clusterrole=e6-t16-node-reader --serviceaccount=e6-t16-batch:scanner
     checks:
       - node: controlplane
-        command: kubectl auth can-i delete pods -n e6-t16-batch --as=system:serviceaccount:e6-t16-batch:reaper
+        command: kubectl auth can-i list nodes --as=system:serviceaccount:e6-t16-batch:scanner
         expect: '^yes$'
-        label: reaper can delete Pods in its namespace
+        label: scanner can list nodes
         points: 2
       - node: controlplane
-        command: kubectl auth can-i list pods -n e6-t16-batch --as=system:serviceaccount:e6-t16-batch:reaper
+        command: kubectl auth can-i get nodes --as=system:serviceaccount:e6-t16-batch:scanner
         expect: '^yes$'
-        label: reaper can still list Pods
+        label: scanner can get nodes
       - node: controlplane
-        command: kubectl auth can-i delete pods -n default --as=system:serviceaccount:e6-t16-batch:reaper
+        command: kubectl auth can-i delete nodes --as=system:serviceaccount:e6-t16-batch:scanner
         expect: '^no$'
-        label: reaper cannot delete Pods elsewhere
+        label: scanner cannot delete nodes
       - node: controlplane
-        command: kubectl auth can-i delete deployments.apps -n e6-t16-batch --as=system:serviceaccount:e6-t16-batch:reaper
+        command: kubectl auth can-i list pods -n kube-system --as=system:serviceaccount:e6-t16-batch:scanner
         expect: '^no$'
-        label: reaper cannot delete Deployments
+        label: scanner has no other rights
       - node: controlplane
-        command: kubectl -n e6-t16-batch get cronjob pod-reaper -o jsonpath={.spec.jobTemplate.spec.template.spec.serviceAccountName}
-        expect: '^reaper$'
-        label: the CronJob still runs as reaper
+        command: kubectl -n e6-t16-batch get deploy node-scanner -o jsonpath={.spec.template.spec.serviceAccountName}
+        expect: '^scanner$'
+        label: the Deployment still runs as scanner
     explain: |
-      Two faults: Role `reaper` only has `get, list` (add `delete`), and RoleBinding `reaper` names the subject
-      `pod-reaper`, a ServiceAccount that does not exist; the CronJob runs as `reaper`. Check with
-      `k auth can-i delete pods --as=system:serviceaccount:e6-t16-batch:reaper -n e6-t16-batch`. A ClusterRole with a
-      ClusterRoleBinding would also pass the first check but break the "other namespaces" check.
+      Nodes are cluster-scoped, so a namespaced Role and RoleBinding can never grant access to them (the existing ones are
+      ineffective). Create a ClusterRole with `get, list` on `nodes` and a ClusterRoleBinding to the ServiceAccount
+      (`k create clusterrole ... --verb=get,list --resource=nodes`, `k create clusterrolebinding ... --serviceaccount=NS:NAME`).
+      Verify with `k auth can-i list nodes --as=system:serviceaccount:e6-t16-batch:scanner`.
 
   - id: t17
     domain: storage
-    weight: 5
+    weight: 6
     title: One projected volume with config, credentials and Pod metadata
     task: |
       In namespace `e6-t17-config`, ConfigMap `app-settings` (key `log-level`) and Secret `app-creds` (keys

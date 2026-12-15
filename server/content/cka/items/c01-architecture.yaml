@@ -1949,3 +1949,46 @@ items:
       - The directory to write into is the staticPodPath of the worker's kubelet.
       - The mirror Pod carries the labels of the manifest, so a Service selector works on it like on any Pod.
     explain: A static Pod appears in the API as a mirror Pod named after its node, with the labels from the file. A Service selects it like any other Pod, which shows that the endpoint controller only looks at the API objects.
+
+  - id: lab10
+    type: lab
+    level: 4
+    shape: build
+    concept: scheduler-manifest-edit
+    read: Static Pods and the kubeadm file layout
+    lab: cka-cluster
+    start: controlplane
+    prompt: |
+      The kube-scheduler of this cluster has to log at verbosity 4 for a debugging session. Change its static Pod definition on the control plane node so that the scheduler runs with the flag `--v=4`, and wait until the scheduler Pod is running again with the new flag.
+      Before you edit, copy the original manifest to `/root/kube-scheduler.yaml.orig` (outside the manifests directory).
+    setup:
+      controlplane: |
+        rm -f /root/kube-scheduler.yaml.orig
+    solution:
+      controlplane:
+        - cp /etc/kubernetes/manifests/kube-scheduler.yaml /root/kube-scheduler.yaml.orig
+        - sed -i 's#^\( *\)- kube-scheduler$#&\n\1- --v=4#' /etc/kubernetes/manifests/kube-scheduler.yaml
+        - wait_for 150 bash -c 'kubectl -n kube-system get pod kube-scheduler-cka-control-plane -o jsonpath="{.spec.containers[0].command[*]}" | grep -q -e --v=4'
+        - k -n kube-system wait --for=condition=Ready pod/kube-scheduler-cka-control-plane --timeout=120s
+    checks:
+      - node: controlplane
+        command: grep -c -e '--v=4' /etc/kubernetes/manifests/kube-scheduler.yaml
+        expect: '^1$'
+        label: the manifest carries the --v=4 flag
+      - node: controlplane
+        command: kubectl -n kube-system get pod kube-scheduler-cka-control-plane -o jsonpath='{.spec.containers[0].command[*]}'
+        expect: '--v=4'
+        label: the running scheduler Pod was recreated with the new flag
+      - node: controlplane
+        command: kubectl -n kube-system get pod kube-scheduler-cka-control-plane -o jsonpath={.status.phase}
+        expect: '^Running$'
+        label: the scheduler Pod is Running
+      - node: controlplane
+        command: grep -c -e 'kube-scheduler' /root/kube-scheduler.yaml.orig
+        expect: '^[1-9]'
+        label: a copy of the original manifest exists
+    hints:
+      - The scheduler is a static Pod. Its flags are the list under command in a file in the kubelet's staticPodPath.
+      - Add the flag as one more list item, indented like the other flags. Do not leave a backup file inside the manifests directory.
+      - The kubelet notices the change by itself; watch the Pod with kubectl -n kube-system get pods -l component=kube-scheduler.
+    explain: The kubelet watches the manifests directory and recreates a static Pod whenever its file changes, so no restart command is needed. The copy goes outside the directory because the kubelet would try to run a second file ending in .yaml.

@@ -7,6 +7,16 @@ An image should be the same in dev, staging and production. What changes between
 
 Both are namespaced, both are plain key/value maps, and both are limited to about 1 MiB. A Pod can only reference ConfigMaps and Secrets **in its own namespace**. Secrets and ConfigMaps are consumed in the same two ways: as **environment variables** or as **files in a volume**. Nearly every exam task is one of those two, plus a creation command.
 
+```text
+ConfigMap / Secret (namespace shop)
+        |
+        +-- env / envFrom ------> container start: values copied into the process environment (frozen)
+        |
+        +-- volume (whole) -----> kubelet writes files, swaps them when the object changes (refreshed, ~1 min)
+        |
+        +-- volume + subPath ---> one file copied in once (never refreshed)
+```
+
 ### Creating ConfigMaps
 
 Three sources, and you can mix them in one command:
@@ -131,6 +141,48 @@ spec:
 
 Each key becomes a file named after the key (or the `path` from `items`). Mounting a volume on a directory **hides everything that was in that directory in the image**; mounting on `/etc/nginx` would remove `nginx.conf`. To place a single file without hiding its neighbours, mount with `subPath: filename` and a `mountPath` that ends in the file name. `defaultMode` sets file permissions (default 0644) and a per-item `mode` overrides it; write it in octal in YAML.
 
+A volume is not a copy of the files but a directory the kubelet manages. Inside it each key is a symlink into a hidden timestamped directory, reached through a `..data` link; on an update the kubelet builds a new directory and flips `..data` in one step, so readers never see a half-written file. That is why `ls -l` shows symlinks and why `ls -lL` (follow links) shows the real files. A Secret volume also has two practical advantages over an env var: the value is not printed by `k describe pod` or inherited by every child process, and it can be refreshed without a restart.
+
+**Worked example 1: wire a ConfigMap and a Secret into one Deployment.** Task: in namespace `shop`, Deployment `api` must get `LOG_LEVEL=debug` as a variable, the whole `site` config directory mounted at `/etc/nginx/conf.d`, and the database password as a read-only file `/etc/creds/pass`.
+
+```bash
+k -n shop create configmap app-cfg --from-literal=LOG_LEVEL=debug
+k -n shop create secret generic db --from-literal=password='S3cret!'
+k -n shop set env deploy/api --from=configmap/app-cfg
+k -n shop edit deploy api        # add the volumes and volumeMounts below
+```
+
+```yaml
+        volumeMounts:
+        - {name: conf, mountPath: /etc/nginx/conf.d}
+        - {name: creds, mountPath: /etc/creds, readOnly: true}
+      volumes:
+      - name: conf
+        configMap: {name: site}
+      - name: creds
+        secret:
+          secretName: db
+          items:
+          - {key: password, path: pass}
+```
+
+Saving the template rolls the Pods. Verify from inside, not from the manifest:
+
+```bash
+k -n shop rollout status deploy/api
+k -n shop exec deploy/api -- printenv LOG_LEVEL
+k -n shop exec deploy/api -- ls -lL /etc/creds
+k -n shop exec deploy/api -- cat /etc/creds/pass
+```
+```text
+deployment "api" successfully rolled out
+debug
+-rw-r--r-- 1 root root 7 Dec 15 09:12 pass
+S3cret!
+```
+
+Run `rollout status` first: `exec deploy/api` picks one Pod, and during a rollout that can be one that is about to terminate.
+
 ### When the source changes
 
 | How it is consumed | Does a running Pod see an edit? |
@@ -150,6 +202,40 @@ A reference to a ConfigMap or Secret that does not exist, or to a key that is no
 - With `optional: true` the Pod starts anyway: the variable is simply absent, or the volume is empty.
 
 Once you create the missing object or key, the kubelet retries by itself; you do not have to delete the Pod, though the next retry can take a short while.
+
+**Worked example 2: a Pod stuck in `CreateContainerConfigError`.** Task: Pod `worker-6d9f7c5b8-k2xzr` in namespace `jobs` will not start.
+
+```bash
+k -n jobs get pods
+k -n jobs describe pod worker-6d9f7c5b8-k2xzr | tail -8
+```
+```text
+NAME                      READY   STATUS                       RESTARTS   AGE
+worker-6d9f7c5b8-k2xzr    0/1     CreateContainerConfigError   0          2m
+
+Warning  Failed  kubelet  Error: couldn't find key retries in ConfigMap jobs/limits
+```
+
+The mechanism: before creating the container the kubelet resolves every reference. The ConfigMap `limits` exists but lacks the key `retries`, so the container is never created and nothing runs, so `logs` is empty (a reason to read events first). Check what the ConfigMap holds, add the key, and let the kubelet retry:
+
+```bash
+k -n jobs get cm limits -o jsonpath='{.data}'
+k -n jobs patch cm limits --type=merge -p '{"data":{"retries":"3"}}'
+k -n jobs get pods -w
+```
+
+The Pod becomes `Running` within a minute or so without being deleted. If the key were legitimately optional, the fix is `optional: true` on that `configMapKeyRef`, not a new key. If the status were `ContainerCreating` with a `FailedMount` event, the reference is a volume, and the same logic applies.
+
+**Worked example 3: change an immutable ConfigMap.** `app-cfg-v1` is `immutable: true`, Deployment `api` uses it through `envFrom`. Create a new object, switch the reference and let the rollout do the rest:
+
+```bash
+k -n prod get cm app-cfg-v1 -o yaml > v2.yaml     # edit name to app-cfg-v2, change the value, drop uid/resourceVersion
+k -n prod apply -f v2.yaml
+k -n prod set env deploy/api --from=configmap/app-cfg-v2
+k -n prod rollout status deploy/api
+```
+
+Note that `set env --from` adds a second `envFrom` entry; remove the `app-cfg-v1` entry with `k edit` if the task says the old one must go.
 
 ### Exam traps
 

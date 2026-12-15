@@ -4,6 +4,14 @@ Every request to the API server passes three gates in order: **authentication** 
 
 Kubernetes has **no User object**. A user is whatever the authenticator says it is: the `CN` of a client certificate becomes the user name, each `O` in the certificate becomes a group, and an OIDC token or a ServiceAccount token yields its own name. Because there is nothing to create, you cannot "add a user" with `kubectl create user`; you give someone credentials the API server will accept, then bind permissions to that name.
 
+```text
+ request --> authentication --> authorization (Node, RBAC) --> admission --> etcd
+              401 if unknown     403 if no rule allows          mutate/validate
+
+ RBAC: subject --(RoleBinding / ClusterRoleBinding)--> Role / ClusterRole --> verbs on resources
+        jane                      read-pods (ns dev)           pod-reader     get,list,watch pods
+```
+
 RBAC is **additive only**: there are allow rules and nothing else. No rule means no access, and you cannot write a deny. Two guards stop privilege escalation: you cannot create or update a Role that grants something you do not hold yourself, and you cannot bind a role unless you already hold all its permissions or have the `bind` verb on it. Those two exceptions are verbs you can grant on `roles` and `clusterroles`: `escalate` lets someone write a role that exceeds their own rights, and `bind` lets them create bindings to a role they do not fully hold.
 
 ### Roles and ClusterRoles
@@ -80,6 +88,24 @@ k create clusterrolebinding see-nodes --clusterrole=node-viewer --user=jane
 
 Write `deployments.apps` (resource.group) when the resource is outside the core group. `--serviceaccount` takes `namespace:name`.
 
+**Worked example: let `jane` read Pods and their logs in `dev`, nothing else.** Mechanism: the Role names the permission, the RoleBinding attaches it to a subject inside one namespace; with no binding there is nothing to allow. Create both, then prove the yes and the no:
+
+```bash
+k -n dev create role pod-reader --verb=get,list,watch --resource=pods,pods/log
+k -n dev create rolebinding read-pods --role=pod-reader --user=jane
+k -n dev get role,rolebinding
+NAME                                       CREATED AT
+role.rbac.authorization.k8s.io/pod-reader  2026-12-15T09:00:00Z
+NAME                                                  ROLE              AGE
+rolebinding.rbac.authorization.k8s.io/read-pods       Role/pod-reader   3s
+
+k auth can-i get pods --subresource=log -n dev --as jane      # yes
+k auth can-i delete pods -n dev --as jane                     # no
+k auth can-i list pods -n prod --as jane                      # no (the binding is namespaced)
+```
+
+The three answers are the verification: allowed verb, denied verb, other namespace. If `can-i` says `no` for something that should work, run `k -n dev describe rolebinding read-pods` and read the Subjects and Role lines.
+
 ### Testing with kubectl auth can-i
 
 `kubectl auth can-i VERB RESOURCE` asks the API server whether an action is allowed and prints `yes` or `no` (exit code 1 for no). As an administrator you can ask on behalf of someone else with impersonation:
@@ -107,14 +133,24 @@ k -n dev create token robot --duration=30m
 
 A long-lived token needs a Secret of type `kubernetes.io/service-account-token` with the annotation `kubernetes.io/service-account.name`; avoid it unless a task asks. To keep a workload from holding any API credential, set `automountServiceAccountToken: false` on the ServiceAccount or in the Pod spec. The Pod spec wins when both are set.
 
-### Adding a user with a CSR
-
-The cluster CA signs client certificates, so a person gets an identity through a **CertificateSigningRequest**.
+**Worked example: a Deployment that lists Pods in its own namespace.** Task: Deployment `watcher` in `ops` must run `kubectl get pods` against the API. Create the identity, grant it the rights, point the Pods at it, prove it:
 
 ```bash
-openssl genrsa -out jane.key 2048
-openssl req -new -key jane.key -out jane.csr -subj "/CN=jane/O=dev-team"
+k -n ops create sa watcher
+k -n ops create role pod-lister --verb=list --resource=pods
+k -n ops create rolebinding watcher-lists --role=pod-lister --serviceaccount=ops:watcher
+k -n ops set serviceaccount deploy/watcher watcher
+k -n ops rollout status deploy/watcher
+k auth can-i list pods -n ops --as system:serviceaccount:ops:watcher     # yes
+k -n ops get pod -l app=watcher -o jsonpath='{.items[0].spec.serviceAccountName}'
+watcher
 ```
+
+The Pods are replaced because the ServiceAccount is part of the template. If the logs still show `pods is forbidden: User "system:serviceaccount:ops:default"`, the Pods are not yet on the new ServiceAccount. Do not bind the `default` ServiceAccount: every workload in the namespace shares it.
+
+### Adding a user with a CSR
+
+The cluster CA signs client certificates, so a person gets an identity through a **CertificateSigningRequest**. The c03-security module owns the full walk-through (openssl, approval, a worked onboarding with output); this is the RBAC-side summary. Your job here is the second half: an identity is only a login until a binding names it.
 
 ```yaml
 apiVersion: certificates.k8s.io/v1
@@ -122,24 +158,27 @@ kind: CertificateSigningRequest
 metadata:
   name: jane
 spec:
-  request: <base64 of jane.csr on one line>
+  request: <base64 -w0 jane.csr>
   signerName: kubernetes.io/kube-apiserver-client
   usages: ["client auth"]
   expirationSeconds: 86400
 ```
 
-Generate the base64 with `base64 -w0 jane.csr`. `signerName` and `usages` are required, and for a client certificate the usages are exactly `client auth`. `expirationSeconds` is optional (minimum 600). Then approve it, pull out the certificate and build the kubeconfig:
+`jane.csr` comes from `openssl req -new -key jane.key -subj "/CN=jane/O=dev-team"`: `CN` is the user, each `O` a group. `signerName` and `usages` are required; `expirationSeconds` is optional (minimum 600). Then:
 
 ```bash
 k certificate approve jane
 k get csr jane -o jsonpath='{.status.certificate}' | base64 -d > jane.crt
 k config set-credentials jane --client-certificate=jane.crt --client-key=jane.key --embed-certs=true --kubeconfig=jane.kubeconfig
+```
+
+```bash
 k config set-cluster cka --server=https://SERVER:6443 --certificate-authority=/etc/kubernetes/pki/ca.crt --embed-certs=true --kubeconfig=jane.kubeconfig
 k config set-context jane@cka --cluster=cka --user=jane --kubeconfig=jane.kubeconfig
 k config use-context jane@cka --kubeconfig=jane.kubeconfig
 ```
 
-The certificate field stays empty until the request is approved and the signer has issued it; `get csr` then shows `Approved,Issued`. Approval gives the user an identity and nothing else: with no binding, every request still returns `403`. Bind the user or a group (the `O` value) to a role.
+ The certificate field stays empty until the request is approved and issued (`Approved,Issued`). With no binding every request still returns `403`: bind the user or the group (the `O` value) to a role. Check order for "my new user fails": `Unauthorized` means the identity (certificate, CA, kubeconfig); `Forbidden` means a missing binding.
 
 ### Aggregated ClusterRoles
 

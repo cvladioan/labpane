@@ -107,10 +107,12 @@ function validate(mod: { id: string; title: string }) {
   else {
     const md = readFileSync(rf, 'utf8');
     words = md.split(/\s+/).filter(Boolean).length;
-    headings = new Set([...md.matchAll(/^### (.+)$/gm)].map((m) => m[1].trim()));
-    if (/^#{1,2} /m.test(md)) errors.push('reading: use ### headings only');
+    // Comments and shell prompts inside code fences are not headings.
+    const prose = md.replace(/^(```|~~~)[\s\S]*?^\1[^\n]*$/gm, '');
+    headings = new Set([...prose.matchAll(/^### (.+)$/gm)].map((m) => m[1].trim()));
+    if (/^#{1,2} /m.test(prose)) errors.push('reading: use ### headings only');
     if (words < 1000) errors.push(`reading: ${words} words (min 1,200)`);
-    else if (words < 1200 || words > 2300) warns.push(`reading: ${words} words (aim 1,200-2,000)`);
+    else if (words < 1200 || words > 2600) warns.push(`reading: ${words} words (aim 1,200-2,600)`);
     if (headings.size < 5) errors.push(`reading: ${headings.size} sections (5-9)`);
     if (![...headings].some((h) => /exam traps/i.test(h))) errors.push('reading: no "Exam traps" section');
     if (![...headings].some((h) => /do it fast/i.test(h))) errors.push('reading: no "Do it fast" section');

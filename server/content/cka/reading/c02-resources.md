@@ -21,7 +21,28 @@ spec:
         memory: 256Mi
 ```
 
+```text
+              request                          limit
+                |                                |
+  scheduler: "does it fit?"          kubelet + cgroups: "stop at this ceiling"
+  kubelet: CPU share, eviction rank   CPU -> throttled   memory -> OOMKilled
+```
+
 Defaulting rules you must know: if you set a limit and no request, the request is copied from the limit. If you set a request and no limit, there is no limit at all (unless a LimitRange adds one). A request larger than the limit is rejected at admission. Resources are set per container, not per Pod; `kubectl describe pod` shows them per container and prints the Pod's `QoS Class`.
+
+Worked example: Deployment `web` in `shop` must request 100m CPU and 64Mi, capped at 200m and 128Mi.
+
+```bash
+k -n shop set resources deploy/web -c=nginx --requests=cpu=100m,memory=64Mi --limits=cpu=200m,memory=128Mi
+k -n shop rollout status deploy/web
+k -n shop get pod -l app=web -o jsonpath='{.items[0].spec.containers[0].resources}'
+```
+
+```text
+{"limits":{"cpu":"200m","memory":"128Mi"},"requests":{"cpu":"100m","memory":"64Mi"}}
+```
+
+The rollout proves the template changed (new Pod names); the jsonpath on a Pod proves the numbers reached the running object.
 
 You rarely write this block by hand on the exam. The imperative way works on workload objects:
 
@@ -55,6 +76,16 @@ k get pod web -o jsonpath='{.status.qosClass}'
 k get pods -o custom-columns=NAME:.metadata.name,QOS:.status.qosClass
 ```
 
+```text
+every container has cpu+memory limits AND requests == limits?  --yes--> Guaranteed
+                       | no
+any container has any request or limit?                         --yes--> Burstable
+                       | no
+                    BestEffort
+```
+
+Worked example: three Pods in `resl`: `a` with `limits: {cpu: 100m, memory: 64Mi}` only, `b` with `requests: {cpu: 100m}` only, `c` with nothing. `a` is Guaranteed (requests copy limits), `b` is Burstable, `c` is BestEffort. Check them all at once with the custom-columns command above, and remember the class cannot be edited afterwards.
+
 The class matters when a node runs out of memory. The kubelet evicts BestEffort Pods first, then Burstable Pods that use more than they requested, and Guaranteed Pods last. The kernel OOM killer follows the same order through its score for each container. It is not a scheduling tool: a Guaranteed Pod is not placed differently, and the class says nothing about priority between nodes.
 
 ### Node allocatable and scheduling on requests
@@ -67,6 +98,8 @@ k top node                     # actual usage, from metrics-server
 ```
 
 "Allocated resources" is the sum of requests (and of limits) of Pods on the node, with percentages of allocatable. It is a bookkeeping number, not usage. A node can be 95% requested and nearly idle, and a new Pod will still be refused. `kubectl top` is the opposite: real usage, which the scheduler ignores.
+
+Worked arithmetic: `cka-worker` has allocatable CPU 2000m and system Pods already request 200m, leaving 1800m. Pods `a` (600m) and `b` (700m) are placed, leaving 500m. Pod `c` requests 800m, so it stays Pending although `k top node` shows the node almost idle. Verify with `k describe node cka-worker` (Allocated resources `cpu 1500m (75%)`) and `k describe pod c`.
 
 When nothing fits, the Pod stays Pending and the event says why:
 
@@ -86,6 +119,21 @@ When a container tries to use more **memory** than its limit, the kernel kills i
 k describe pod web-0 | grep -A5 'Last State'
 k get pod web-0 -o jsonpath='{.status.containerStatuses[0].lastState.terminated.reason}'
 ```
+
+Worked example: Pod `leak` limited to 64Mi restarts again and again.
+
+```bash
+k get pod leak
+k get pod leak -o jsonpath='{.status.containerStatuses[0].lastState.terminated.reason}/{.status.containerStatuses[0].lastState.terminated.exitCode}'
+```
+
+```text
+NAME   READY   STATUS             RESTARTS      AGE
+leak   0/1     CrashLoopBackOff   4 (31s ago)   2m
+OOMKilled/137
+```
+
+Reason `OOMKilled` with a limit set means the container itself crossed its memory limit. Raise the limit (via the controller's template, since Pod resources are immutable except through resize) and verify `RESTARTS` stops growing.
 
 Do not confuse this with **eviction**. Eviction is the kubelet removing a whole Pod because the node is short of memory or disk; the Pod ends `Failed` with reason `Evicted`. OOMKilled is one container hitting its own limit, and the usual fix is a higher memory limit or a leak fix. Exit code 137 alone only says SIGKILL; the reason field says why.
 
@@ -111,6 +159,8 @@ spec:
     maxLimitRequestRatio: {cpu: "4"}
 ```
 
+Worked example: with that LimitRange in `dev`, `k -n dev run p --image=nginx:1.27-alpine` produces a Pod whose container shows requests 100m/64Mi and limits 250m/128Mi, so its class is Burstable. A Pod asking for `limits.cpu: 2` is refused at once, because it is above `max`. Check with `k -n dev get pod p -o jsonpath='{.spec.containers[0].resources}'` and `k -n dev describe limitrange`.
+
 `defaultRequest` fills a missing request and `default` fills a missing limit. `min` and `max` bound each container's values, and `maxLimitRequestRatio` caps limit divided by request. There is also `type: Pod` (bounds on the sum for the Pod) and `type: PersistentVolumeClaim` (storage size). There is no imperative `create limitrange`, so write YAML.
 
 A LimitRange affects only Pods created after it exists; running Pods keep their values. A rejected Pod gives errors like `maximum cpu usage per Container is 1, but limit is 2` or `cpu max limit to request ratio per Container is 4, but provided ratio is 10.000000`. With a Deployment, the Deployment is created fine and the failure shows up on the ReplicaSet: `k describe rs` or `k get events` reveal `FailedCreate`.
@@ -132,6 +182,21 @@ limits.cpu       1      4
 pods             3      10
 requests.cpu     600m   2
 ```
+
+Worked example: `team-q` allows `requests.cpu` 2 and a Deployment asks for 4 replicas at 600m each. Three fit (1800m used, 200m left), the fourth does not.
+
+```bash
+k -n dev get deploy web
+k -n dev describe rs -l app=web | grep -A2 FailedCreate
+```
+
+```text
+NAME   READY   UP-TO-DATE   AVAILABLE
+web    3/4     3            3
+Warning  FailedCreate  replicaset-controller  Error creating: pods "web-5d8-x7" is forbidden: exceeded quota: team-q, requested: requests.cpu=600m, used: requests.cpu=1800m, limited: requests.cpu=2
+```
+
+The Deployment object was accepted; the ReplicaSet could not create the fourth Pod. Fix by lowering requests, raising the quota or scaling down, then verify `describe quota` Used against Hard.
 
 The quota is checked when an object is created. A request that would push `used` over `hard` is refused with `exceeded quota: team-q, requested: ..., used: ..., limited: ...`. Existing Pods are never killed when a quota is lowered. If a quota tracks CPU or memory, every new Pod must state that resource (a request for `requests.*`, a limit for `limits.*`), or it is refused with `must specify ...`. A LimitRange with defaults is the usual companion that makes this painless. Succeeded and Failed Pods stop counting toward compute.
 
