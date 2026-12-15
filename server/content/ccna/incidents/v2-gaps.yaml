@@ -1,0 +1,419 @@
+# Incidents for the v2.0 gap labs: backups, AAA, RA guard and storm control, SPAN, VRRP.
+incidents:
+- id: scp-no-exec-authorization
+  module: ch08-ops
+  title: "Nightly config backup over SCP stopped working"
+  level: medium
+  minutes: 15
+  lab: backup-lab
+  start: R1
+  baseCheck: false
+  ticket: |
+    **From:** Monitoring team
+    **Subject:** Backup job "R1-nightly" failed 3 nights in a row
+
+    Our backup server (ADMIN, 192.168.1.10) pulls R1's configuration every night with `scp admin@192.168.1.1:running-config r1.cfg`. It worked until the security hardening last week, when someone "turned on AAA properly and enabled the SCP server". Since then the job ends with "Connection closed by 192.168.1.1". SSH logins as admin still work fine, so the account and password are right.
+  config:
+    R1:
+    - "aaa new-model"
+    - "aaa authentication login default local"
+    - "ip scp server enable"
+  checks:
+  - {node: "ADMIN", command: "scp admin@192.168.1.1:running-config r1.cfg", expect: "100%", label: "ADMIN copies the configuration from R1"}
+  - {node: "ADMIN", command: "ssh admin@192.168.1.1", expect: "as admin: accepted", label: "SSH logins as admin still work"}
+  - {node: "R1", command: "show running-config", expect: "^ip scp server enable$", label: "The SCP server stays enabled"}
+  hints:
+  - "Logins work but the copy does not: SCP needs more from AAA than a password check. What else must AAA say about the user?"
+  - "Compare `show running-config | include aaa` with what the IOS SCP server requires: authentication, and authorization for an exec shell."
+  - "Add `aaa authorization exec default local` (admin already has privilege 15) and run the scp on ADMIN again."
+  cause: "With aaa new-model, the IOS SCP server only accepts a user whom AAA authorizes for an exec session at privilege 15. The hardening added `aaa authentication login default local` and `ip scp server enable` but no `aaa authorization exec` list, so the password check passes and R1 then closes the SCP channel. Interactive SSH still works because it does not need the exec authorization list."
+  find: "Run the scp from ADMIN and read the closing message, then `show running-config | include aaa|scp` on R1: authentication is there, exec authorization is not. `debug ip scp` on a real router would show the authorization failure. Add the exec authorization list and retry."
+  solution:
+    R1: ["configure terminal", "aaa authorization exec default local", "end"]
+- id: scp-backup-user-privilege
+  module: ch08-ops
+  title: "New backup account cannot copy the configuration"
+  level: easy
+  minutes: 10
+  lab: backup-lab
+  start: R1
+  baseCheck: false
+  ticket: |
+    **From:** Andrei (NOC)
+    **Subject:** "backup" account for the new backup tool
+
+    We created a dedicated account on R1 for the new backup tool so it does not use admin any more: user backup, password Backup1. The tool runs `scp backup@192.168.1.1:running-config r1.cfg` from ADMIN and gets "Connection closed". The same command with admin works. SCP server, AAA, everything is configured, we only added the user.
+  config:
+    R1:
+    - "aaa new-model"
+    - "aaa authentication login default local"
+    - "aaa authorization exec default local"
+    - "ip scp server enable"
+    - "username backup secret Backup1"
+  checks:
+  - {node: "ADMIN", command: "scp backup@192.168.1.1:running-config r1.cfg", expect: "100%", label: "The backup account copies the configuration"}
+  - {node: "ADMIN", command: "scp admin@192.168.1.1:running-config r1.cfg", expect: "100%", label: "admin still works"}
+  hints:
+  - "Two accounts, same server settings, one works: compare the two accounts."
+  - "`show running-config | include username` on R1: what does admin have that backup does not?"
+  - "Recreate the user with `username backup privilege 15 secret Backup1`."
+  cause: "The IOS SCP server only serves users at privilege level 15. admin was created with `privilege 15`; backup was created without it, so it lands at level 1 and R1 refuses the copy after a successful login."
+  find: "`show running-config | include username` shows the difference at once. On a real router `debug ip scp` reports the privilege problem. Give the account privilege 15 (or authorize it at 15 from a AAA server)."
+  solution:
+    R1: ["configure terminal", "username backup privilege 15 secret Backup1", "end"]
+- id: tacacs-key-mismatch
+  module: ch09-access
+  title: "Admins locked out after the TACACS+ migration"
+  level: medium
+  minutes: 15
+  lab: aaa-lab
+  start: R1
+  baseCheck: false
+  ticket: |
+    **From:** Network operations
+    **Subject:** P2: nobody can log in to R1 with their ISE account
+
+    Since yesterday's change R1 should authenticate SSH logins against ISE (192.168.1.60, TACACS+), with the local rescue account as a fallback. netops / NetOps1 is a valid ISE account (it works on every other device), but R1 answers "Authentication failed". The rescue account still works. ISE is up and R1 can ping it.
+  config:
+    R1:
+    - "aaa new-model"
+    - "username rescue privilege 15 secret Rescue1"
+    - "tacacs server ISE"
+    - "address ipv4 192.168.1.60"
+    - "key T4cacsKey1"
+    - "exit"
+    - "aaa authentication login default group tacacs+ local"
+  checks:
+  - {node: "ADMIN", command: "ssh netops@192.168.1.1", expect: "as netops: accepted \\(authenticated by TACACS\\+", label: "netops logs in through ISE"}
+  - {node: "R1", command: "test aaa group tacacs+ netops NetOps1 legacy", expect: "User successfully authenticated", label: "test aaa succeeds"}
+  - {node: "R1", command: "show running-config", expect: "^aaa authentication login default group tacacs\\+", label: "Logins still go to TACACS+ first"}
+  hints:
+  - "Rescue works, so the fallback ran. When does IOS fall back to the local database?"
+  - "Run `test aaa group tacacs+ netops NetOps1 legacy` on R1 and look at the server side with `aaalog` on ISE."
+  - "ISE cannot decrypt R1's requests: the shared key differs. In `tacacs server ISE`, set `key T4cacsKey`."
+  cause: "The shared key on R1 is T4cacsKey1, ISE expects T4cacsKey. TACACS+ encrypts the body with the key, so ISE cannot read the request and drops it. For R1 that is an ERROR (no answer), so it falls through to the local method: rescue exists locally and logs in, netops does not exist locally and is refused."
+  find: "The pattern \"local account works, server accounts fail\" means the server method is erroring out, not rejecting. `test aaa` gives no authoritative response, ISE's log shows bad shared secret from 192.168.1.1, and `show running-config | section tacacs` shows the key. Fix the key on R1 (or on ISE) so both ends match."
+  solution:
+    R1: ["configure terminal", "tacacs server ISE", "key T4cacsKey", "exit", "end"]
+- id: aaa-local-before-tacacs
+  module: ch09-access
+  title: "ISE logins stopped after a rescue account was added"
+  level: medium
+  minutes: 15
+  lab: aaa-lab
+  start: R1
+  baseCheck: false
+  ticket: |
+    **From:** Security team
+    **Subject:** TACACS+ logins on R1 broken since the audit fix
+
+    The audit asked for a local emergency account on R1, so we added rescue and, to be safe, put the local database in the login list too. Since then netops (an ISE account, NetOps1) gets "Authentication failed" on R1. ISE is reachable and its log shows no attempts from R1 at all.
+  config:
+    R1:
+    - "aaa new-model"
+    - "username rescue privilege 15 secret Rescue1"
+    - "tacacs server ISE"
+    - "address ipv4 192.168.1.60"
+    - "key T4cacsKey"
+    - "exit"
+    - "aaa authentication login default local group tacacs+"
+  checks:
+  - {node: "ADMIN", command: "ssh netops@192.168.1.1", expect: "as netops: accepted \\(authenticated by TACACS\\+", label: "netops logs in through ISE"}
+  - {node: "R1", command: "show running-config", expect: "^aaa new-model$", label: "AAA stays on"}
+  - {node: "R1", command: "show running-config", expect: "^username rescue privilege 15 ", label: "The rescue account stays"}
+  hints:
+  - "ISE never sees the attempt, so R1 decides before asking it. In which order does R1 try its methods?"
+  - "`show running-config | include aaa authentication`: the list is read left to right, and a reject from a method is final."
+  - "Put the server first: `aaa authentication login default group tacacs+ local`."
+  cause: "The list `local group tacacs+` asks the local database first. The local database is not empty (rescue exists), so for netops it answers \"no such user\", which is a FAIL, not an ERROR, and IOS stops there. TACACS+ would only be tried if the local method could not answer at all."
+  find: "ISE's empty log proves R1 never asked it. `show running-config | include aaa` shows local in front. On a real router `debug aaa authentication` shows the local method failing the user. Reorder the list so the server comes first and local is only the fallback."
+  solution:
+    R1: ["configure terminal", "aaa authentication login default group tacacs+ local", "end"]
+- id: aaa-vty-list-typo
+  module: ch09-access
+  title: "Nobody at all can SSH into R1 after the AAA change"
+  level: hard
+  minutes: 25
+  lab: aaa-lab
+  start: R1
+  baseCheck: false
+  ticket: |
+    **From:** Change manager
+    **Subject:** Rollback? R1 refuses every SSH login
+
+    Tonight's change gave R1 a dedicated login list for the vty lines, VTY-AUTH: ISE (TACACS+) first, local rescue second. After the change every SSH login fails, the ISE accounts and the rescue account alike. ISE's log shows nothing from R1. The console still works. We would rather fix it than roll back.
+  config:
+    R1:
+    - "aaa new-model"
+    - "username rescue privilege 15 secret Rescue1"
+    - "tacacs server ISE"
+    - "address ipv4 192.168.1.60"
+    - "key T4cacsKey"
+    - "exit"
+    - "aaa authentication login VTY-AUTH group tacacs+ local"
+    - "line vty 0 4"
+    - "login authentication VTY_AUTH"
+    - "exit"
+  checks:
+  - {node: "ADMIN", command: "ssh netops@192.168.1.1", expect: "as netops: accepted \\(authenticated by TACACS\\+", label: "netops logs in through ISE"}
+  - {node: "R1", command: "show running-config", expect: "^aaa authentication login VTY-AUTH group tacacs\\+ local$", label: "The VTY-AUTH list is kept"}
+  hints:
+  - "Even rescue fails and ISE sees nothing: the vty lines are not using the list you think."
+  - "Compare the list name in `aaa authentication login ...` with the one under `line vty 0 4`, character by character."
+  - "The lines point to VTY_AUTH (underscore), the list is VTY-AUTH (hyphen). Under `line vty 0 4`: `login authentication VTY-AUTH`."
+  cause: "The vty lines reference a method list called VTY_AUTH, but the list that exists is VTY-AUTH. A line that points to an undefined list has no usable method, so every login is refused before any server or the local database is asked. IOS only warns about this when you type it."
+  find: "When local and server accounts all fail and the server sees nothing, look at what the line uses: `show running-config | section line vty` and `show aaa method-lists authentication`. The names do not match. Point the lines at the real list."
+  solution:
+    R1: ["configure terminal", "line vty 0 4", "login authentication VTY-AUTH", "end"]
+- id: radius-legacy-ports
+  module: ch09-access
+  title: "Wi-Fi team cannot use their RADIUS accounts on R1"
+  level: medium
+  minutes: 15
+  lab: aaa-lab
+  start: R1
+  baseCheck: false
+  ticket: |
+    **From:** Wireless team
+    **Subject:** RADIUS login to R1 never works
+
+    R1 is supposed to authenticate SSH logins against our RADIUS server RAD (192.168.1.61, key R4diusKey), with the local rescue account as fallback. wifiadmin / Wifi1 works on the controller against the same server, but R1 says "Authentication failed". rescue works. We copied R1's RADIUS settings from an old router template.
+  config:
+    R1:
+    - "aaa new-model"
+    - "username rescue privilege 15 secret Rescue1"
+    - "radius server RAD"
+    - "address ipv4 192.168.1.61 auth-port 1645 acct-port 1646"
+    - "key R4diusKey"
+    - "exit"
+    - "aaa authentication login default group radius local"
+  checks:
+  - {node: "ADMIN", command: "ssh wifiadmin@192.168.1.1", expect: "as wifiadmin: accepted \\(authenticated by RADIUS", label: "wifiadmin logs in through RAD"}
+  - {node: "R1", command: "test aaa group radius wifiadmin Wifi1 legacy", expect: "User successfully authenticated", label: "test aaa succeeds"}
+  hints:
+  - "rescue works, so the RADIUS method gives no answer at all. What could make a reachable server silent?"
+  - "`test aaa group radius wifiadmin Wifi1 legacy` and `show aaa servers`: look at the ports R1 sends to."
+  - "The old template uses 1645/1646; RAD listens on 1812/1813. In `radius server RAD`: `address ipv4 192.168.1.61 auth-port 1812 acct-port 1813`."
+  cause: "The old template points R1 at the pre-standard RADIUS ports 1645 (auth) and 1646 (accounting). RAD only listens on the standard 1812/1813, so R1's requests are answered with ICMP port unreachable. That is an ERROR for AAA, so the login falls through to local, where only rescue exists."
+  find: "`show aaa servers` and the `test aaa` output show the ports and no response. Comparing with the server's settings (UDP 1812/1813) finds it. Note that a wrong key would look the same from R1, so check the server log too."
+  solution:
+    R1: ["configure terminal", "radius server RAD", "address ipv4 192.168.1.61 auth-port 1812 acct-port 1813", "exit", "end"]
+- id: raguard-on-router-uplink
+  module: ch09-l2sec
+  title: "PCs lost their IPv6 addresses after a security change"
+  level: medium
+  minutes: 15
+  lab: l2sec-v2-lab
+  start: SW1
+  baseCheck: false
+  ticket: |
+    **From:** Desktop support
+    **Subject:** No IPv6 on the second floor since this morning
+
+    After last night's change (the security team blocked a rogue IPv6 router someone had plugged in on Fa0/5) the PCs have no global IPv6 address any more, only fe80:: link-local ones, and IPv6-only services are unreachable. IPv4 works. R1, the real router, has not been touched and still advertises 2001:db8:10::/64.
+  config:
+    SW1:
+    - "ipv6 nd raguard policy HOSTS"
+    - "device-role host"
+    - "exit"
+    - "interface range fa0/1 - 6"
+    - "ipv6 nd raguard attach-policy HOSTS"
+    - "exit"
+    - "interface g0/1"
+    - "ipv6 nd raguard attach-policy HOSTS"
+    - "exit"
+  run:
+  - ["PC1", "ipconfig /ipv6 auto"]
+  - ["PC2", "ipconfig /ipv6 auto"]
+  checks:
+  - {node: "PC1", command: "ipconfig", expect: "IPv6 Address[ .]*: 2001:db8:10:", label: "PC1 has an address in 2001:db8:10::/64"}
+  - {node: "PC2", command: "ipconfig", expect: "IPv6 Address[ .]*: 2001:db8:10:", label: "PC2 has an address in 2001:db8:10::/64"}
+  - {node: "SW1", command: "show running-config", expect: "interface FastEthernet0/5\\n(?: .*\\n)* ipv6 nd raguard attach-policy", label: "The port to ROGUE is still guarded"}
+  - {node: "PC1", command: "ipconfig", expect: "2001:db8:bad:", absent: true, label: "PC1 did not take the rogue prefix"}
+  hints:
+  - "The rogue is blocked, but so is something else. Which RAs are the PCs allowed to receive now?"
+  - "`show ipv6 nd raguard policy HOSTS` lists every port the host-role policy is on. Is the port toward R1 in it?"
+  - "Remove the policy from Gi0/1 (`interface g0/1`, `no ipv6 nd raguard attach-policy`), then `ipconfig /ipv6 auto` on the PCs."
+  cause: "The HOSTS policy (device-role host) drops every router advertisement that enters a port. It was attached to Gi0/1 as well, the uplink where R1's legitimate RAs come in, so the PCs get no RA from anyone and keep only link-local addresses."
+  find: "`show ipv6 nd raguard policy HOSTS` shows Gi0/1 among the targets. A host-role policy belongs only on ports facing end hosts; the router port needs no policy or a router-role one. Fix the uplink and re-solicit on the PCs."
+  solution:
+    SW1: ["configure terminal", "interface g0/1", "no ipv6 nd raguard attach-policy", "end"]
+    PC1: ["ipconfig /ipv6 auto"]
+    PC2: ["ipconfig /ipv6 auto"]
+- id: storm-control-level-too-high
+  module: ch09-l2sec
+  title: "Broadcast storm took the floor down despite storm control"
+  level: easy
+  minutes: 10
+  lab: l2sec-v2-lab
+  start: SW1
+  baseCheck: false
+  ticket: |
+    **From:** IT manager
+    **Subject:** Why did storm control not stop yesterday's storm?
+
+    Yesterday someone looped a cable behind the desk on Fa0/6 (LOOPY) and the whole floor slowed to a crawl. We configured storm control with shutdown on every access port precisely for this, yet Fa0/6 stayed up the whole time. The storm is still going: please make sure the switch shuts such a port by itself, with a broadcast limit of 20% as in our standard.
+  config:
+    SW1:
+    - "interface range fa0/1 - 6"
+    - "storm-control broadcast level 80"
+    - "storm-control action shutdown"
+    - "exit"
+  run:
+  - ["LOOPY", "storm"]
+  checks:
+  - {node: "SW1", command: "show interfaces status", expect: "^Fa0/6\\s+err-disabled", label: "LOOPY's port is err-disabled"}
+  - {node: "SW1", command: "show storm-control", expect: "^Fa0/1\\s+\\S+\\s+20\\.00%", label: "The access ports use the 20% standard"}
+  - {node: "PC1", command: "ping 192.168.1.1", expect: "Reply from 192\\.168\\.1\\.1", label: "PC1 still works"}
+  hints:
+  - "The action is right. Is the storm ever over the threshold?"
+  - "`show storm-control fa0/6`: compare Current with Upper."
+  - "Set `storm-control broadcast level 20` on Fa0/1-6; the running storm then trips Fa0/6 (type `storm` on LOOPY again to see it)."
+  cause: "The level was typed as 80 instead of 20. The loop pushes broadcasts at about 60% of the link, which never crosses an 80% threshold, so storm control never acts and the action shutdown never fires."
+  find: "`show storm-control` shows Upper 80.00% and Current around 60% on Fa0/6: the storm is real but under the limit. Lower the level to the 20% standard on all access ports."
+  solution:
+    SW1: ["configure terminal", "interface range fa0/1 - 6", "storm-control broadcast level 20", "end"]
+    LOOPY: ["storm"]
+- id: span-tx-only
+  module: ch06-tools
+  title: "Capture shows only the server answering PC1"
+  level: medium
+  minutes: 15
+  lab: span-lab
+  start: SW1
+  baseCheck: false
+  ticket: |
+    **From:** Application team
+    **Subject:** Wireshark on SNIFFER shows half a conversation
+
+    We are chasing a slow application on PC1 and asked for PC1's port to be mirrored to SNIFFER (Fa0/24). The capture only shows packets from the server to PC1, never what PC1 sends, so we cannot see the requests. Please fix the mirror so we see both directions.
+  config:
+    SW1:
+    - "monitor session 1 source interface fa0/1 tx"
+    - "monitor session 1 destination interface fa0/24"
+  run:
+  - ["PC1", "ping 10.9.9.9"]
+  checks:
+  - {node: "SNIFFER", command: "capture", expect: "192\\.168\\.1\\.11\\s+10\\.9\\.9\\.9\\s+ICMP\\s+Echo \\(ping\\) request", label: "SNIFFER sees PC1's requests"}
+  - {node: "SNIFFER", command: "capture", expect: "10\\.9\\.9\\.9\\s+192\\.168\\.1\\.11\\s+ICMP\\s+Echo \\(ping\\) reply", label: "SNIFFER still sees the replies"}
+  - {node: "SW1", command: "show monitor session 1", expect: "Destination Ports\\s+: Fa0/24", label: "Fa0/24 stays the destination"}
+  hints:
+  - "Which direction of Fa0/1 is mirrored? Think about which way PC1's requests cross that port."
+  - "`show monitor session 1` lists the source under TX Only."
+  - "`monitor session 1 source interface fa0/1 both` (or without a direction), then `capture clear` on SNIFFER and ping again from PC1."
+  cause: "The source was configured with tx: only frames the switch transmits out of Fa0/1 (the replies to PC1) are copied. PC1's requests enter the switch on Fa0/1, which is the rx direction, so they never reach SNIFFER."
+  find: "`show monitor session 1` shows Fa0/1 under TX Only. Directions are from the switch port's point of view: rx is into the switch, tx is out of it. Set the source to both and capture again."
+  solution:
+    SW1: ["configure terminal", "monitor session 1 source interface fa0/1 both", "end"]
+    SNIFFER: ["capture clear"]
+    PC1: ["ping 10.9.9.9"]
+- id: span-destination-uplink
+  module: ch06-tools
+  title: "Whole LAN offline right after a capture was set up"
+  level: hard
+  minutes: 25
+  lab: span-lab
+  start: SW1
+  baseCheck: false
+  ticket: |
+    **From:** Helpdesk
+    **Subject:** P1: PC1 and PC2 cannot reach anything beyond the switch
+
+    Ten minutes ago the network team set up port mirroring on SW1 to capture PC1 and PC2 for the application team. Since then nobody on the LAN reaches the web server WEB (10.9.9.9) or even the gateway 192.168.1.1. The PCs can still ping each other. SNIFFER on Fa0/24 captures nothing useful either.
+  config:
+    SW1:
+    - "monitor session 1 source interface fa0/1"
+    - "monitor session 1 source interface fa0/2"
+    - "monitor session 1 destination interface gi0/1"
+  checks:
+  - {node: "PC1", command: "ping 10.9.9.9", expect: "Reply from 10\\.9\\.9\\.9: bytes", label: "PC1 reaches WEB"}
+  - {node: "PC2", command: "ping 192.168.1.1", expect: "Reply from 192\\.168\\.1\\.1: bytes", label: "PC2 reaches its gateway"}
+  - {node: "SNIFFER", command: "capture", expect: "192\\.168\\.1\\.11\\s+10\\.9\\.9\\.9\\s+ICMP", label: "SNIFFER captures PC1's traffic"}
+  hints:
+  - "Everything through one port broke at the moment SPAN was configured. What happens to a port that becomes a SPAN destination?"
+  - "`show monitor` and `show interfaces status`: which port is \"monitoring\"?"
+  - "Remove the session (`no monitor session 1`), rebuild it with `destination interface fa0/24`, then ping from PC1."
+  cause: "The destination was set to Gi0/1, the uplink to R1, instead of Fa0/24. A SPAN destination port stops being a normal switch port: it only sends the mirrored copies and drops what it receives. The LAN loses its path to the router, while local traffic between the PCs still works."
+  find: "`show interfaces status` shows Gi0/1 as monitoring and `show monitor` lists it as the destination. Always check the destination port before applying a session; on a remote site a wrong destination cuts your own access."
+  solution:
+    SW1: ["configure terminal", "no monitor session 1", "monitor session 1 source interface fa0/1 - 2", "monitor session 1 destination interface fa0/24", "end"]
+    PC1: ["ping 10.9.9.9"]
+  walk: {from: "PC1", to: "10.9.9.9"}
+- id: vrrp-group-mismatch
+  module: ch08-fhrp
+  title: "Both gateway routers claim to be master"
+  level: medium
+  minutes: 15
+  lab: vrrp-lab
+  start: R2
+  baseCheck: false
+  ticket: |
+    **From:** Monitoring
+    **Subject:** VRRP alarm: two masters for 192.168.1.254
+
+    Since R2 was replaced last week, the monitoring system reports two VRRP masters for the LAN gateway 192.168.1.254, one on R1 and one on R2, and the switch logs MAC flaps now and then. Users have not complained yet, but failover cannot be trusted like this. R1 should be master (priority 110) and R2 its backup.
+  config:
+    R1:
+    - "interface g0/0"
+    - "vrrp 1 ip 192.168.1.254"
+    - "vrrp 1 priority 110"
+    - "exit"
+    R2:
+    - "interface g0/0"
+    - "vrrp 10 ip 192.168.1.254"
+    - "exit"
+  checks:
+  - {node: "R1", command: "show vrrp brief", expect: "^Gi0/0\\s+1\\s+110\\s+\\d+\\s+Y\\s+Master", label: "R1 is master of group 1"}
+  - {node: "R2", command: "show vrrp brief", expect: "^Gi0/0\\s+1\\s+\\d+\\s+\\d+\\s+Y?\\s+Backup", label: "R2 is backup in the same group"}
+  - {node: "R2", command: "show vrrp brief", expect: "^Gi0/0\\s+10\\s", absent: true, label: "No leftover group 10 on R2"}
+  - {node: "PC1", command: "ping 10.9.9.9", expect: "Reply from 10\\.9\\.9\\.9: bytes", label: "PC1 reaches SRV"}
+  hints:
+  - "Two masters means each router thinks it is alone. What must match for VRRP routers to hear each other?"
+  - "Compare the Grp column of `show vrrp brief` on R1 and R2."
+  - "On R2 G0/0: `no vrrp 10`, then `vrrp 1 ip 192.168.1.254`. A PC that cached group 10's MAC needs `arp -d` (or the entry to age out)."
+  cause: "R2 was configured with group 10 instead of group 1. VRRP advertisements carry the group (VRID), so R1 and R2 ignore each other's adverts and each is master of its own group for the same address, with different virtual MACs (0000.5e00.0101 and 0000.5e00.010a). The switch sees the gateway address move between MACs."
+  find: "`show vrrp brief` on both routers: Master on both, different Grp numbers. Fix the group number on the new router so it joins group 1 as backup. PCs that learned 0000.5e00.010a keep sending to a MAC nobody owns until their ARP entry ages out, so clear it (`arp -d`) on the PCs you test from."
+  solution:
+    R2: ["configure terminal", "interface g0/0", "no vrrp 10", "vrrp 1 ip 192.168.1.254", "end"]
+    PC1: ["arp -d"]
+- id: vrrp-preempt-disabled
+  module: ch08-fhrp
+  title: "Traffic stays on the backup router after maintenance"
+  level: easy
+  minutes: 10
+  lab: vrrp-lab
+  start: R1
+  baseCheck: false
+  ticket: |
+    **From:** Network team lead
+    **Subject:** R1 not taking back the gateway role
+
+    R1 is our primary gateway (VRRP priority 110), R2 the backup (default priority). After this morning's maintenance on R1 everything failed over to R2 as expected, but now that R1 is back, R2 is still master and carries all the traffic over its slower link. The standard says the primary must take over again automatically.
+  config:
+    R1:
+    - "interface g0/0"
+    - "vrrp 1 ip 192.168.1.254"
+    - "vrrp 1 priority 110"
+    - "no vrrp 1 preempt"
+    - "exit"
+    R2:
+    - "interface g0/0"
+    - "vrrp 1 ip 192.168.1.254"
+    - "exit"
+  run:
+  - ["R1", "configure terminal"]
+  - ["R1", "interface g0/0"]
+  - ["R1", "shutdown"]
+  - ["R1", "no shutdown"]
+  - ["R1", "end"]
+  checks:
+  - {node: "R1", command: "show vrrp brief", expect: "^Gi0/0\\s+1\\s+110\\s+\\d+\\s+Y\\s+Master", label: "R1 is master again, with preemption"}
+  - {node: "R2", command: "show vrrp brief", expect: "^Gi0/0\\s+1\\s+100\\s+\\d+\\s+Y?\\s+Backup", label: "R2 is backup"}
+  hints:
+  - "R1 has the higher priority but does not use it. What lets a better router take the role back?"
+  - "Look at the Pre column of `show vrrp brief`, or `show running-config interface g0/0` on R1."
+  - "On R1 G0/0: `vrrp 1 preempt`."
+  cause: "Someone turned preemption off on R1 (`no vrrp 1 preempt`). VRRP preempts by default, but without it a higher-priority router that comes back waits as backup until the current master fails."
+  find: "`show vrrp brief` on R1: priority 110, empty Pre column, state Backup, master 192.168.1.2. Turn preemption back on and R1 takes over at once."
+  solution:
+    R1: ["configure terminal", "interface g0/0", "vrrp 1 preempt", "end"]

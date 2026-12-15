@@ -586,6 +586,25 @@ modules:
     - {node: PC1, command: 'curl http://www.lab.local', expect: It works, label: PC1 opens the intranet by name}
     - {node: R1, command: show access-lists TO-SERVERS, expect: permit udp 192\.168\.10\.0 0\.0\.0\.255 host 10\.2\.2\.53 eq domain, label: Only DNS to DNS1 was added}
     explain: 'Users experience a DNS failure as "the site is down". Testing by address and by name separates the two: if the address works and the name does not, look at the path to the DNS server, including ACLs that forget UDP 53.'
+  - id: wh1
+    type: lab
+    level: 3
+    lab: wu-dhcp
+    prompt: "Warm-up, DHCP: make R1 hand out 192.168.1.0/24 to the PCs with gateway 192.168.1.1 and DNS server 192.168.1.1, keeping .1-.10 out of the pool. Then renew on PC1."
+    hints: ["`ip dhcp excluded-address 192.168.1.1 192.168.1.10`.", "`ip dhcp pool LAN`, `network 192.168.1.0 255.255.255.0`, `default-router 192.168.1.1`, `dns-server 192.168.1.1`. On PC1: `ipconfig /renew`."]
+    checks:
+    - {node: "PC1", command: "ipconfig", expect: "IPv4 Address[ .]*: 192\\.168\\.1\\.(1[1-9]|[2-9]\\d|1\\d\\d|2[0-4]\\d)\\s*$", label: "PC1 has an address above .10"}
+    - {node: "PC1", command: "ipconfig", expect: "Default Gateway[ .]*: 192\\.168\\.1\\.1\\s*$", label: "PC1 learned its gateway"}
+    explain: "Exclusions are global and apply to every pool they overlap. The client exchange is Discover, Offer, Request, Ack (DORA), all broadcast-based, so the server must be on the same LAN or reached through a relay (ip helper-address)."
+  - id: wh2
+    type: lab
+    level: 2
+    lab: wu-dhcp
+    prompt: "Renew on PC2 too, then find both leases on R1."
+    hints: ["`ipconfig /renew` on PC2, `show ip dhcp binding` on R1."]
+    checks:
+    - {node: "R1", command: "show ip dhcp binding", expect: "^192\\.168\\.1\\.1[1-9]\\s[\\s\\S]*\\n192\\.168\\.1\\.1[1-9]\\s", label: "R1 shows two leases"}
+    explain: "The binding table maps each leased address to the client's hardware address and lease expiry. It is the first place to look when a PC claims it has no address."
 - id: ch08-nat
   title: NAT and PAT
   topology: ccna-reference
@@ -913,6 +932,27 @@ modules:
       prompt: Must the VLAN 2 router interface also be marked inside? (yes or no)
       answer: ['yes']
       explain: Its interface (e.g. G0/0.2) needs ip nat inside too, or traffic from it is not considered for NAT.
+  - id: wn1
+    type: lab
+    level: 3
+    lab: wu-nat
+    prompt: "Warm-up, dynamic NAT: translate the LAN 192.168.1.0/24 to a pool of two public addresses, 203.0.113.17 and 203.0.113.18. Ping WEB from PC1 and PC2 and look at the translations."
+    hints: ["`ip nat inside` on G0/0, `ip nat outside` on G0/1.", "`access-list 1 permit 192.168.1.0 0.0.0.255`, `ip nat pool PUBLIC 203.0.113.17 203.0.113.18 netmask 255.255.255.248`, `ip nat inside source list 1 pool PUBLIC`."]
+    checks:
+    - {node: "PC1", command: "ping 198.51.100.10", expect: "Reply from 198\\.51\\.100\\.10", label: "PC1 reaches WEB"}
+    - {node: "R1", command: "show ip nat translations", expect: "^--- 203\\.0\\.113\\.1[78]\\s+192\\.168\\.1\\.11\\s", label: "PC1 has a pool address"}
+    - {node: "R1", command: "show ip nat translations", expect: "^--- 203\\.0\\.113\\.1[78]\\s+192\\.168\\.1\\.12\\s", label: "PC2 has the other one"}
+    explain: "Dynamic NAT maps one inside address to one pool address at a time. With two addresses, a third PC would get no translation until an entry times out: that is why plain dynamic NAT is rare and PAT is the norm."
+  - id: wn2
+    type: lab
+    level: 3
+    lab: wu-nat
+    prompt: "Switch to PAT: let the whole LAN share R1's own G0/1 address, then ping WEB from PC1 again."
+    hints: ["Remove the pool rule first (`clear ip nat translation *` helps), then `ip nat inside source list 1 interface g0/1 overload`."]
+    checks:
+    - {node: "R1", command: "show ip nat translations", expect: "^icmp 100\\.64\\.0\\.1:\\d+\\s+192\\.168\\.1\\.11:\\d+", label: "PC1 is translated to 100.64.0.1 with a port"}
+    - {node: "R1", command: "show running-config", expect: "^ip nat inside source list 1 interface GigabitEthernet0/1 overload$", label: "PAT on the outside interface"}
+    explain: "Overload adds the port number to each translation, so thousands of inside hosts can share one public address. `show ip nat translations` now shows address:port pairs instead of --- for the protocol."
 - id: ch08-fhrp
   title: First hop redundancy (HSRP and VRRP)
   topology: ccna-fhrp
@@ -1306,6 +1346,45 @@ modules:
       prompt: Which IPv4 multicast address does HSRPv2 send its hellos to?
       answer: [224.0.0.102]
       explain: HSRPv1 uses 224.0.0.2 (all routers); HSRPv2 uses its own address, 224.0.0.102.
+  - id: vrrp1
+    type: lab
+    level: 2
+    lab: vrrp-lab
+    prompt: "VRRP lab: make 192.168.1.254 a VRRP group 1 virtual IP on R1 and R2 (G0/0), with R1 as master (priority 110)."
+    hints: ["On both routers: `interface g0/0`, `vrrp 1 ip 192.168.1.254`.", "On R1: `vrrp 1 priority 110`. Then `show vrrp brief`."]
+    checks:
+    - {node: "R1", command: "show vrrp brief", expect: "^Gi0/0\\s+1\\s+110\\s+\\d+\\s+Y\\s+Master\\s+192\\.168\\.1\\.1\\s+192\\.168\\.1\\.254", label: "R1 is master"}
+    - {node: "R2", command: "show vrrp brief", expect: "^Gi0/0\\s+1\\s+100\\s+\\d+\\s+Y\\s+Backup", label: "R2 is backup"}
+    - {node: "PC1", command: "ping 10.9.9.9", expect: "Reply from 10\\.9\\.9\\.9: bytes", label: "PC1 reaches SRV"}
+    explain: "VRRP is the open standard (RFC 5798) cousin of HSRP: master and backup instead of active and standby, the virtual MAC 0000.5e00.01xx, and adverts to 224.0.0.18 every second. The Y in the Pre column shows preemption is on, which is the VRRP default."
+  - id: vrrp2
+    type: lab
+    level: 3
+    lab: vrrp-lab
+    prompt: "Give R2 priority 120 without touching anything else. Which router is master now, and why did it change at once?"
+    hints: ["`vrrp 1 priority 120` on R2 G0/0, then `show vrrp brief` on both."]
+    checks:
+    - {node: "R2", command: "show vrrp brief", expect: "^Gi0/0\\s+1\\s+120\\s+\\d+\\s+Y\\s+Master", label: "R2 took over as master"}
+    explain: "Preemption is on by default in VRRP (off by default in HSRP), so a backup with a higher priority takes over as soon as it hears a lower-priority master. Plan priorities with that in mind before a change window."
+  - id: vrrp3
+    type: lab
+    level: 4
+    lab: vrrp-lab
+    prompt: "Now raise R1 to priority 130 but make sure it does NOT take the master role back from R2 (no flap during business hours)."
+    hints: ["Turn preemption off on R1 first: `no vrrp 1 preempt`.", "Then `vrrp 1 priority 130`."]
+    checks:
+    - {node: "R1", command: "show vrrp brief", expect: "^Gi0/0\\s+1\\s+130\\s+\\d+\\s+Backup", label: "R1 has 130 and stays backup"}
+    - {node: "R2", command: "show vrrp brief", expect: "^Gi0/0\\s+1\\s+120\\s+\\d+\\s+Y\\s+Master", label: "R2 is still master"}
+    explain: "Without preemption a better router waits until the master fails. The order matters: raise the priority first and R1 preempts before you can stop it. Real networks often keep preempt but add a delay so the router's routing has converged before it takes over."
+  - id: vrrp4
+    type: lab
+    level: 2
+    lab: vrrp-lab
+    prompt: "On PC1, ping the gateway 192.168.1.254 and look at the ARP table. Which MAC does the gateway use, and whose is it?"
+    hints: ["`arp -a` on PC1. Compare with `show vrrp` on R2."]
+    checks:
+    - {node: "PC1", command: "arp -a", expect: "192\\.168\\.1\\.254\\s+00-00-5e-00-01-01", label: "The gateway answers with 0000.5e00.0101"}
+    explain: "0000.5e00.01 + the group number in hex is the VRRP virtual MAC. It belongs to the group, not to a router, so when the master changes the PCs keep the same ARP entry and the new master just starts answering (it also sends a gratuitous ARP so the switches move the MAC)."
 - id: ch08-ops
   title: SNMP, syslog and secure file transfer
   topology: ccna-reference
@@ -1817,6 +1896,88 @@ modules:
       prompt: Which UDP port does the NMS poll on?
       answer: ['161']
       explain: Agents listen on UDP 161; traps go to the NMS on UDP 162.
+  - id: bk1
+    type: lab
+    level: 2
+    lab: backup-lab
+    prompt: "Backup lab: save R1's running configuration to the TFTP server on FILES (192.168.1.50). Keep the file name IOS suggests."
+    hints: ["`copy running-config tftp:` asks for the server address and then a file name; press Enter to accept the suggested one.", "On FILES, `dir` lists what arrived."]
+    checks:
+    - {node: "FILES", command: "dir", expect: "\\d+ r1-confg\\s*$", label: "FILES holds r1-confg"}
+    explain: "IOS suggests <hostname>-confg in lower case. TFTP is quick and needs no account, but it sends the whole configuration, passwords and keys included, in clear text over UDP 69. Keep it for lab networks or for a path you trust."
+  - id: bk2
+    type: lab
+    level: 3
+    lab: backup-lab
+    prompt: "Save the configuration again, this time encrypted with SCP: account backup (password Backup1) on FILES, file name R1-scp.cfg."
+    hints: ["`copy running-config scp:` asks for the server, the user name, the file name and then the password.", "Or in one line: `copy running-config scp://backup@192.168.1.50/R1-scp.cfg` and answer the prompts."]
+    checks:
+    - {node: "FILES", command: "dir", expect: "\\d+ R1-scp\\.cfg\\s*$", label: "FILES holds R1-scp.cfg"}
+    - {node: "FILES", command: "type R1-scp.cfg", expect: "^hostname R1$", label: "The file is R1's configuration"}
+    explain: "SCP runs over SSH (TCP 22), so the file and the login are encrypted and the server checks a user name and password. SFTP works the same way from the router's side (`copy running-config sftp:`). Both are what you want for backups that cross a real network."
+  - id: bk3
+    type: lab
+    level: 2
+    lab: backup-lab
+    prompt: "Keep a local copy too: save the running configuration to R1's flash as R1-backup.cfg, then list flash to see it."
+    hints: ["`copy running-config flash:R1-backup.cfg`, then `dir flash:`."]
+    checks:
+    - {node: "R1", command: "dir flash:", expect: "R1-backup\\.cfg", label: "R1-backup.cfg is in flash"}
+    explain: "A copy in flash survives a reload and is handy before a risky change (`copy flash:R1-backup.cfg running-config` merges it back). It does not survive the router itself dying, so it complements an off-box copy, it does not replace one."
+  - id: bk4
+    type: lab
+    level: 3
+    lab: backup-lab
+    prompt: "FILES holds loopback.cfg, a snippet that adds Loopback0. Pull it into R1's running configuration over SCP and check that the loopback appeared."
+    hints: ["Copying a file onto running-config merges it, line by line, as if you typed it.", "`copy scp://backup@192.168.1.50/loopback.cfg running-config`, Enter at the destination prompt, then the password Backup1."]
+    checks:
+    - {node: "R1", command: "show ip interface brief", expect: "^Loopback0\\s+10\\.255\\.255\\.1\\s+YES", label: "Loopback0 is up with 10.255.255.1"}
+    explain: "A copy onto running-config is a merge, not a replace: lines in the file are added or change what is there, and nothing else is removed. To swap a whole configuration you would use `configure replace`, or copy to startup-config and reload."
+  - id: bk5
+    type: lab
+    level: 4
+    lab: backup-lab
+    prompt: "Turn it around: ADMIN wants to pull R1's configuration with `scp admin@192.168.1.1:running-config r1.cfg`. Make R1 an SCP server so that works (user admin already exists with privilege 15)."
+    hints: ["Try the command on ADMIN first and read why R1 closes the connection.", "The IOS SCP server needs AAA: `aaa new-model`, a login list and an exec authorization list, then `ip scp server enable`.", "`aaa new-model`, `aaa authentication login default local`, `aaa authorization exec default local`, `ip scp server enable`."]
+    checks:
+    - {node: "ADMIN", command: "scp admin@192.168.1.1:running-config r1.cfg", expect: "100%", label: "ADMIN copies the configuration from R1"}
+    explain: "IOS only serves SCP to a user that AAA authorizes for exec at privilege 15, so `aaa authorization exec` is the line people forget. SSH must already work (keys, vty transport ssh). The same file then arrives on ADMIN without the router opening any connection itself."
+  - id: wg1
+    type: lab
+    level: 2
+    lab: wu-syslog
+    prompt: "Warm-up, syslog: send R1's log messages to LOG (192.168.1.50). Shut and re-enable Loopback0 to make some, then read them on LOG."
+    hints: ["`logging host 192.168.1.50`.", "On R1: `interface loopback 0`, `shutdown`, `no shutdown`. On LOG: `syslog`."]
+    checks:
+    - {node: "LOG", command: "syslog", expect: "%LINK-\\d-\\w+: Interface Loopback0", label: "LOG received the interface messages"}
+    explain: "By default IOS sends messages of level informational (6) and more severe to a syslog server over UDP 514. The console shows them too, but a server keeps them after a reload and lets you search across devices."
+  - id: wg2
+    type: lab
+    level: 3
+    lab: wu-syslog
+    prompt: "LOG gets too much. Send it only warnings and worse (level 4 and lower), then check which messages a Loopback0 flap still produces on LOG."
+    hints: ["`logging trap warnings` (or `logging trap 4`).", "%LINK-5 and %LINEPROTO-5 are level 5 (notifications): are they still sent?"]
+    checks:
+    - {node: "R1", command: "show logging", expect: "Trap logging: level warnings", label: "Trap level is warnings"}
+    explain: "The number after the facility is the severity: 0 emergencies to 7 debugging. `logging trap warnings` sends levels 0-4 only. After a Loopback0 flap, %LINK-3-UPDOWN (level 3, errors) still reaches LOG, while %LINK-5, %LINEPROTO-5 and %SYS-5 (notifications) no longer do. Lower number, more severe."
+  - id: wq1
+    type: lab
+    level: 2
+    lab: wu-ntp
+    prompt: "Warm-up, NTP: make R1 take its time from CORE (10.1.1.2)."
+    hints: ["`ntp server 10.1.1.2`, then `show ntp status`."]
+    checks:
+    - {node: "R1", command: "show ntp status", expect: "^Clock is synchronized, stratum 4, reference is 10\\.1\\.1\\.2", label: "R1 is synchronized to CORE at stratum 4"}
+    explain: "Stratum counts hops from a reference clock: CORE is 3, so R1 becomes 4. Correct time is what makes log timestamps from different devices comparable, and certificates and AAA depend on it too."
+  - id: wq2
+    type: lab
+    level: 3
+    lab: wu-ntp
+    prompt: "Let SW1 take its time from R1 (192.168.1.1). What stratum does SW1 end up at?"
+    hints: ["`ntp server 192.168.1.1` on SW1."]
+    checks:
+    - {node: "SW1", command: "show ntp status", expect: "^Clock is synchronized, stratum 5, reference is 192\\.168\\.1\\.1", label: "SW1 is synchronized to R1 at stratum 5"}
+    explain: "A synchronized IOS router also serves time to clients, so you can build a hierarchy: one or two devices talk to the outside source, the rest follow them. Each level adds one to the stratum."
 - id: ch08-legacy
   title: NTP, QoS, TFTP/FTP
   optional: true

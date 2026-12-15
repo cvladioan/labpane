@@ -2,7 +2,7 @@
 import {
   allowedSet, findIface, formatVlanList, isIp, isMask, lenToMask, maskToLen, network, newIface, parseIfName, parseVlanList,
   shortIf, sortIfaces, broadcastOf, ipToInt, sameNet, intToIp,
-  type Device, type Iface, type SimState, type Acl, type PortSecurity, type NatConfig,
+  type Device, type Iface, type SimState, type Acl, type PortSecurity, type NatConfig, type AaaConfig,
   newDevice,
 } from './model.js';
 import { apConsole, apiConsole, curl, varLine, wlcLine, WLC_PROMPT } from './apps.js';
@@ -12,13 +12,14 @@ import {
   snapshot, timestamp, vlanExists, type RouteEntry, dnsQuery, l2Ports, physUp, logicalOf, bundleState, members, poOf, channelProto,
   stpVlan, stpForwarding, L2_FIELDS, isSw, type StpBridge, tcpConnect, dhcpRenew, errRecover,
   l3Ifaces6, routingTable6, lookup6, isRouting6, v6On, refreshSlaac, type Route6, negotiate, duplexMismatch,
+  udpExchange, lookup, emitLog, spanDst,
 } from './net.js';
 import { fmt6, isIp6, isLinkLocal, linkLocalOf, norm6, parse6, parsePrefix, net6, inPrefix6, solicited } from './v6.js';
 import { aclCheck, addEntry, cfgAce, fmtAce, isExtNumber, isStdNumber, parseAce } from './sec.js';
-import { SEVERITY, forwardSyslog, hsrpPeers, hsrpPrio, ntpState, vmacOf } from './svc.js';
+import { SEVERITY, forwardSyslog, hsrpPeers, hsrpPrio, ntpState, vmacOf, vrrpDownMs, vrrpMac, vrrpPeers, vrrpPrio } from './svc.js';
 import { areaStr, cfgOf, chooseRid, clearOspf, ifOf, isPassive as isPassiveIf, ospfIfaces, ospfRouter, type Fam } from './ospf.js';
 
-export type Mode = 'user' | 'priv' | 'config' | 'if' | 'ifrange' | 'subif' | 'vlan' | 'line' | 'nacl-std' | 'nacl-ext' | 'dhcp' | 'router' | 'router6';
+export type Mode = 'user' | 'priv' | 'config' | 'if' | 'ifrange' | 'subif' | 'vlan' | 'line' | 'nacl-std' | 'nacl-ext' | 'dhcp' | 'router' | 'router6' | 'tacacs' | 'radius' | 'sg-tacacs' | 'sg-radius' | 'raguard';
 export interface Session {
   dev: string;
   mode: Mode;
@@ -29,6 +30,11 @@ export interface Session {
   pool?: string; // DHCP pool being edited
   confirm?: 'clear-ospf' | 'clear-ospf6' | 'erase' | 'reload' | 'counters'; // waiting for an answer to a [yes/no] or [confirm] question
   hist?: string[]; // commands typed in this session, for show history
+  srv?: string; // AAA server being configured (tacacs server / radius server)
+  sg?: string; // AAA server group being configured
+  pol?: string; // RA guard policy being configured
+  copy?: CopyJob; // a copy command waiting for answers
+  ask?: string; // the question it is waiting on
 }
 export interface Result {
   out: string; // text to print after the command (each line ends with \n)
@@ -146,12 +152,14 @@ function promptOf(d: Device, mode: Mode) {
     user: `${h}>`, priv: `${h}#`, config: `${h}(config)#`, if: `${h}(config-if)#`, ifrange: `${h}(config-if-range)#`,
     subif: `${h}(config-subif)#`, vlan: `${h}(config-vlan)#`, line: `${h}(config-line)#`,
     'nacl-std': `${h}(config-std-nacl)#`, 'nacl-ext': `${h}(config-ext-nacl)#`, dhcp: `${h}(dhcp-config)#`, router: `${h}(config-router)#`, router6: `${h}(config-rtr)#`,
+    tacacs: `${h}(config-server-tacacs)#`, radius: `${h}(config-radius-server)#`, 'sg-tacacs': `${h}(config-sg-tacacs+)#`, 'sg-radius': `${h}(config-sg-radius)#`, raguard: `${h}(config-ra-guard)#`,
   }[mode];
 }
 export const prompt = (st: SimState, s: Session) => {
   const d = st.devices[s.dev];
   if (s.confirm === 'clear-ospf' || s.confirm === 'clear-ospf6') return 'Reset ALL OSPF processes? [no]: ';
   if (s.confirm) return '';
+  if (s.ask) return s.ask;
   if (d.host?.wlc) return WLC_PROMPT;
   if (d.host?.dev) return devPrompt(d, d.host.dev);
   return d.kind === 'host' ? `${d.name}>` : promptOf(d, s.mode);
@@ -298,6 +306,7 @@ const CMDS: Cmd[] = [
     h: (c) => {
       const sw = isSwitch(c.d);
       const files: [string, number][] = sw ? [['c2960-lanbasek9-mz.152-7.E.bin', 26468964], ['vlan.dat', 1048]] : [['isr4300-universalk9.16.09.05.SPA.bin', 433150972]];
+      for (const [n, t] of Object.entries(c.d.flash ?? {})) files.push([n, t.length]);
       if (c.d.startup) files.push(['startup-config (nvram:)', c.d.startup.length]);
       c.out.push(`Directory of ${sw ? 'flash' : 'bootflash'}:/`, '');
       files.forEach(([f, n], i) => c.out.push(`${padL(i + 1, 5)}  -rw-  ${padL(n, 10)}  Dec 12 2026 09:00:00 +00:00  ${f}`));
@@ -513,7 +522,7 @@ const CMDS: Cmd[] = [
     },
   },
   { p: ['service password-encryption'], noP: ['service password-encryption'], modes: CFG, kinds: ALLDEV, h: (c) => extraLine(c, 'service password-encryption', '') },
-  { p: ['banner motd <line>'], noP: ['banner motd'], modes: CFG, kinds: ALLDEV, h: (c) => extraLine(c, 'banner motd', c.v[2]) },
+  { p: ['banner {motd|login|exec} <line>'], noP: ['banner {motd|login|exec}'], modes: CFG, kinds: ALLDEV, h: (c) => extraLine(c, `banner ${c.v[1]}`, c.v[2]) },
   {
     p: ['username <word> {secret|password} <word>', 'username <word> privilege <n> {secret|password} <word>'], noP: ['username <word>'], modes: CFG, kinds: ALLDEV,
     h: (c) => extraLine(c, `username ${c.v[1]}`, c.no ? undefined : c.raw.trim().split(/\s+/).slice(2).join(' ')),
@@ -526,20 +535,20 @@ const CMDS: Cmd[] = [
     },
   },
   {
-    p: ['end'], modes: ['config', 'if', 'ifrange', 'subif', 'vlan', 'line', 'nacl-std', 'nacl-ext', 'dhcp', 'router', 'router6'],
+    p: ['end'], modes: ['config', 'if', 'ifrange', 'subif', 'vlan', 'line', 'nacl-std', 'nacl-ext', 'dhcp', 'router', 'router6', 'tacacs', 'radius', 'sg-tacacs', 'sg-radius', 'raguard'],
     h: (c) => leaveConfig(c),
   },
   {
-    p: ['exit'], modes: ['config', 'if', 'ifrange', 'subif', 'vlan', 'line', 'nacl-std', 'nacl-ext', 'dhcp', 'router', 'router6'],
+    p: ['exit'], modes: ['config', 'if', 'ifrange', 'subif', 'vlan', 'line', 'nacl-std', 'nacl-ext', 'dhcp', 'router', 'router6', 'tacacs', 'radius', 'sg-tacacs', 'sg-radius', 'raguard'],
     h: (c) => {
       if (c.sess.mode === 'config') return leaveConfig(c);
       c.sess.mode = 'config';
       c.sess.ifs = [];
       c.sess.vlans = [];
-      c.sess.acl = c.sess.pool = undefined;
+      c.sess.acl = c.sess.pool = c.sess.srv = c.sess.sg = c.sess.pol = undefined;
     },
   },
-  { p: ['do <line>'], modes: ['config', 'if', 'ifrange', 'subif', 'vlan', 'line', 'nacl-std', 'nacl-ext', 'dhcp', 'router', 'router6'], h: (c) => doExec(c) },
+  { p: ['do <line>'], modes: ['config', 'if', 'ifrange', 'subif', 'vlan', 'line', 'nacl-std', 'nacl-ext', 'dhcp', 'router', 'router6', 'tacacs', 'radius', 'sg-tacacs', 'sg-radius', 'raguard'], h: (c) => doExec(c) },
 
   // --- vlan mode ---
   {
@@ -1380,7 +1389,7 @@ CMDS.push(
 
   // --- errdisable recovery ---
   {
-    p: ['errdisable recovery cause {all|bpduguard|psecure-violation|dhcp-rate-limit|arp-inspection}'], noP: ['errdisable recovery cause {all|bpduguard|psecure-violation|dhcp-rate-limit|arp-inspection}'], modes: CFG, kinds: SW,
+    p: ['errdisable recovery cause {all|bpduguard|psecure-violation|dhcp-rate-limit|arp-inspection|storm-control}'], noP: ['errdisable recovery cause {all|bpduguard|psecure-violation|dhcp-rate-limit|arp-inspection|storm-control}'], modes: CFG, kinds: SW,
     h: (c) => {
       const er = (c.d.errRecovery ??= { causes: [] });
       er.causes = er.causes.filter((x) => x !== c.v[3]);
@@ -1634,7 +1643,7 @@ function showPsec(c: Ctx) {
   c.out.push('---------------------------------------------------------------------------', PSEC_TAIL[0] + extra, PSEC_TAIL[1], '');
 }
 
-const ERR_CAUSES = ['arp-inspection', 'bpduguard', 'channel-misconfig', 'dhcp-rate-limit', 'link-flap', 'psecure-violation', 'security-violation', 'udld'];
+const ERR_CAUSES = ['arp-inspection', 'bpduguard', 'channel-misconfig', 'dhcp-rate-limit', 'link-flap', 'psecure-violation', 'security-violation', 'storm-control', 'udld'];
 function showErrRecovery(c: Ctx) {
   const er = c.d.errRecovery ?? { causes: [] };
   const on = (k: string) => er.causes.includes('all') || er.causes.includes(k);
@@ -2041,7 +2050,7 @@ CMDS.push(
   { p: ['show crypto key mypubkey rsa'], modes: EXEC, kinds: ALLDEV, h: (c) => showRsa(c) },
   { p: ['aaa new-model'], noP: ['aaa new-model'], modes: CFG, kinds: ALLDEV, h: (c) => extraLine(c, 'aaa new-model', '') },
   {
-    p: ['aaa authentication login {default|<word>} <line>'], noP: ['aaa authentication login {default|<word>}'], modes: CFG, kinds: ALLDEV,
+    p: ['aaa authentication login default <line>', 'aaa authentication login <word> <line>'], noP: ['aaa authentication login default', 'aaa authentication login <word>'], modes: CFG, kinds: ALLDEV,
     h: (c) => {
       if (!c.no && !c.d.extra.includes('aaa new-model')) throw new Invalid(c.at(0));
       extraLine(c, `aaa authentication login ${c.v[3]}`, c.no ? undefined : c.v[4]);
@@ -2064,10 +2073,9 @@ export function sshLogin(st: SimState, from: Device, ip: string, user: string, p
   if (r !== 'open')
     return { ok: false, kind: 'unreachable', msg: r === 'refused' ? `ssh connect failed: Connection refused (${ip} port 22: is SSH enabled, with transport input ssh on the vty lines?)` : r === 'unreachable' ? `ssh connect failed: No route to host ${ip}` : `ssh connect failed: Connection timed out connecting to ${ip}:22` };
   const target = Object.values(st.devices).find((x) => x.ifaces.some((f) => f.ip === ip))!;
-  const local = target.lines.vty.some((l) => l === 'login local') || (target.extra.includes('aaa new-model') && target.extra.some((x) => /^aaa authentication login default .*local/.test(x)));
-  const u = target.extra.find((x) => x.startsWith(`username ${user} `));
-  const pw = u?.trim().split(/\s+/).at(-1);
-  if (!local || !u || pw !== pass) return { ok: false, kind: 'auth', msg: `Authentication failed for ${user}@${ip}${!local ? ' (the vty lines do not use login local)' : ''}` };
+  const lineOnly = vtyMethods(target).methods[0] === 'line';
+  const login = vtyLogin(st, target, user, pass, now);
+  if (lineOnly || !login.ok) return { ok: false, kind: 'auth', msg: `Authentication failed for ${user}@${ip}${lineOnly ? ' (the vty lines do not use login local)' : ''}` };
   return { ok: true, target };
 }
 
@@ -2078,11 +2086,12 @@ function sshTo(st: SimState, d: Device, user: string, ip: string, now: number, s
     return [r === 'refused' ? '% Connection refused by remote host' : r === 'unreachable' ? '% Destination unreachable; gateway or host down' : '% Connection timed out; remote host not responding'];
   }
   const target = Object.values(st.devices).find((x) => x.ifaces.some((f) => f.ip === ip))!;
-  const local = target.lines.vty.some((l) => l === 'login local') || (target.extra.includes('aaa new-model') && target.extra.some((x) => /^aaa authentication login default .*local/.test(x)));
-  const known = target.extra.some((x) => x.startsWith(`username ${user} `));
-  if (!local) return ['Password:', `[SSH to ${target.hostname} accepted the connection. The vty lines use the line password, not usernames: SSH logins should use login local.]`, `[Connection to ${ip} closed by foreign host]`];
-  if (!known) return ['Password:', '% Authentication failed.', `[Connection to ${ip} closed by foreign host]`];
-  return ['Password:', `[SSH session to ${target.hostname} as ${user}: accepted. The simulator does not log in to remote devices: use their console.]`, `[Connection to ${ip} closed by foreign host]`];
+  if (target.kind === 'host') return ['Password:', `[SSH to ${target.name} accepted the connection. The simulator does not log in to PCs and servers.]`, `[Connection to ${ip} closed by foreign host]`];
+  const { list, methods } = vtyMethods(target);
+  if (methods[0] === 'line' || (!methods.length && list === 'none')) return ['Password:', `[SSH to ${target.hostname} accepted the connection. The vty lines use the line password, not usernames: SSH logins should use login local (or AAA).]`, `[Connection to ${ip} closed by foreign host]`];
+  const login = vtyLogin(st, target, user, undefined, now);
+  if (!login.ok) return ['Password:', '% Authentication failed.', `[Login refused by ${login.by}.]`, `[Connection to ${ip} closed by foreign host]`];
+  return ['Password:', `[SSH session to ${target.hostname} as ${user}: accepted (authenticated by ${login.by}). The simulator does not log in to remote devices: use their console.]`, `[Connection to ${ip} closed by foreign host]`];
 }
 
 // ---------- stage 5: OSPFv2 ----------
@@ -3070,6 +3079,782 @@ function stage4If(f: Iface): string[] {
   return l;
 }
 
+// ---------- v2.0 additions: VRRP, SPAN, RA guard, storm control, AAA servers, file transfer (TFTP/SCP/SFTP, flash) ----------
+
+const SUBMODES: Mode[] = ['tacacs', 'radius', 'sg-tacacs', 'sg-radius', 'raguard'];
+
+CMDS.push(
+  // --- VRRP ---
+  {
+    p: ['vrrp <n> ip <ip>'], noP: ['vrrp <n> ip', 'vrrp <n> ip <ip>', 'vrrp <n>'], modes: IFM, kinds: L3,
+    h: (c) =>
+      eachIf(c, (f) => {
+        const k = String(Number(c.v[1]));
+        if (c.no && c.v[2] === undefined) return void (f.vrrp && delete f.vrrp[k]);
+        if (Number(k) < 1 || Number(k) > 255) throw new Invalid(c.at(1));
+        const g = ((f.vrrp ??= {})[k] ??= {});
+        if (c.no) return void (g.ip = undefined);
+        if (!f.ip || !f.mask) return void c.out.push(`% Configure an IP address on ${f.name} before VRRP`);
+        if (!sameNet(c.v[3]!, f.ip, f.mask)) return void c.out.push(`% ${c.v[3]} is not in the subnet of ${f.name}`);
+        g.ip = c.v[3];
+      }),
+  },
+  {
+    p: ['vrrp <n> priority <n>'], noP: ['vrrp <n> priority', 'vrrp <n> priority <n>'], modes: IFM, kinds: L3,
+    h: (c) =>
+      eachIf(c, (f) => {
+        const n = Number(c.v[3]);
+        if (!c.no && (n < 1 || n > 254)) throw new Invalid(c.at(3));
+        const g = ((f.vrrp ??= {})[String(Number(c.v[1]))] ??= {});
+        g.prio = c.no ? undefined : n;
+      }),
+  },
+  {
+    p: ['vrrp <n> preempt'], noP: ['vrrp <n> preempt'], modes: IFM, kinds: L3,
+    h: (c) => eachIf(c, (f) => void (((f.vrrp ??= {})[String(Number(c.v[1]))] ??= {}).preempt = c.no ? false : undefined)),
+  },
+  {
+    p: ['vrrp <n> description <line>'], noP: ['vrrp <n> description'], modes: IFM, kinds: L3,
+    h: (c) => eachIf(c, (f) => void (((f.vrrp ??= {})[String(Number(c.v[1]))] ??= {}).desc = c.no ? undefined : c.v[3])),
+  },
+  { p: ['show vrrp', 'show vrrp brief', 'show vrrp all', 'show vrrp interface <if>', 'show vrrp interface <if> brief'], modes: EXEC, kinds: L3, h: (c) => showVrrp(c) },
+
+  // --- SPAN ---
+  {
+    p: ['monitor session <n> source interface <if> [{both|rx|tx}]', 'monitor session <n> source vlan <vlan> [{both|rx|tx}]'],
+    noP: ['monitor session <n> source interface <if>', 'monitor session <n> source vlan <vlan>', 'monitor session <n>', 'monitor session <n> source'],
+    modes: CFG, kinds: SW,
+    h: (c) => {
+      const k = String(Number(c.v[2]));
+      const span = (c.d.span ??= {});
+      if (c.no && c.v[3] === undefined) return void delete span[k];
+      const s = (span[k] ??= { src: [], vlans: [] });
+      if (c.no && c.v[4] === undefined) {
+        s.src = [];
+        s.vlans = [];
+        return;
+      }
+      if (c.v[4] === 'interface') {
+        const f = findIface(c.d, c.v[5]!);
+        if (!f || (f.kind !== 'phys' && f.kind !== 'po')) throw new Invalid(c.at(5));
+        s.src = s.src.filter((x) => x.iface !== f.name);
+        if (c.no) return;
+        if (s.dst === f.name) return void c.out.push(`% Interface(s) ${shortIf(f.name)} already configured as monitor destinations`);
+        s.src.push({ iface: f.name, dir: (c.v[6] as 'both' | 'rx' | 'tx') ?? 'both' });
+      } else {
+        const v = Number(c.v[5]);
+        s.vlans = s.vlans.filter((x) => x.vlan !== v);
+        if (c.no) return;
+        if (s.src.length) return void c.out.push('% Cannot add VLAN sources to a session that has interface sources');
+        s.vlans.push({ vlan: v, dir: (c.v[6] as 'both' | 'rx' | 'tx') ?? 'both' });
+      }
+    },
+  },
+  {
+    // a list or range of sources in one line: fa0/1 - 3, fa0/5 rx
+    p: ['monitor session <n> source interface <line>'], noP: ['monitor session <n> source interface <line>'], modes: CFG, kinds: SW,
+    h: (c) => {
+      const k = String(Number(c.v[2]));
+      const m = /^(.*?)(?:\s+(both|rx|tx))?$/.exec(c.v[5]!.trim())!;
+      const names = expandRange(c.d, m[1]);
+      if (!names?.length) throw new Invalid(c.at(5));
+      const s = ((c.d.span ??= {})[k] ??= { src: [], vlans: [] });
+      for (const n of names) {
+        s.src = s.src.filter((x) => x.iface !== n);
+        if (c.no) continue;
+        if (s.dst === n) return void c.out.push(`% Interface(s) ${shortIf(n)} already configured as monitor destinations`);
+        s.src.push({ iface: n, dir: (m[2] as 'both' | 'rx' | 'tx') ?? 'both' });
+      }
+    },
+  },
+  {
+    p: ['monitor session <n> destination interface <if>'], noP: ['monitor session <n> destination interface <if>', 'monitor session <n> destination'], modes: CFG, kinds: SW,
+    h: (c) => {
+      const k = String(Number(c.v[2]));
+      const span = (c.d.span ??= {});
+      if (c.no) {
+        if (span[k]) span[k].dst = undefined;
+        return;
+      }
+      const f = findIface(c.d, c.v[5]!);
+      if (!f || f.kind !== 'phys') throw new Invalid(c.at(5));
+      if (Object.entries(span).some(([n, s]) => s.src.some((x) => x.iface === f.name) || (n !== k && s.dst === f.name)))
+        return void c.out.push(`% Interface(s) ${shortIf(f.name)} already configured as monitor sources or destinations`);
+      (span[k] ??= { src: [], vlans: [] }).dst = f.name;
+    },
+  },
+  { p: ['show monitor', 'show monitor session <n>', 'show monitor session all'], modes: EXEC, kinds: SW, h: (c) => showMonitor(c) },
+
+  // --- RA guard ---
+  {
+    p: ['ipv6 nd raguard policy <word>'], noP: ['ipv6 nd raguard policy <word>'], modes: CFG, kinds: SW,
+    h: (c) => {
+      const pol = (c.d.raPolicies ??= {});
+      if (c.no) return void delete pol[c.v[4]!];
+      pol[c.v[4]!] ??= { role: 'host' };
+      c.sess.mode = 'raguard';
+      c.sess.pol = c.v[4];
+    },
+  },
+  {
+    p: ['device-role {host|router}'], noP: ['device-role'], modes: ['raguard'],
+    h: (c) => void (c.d.raPolicies![c.sess.pol!].role = c.no ? 'host' : (c.v[1] as 'host' | 'router')),
+  },
+  {
+    p: ['ipv6 nd raguard attach-policy [<word>]'], noP: ['ipv6 nd raguard attach-policy [<word>]', 'ipv6 nd raguard'], modes: ['if', 'ifrange'], kinds: SW,
+    h: (c) =>
+      eachIf(c, (f) => {
+        if (c.no) return void (f.raGuard = undefined);
+        const name = c.v[4];
+        if (name && !c.d.raPolicies?.[name]) (c.d.raPolicies ??= {})[name] = { role: 'host' };
+        f.raGuard = name ?? '';
+      }),
+  },
+  { p: ['show ipv6 nd raguard policy', 'show ipv6 nd raguard policy <word>'], modes: EXEC, kinds: SW, h: (c) => showRaGuard(c) },
+
+  // --- storm control ---
+  { p: ['show storm-control', 'show storm-control <if>', 'show storm-control <if> {broadcast|multicast|unicast}', 'show storm-control {broadcast|multicast|unicast}'], modes: EXEC, kinds: SW, h: (c) => showStorm(c) },
+
+  // --- AAA servers ---
+  {
+    p: ['tacacs server <word>'], noP: ['tacacs server <word>'], modes: CFG, kinds: ALLDEV,
+    h: (c) => {
+      const a = aaaOf(c.d);
+      if (c.no) return void delete a.tacacs[c.v[2]!];
+      a.tacacs[c.v[2]!] ??= {};
+      c.sess.mode = 'tacacs';
+      c.sess.srv = c.v[2];
+    },
+  },
+  {
+    p: ['radius server <word>'], noP: ['radius server <word>'], modes: CFG, kinds: ALLDEV,
+    h: (c) => {
+      const a = aaaOf(c.d);
+      if (c.no) return void delete a.radius[c.v[2]!];
+      a.radius[c.v[2]!] ??= {};
+      c.sess.mode = 'radius';
+      c.sess.srv = c.v[2];
+    },
+  },
+  {
+    p: ['address ipv4 <ip>', 'address ipv4 <ip> auth-port <n> acct-port <n>', 'address ipv4 <ip> auth-port <n>'], noP: ['address ipv4', 'address ipv4 <ip>'], modes: ['tacacs', 'radius'],
+    h: (c) => {
+      const a = aaaOf(c.d);
+      if (c.sess.mode === 'tacacs') {
+        if (c.v.length > 3 && c.v[3]) throw new Invalid(c.at(3));
+        a.tacacs[c.sess.srv!].ip = c.no ? undefined : c.v[2];
+        return;
+      }
+      const s = a.radius[c.sess.srv!];
+      s.ip = c.no ? undefined : c.v[2];
+      s.auth = c.no || !c.v[4] ? undefined : Number(c.v[4]);
+      s.acct = c.no || !c.v[6] ? undefined : Number(c.v[6]);
+    },
+  },
+  {
+    p: ['key <line>'], noP: ['key'], modes: ['tacacs', 'radius'],
+    h: (c) => {
+      const a = aaaOf(c.d);
+      const k = c.no ? undefined : c.v[1]!.replace(/^[07]\s+/, '');
+      if (c.sess.mode === 'tacacs') a.tacacs[c.sess.srv!].key = k;
+      else a.radius[c.sess.srv!].key = k;
+    },
+  },
+  { p: ['port <n>'], noP: ['port'], modes: ['tacacs'], h: (c) => void (aaaOf(c.d).tacacs[c.sess.srv!].port = c.no ? undefined : Number(c.v[1])) },
+  { p: ['timeout <n>', 'single-connection'], noP: ['timeout', 'single-connection'], modes: ['tacacs', 'radius'], h: () => {} },
+  {
+    p: ['tacacs-server host <ip>', 'tacacs-server host <ip> key <line>'], noP: ['tacacs-server host <ip>'], modes: CFG, kinds: ALLDEV,
+    h: (c) => {
+      const a = aaaOf(c.d);
+      const name = `host ${c.v[2]}`;
+      if (c.no) return void delete a.tacacs[name];
+      a.tacacs[name] = { ip: c.v[2], key: c.v[4]?.replace(/^[07]\s+/, '') ?? a.tacacs[name]?.key };
+    },
+  },
+  {
+    p: ['radius-server host <ip> key <line>', 'radius-server host <ip> auth-port <n> acct-port <n> key <line>', 'radius-server host <ip>', 'radius-server host <ip> auth-port <n> acct-port <n>'], noP: ['radius-server host <ip>'], modes: CFG, kinds: ALLDEV,
+    h: (c) => {
+      const a = aaaOf(c.d);
+      const name = `host ${c.v[2]}`;
+      if (c.no) return void delete a.radius[name];
+      const hasPorts = c.v[3] === 'auth-port';
+      const key = hasPorts ? c.v[8] : c.v[4];
+      a.radius[name] = { ip: c.v[2], auth: hasPorts ? Number(c.v[4]) : undefined, acct: hasPorts ? Number(c.v[6]) : undefined, key: key?.replace(/^[07]\s+/, '') ?? a.radius[name]?.key };
+    },
+  },
+  {
+    p: ['tacacs-server key <line>', 'radius-server key <line>'], noP: ['tacacs-server key', 'radius-server key'], modes: CFG, kinds: ALLDEV,
+    h: (c) => extraLine(c, `${c.v[0]} key`, c.no ? undefined : c.v[2]!.replace(/^[07]\s+/, '')),
+  },
+  {
+    p: ['aaa group server {tacacs+|radius} <word>'], noP: ['aaa group server {tacacs+|radius} <word>'], modes: CFG, kinds: ALLDEV,
+    h: (c) => {
+      if (!c.no && !c.d.extra.includes('aaa new-model')) throw new Invalid(c.at(0));
+      const a = aaaOf(c.d);
+      const name = c.v[4]!;
+      if (c.no) return void delete a.groups[name];
+      const proto = c.v[3] as 'tacacs+' | 'radius';
+      if (a.groups[name] && a.groups[name].proto !== proto) return void c.out.push(`% Server group ${name} is already a ${a.groups[name].proto} group`);
+      a.groups[name] ??= { proto, servers: [] };
+      c.sess.mode = proto === 'tacacs+' ? 'sg-tacacs' : 'sg-radius';
+      c.sess.sg = name;
+    },
+  },
+  {
+    p: ['server name <word>'], noP: ['server name <word>'], modes: ['sg-tacacs', 'sg-radius'],
+    h: (c) => {
+      const g = aaaOf(c.d).groups[c.sess.sg!];
+      g.servers = g.servers.filter((s) => s !== c.v[2]);
+      if (!c.no) g.servers.push(c.v[2]!);
+    },
+  },
+  {
+    p: ['aaa authorization exec default <line>', 'aaa authorization exec <word> <line>', 'aaa accounting exec default <line>', 'aaa accounting exec <word> <line>'], noP: ['aaa authorization exec default', 'aaa authorization exec <word>', 'aaa accounting exec default', 'aaa accounting exec <word>'], modes: CFG, kinds: ALLDEV,
+    h: (c) => {
+      if (!c.no && !c.d.extra.includes('aaa new-model')) throw new Invalid(c.at(0));
+      extraLine(c, `aaa ${c.v[1]} exec ${c.v[3]}`, c.no ? undefined : c.v[4]);
+    },
+  },
+  { p: ['login authentication <word>'], noP: ['login authentication', 'login authentication <word>'], modes: ['line'], h: (c) => lineSet(c, 'login', c.no ? undefined : `login authentication ${c.v[2]}`) },
+  {
+    p: ['test aaa group <word> <word> <word> [legacy]', 'test aaa group <word> <word> <word> new-code'], modes: PRIV, kinds: ALLDEV,
+    h: (c) => {
+      const r = aaaGroup(c.st, c.d, c.v[3]!, c.v[4]!, c.v[5]!, c.now);
+      if (r.verdict === 'accept') c.out.push('Sending password', 'User successfully authenticated', '', 'USER ATTRIBUTES', '', `username             0   "${c.v[4]}"`);
+      else if (r.verdict === 'reject') c.out.push('Sending password', 'User rejected');
+      else if (r.verdict === 'nogroup') c.out.push(`AAA: Server group ${c.v[3]} is not defined or has no servers`);
+      else c.out.push('Sending password', 'No authoritative response from any server.', ...r.notes.map((n) => `  (${n})`));
+    },
+  },
+  { p: ['show tacacs'], modes: EXEC, kinds: ALLDEV, h: (c) => showAaaServers(c, 'tacacs+') },
+  { p: ['show aaa servers'], modes: EXEC, kinds: ALLDEV, h: (c) => showAaaServers(c, 'all') },
+  { p: ['show aaa method-lists authentication', 'show aaa method-lists all'], modes: EXEC, kinds: ALLDEV, h: (c) => showMethodLists(c) },
+
+  // --- files: flash, TFTP, SCP, SFTP ---
+  { p: ['ip scp server enable'], noP: ['ip scp server enable'], modes: CFG, kinds: ALLDEV, h: (c) => extraLine(c, 'ip scp server enable', '') },
+  {
+    p: ['more <word>'], modes: PRIV, kinds: ALLDEV,
+    h: (c) => {
+      const name = flashName(c.v[1]!);
+      const text = name === undefined ? undefined : c.d.flash?.[name];
+      if (text === undefined) return void c.out.push(`%Error opening ${c.v[1]} (No such file or directory)`);
+      c.out.push(...text.split('\n'));
+    },
+  },
+  {
+    p: ['delete <word>', 'delete /force <word>'], modes: PRIV, kinds: ALLDEV,
+    h: (c) => {
+      const name = flashName(c.v[c.v.length - 1]!);
+      if (name === undefined || c.d.flash?.[name] === undefined) return void c.out.push(`%Error deleting ${c.v[c.v.length - 1]} (No such file or directory)`);
+      delete c.d.flash![name];
+      c.out.push(`Delete filename [${name}]? `, `Delete flash:/${name}? [confirm]`);
+    },
+  },
+  {
+    p: ['copy <word> <word>'], modes: PRIV, kinds: ALLDEV,
+    h: (c) => {
+      const src = fileArg(c.v[1]!);
+      const dst = fileArg(c.v[2]!);
+      if (!src) throw new Invalid(c.at(1));
+      if (!dst) throw new Invalid(c.at(2));
+      startCopy(c, src, dst);
+    },
+  },
+);
+
+// ---------- AAA ----------
+
+function aaaOf(d: Device): AaaConfig {
+  return (d.aaa ??= { tacacs: {}, radius: {}, groups: {} });
+}
+
+type AaaVerdict = 'accept' | 'reject' | 'error' | 'nogroup';
+/** Ask the servers of one method ("group tacacs+", "group radius" or a named group), in order, until one answers. */
+export function aaaGroup(st: SimState, d: Device, group: string, user: string, pass: string | undefined, now: number): { verdict: AaaVerdict; server?: string; proto?: string; notes: string[] } {
+  const a = d.aaa ?? { tacacs: {}, radius: {}, groups: {} };
+  let list: { proto: 'tacacs+' | 'radius'; name: string }[];
+  if (group === 'tacacs+') list = Object.keys(a.tacacs).map((name) => ({ proto: 'tacacs+', name }));
+  else if (group === 'radius') list = Object.keys(a.radius).map((name) => ({ proto: 'radius', name }));
+  else {
+    const g = a.groups[group];
+    if (!g) return { verdict: 'nogroup', notes: [`server group ${group} is not defined`] };
+    list = g.servers.map((name) => ({ proto: g.proto, name }));
+  }
+  if (!list.length) return { verdict: 'nogroup', notes: [`no ${group === 'radius' ? 'RADIUS' : group === 'tacacs+' ? 'TACACS+' : group} servers are configured`] };
+  const notes: string[] = [];
+  for (const s of list) {
+    const cfg = s.proto === 'tacacs+' ? a.tacacs[s.name] : a.radius[s.name];
+    if (!cfg) {
+      notes.push(`${s.name}: no such server`);
+      continue;
+    }
+    if (!cfg.ip) {
+      notes.push(`${s.name}: no address configured`);
+      continue;
+    }
+    const key = cfg.key ?? d.extra.find((x) => x.startsWith(s.proto === 'tacacs+' ? 'tacacs-server key ' : 'radius-server key '))?.split(' ').slice(2).join(' ');
+    const port = s.proto === 'tacacs+' ? (a.tacacs[s.name]?.port ?? 49) : (a.radius[s.name]?.auth ?? 1812);
+    const reach = s.proto === 'tacacs+' ? tcpConnect(st, d, cfg.ip, port, now) : udpExchange(st, d, cfg.ip, port, now);
+    const srv = Object.values(st.devices).find((x) => x.kind === 'host' && x.host?.ip === cfg.ip);
+    const db = srv?.host?.aaa;
+    const label = `${s.proto === 'tacacs+' ? 'TACACS+' : 'RADIUS'} server ${cfg.ip}`;
+    if (reach !== 'open' || !db || db.proto !== s.proto) {
+      notes.push(`${label}: ${reach === 'refused' ? 'connection refused (is it a ' + (s.proto === 'tacacs+' ? 'TACACS+' : 'RADIUS') + ' server, on that port?)' : 'no response (timed out)'}`);
+      continue;
+    }
+    const log = (db.log ??= []);
+    const src = l3Ifaces(st, d).find((x) => sameNet(x.ip, cfg.ip!, x.mask))?.ip ?? l3Ifaces(st, d)[0]?.ip ?? d.hostname;
+    if (!key || key !== db.key) {
+      log.push(s.proto === 'tacacs+' ? `ERROR  from ${src}: bad shared secret, the request could not be decrypted` : `DROP   from ${src}: invalid Message-Authenticator (shared secret mismatch)`);
+      notes.push(`${label}: ${s.proto === 'tacacs+' ? 'error (the server could not decrypt the request: key mismatch?)' : 'no response (a RADIUS server silently drops requests with the wrong shared secret)'}`);
+      continue;
+    }
+    const known = db.users[user];
+    const ok = known !== undefined && (pass === undefined || known === pass);
+    log.push(`${ok ? 'ACCEPT' : 'REJECT'} ${user} from ${src}${!ok ? (known === undefined ? ' (unknown user)' : ' (bad password)') : ''}`);
+    if (log.length > 100) log.splice(0, log.length - 100);
+    return { verdict: ok ? 'accept' : 'reject', server: cfg.ip, proto: s.proto, notes };
+  }
+  return { verdict: 'error', notes };
+}
+
+/** How a vty login is checked: the method list in use, in order. */
+export function vtyMethods(d: Device): { list: string; methods: string[] } {
+  const vty = d.lines.vty;
+  if (!d.extra.includes('aaa new-model')) {
+    if (vty.includes('login local')) return { list: 'login local', methods: ['local'] };
+    if (vty.some((l) => l.startsWith('password'))) return { list: 'line password', methods: ['line'] };
+    return { list: 'none', methods: [] };
+  }
+  const named = vty.find((l) => l.startsWith('login authentication '))?.split(' ')[2];
+  const name = named ?? 'default';
+  const line = d.extra.find((x) => x.startsWith(`aaa authentication login ${name} `));
+  if (!line) return { list: name, methods: name === 'default' ? ['local'] : [] };
+  return { list: name, methods: line.split(/\s+/).slice(4).reduce<string[]>((acc, w, i, all) => (w === 'group' ? acc : all[i - 1] === 'group' ? [...acc, `group ${w}`] : [...acc, w]), []) };
+}
+
+/** A login to a device's vty lines: walk the method list like IOS (an error moves on, a reject stops). */
+export function vtyLogin(st: SimState, d: Device, user: string, pass: string | undefined, now: number): { ok: boolean; by: string; notes: string[] } {
+  const { list, methods } = vtyMethods(d);
+  const notes: string[] = [];
+  if (!methods.length) return { ok: false, by: list === 'none' ? 'no login method (no password, no login local)' : `method list ${list} is not defined`, notes };
+  for (const m of methods) {
+    if (m === 'local' || m === 'local-case') {
+      const u = d.extra.find((x) => x.startsWith(`username ${user} `));
+      if (!u) {
+        if (!d.extra.some((x) => x.startsWith('username '))) {
+          notes.push('local: no usernames are configured');
+          continue; // an empty local database is an error, so IOS moves on
+        }
+        return { ok: false, by: 'the local user database (no such user)', notes };
+      }
+      const pw = u.trim().split(/\s+/).at(-1);
+      return pass === undefined || pw === pass ? { ok: true, by: 'the local user database', notes } : { ok: false, by: 'the local user database (wrong password)', notes };
+    }
+    if (m === 'line') {
+      if (!d.lines.vty.some((l) => l.startsWith('password'))) {
+        notes.push('line: no line password is set');
+        continue;
+      }
+      return { ok: true, by: 'the line password', notes };
+    }
+    if (m === 'enable') {
+      if (!d.enableSecret && !d.extra.some((x) => x.startsWith('enable password'))) {
+        notes.push('enable: no enable password is set');
+        continue;
+      }
+      return { ok: true, by: 'the enable secret', notes };
+    }
+    if (m === 'none') return { ok: true, by: 'method none (no check at all)', notes };
+    if (m.startsWith('group ')) {
+      const r = aaaGroup(st, d, m.slice(6), user, pass, now);
+      notes.push(...r.notes);
+      if (r.verdict === 'accept') return { ok: true, by: `${r.proto === 'tacacs+' ? 'TACACS+' : 'RADIUS'} server ${r.server}`, notes };
+      if (r.verdict === 'reject') return { ok: false, by: `${r.proto === 'tacacs+' ? 'TACACS+' : 'RADIUS'} server ${r.server} (it rejected the user, so IOS does not try the next method)`, notes };
+    }
+  }
+  return { ok: false, by: 'no method could answer', notes };
+}
+
+function showAaaServers(c: Ctx, which: 'tacacs+' | 'all') {
+  const a = c.d.aaa;
+  const ts = Object.entries(a?.tacacs ?? {});
+  const rs = Object.entries(a?.radius ?? {});
+  if (which === 'tacacs+') {
+    c.out.push('', 'Tacacs+ Server -  public  :');
+    for (const [n, s] of ts) c.out.push(`               Server name: ${n.startsWith('host ') ? '' : n}`, `            Server address: ${s.ip ?? 'none'}`, `               Server port: ${s.port ?? 49}`, `              Socket opens:          0`, `             Socket closes:          0`, `             Total packets in:       0`, `                    Server Status: Alive`, '');
+    return;
+  }
+  let i = 0;
+  for (const [n, s] of rs) c.out.push(`RADIUS: id ${++i}, priority ${i}, host ${s.ip ?? 'none'}, auth-port ${s.auth ?? 1812}, acct-port ${s.acct ?? 1813}, hostname ${n.startsWith('host ') ? '' : n}`, '     State: current UP, duration 0s, previous duration 0s');
+  for (const [n, s] of ts) c.out.push(`TACACS+: id ${++i}, priority ${i}, host ${s.ip ?? 'none'}, port ${s.port ?? 49}, hostname ${n.startsWith('host ') ? '' : n}`, '     State: current UP, duration 0s, previous duration 0s');
+  if (!i) c.out.push('% No AAA servers are configured');
+}
+
+function showMethodLists(c: Ctx) {
+  if (!c.d.extra.includes('aaa new-model')) return void c.out.push('% AAA is not enabled (aaa new-model)');
+  c.out.push('authen queue=AAA_ML_AUTHEN_LOGIN');
+  for (const x of c.d.extra.filter((e) => e.startsWith('aaa authentication login '))) {
+    const w = x.split(/\s+/);
+    c.out.push(`  name=${w[3]} valid=TRUE id=0 :state=ALIVE : ${w.slice(4).join(' ').replace(/group /g, '').toUpperCase()}`);
+  }
+}
+
+// ---------- VRRP ----------
+
+function showVrrp(c: Ctx) {
+  const brief = c.v.includes('brief');
+  const only = c.v[2] === 'interface' ? findIface(c.d, c.v[3]!) : undefined;
+  if (c.v[2] === 'interface' && !only) throw new Invalid(c.at(3));
+  const rows: string[] = [];
+  for (const f of c.d.ifaces) {
+    if (only && f !== only) continue;
+    for (const [k, g] of Object.entries(f.vrrp ?? {})) {
+      const prio = vrrpPrio(f, g);
+      const state = g.state ?? 'Init';
+      const { master } = f.ip && f.mask ? vrrpPeers(c.st, f, Number(k)) : { master: undefined };
+      const mAddr = state === 'Init' ? 'unknown' : master ? master.ip : 'unknown';
+      const down = vrrpDownMs(prio);
+      if (brief) {
+        if (!rows.length) rows.push('Interface          Grp Pri Time  Own Pre State   Master addr     Group addr');
+        rows.push(`${pad(shortIf(f.name), 19)}${pad(k, 4)}${pad(prio, 4)}${pad(down, 6)}${pad(prio === 255 ? 'Y' : '', 4)}${pad(g.preempt === false ? '' : 'Y', 4)}${pad(state, 8)}${pad(mAddr, 16)}${g.ip ?? 'unknown'}`);
+        continue;
+      }
+      rows.push(
+        `${f.name} - Group ${k}${g.desc ? `  ${g.desc}` : ''}`,
+        `  State is ${state}`,
+        `  Virtual IP address is ${g.ip ?? 'unknown'}`,
+        `  Virtual MAC address is ${vrrpMac(Number(k))}`,
+        '  Advertisement interval is 1.000 sec',
+        `  Preemption ${g.preempt === false ? 'disabled' : 'enabled'}`,
+        `  Priority is ${prio}${prio === 255 ? ' (owner of the virtual address)' : ''}`,
+        state === 'Master'
+          ? `  Master Router is ${f.ip} (local), priority is ${prio}`
+          : `  Master Router is ${master ? `${master.ip}, priority is ${master.prio}` : 'unknown, priority is unknown'}`,
+        '  Master Advertisement interval is 1.000 sec',
+        `  Master Down interval is ${(down / 1000).toFixed(3)} sec${state === 'Backup' ? ` (expires in ${((down - 500) / 1000).toFixed(3)} sec)` : ''}`,
+        '',
+      );
+    }
+  }
+  c.out.push(...rows);
+}
+
+// ---------- SPAN ----------
+
+function showMonitor(c: Ctx) {
+  const all = Object.entries(c.d.span ?? {}).sort((a, b) => +a[0] - +b[0]);
+  const want = c.v[2] === 'session' && c.v[3] !== 'all' ? String(Number(c.v[3])) : undefined;
+  const list = want ? all.filter(([k]) => k === want) : all;
+  if (want && !list.length) return void c.out.push(`% Session ${want} is not configured`);
+  for (const [k, s] of list) {
+    const dirs = (d: string) => s.src.filter((x) => x.dir === d).map((x) => shortIf(x.iface)).join(',');
+    const vdirs = (d: string) => s.vlans.filter((x) => x.dir === d).map((x) => x.vlan).join(',');
+    c.out.push(`Session ${k}`, '---------', 'Type                   : Local Session');
+    if (s.src.length) {
+      c.out.push('Source Ports           :');
+      for (const d of ['rx', 'tx', 'both']) if (dirs(d)) c.out.push(`    ${pad(d === 'rx' ? 'RX Only' : d === 'tx' ? 'TX Only' : 'Both', 19)}: ${dirs(d)}`);
+    }
+    if (s.vlans.length) {
+      c.out.push('Source VLANs           :');
+      for (const d of ['rx', 'tx', 'both']) if (vdirs(d)) c.out.push(`    ${pad(d === 'rx' ? 'RX Only' : d === 'tx' ? 'TX Only' : 'Both', 19)}: ${vdirs(d)}`);
+    }
+    c.out.push(`Destination Ports      : ${s.dst ? shortIf(s.dst) : ''}`);
+    if (s.dst) c.out.push('    Encapsulation      : Native', '          Ingress      : Disabled');
+    c.out.push('');
+  }
+}
+
+// ---------- RA guard ----------
+
+function showRaGuard(c: Ctx) {
+  const pols = Object.entries(c.d.raPolicies ?? {}).filter(([n]) => !c.v[5] || n === c.v[5]);
+  if (c.v[5] && !pols.length) return void c.out.push(`% Policy ${c.v[5]} not found`);
+  const attached = c.d.ifaces.filter((f) => f.raGuard !== undefined);
+  for (const [n, p] of pols) {
+    c.out.push(`Policy ${n} configuration:`, `  device-role ${p.role}`, `Policy ${n} is applied on the following targets:`, 'Target               Type  Policy               Feature        Target range');
+    for (const f of attached.filter((f) => f.raGuard === n)) c.out.push(`${pad(shortIf(f.name), 21)}PORT  ${pad(n, 21)}RA guard       vlan all`);
+  }
+  const deflt = attached.filter((f) => f.raGuard === '');
+  if (!c.v[5] && deflt.length) {
+    c.out.push('Policy default configuration:', '  device-role host', 'Policy default is applied on the following targets:', 'Target               Type  Policy               Feature        Target range');
+    for (const f of deflt) c.out.push(`${pad(shortIf(f.name), 21)}PORT  ${pad('default', 21)}RA guard       vlan all`);
+  }
+}
+
+// ---------- storm control ----------
+
+/** The storm-control broadcast level (rising threshold, %) and action on a port. */
+export function stormOf(f: Iface): { level?: number; falling?: number; action?: 'shutdown' | 'trap' } {
+  const lv = f.extra?.find((x) => x.startsWith('storm-control broadcast level '));
+  const ac = f.extra?.find((x) => x.startsWith('storm-control action '));
+  const nums = lv?.split(/\s+/).slice(3).map(Number).filter((n) => !Number.isNaN(n));
+  return { level: nums?.[0], falling: nums?.[1], action: ac?.split(' ')[2] as 'shutdown' | 'trap' | undefined };
+}
+/** How much broadcast a storming PC sends, as a share of the link. */
+export const STORM_PCT = 60;
+
+function showStorm(c: Ctx) {
+  const name = c.v[2] && !['broadcast', 'multicast', 'unicast'].includes(c.v[2]) ? c.v[2] : undefined;
+  const ports = c.d.ifaces.filter((f) => f.kind === 'phys' && (name ? f.name === findIface(c.d, name)?.name : f.extra?.some((x) => x.startsWith('storm-control '))));
+  if (name && !ports.length) throw new Invalid(c.at(2));
+  c.out.push('Interface  Filter State   Upper        Lower        Current', '---------  -------------  -----------  -----------  ----------');
+  for (const f of ports) {
+    const s = stormOf(f);
+    const pe = peerOf(c.st, c.d, f);
+    const storming = !!(pe && pe[0].kind === 'host' && pe[0].host?.storm) && physUp(c.st, c.d, f) && !f.errDisabled;
+    const cur = storming ? STORM_PCT : 0;
+    const state = s.level === undefined ? 'inactive' : f.errDisabled ? 'Link Down' : storming && cur > s.level ? 'Blocking' : 'Forwarding';
+    const pct = (n: number | undefined) => (n === undefined ? '100.00%' : `${n.toFixed(2)}%`);
+    c.out.push(`${pad(shortIf(f.name), 11)}${pad(state, 15)}${pad(pct(s.level), 13)}${pad(pct(s.falling ?? s.level), 13)}${cur.toFixed(2)}%`);
+  }
+}
+
+// ---------- files ----------
+
+type FileArg =
+  | { kind: 'run' }
+  | { kind: 'start' }
+  | { kind: 'flash'; name?: string }
+  | { kind: 'remote'; proto: 'tftp' | 'scp' | 'sftp' | 'ftp'; host?: string; user?: string; pass?: string; name?: string };
+
+/** running-config / startup-config / flash:NAME / tftp: / tftp://ip/name / scp://user:pass@ip/name ... */
+function fileArg(s: string): FileArg | undefined {
+  const low = s.toLowerCase();
+  if (low.length >= 3 && 'running-config'.startsWith(low)) return { kind: 'run' };
+  if (low === 'system:running-config') return { kind: 'run' };
+  if (low.length >= 3 && 'startup-config'.startsWith(low)) return { kind: 'start' };
+  if (low === 'nvram:startup-config') return { kind: 'start' };
+  const fl = /^flash0?:\/?(.*)$/i.exec(s);
+  if (fl) return { kind: 'flash', name: fl[1] || undefined };
+  const m = /^(tftp|scp|sftp|ftp):(?:\/\/(?:([^:@/]+)(?::([^@/]*))?@)?([^/]+)\/?(.*))?$/i.exec(s);
+  if (m) return { kind: 'remote', proto: m[1].toLowerCase() as 'tftp', user: m[2], pass: m[3], host: m[4], name: m[5] || undefined };
+  return undefined;
+}
+const flashName = (s: string) => {
+  const f = fileArg(s);
+  return f?.kind === 'flash' ? f.name : /^[\w.-]+$/.test(s) ? s : undefined;
+};
+interface CopyJob { src: FileArg; dst: FileArg; step: number }
+/** Start (or continue) a copy: ask for what the command line left out, like IOS, then do it. */
+function startCopy(c: Ctx, src: FileArg, dst: FileArg) {
+  if ((src.kind === 'remote' && src.proto === 'ftp') || (dst.kind === 'remote' && dst.proto === 'ftp'))
+    return void c.out.push('% Labpane: FTP is not simulated. Use tftp:, scp: or sftp: (v2.0 exam topic 4.2 is SFTP and SCP).');
+  if (src.kind === 'remote' && dst.kind === 'remote') return void c.out.push('%Error: copying from one server to another is not supported');
+  if (src.kind === dst.kind && src.kind !== 'flash') return void c.out.push('%Error: source and destination are the same');
+  if (src.kind === 'run' && dst.kind === 'start') {
+    saveStartup(c);
+    return void c.out.push('Destination filename [startup-config]? ', 'Building configuration...', '[OK]');
+  }
+  c.sess.copy = { src, dst, step: 0 };
+  copyNext(c.st, c.d, c.sess, undefined, c.now, c.out);
+}
+
+/** The next question of a copy dialogue, or undefined when nothing is missing. */
+function copyQuestion(d: Device, job: CopyJob): { q: string; set: (a: string) => void } | undefined {
+  const r = job.src.kind === 'remote' ? job.src : job.dst.kind === 'remote' ? job.dst : undefined;
+  const dir = job.src.kind === 'remote' ? 'Source' : 'Destination';
+  const defName = job.src.kind === 'run' ? `${d.hostname.toLowerCase()}-confg` : job.src.kind === 'start' ? `${d.hostname.toLowerCase()}-confg` : job.src.kind === 'flash' ? job.src.name ?? '' : '';
+  if (r && !r.host) return { q: `Address or name of remote host []? `, set: (a) => void (r.host = a.trim() || undefined) };
+  if (r && r.proto !== 'tftp' && !r.user) return { q: `${dir} username [${d.hostname}]? `, set: (a) => void (r.user = a.trim() || d.hostname) };
+  if (r && !r.name) return job.src.kind === 'remote' ? { q: 'Source filename []? ', set: (a) => void (r.name = a.trim() || undefined) } : { q: `Destination filename [${defName}]? `, set: (a) => void (r.name = a.trim() || defName) };
+  if (job.src.kind === 'flash' && !job.src.name) return { q: 'Source filename []? ', set: (a) => void ((job.src as { name?: string }).name = a.trim() || undefined) };
+  if (job.dst.kind === 'flash' && !job.dst.name) {
+    const def = job.src.kind === 'remote' ? job.src.name ?? '' : defName;
+    return { q: `Destination filename [${def}]? `, set: (a) => void ((job.dst as { name?: string }).name = a.trim() || def) };
+  }
+  if (job.src.kind === 'remote' && job.dst.kind === 'run' && job.step === 0)
+    return { q: 'Destination filename [running-config]? ', set: () => void (job.step = 1) };
+  if (r && r.proto !== 'tftp' && r.pass === undefined) return { q: 'Password: ', set: (a) => void (r.pass = a.trim()) };
+  return undefined;
+}
+
+/** Feed an answer to the copy dialogue (or start it with answer undefined); runs the copy once everything is known. */
+function copyNext(st: SimState, d: Device, sess: Session, answer: string | undefined, now: number, out: string[]) {
+  const job = sess.copy!;
+  if (answer !== undefined) {
+    const q = copyQuestion(d, job);
+    if (q) q.set(answer);
+  }
+  const r = job.src.kind === 'remote' ? job.src : job.dst.kind === 'remote' ? job.dst : undefined;
+  if (r && answer !== undefined && r.host === undefined) {
+    sess.copy = undefined;
+    return void out.push('%Error parsing filename (Bad host name or IP address)');
+  }
+  const next = copyQuestion(d, job);
+  if (next) {
+    if (job.dst.kind === 'remote' && r && r.proto !== 'tftp' && next.q === 'Password: ') out.push(`Writing ${r.name}`);
+    sess.ask = next.q;
+    return;
+  }
+  sess.ask = undefined;
+  sess.copy = undefined;
+  doCopy(st, d, job, now, out);
+}
+
+const urlOf = (r: Extract<FileArg, { kind: 'remote' }>) => `${r.proto}://${r.user && r.proto !== 'tftp' ? r.user + '@' : ''}${r.host}/${r.name}`;
+const copied = (n: number) => `${n} bytes copied in ${(0.2 + n / 20000).toFixed(3)} secs (${Math.round(n / (0.2 + n / 20000))} bytes/sec)`;
+
+function doCopy(st: SimState, d: Device, job: CopyJob, now: number, out: string[]) {
+  // read the source
+  let text: string | undefined;
+  const { src, dst } = job;
+  if (src.kind === 'run') text = runningConfig(st, d, false) + '\n';
+  else if (src.kind === 'start') {
+    if (!d.startup) return void out.push('%Error opening nvram:/startup-config (No such file or directory)');
+    text = d.startup + '\n';
+  } else if (src.kind === 'flash') {
+    text = d.flash?.[src.name!];
+    if (text === undefined) return void out.push(`%Error opening flash:/${src.name} (No such file or directory)`);
+  } else {
+    const got = transfer(st, d, src, 'get', undefined, now);
+    if (typeof got !== 'string' || got.startsWith('%')) return void out.push(typeof got === 'string' ? got : '%Error');
+    text = got.slice(1);
+    out.push(`Accessing ${urlOf(src)}...`);
+    if (src.proto === 'tftp') out.push(`Loading ${src.name} from ${src.host} (via ${viaIf(st, d, src.host!)}): !`, `[OK - ${text.length} bytes]`);
+    else out.push(src.proto === 'scp' ? ` Sink: C0644 ${text.length} ${src.name}` : '!', '');
+  }
+  // write the destination
+  if (dst.kind === 'remote') {
+    const put = transfer(st, d, dst, 'put', text, now);
+    if (put !== true) return void out.push(put as string);
+    if (dst.proto === 'tftp') out.push('!!');
+    else if (dst.proto === 'scp') out.push(` Sink: C0644 ${text.length} ${dst.name}`, '!');
+    else out.push('!');
+    out.push(copied(text.length));
+    return;
+  }
+  if (dst.kind === 'flash') {
+    (d.flash ??= {})[dst.name!] = text;
+    if (src.kind !== 'remote') out.push(`Destination filename [${dst.name}]? `);
+    out.push(copied(text.length));
+    return;
+  }
+  if (dst.kind === 'start') {
+    out.push('% Labpane: copy the file to running-config, check it, then save it with copy running-config startup-config.');
+    return;
+  }
+  // into running-config: merge, line by line, like typing it in configuration mode
+  const errs = applyConfig(st, d, text, now);
+  out.push(copied(text.length));
+  if (errs.length) out.push(...errs.slice(0, 5).map((e) => `% Line not accepted: ${e}`));
+  const from = src.kind === 'remote' ? urlOf(src) : src.kind === 'flash' ? `flash:/${src.name}` : 'nvram:startup-config';
+  emitLog(st, d.name, `*${timestamp(now)}: %SYS-5-CONFIG_I: Configured from ${from} by console`);
+}
+
+const viaIf = (st: SimState, d: Device, ip: string) => {
+  const r = lookup(routingTable(st, d), ip)[0];
+  return r?.iface ? shortIf(r.iface) : 'GigabitEthernet0/0';
+};
+
+/** One TFTP/SCP/SFTP transfer through the data plane: a string starting with '%' is an IOS error, 'f'+text is a file read, true is a write. */
+function transfer(st: SimState, d: Device, r: Extract<FileArg, { kind: 'remote' }>, op: 'get' | 'put', text: string | undefined, now: number): string | true {
+  const url = urlOf(r);
+  const srv = Object.values(st.devices).find((x) => x.kind === 'host' && x.host?.ip === r.host);
+  if (r.proto === 'tftp') {
+    const reach = udpExchange(st, d, r.host!, 69, now);
+    if (reach !== 'open') return `%Error opening ${url} (${reach === 'refused' ? 'Connection refused' : 'Timed out'})`;
+    const files = (srv!.host!.files ??= {});
+    if (op === 'get') return files[r.name!] === undefined ? `%Error opening ${url} (No such file or directory)` : 'f' + files[r.name!];
+    files[r.name!] = text!;
+    return true;
+  }
+  const reach = tcpConnect(st, d, r.host!, 22, now);
+  if (reach !== 'open') return `%Error opening ${url} (${reach === 'refused' ? 'Connection refused by remote host' : reach === 'unreachable' ? 'No route to host' : 'Timed out'})`;
+  if (!srv) {
+    // another IOS device as the SCP server
+    const target = Object.values(st.devices).find((x) => x.ifaces.some((f) => f.ip === r.host));
+    if (!target || r.proto !== 'scp') return `%Error opening ${url} (Connection refused by remote host)`;
+    const why = scpServerRefuses(st, target, r.user!, r.pass, now);
+    if (why) return `%Error opening ${url} (${why.startsWith('auth') ? 'Permission denied' : 'Connection closed by remote host'})`;
+    const fl = (target.flash ??= {});
+    if (op === 'get') return fl[r.name!.replace(/^flash:\/?/, '')] === undefined ? `%Error opening ${url} (No such file or directory)` : 'f' + fl[r.name!.replace(/^flash:\/?/, '')];
+    fl[r.name!.replace(/^flash:\/?/, '')] = text!;
+    return true;
+  }
+  const users = srv.host!.users ?? {};
+  if (users[r.user!] === undefined || users[r.user!] !== r.pass) return `%Error opening ${url} (Permission denied)`;
+  const files = (srv.host!.files ??= {});
+  if (op === 'get') return files[r.name!] === undefined ? `%Error opening ${url} (No such file or directory)` : 'f' + files[r.name!];
+  files[r.name!] = text!;
+  return true;
+}
+
+/** Why an IOS device refuses to act as an SCP server for this user (undefined: it accepts). */
+export function scpServerRefuses(st: SimState, d: Device, user: string, pass: string | undefined, now: number): string | undefined {
+  if (!d.extra.includes('ip scp server enable')) return 'closed: the SCP server is off (ip scp server enable)';
+  if (!d.extra.includes('aaa new-model')) return 'closed: the SCP server needs AAA (aaa new-model, a login list and exec authorization)';
+  const login = vtyLogin(st, d, user, pass, now);
+  if (!login.ok) return `auth: login refused by ${login.by}`;
+  const authz = d.extra.find((x) => x.startsWith('aaa authorization exec default '));
+  if (!authz) return 'closed: no exec authorization (aaa authorization exec default local), so the session has no privilege level';
+  const u = d.extra.find((x) => x.startsWith(`username ${user} `));
+  if (/\blocal\b/.test(authz) && !/privilege 15\b/.test(u ?? '')) return `closed: ${user} does not have privilege 15, which SCP needs`;
+  return undefined;
+}
+
+/** Merge configuration text into the running configuration (copy ... running-config). Returns lines IOS rejected. */
+function applyConfig(st: SimState, d: Device, text: string, now: number): string[] {
+  const sess: Session = { dev: d.name, mode: 'config', ifs: [], vlans: [] };
+  const bad: string[] = [];
+  const skip = /^(!|end$|version |Building configuration|Current configuration|boot-start-marker|boot-end-marker|no service pad|service timestamps|system mtu|vlan internal|ip forward-protocol|ip http|no aaa new-model|line vty 5 15)/;
+  for (const raw of text.split('\n')) {
+    const line = raw.replace(/\s+$/, '');
+    if (!line.trim() || skip.test(line.trim())) continue;
+    if (!/^\s/.test(line)) {
+      sess.mode = 'config';
+      sess.ifs = [];
+      sess.vlans = [];
+    }
+    const tmp: string[] = [];
+    const ok = runCommand(st, d, sess, line.trim(), '', tmp, now);
+    if (!ok || tmp.some((x) => x.startsWith('% Invalid') || x.startsWith('% Incomplete'))) bad.push(line.trim());
+  }
+  return bad;
+}
+
+/** Running-config lines for the additions above. */
+function v2Groups(d: Device): string[] {
+  const l: string[] = [];
+  for (const [n, g] of Object.entries(d.aaa?.groups ?? {})) l.push(`aaa group server ${g.proto} ${n}`, ...g.servers.map((s) => ` server name ${s}`), '!');
+  return l;
+}
+function v2Global(d: Device): string[] {
+  const l: string[] = [];
+  for (const x of d.extra.filter((e) => /^aaa (authorization|accounting) /.test(e))) l.push(x);
+  return l;
+}
+function v2Tail(d: Device): string[] {
+  const l: string[] = [];
+  const a = d.aaa;
+  for (const [n, s] of Object.entries(a?.tacacs ?? {}))
+    if (n.startsWith('host ')) l.push(`tacacs-server host ${s.ip}${s.key ? ` key ${s.key}` : ''}`);
+    else l.push(`tacacs server ${n}`, ...(s.ip ? [` address ipv4 ${s.ip}`] : []), ...(s.key ? [` key ${s.key}`] : []), ...(s.port ? [` port ${s.port}`] : []), '!');
+  for (const [n, s] of Object.entries(a?.radius ?? {}))
+    if (n.startsWith('host ')) l.push(`radius-server host ${s.ip}${s.auth ? ` auth-port ${s.auth} acct-port ${s.acct ?? 1813}` : ''}${s.key ? ` key ${s.key}` : ''}`);
+    else l.push(`radius server ${n}`, ...(s.ip ? [` address ipv4 ${s.ip} auth-port ${s.auth ?? 1812} acct-port ${s.acct ?? 1813}`] : []), ...(s.key ? [` key ${s.key}`] : []), '!');
+  for (const x of d.extra.filter((e) => /^(tacacs-server|radius-server) key /.test(e))) l.push(x);
+  if (d.extra.includes('ip scp server enable')) l.push('ip scp server enable');
+  for (const [n, p] of Object.entries(d.raPolicies ?? {})) l.push(`ipv6 nd raguard policy ${n}`, ...(p.role !== 'host' ? [` device-role ${p.role}`] : []), '!');
+  for (const [k, s] of Object.entries(d.span ?? {}).sort((x, y) => +x[0] - +y[0])) {
+    for (const x of s.src) l.push(`monitor session ${k} source interface ${shortIf(x.iface)}${x.dir !== 'both' ? ' ' + x.dir : ''}`);
+    for (const x of s.vlans) l.push(`monitor session ${k} source vlan ${x.vlan}${x.dir !== 'both' ? ' ' + x.dir : ''}`);
+    if (s.dst) l.push(`monitor session ${k} destination interface ${shortIf(s.dst)}`);
+  }
+  return l;
+}
+function v2If(f: Iface): string[] {
+  const l: string[] = [];
+  for (const [k, g] of Object.entries(f.vrrp ?? {})) {
+    if (g.desc) l.push(` vrrp ${k} description ${g.desc}`);
+    if (g.ip) l.push(` vrrp ${k} ip ${g.ip}`);
+    if (g.prio !== undefined) l.push(` vrrp ${k} priority ${g.prio}`);
+    if (g.preempt === false) l.push(` no vrrp ${k} preempt`);
+  }
+  if (f.raGuard !== undefined) l.push(` ipv6 nd raguard attach-policy${f.raGuard ? ' ' + f.raGuard : ''}`);
+  return l;
+}
+
 interface Pat {
   cmd: Cmd;
   specs: Spec[];
@@ -3223,6 +4008,14 @@ export function execLine(st: SimState, sess: Session, line: string, now = Date.n
   }
   const before = snapshot(st);
   errRecover(st, now);
+  if (sess.copy) {
+    const out: string[] = [];
+    copyNext(st, d, sess, line, now, out);
+    const logs = logChanges(st, before, now);
+    const mine = logs[d.name] ?? [];
+    delete logs[d.name];
+    return { out: [...out, ...mine].map((x) => x + '\n').join(''), logs };
+  }
   if (sess.confirm) {
     const what = sess.confirm;
     sess.confirm = undefined;
@@ -3660,7 +4453,7 @@ function ifaceConfig(d: Device, f: Iface): string[] {
   if (s?.prio !== undefined) l.push(` spanning-tree port-priority ${s.prio}`);
   for (const [v, n] of Object.entries(s?.vlanCost ?? {})) l.push(` spanning-tree vlan ${v} cost ${n}`);
   for (const [v, n] of Object.entries(s?.vlanPrio ?? {})) l.push(` spanning-tree vlan ${v} port-priority ${n}`);
-  l.push(...stage3If(d, f), ...stage4If(f));
+  l.push(...stage3If(d, f), ...stage4If(f), ...v2If(f));
   if (f.cdp === false) l.push(' no cdp enable');
   if (f.lldpTx === false) l.push(' no lldp transmit');
   if (f.lldpRx === false) l.push(' no lldp receive');
@@ -3685,7 +4478,7 @@ export function runningConfig(st: SimState, d: Device, header: boolean): string 
   for (const x of d.extra.filter((x) => x.startsWith('enable password'))) l.push(shownSecret(d, x));
   if (d.enableSecret || d.extra.some((x) => x.startsWith('enable password'))) l.push('!');
   for (const x of d.extra.filter((x) => x.startsWith('username '))) l.push(shownSecret(d, x));
-  if (d.extra.includes('aaa new-model')) l.push('aaa new-model', ...d.extra.filter((x) => x.startsWith('aaa authentication')), '!');
+  if (d.extra.includes('aaa new-model')) l.push('aaa new-model', '!', ...v2Groups(d), ...d.extra.filter((x) => x.startsWith('aaa authentication')), ...v2Global(d), '!');
   else l.push('no aaa new-model');
   if (isSwitch(d)) l.push('system mtu routing 1500');
   l.push('!');
@@ -3721,9 +4514,9 @@ export function runningConfig(st: SimState, d: Device, header: boolean): string 
   if (d.routes.length) l.push('!');
   for (const r of d.routes6 ?? []) l.push(`ipv6 route ${r.net}/${r.len}${r.iface ? ' ' + r.iface : ''}${r.nh ? ' ' + r.nh : ''}${r.ad !== 1 ? ' ' + r.ad : ''}`);
   if (d.routes6?.length) l.push('!');
-  l.push(...stage4Global(d), ...stage3Acls(d), ...stage4Tail(d));
-  const banner = d.extra.find((x) => x.startsWith('banner motd'));
-  if (banner) l.push(banner, '!');
+  l.push(...stage4Global(d), ...stage3Acls(d), ...stage4Tail(d), ...v2Tail(d));
+  for (const banner of d.extra.filter((x) => x.startsWith('banner '))) l.push(banner);
+  if (d.extra.some((x) => x.startsWith('banner '))) l.push('!');
   const ln = (x: string) => ' ' + shownSecret(d, x);
   l.push('line con 0', ...d.lines.con.map(ln), 'line vty 0 4', ...(d.lines.vty.length ? d.lines.vty : ['login']).map(ln));
   if (isSwitch(d)) l.push('line vty 5 15', ...(d.lines.vty.length ? d.lines.vty : ['login']).map(ln));
@@ -3841,7 +4634,7 @@ function showTrunk(c: Ctx) {
 }
 
 function portStatus(c: Ctx, f: Iface) {
-  return !f.adminUp ? 'disabled' : f.errDisabled ? 'err-disabled' : (f.kind === 'po' ? linkUp(c.st, c.d, f) : physUp(c.st, c.d, f)) ? 'connected' : 'notconnect';
+  return !f.adminUp ? 'disabled' : f.errDisabled ? 'err-disabled' : spanDst(c.d, f) && physUp(c.st, c.d, f) ? 'monitoring' : (f.kind === 'po' ? linkUp(c.st, c.d, f) : physUp(c.st, c.d, f)) ? 'connected' : 'notconnect';
 }
 
 function showStatus(c: Ctx) {
@@ -4150,6 +4943,12 @@ function hostHelp() {
     '  snmpget <ip> <community> [object]   read sysName, sysLocation, sysContact or sysUpTime',
     '  snmpset <ip> <community> sysLocation <text>   write with a read-write community',
     '  syslog                           show messages received (syslog server PCs only)',
+    '  capture [clear]                  list the frames this PC\'s network card saw (like Wireshark)',
+    '  dir  /  type <file>              list this PC\'s files / show one',
+    '  scp <user>@<ip>:<file> <local>   copy a file from a router (running-config, startup-config, flash:<name>)',
+    '  scp <local> <user>@<ip>:flash:<name>   copy a file to a router\'s flash',
+    '  aaalog                           show the requests an AAA server answered (AAA server PCs only)',
+    '  storm  /  storm stop             lab tool: make this PC\'s network card send a broadcast storm',
     '',
   ].join('\n');
 }
@@ -4178,6 +4977,8 @@ function hostLine(st: SimState, d: Device, line: string, now: number): string {
     if (r !== undefined) return r;
   }
   if (cmd === 'help' || cmd === '?') return hostHelp();
+  const v2 = hostV2(st, d, cmd, t, now);
+  if (v2 !== undefined) return v2;
   if (!h.api && /^(set|export|env|printenv|echo)\b|^[A-Za-z_]\w*=/i.test(line.trim())) {
     const r = varLine(d, line);
     if (r !== undefined) return r;
@@ -4420,4 +5221,95 @@ function hostLine(st: SimState, d: Device, line: string, now: number): string {
   void carries;
   void lineStatus;
   return 'Invalid Command.\n';
+}
+
+// ---------- PC commands for the v2.0 labs: capture, files, SCP, AAA log, broadcast storm ----------
+
+function hostV2(st: SimState, d: Device, cmd: string, t: string[], now: number): string | undefined {
+  const h = d.host!;
+  if (cmd === 'capture' || cmd === 'wireshark' || cmd === 'tshark') {
+    if ((t[1] ?? '').toLowerCase() === 'clear') {
+      h.capture = [];
+      h.capN = 0;
+      return 'Capture cleared.\n';
+    }
+    const buf = h.capture ?? [];
+    if (!buf.length) return 'No frames captured yet.\n';
+    return ['  No.  Time          Source            Destination       Protocol Info', ...buf.slice(-60)].join('\n') + '\n';
+  }
+  if (cmd === 'dir' || cmd === 'ls') {
+    const files = Object.entries(h.files ?? {});
+    if (!files.length) return ' Directory of C:\\Users\\lab\n\nFile Not Found\n';
+    return [' Directory of C:\\Users\\lab', '', ...files.map(([n, x]) => `12/14/2026  09:00 AM    ${String(x.length).padStart(10)} ${n}`), `               ${files.length} File(s)`, ''].join('\n');
+  }
+  if (cmd === 'type' || cmd === 'cat' || cmd === 'more') {
+    const f = t[1] && h.files?.[t[1]];
+    if (f === undefined || f === '' && !t[1]) return 'The system cannot find the file specified.\n';
+    return f.endsWith('\n') ? f : f + '\n';
+  }
+  if (cmd === 'aaalog') {
+    if (!h.aaa) return 'This PC is not an AAA server.\n';
+    const log = h.aaa.log ?? [];
+    return log.length ? log.join('\n') + '\n' : 'No requests received yet.\n';
+  }
+  if (cmd === 'storm') {
+    if ((t[1] ?? '').toLowerCase() === 'stop') {
+      h.storm = false;
+      return 'The broadcast storm has stopped.\n';
+    }
+    h.storm = true;
+    const pe = peerOf(st, d, d.ifaces[0]);
+    let note = '';
+    if (pe && isSwitch(pe[0])) {
+      const [sw, port] = pe;
+      const sc = stormOf(port);
+      const P = shortIf(port.name);
+      if (sc.level !== undefined && STORM_PCT > sc.level && !port.errDisabled && port.adminUp) {
+        if (sc.action === 'shutdown') {
+          port.errDisabled = 'storm-control';
+          port.errAt = now;
+          emitLog(st, sw.name, `*${timestamp(now)}: %STORM_CONTROL-3-SHUTDOWN: A packet storm was detected on ${P}. The interface has been disabled.`);
+          emitLog(st, sw.name, `*${timestamp(now)}: %PM-4-ERR_DISABLE: storm-control error detected on ${P}, putting ${P} in err-disable state`);
+        } else {
+          emitLog(st, sw.name, `*${timestamp(now)}: %STORM_CONTROL-3-FILTERED: A Broadcast storm detected on ${P}. A packet filter action has been applied on the interface.`);
+          if (sc.action === 'trap') emitLog(st, sw.name, `*${timestamp(now)}: %STORM_CONTROL-3-FILTERED: storm-control trap sent for ${P}`);
+        }
+      } else if (sc.level === undefined) note = `\n[${sw.name} ${P} has no storm control: the broadcasts are flooded to every port in the VLAN.]`;
+    }
+    return `Sending broadcast frames as fast as the network card can (about ${STORM_PCT}% of the link). Type "storm stop" to end it.${note}\n`;
+  }
+  if (cmd === 'scp' || cmd === 'pscp') {
+    const args = t.slice(1).filter((x) => !x.startsWith('-'));
+    const rem = (x: string) => /^([^@\s]+)@([\d.]+):(.+)$/.exec(x);
+    if (args.length !== 2 || (!rem(args[0]) && !rem(args[1]))) return 'usage: scp <user>@<ip>:<file> <local-file>   or   scp <local-file> <user>@<ip>:flash:<name>\n';
+    const pull = !!rem(args[0]);
+    const [, user, ip, path] = rem(pull ? args[0] : args[1])!;
+    const r = tcpConnect(st, d, ip, 22, now);
+    if (r !== 'open') return `ssh: connect to host ${ip} port 22: ${r === 'refused' ? 'Connection refused' : r === 'unreachable' ? 'No route to host' : 'Connection timed out'}\nlost connection\n`;
+    const target = Object.values(st.devices).find((x) => x.kind !== 'host' && x.ifaces.some((f) => f.ip === ip));
+    if (!target) return `${user}@${ip}: Permission denied (publickey,password).\nlost connection\n`;
+    const why = scpServerRefuses(st, target, user, undefined, now);
+    if (why?.startsWith('auth')) return `${user}@${ip}'s password:\nPermission denied, please try again.\n[${why.slice(6)}]\n`;
+    if (why) return `${user}@${ip}'s password:\nConnection closed by ${ip} port 22\nlost connection\n[${target.hostname}: ${why.slice(8)}]\n`;
+    const fl = (target.flash ??= {});
+    const fname = path.replace(/^flash0?:\/?/i, '');
+    const isFlash = /^flash0?:/i.test(path) || !/^(running-config|startup-config|system:running-config|nvram:startup-config)$/i.test(path);
+    if (pull) {
+      let text: string | undefined;
+      if (/running-config$/i.test(path)) text = runningConfig(st, target, false) + '\n';
+      else if (/startup-config$/i.test(path)) text = target.startup ? target.startup + '\n' : undefined;
+      else text = fl[fname];
+      if (text === undefined) return `${user}@${ip}'s password:\nscp: ${path}: No such file or directory\n`;
+      const local = args[1] === '.' ? fname.replace(/[:/]/g, '_') : args[1];
+      (h.files ??= {})[local] = text;
+      return `${user}@${ip}'s password:\n${fname.padEnd(30)} 100% ${String(text.length).padStart(6)}    ${(text.length / 1024).toFixed(1)}KB/s   00:00\n`;
+    }
+    const src = h.files?.[args[0]];
+    if (src === undefined) return `${args[0]}: No such file or directory\n`;
+    if (isFlash) fl[fname] = src;
+    else if (/running-config$/i.test(path)) applyConfig(st, target, src, now);
+    else return `scp: ${path}: Permission denied\n`;
+    return `${user}@${ip}'s password:\n${args[0].padEnd(30)} 100% ${String(src.length).padStart(6)}    ${(src.length / 1024).toFixed(1)}KB/s   00:00\n`;
+  }
+  return undefined;
 }

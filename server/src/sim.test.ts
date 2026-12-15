@@ -8,6 +8,8 @@ import { buildLab, execForCheck, simDefs } from './sim/labs.js';
 import { loadCourse } from './practice/course.js';
 import { fmt6, linkLocalOf, parse6, withEui } from './sim/v6.js';
 import { deviceId, serialOf } from './sim/apps.js';
+import { SOLUTIONS_GAPS } from './sim-solutions-v2.js';
+import { SOLUTIONS_WARMUP } from './sim-solutions-warmup.js';
 
 function lab(devs: [string, DeviceKind][], links: [string, string, string, string][]): SimState {
   const st: SimState = { devices: {}, links: [] };
@@ -784,6 +786,8 @@ const SOLUTIONS: Record<string, [string, string[]][]> = {
   'ch11-ai/ai1': [['R3', ['conf t', 'interface g0/2', 'no ip ospf hello-interval', 'end']]],
   'ch11-ai/ai2': [['R3', ['conf t', 'router ospf 1', 'network 192.168.3.0 0.0.0.255 area 0', 'passive-interface g0/0', 'end']]],
   'ch11-ai/ai3': [],
+  ...SOLUTIONS_GAPS,
+  ...SOLUTIONS_WARMUP,
 };
 
 test('every simulator lab builds from its definition', () => {

@@ -358,6 +358,26 @@ modules:
       prompt: Limit which hosts may SNMP-poll the router (snmp-server community ... RO n)
       answer: [standard]
       explain: SNMP community ACLs and VTY access-class use standard ACLs matching the source.
+  - id: wa1
+    type: lab
+    level: 3
+    lab: wu-acl-vty
+    prompt: "Warm-up, vty ACL: only ADMIN (192.168.1.10) may open a Telnet session to R1. Use a named standard ACL called VTY-ADMINS."
+    hints: ["`ip access-list standard VTY-ADMINS`, `permit host 192.168.1.10`.", "Apply it to the lines, not an interface: `line vty 0 4`, `access-class VTY-ADMINS in`."]
+    checks:
+    - {node: "ADMIN", command: "telnet 192.168.1.1", expect: "accepted the connection", label: "ADMIN can telnet"}
+    - {node: "USER", command: "telnet 192.168.1.1", expect: "Connect failed", label: "USER is refused"}
+    explain: "access-class filters who may connect to the router itself, whatever interface they come in on, and leaves traffic passing through untouched. The implicit deny at the end of the ACL does the refusing."
+  - id: wa2
+    type: lab
+    level: 2
+    lab: wu-acl-vty
+    prompt: "HELPDESK (192.168.1.30) also needs access. Add it to the list without retyping it."
+    hints: ["`ip access-list standard VTY-ADMINS`, then `permit host 192.168.1.30` (it gets the next sequence number)."]
+    checks:
+    - {node: "HELPDESK", command: "telnet 192.168.1.1", expect: "accepted the connection", label: "HELPDESK can telnet"}
+    - {node: "USER", command: "telnet 192.168.1.1", expect: "Connect failed", label: "USER is still refused"}
+    explain: "Named (and numbered) ACLs can be edited in place: new lines go to the end with the next sequence number, or between existing ones if you give a number. `show access-lists` shows the numbers and the match counts."
 - id: ch09-l2sec
   title: Layer 2 security
   topology: ccna-l2-security
@@ -805,6 +825,47 @@ modules:
       prompt: 'Violation action: err-disable'
       answer: [switchport port-security violation shutdown]
       explain: 'shutdown is the default and most secure: the port goes err-disabled.'
+  - id: rag1
+    type: lab
+    level: 2
+    lab: l2sec-v2-lab
+    prompt: "RA guard lab: look at PC1's IPv6 address with `ipconfig`. Which prefix did it take, and which device advertised it?"
+    hints: ["Compare the prefix with R1's 2001:db8:10::/64. The default gateway line shows the link-local address of the router PC1 believed."]
+    checks:
+    - {node: "PC1", command: "ipconfig", expect: "IPv6 Address[ .]*: 2001:db8:bad:", label: "PC1 took the rogue prefix 2001:db8:bad::/64"}
+    explain: "SLAAC trusts any router advertisement on the link. ROGUE's RA won, so PC1 built an address in 2001:db8:bad::/64 and uses ROGUE as its IPv6 gateway: a man-in-the-middle or a black hole for all IPv6 traffic."
+  - id: rag2
+    type: lab
+    level: 3
+    lab: l2sec-v2-lab
+    prompt: "Stop it: create an RA guard policy HOSTS with device-role host and attach it to the access ports Fa0/1-6 (not the uplink to R1). Then run `ipconfig /ipv6 auto` on PC1 and PC2."
+    hints: ["`ipv6 nd raguard policy HOSTS`, then `device-role host`.", "On the ports: `ipv6 nd raguard attach-policy HOSTS`. Leave Gi0/1 alone: that is where the real RA comes in."]
+    checks:
+    - {node: "PC1", command: "ipconfig", expect: "IPv6 Address[ .]*: 2001:db8:10:", label: "PC1 uses the real prefix"}
+    - {node: "PC2", command: "ipconfig", expect: "IPv6 Address[ .]*: 2001:db8:10:", label: "PC2 uses the real prefix"}
+    - {node: "SW1", command: "show running-config", expect: "interface FastEthernet0/5\\n(?: .*\\n)* ipv6 nd raguard attach-policy", label: "The port to ROGUE is guarded"}
+    explain: "A host-role port drops every router advertisement (and redirect) that arrives on it, so only the uplink can bring RAs in. RA guard is to IPv6 what DHCP snooping is to IPv4: the switch decides which ports may speak as infrastructure."
+  - id: rag3
+    type: lab
+    level: 3
+    lab: l2sec-v2-lab
+    prompt: "Storm control: on Fa0/1-6 allow broadcasts up to 20% of the link and shut a port that goes over it. Then start the storm on LOOPY (`storm`) and check its port."
+    hints: ["`storm-control broadcast level 20` and `storm-control action shutdown` on the range.", "`show interfaces status` and `show storm-control` on SW1."]
+    checks:
+    - {node: "SW1", command: "show interfaces status", expect: "^Fa0/6\\s+err-disabled", label: "LOOPY's port is err-disabled"}
+    - {node: "SW1", command: "show storm-control", expect: "^Fa0/1\\s+Forwarding\\s+20\\.00%", label: "Fa0/1 has a 20% broadcast limit"}
+    - {node: "PC1", command: "ping 192.168.1.1", expect: "Reply from 192\\.168\\.1\\.1", label: "PC1 still works"}
+    explain: "Without an action, storm control only drops the excess while the level is over the threshold. With `action shutdown` the port goes err-disabled, which stops the loop for good and shows up in monitoring. A level of 20% leaves room for normal ARP and DHCP bursts."
+  - id: rag4
+    type: lab
+    level: 2
+    lab: l2sec-v2-lab
+    prompt: "Let ports shut by storm control come back on their own after 30 seconds, and check what the switch will recover."
+    hints: ["`errdisable recovery cause storm-control` and `errdisable recovery interval 30`, then `show errdisable recovery`."]
+    checks:
+    - {node: "SW1", command: "show errdisable recovery", expect: "^storm-control\\s+Enabled", label: "Recovery is on for storm-control"}
+    - {node: "SW1", command: "show errdisable recovery", expect: "Timer interval: 30 seconds", label: "The interval is 30 s"}
+    explain: "Automatic recovery is a trade-off: a real loop will shut the port again at every retry, while a one-off burst clears itself without a ticket. Many sites recover storm-control but leave bpduguard to a human."
 - id: ch09-access
   title: Device access, AAA, passwords and VPNs
   topology: ccna-reference
@@ -1288,6 +1349,103 @@ modules:
       prompt: Type the command for user admin with a hashed secret Admin123.
       answer: [username admin secret Admin123]
       explain: username ... secret hashes the password; password 0 stores it in clear text.
+  - id: aaa1
+    type: lab
+    level: 2
+    lab: aaa-lab
+    prompt: "AAA lab: turn on AAA on R1 and create a local fallback account rescue with privilege 15 and the secret Rescue1, before pointing anything at a server."
+    hints: ["`aaa new-model` switches the router to method lists.", "`username rescue privilege 15 secret Rescue1`."]
+    checks:
+    - {node: "R1", command: "show running-config", expect: "^aaa new-model$", label: "AAA is on"}
+    - {node: "R1", command: "show running-config", expect: "^username rescue privilege 15 secret ", label: "rescue exists with privilege 15"}
+    explain: "The local account comes first so you cannot lock yourself out: with aaa new-model and no list, logins already use the local database. Keep the fallback user's password in a safe and its privilege at 15, since it is what you use when the server is down."
+  - id: aaa2
+    type: lab
+    level: 3
+    lab: aaa-lab
+    prompt: "Define ISE (192.168.1.60) as a TACACS+ server on R1 with the shared key T4cacsKey, then prove it answers with `test aaa group tacacs+ netops NetOps1 legacy`."
+    hints: ["`tacacs server ISE` opens the server's own mode.", "Inside it: `address ipv4 192.168.1.60` and `key T4cacsKey`."]
+    checks:
+    - {node: "R1", command: "test aaa group tacacs+ netops NetOps1 legacy", expect: "User successfully authenticated", label: "ISE accepts netops for R1"}
+    explain: "TACACS+ uses TCP 49 and encrypts the whole body; RADIUS (UDP 1812/1813) only hides the password. `test aaa` checks the key and reachability before you trust the server with logins, which is the safe order."
+  - id: aaa3
+    type: lab
+    level: 3
+    lab: aaa-lab
+    prompt: "Make SSH logins on R1 use ISE first and the local database only as a backup. Then check from ADMIN with `ssh netops@192.168.1.1`."
+    hints: ["The default login list applies to the vty lines unless they name another list.", "`aaa authentication login default group tacacs+ local`."]
+    checks:
+    - {node: "ADMIN", command: "ssh netops@192.168.1.1", expect: "as netops: accepted \\(authenticated by TACACS\\+", label: "netops logs in through ISE"}
+    - {node: "R1", command: "show running-config", expect: "^aaa authentication login default group tacacs\\+ local$", label: "The default list is TACACS+, then local"}
+    explain: "Methods are tried left to right, but IOS only moves on when a method gives no answer (an ERROR: server down, wrong key). If ISE answers \"reject\", the login fails at once and local is never tried. That is why rescue cannot log in while ISE is up."
+  - id: aaa4
+    type: lab
+    level: 4
+    lab: aaa-lab
+    prompt: "Outage drill: shut SW1's port to ISE (Fa0/3). Show that rescue can now log in to R1 from ADMIN while netops cannot. Before you shut it, try rescue once and explain the difference."
+    hints: ["Try `ssh rescue@192.168.1.1` on ADMIN before and after.", "On SW1: `interface fa0/3`, `shutdown`."]
+    checks:
+    - {node: "ADMIN", command: "ssh rescue@192.168.1.1", expect: "as rescue: accepted \\(authenticated by the local user database", label: "rescue logs in locally"}
+    - {node: "ADMIN", command: "ssh netops@192.168.1.1", expect: "Authentication failed", label: "netops (a server-only account) is refused"}
+    explain: "With ISE reachable, ISE rejects rescue (unknown there) and the reject is final. With ISE unreachable, the TACACS+ method returns an error, so IOS falls through to local, where rescue exists and netops does not. Fallback is for an unreachable server, not for a user the server refuses."
+  - id: aaa5
+    type: lab
+    level: 3
+    lab: aaa-lab
+    prompt: "Bring ISE back (no shutdown on Fa0/3). Then add RAD (192.168.1.61) as a RADIUS server with the key R4diusKey and test it with `test aaa group radius wifiadmin Wifi1 legacy`."
+    hints: ["`radius server RAD`, `address ipv4 192.168.1.61 auth-port 1812 acct-port 1813`, `key R4diusKey`."]
+    checks:
+    - {node: "R1", command: "test aaa group radius wifiadmin Wifi1 legacy", expect: "User successfully authenticated", label: "RAD accepts wifiadmin"}
+    - {node: "ADMIN", command: "ssh netops@192.168.1.1", expect: "as netops: accepted \\(authenticated by TACACS\\+", label: "ISE is back for SSH logins"}
+    explain: "RADIUS is the usual choice for network access (802.1X, VPN, Wi-Fi), TACACS+ for device administration because it can authorize each command. Old servers listen on 1645/1646 instead of 1812/1813, so a wrong port is a classic reason for \"No authoritative response\"."
+  - id: wt1
+    type: lab
+    level: 2
+    lab: wu-telnet
+    prompt: "Warm-up, Telnet: let PC1 open a Telnet session to R1 using the line password Vty123 on vty 0 4."
+    hints: ["`line vty 0 4`, `password Vty123`, `login`, `transport input telnet`.", "Test with `telnet 192.168.1.1` on PC1."]
+    checks:
+    - {node: "PC1", command: "telnet 192.168.1.1", expect: "accepted the connection", label: "PC1 can telnet to R1"}
+    - {node: "R1", command: "show running-config | section line vty", expect: "^ login$", label: "The vty lines ask for the password"}
+    explain: "Without a password and `login`, IOS refuses vty sessions outright (\"password required, but none set\"). One shared line password is the oldest form of access control: no names, no accounting."
+  - id: wt2
+    type: lab
+    level: 2
+    lab: wu-telnet
+    prompt: "Replace the shared password with a named account: user tech, secret Tech123, and make the vty lines ask for a user name."
+    hints: ["`username tech secret Tech123`, then `login local` under `line vty 0 4`."]
+    checks:
+    - {node: "R1", command: "show running-config | section line vty", expect: "^ login local$", label: "The vty lines use the local user database"}
+    - {node: "R1", command: "show running-config | include username", expect: "^username tech secret ", label: "User tech exists"}
+    explain: "login local checks a username and password against the `username` lines, so each admin has their own account and the logs show who did what. The line password is no longer used once login local is set."
+  - id: wt3
+    type: lab
+    level: 2
+    lab: wu-telnet
+    prompt: "Add a message-of-the-day banner on R1 that says Authorized access only."
+    hints: ["Pick a delimiter that is not in the text: `banner motd #Authorized access only#`."]
+    checks:
+    - {node: "R1", command: "show running-config | include banner", expect: "^banner motd .*Authorized access only", label: "The MOTD banner is set"}
+    explain: "The banner is shown before the login prompt on every line. Wording matters legally in some countries: warn, never say \"welcome\". The character after `motd` is the delimiter that ends the text."
+  - id: ws1
+    type: lab
+    level: 3
+    lab: wu-ssh
+    prompt: "Warm-up, SSH: give R1 what SSH needs before it can start, and use SSH version 2 only."
+    hints: ["RSA keys are named after hostname and domain name: `ip domain-name lab.local` first.", "`crypto key generate rsa modulus 2048`, then `ip ssh version 2`. Check with `show ip ssh`."]
+    checks:
+    - {node: "R1", command: "show ip ssh", expect: "^SSH Enabled - version 2\\.0", label: "SSH version 2 is enabled"}
+    explain: "IOS turns SSH on by itself the moment an RSA key pair exists. A hostname other than the default and a domain name are needed to name the key. Version 2 needs a modulus of at least 768 bits; 2048 is today's minimum in practice."
+  - id: ws2
+    type: lab
+    level: 3
+    lab: wu-ssh
+    prompt: "Create the user admin (privilege 15, secret Adm1n!) and let the vty lines accept SSH logins with local accounts only, no Telnet. Test from PC1."
+    hints: ["`username admin privilege 15 secret Adm1n!`.", "`line vty 0 4`, `login local`, `transport input ssh`. Then `ssh admin@192.168.1.1` and `telnet 192.168.1.1` on PC1."]
+    checks:
+    - {node: "PC1", command: "ssh admin@192.168.1.1", expect: "as admin: accepted", label: "PC1 logs in with SSH"}
+    - {node: "PC1", command: "telnet 192.168.1.1", expect: "Connect failed", label: "Telnet is refused"}
+    explain: "`transport input ssh` closes port 23 on the vty lines; Telnet now gets a refusal at the TCP level. Privilege 15 drops the admin straight into privileged EXEC, so no enable password crosses the wire."
 - id: ch09-vpn
   title: IPsec VPNs
   topology: ccna-reference

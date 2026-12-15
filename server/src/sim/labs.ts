@@ -23,7 +23,9 @@ export interface SimLabDef {
   cli?: string;
   devices: Record<string, { kind: DeviceKind; model?: string; config?: string[]; ip?: string; mask?: string; gw?: string; dhcp?: boolean; services?: number[]; records?: Record<string, string>; dns?: string; mac?: string; ip6?: string; gw6?: string; auto6?: boolean;
     // appliances on a host: 'api' controller (user/pass), 'wlc' wireless controller (mgmtVlan), 'ap' access point (wlc = controller address)
-    role?: 'api' | 'wlc' | 'ap' | 'dev'; user?: string; pass?: string; mgmtVlan?: number; wlc?: string }>;
+    role?: 'api' | 'wlc' | 'ap' | 'dev'; user?: string; pass?: string; mgmtVlan?: number; wlc?: string;
+    // v2.0 labs: files on a PC or file server, SCP/SFTP accounts, an AAA server, a rogue router advertisement, router flash files
+    files?: Record<string, string>; users?: Record<string, string>; aaa?: { proto: 'tacacs+' | 'radius'; key: string; users: Record<string, string> }; rogueRa?: string; flash?: Record<string, string> }>;
   links: [string, string, string, string][]; // devA, ifA, devB, ifB (short names are fine)
   run?: [string, string][]; // [device, exec command] run after the configs, e.g. a PC pinging to leave a port err-disabled
   topology?: Topology;
@@ -128,7 +130,15 @@ export function buildLab(def: SimLabDef, now = Date.now()): SimState {
       }
       if (d.role === 'ap') dev.host.ap = { wlc: d.wlc ?? '' };
       if (d.role === 'dev') dev.host.dev = newDevState();
+      if (d.files) dev.host.files = { ...d.files };
+      if (d.users) dev.host.users = { ...d.users };
+      if (d.aaa) {
+        dev.host.aaa = { proto: d.aaa.proto, key: d.aaa.key, users: { ...d.aaa.users }, log: [] };
+        dev.host.services = [...new Set([...(d.services ?? []), d.aaa.proto === 'tacacs+' ? 49 : 1812])];
+      }
+      if (d.rogueRa) dev.host.rogueRa = d.rogueRa;
     }
+    if (d.flash) dev.flash = { ...d.flash };
     st.devices[name] = dev;
   }
   const full = (dev: string, ifn: string) => {
