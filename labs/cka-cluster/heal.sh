@@ -8,6 +8,7 @@ B=/root/.lp-heal
 FILES="/var/lib/kubelet/config.yaml /var/lib/kubelet/kubeadm-flags.env /etc/containerd/config.toml /etc/crictl.yaml"
 DIRS="/etc/kubernetes/manifests /etc/systemd/system/kubelet.service.d"
 export KUBECONFIG=/etc/kubernetes/admin.conf
+label_keys() { kubectl get "$1" -o jsonpath='{.metadata.labels}' | grep -oE '"[^"]+":"' | sed -E 's/^"//; s/":"$//' | sort; }
 norm() { sed -E 's/v1\.37\.[0-9]+/v1.37.X/g' "$@"; }
 only_versions() {
   local d=$1 m
@@ -25,6 +26,8 @@ snapshot() {
     for o in configmap/coredns deployment/coredns configmap/kube-proxy daemonset/kube-proxy; do
       kubectl -n kube-system get "$o" -o yaml | strip > "$B/${o/\//-}.yaml"
     done
+    # Node label keys at bootstrap: heal removes any label a task added later.
+    for n in $(kubectl get nodes -o name); do label_keys "$n" > "$B/labels-${n#node/}.txt"; done
   fi
   echo snapshot taken
 }
@@ -73,7 +76,15 @@ cluster() {
     for t in $(kubectl get "$n" -o jsonpath='{range .spec.taints[*]}{.key}:{.effect}{"\n"}{end}'); do
       case "$t" in node-role.kubernetes.io/control-plane:NoSchedule|node.kubernetes.io/*) ;; *) kubectl taint node "${n#node/}" "$t-" >/dev/null 2>&1 ;; esac
     done
-    for l in $(kubectl get "$n" -o jsonpath='{.metadata.labels}' | grep -o '"labpane/[^"]*"' | tr -d '"'); do kubectl label "$n" "$l-" >/dev/null 2>&1; done
+    if [ -f "$B/labels-${n#node/}.txt" ]; then
+      for l in $(label_keys "$n" | comm -23 - "$B/labels-${n#node/}.txt"); do kubectl label "$n" "$l-" >/dev/null 2>&1; done
+    else
+      for l in $(kubectl get "$n" -o jsonpath='{.metadata.labels}' | grep -o '"labpane/[^"]*"' | tr -d '"'); do kubectl label "$n" "$l-" >/dev/null 2>&1; done
+    fi
+    # A task may have removed the control plane's own taint; put it back.
+    if kubectl get "$n" -o jsonpath='{.metadata.labels}' | grep -q '"node-role.kubernetes.io/control-plane"'; then
+      kubectl taint node "${n#node/}" node-role.kubernetes.io/control-plane:NoSchedule --overwrite >/dev/null 2>&1
+    fi
     for a in $(kubectl get "$n" -o jsonpath='{.metadata.annotations}' | grep -o '"labpane/[^"]*"' | tr -d '"'); do kubectl annotate "$n" "$a-" >/dev/null 2>&1; done
   done
   kubectl delete namespace -l labpane/task=1 --wait=false >/dev/null 2>&1
